@@ -431,6 +431,9 @@ def test_the_security_reviews_fixes_hold_on_the_other_hosts_half(two, world, tmp
     (beta.run / "cut.json").unlink()
     two.rb.resume(data["id"], out=lambda line: None)
     assert wait_for(lambda: b.load(data["id"])["state"] == "active", 10)
+    # (and on the other host: its half lifts the suspension on its own time - a slow runner called it before and was
+    # told "suspended", GitHub CI 0.2.58 on Python 3.9)
+    assert wait_for(lambda: two.rb.load(data["id"])["state"] == "active", 15)
     # beta's workspace turned into a link (to the human's files) after its start: never followed there.
     secret = tmp_path / "human-files"
     secret.mkdir()

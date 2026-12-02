@@ -464,16 +464,12 @@ def test_the_analysis_presets_give_their_servers_the_samples():
     assert PRESETS["hardware-analysis"]["mcp"] == ["mcp:binwalk"]
 
 
-def test_android_debuggings_frida_device_reaches_frida_and_its_task_names_the_image_its_tools_need():
-    """Integration review 2026-12-02: the value frida_device was asked for and went nowhere, and the first task said
-    the sandbox has adb, jadx and Frida's bindings - which only the image variant android has."""
+def test_android_debuggings_first_task_names_the_image_its_tools_need():
+    """Integration review 2026-12-02: the first task said the sandbox has adb, jadx and Frida's bindings - which only
+    the image variant android has; frida_device says how frida gets it (the server's own --env, set once)."""
     preset = PRESETS["android-debugging"]
-    given = list(option_pairs(P.expand(preset, {"apks": "/x", "out": "/y", "kvm": "",
-                                                "frida_device": "192.168.1.33:27042"}, extras=False)))
-    assert ("--mcp-env", "frida:FRIDA_DEVICE=192.168.1.33:27042") in given, given
-    empty = list(option_pairs(P.expand(preset, {"apks": "/x", "out": "/y", "kvm": ""}, extras=False)))
-    assert not any(option == "--mcp-env" and "FRIDA_DEVICE" in value for option, value in empty), empty
     assert "--image-variant android" in preset["prompt"]
+    assert "--env FRIDA_DEVICE=" in preset["values"]["frida_device"]["hint"]
 
 
 def test_the_android_debugging_preset(monkeypatch):

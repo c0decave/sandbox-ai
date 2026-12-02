@@ -2624,7 +2624,8 @@ def register_preset_servers(m):
                 mounts.append({"target": target, "host": str(folder), "mode": "ro"})
             servers[name] = {"image": f"ghcr.io/c0decave/sandbox-ai-mcp-{name}@sha256:" + "a" * 64, "network": "none",
                              "mounts": mounts}
-        elif name in ("binwalk", "capa", "radare2", "floss", "yara", "jadx", "cfr", "smali", "frida"):
+        elif name in ("binwalk", "capa", "radare2", "floss", "yara", "jadx", "cfr", "smali", "frida", "sleuthkit",
+                      "exiftool", "tshark", "mcpcap"):  # (images of the catalogs, /work their folder)
             folder = m.tmp / f"files-{name}"
             folder.mkdir(exist_ok=True)
             mounts = [{"target": "/work", "host": str(folder), "mode": "ro"}]

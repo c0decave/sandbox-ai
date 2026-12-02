@@ -2822,8 +2822,10 @@ class McpConnection:
             except (BrokenPipeError, ConnectionResetError):
                 # The server ended (a crash at its start): the pump answers what waits with why it ended - the
                 # connection was ended here first, and the agent got no reason (GitHub CI 0.2.58, a race only a slow
-                # runner showed).
-                pass
+                # runner showed). A server still running whose input broke is an error of this write, as before.
+                poll = getattr(self.process, "poll", None)
+                if not callable(poll) or poll() is None:
+                    raise
 
     def client_line(self, line):
         """Check one line from the agent: pass it on, or answer it here."""

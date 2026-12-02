@@ -181,7 +181,8 @@ def registered_servers(root, board):
 FOLDERS = {"engram": "/data", "memory": "/data",  # catalog servers a preset gives a folder of its own (--mcp-mount)
            "binwalk": "/work", "capa": "/work", "radare2": "/work", "floss": "/work", "yara": "/work",
            "jadx": "/work", "cfr": "/work", "smali": ("/work", "/out"), "frida": ("/work", "/out"),
-           "axross": ("/work", "/axross", "/ssh")}
+           "axross": ("/work", "/axross", "/ssh"),
+           "sleuthkit": "/work", "exiftool": "/work", "tshark": "/work", "mcpcap": "/work"}
 
 
 @pytest.mark.parametrize("agent", AGENTS)
