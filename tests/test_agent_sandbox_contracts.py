@@ -10096,11 +10096,14 @@ def test_a_connection_log_rotated_while_the_proxy_writes_loses_nothing(tmp_path)
     log = tmp_path / "connections-20261112-094036-claude-1.jsonl"
     fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     server = rt.ProxyServer({"allow": {}}, fd, run_dir=tmp_path)
-    count = 6000
+    written, enough = [0], threading.Event()
 
     def proxy():
-        for number in range(count):
-            server.log({"event": "http", "n": number})
+        # (on until the log was rotated thrice while it writes, at least 6000 records: a fixed count was written
+        # before a slow runner rotated more than once - CI 3.11 2026-12-02, rotations 1)
+        while written[0] < 6000 or (not enough.is_set() and written[0] < 2_000_000):
+            server.log({"event": "http", "n": written[0]})
+            written[0] += 1
     writer = threading.Thread(target=proxy)
     writer.start()
     rotations = 0
@@ -10109,9 +10112,13 @@ def test_a_connection_log_rotated_while_the_proxy_writes_loses_nothing(tmp_path)
             if log.stat().st_size > 20_000:
                 rt.rotate_held_log(log, limit=1 << 40)
                 rotations += 1
+                if rotations >= 3:
+                    enough.set()
     finally:
+        enough.set()
         writer.join()
         os.close(fd)
+    count = written[0]
     numbers = []
     for part in sorted(tmp_path.glob(log.name + ".*.gz"), key=lambda p: -int(p.name.split(".")[-2])):
         numbers += [json.loads(line)["n"] for line in gzip.decompress(part.read_bytes()).splitlines()]

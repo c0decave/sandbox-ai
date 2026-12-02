@@ -38,6 +38,10 @@ def state(tmp_path, monkeypatch):
     # processes on a CI runner, whose questions were then listed as a live run's besides the kept ones (CI
     # 2026-12-02). A test that wants a live run gives it (listed(STATE, runs)).
     monkeypatch.setattr(ap, "asking_runs", lambda: [])
+    # Nor as an orphan: listing them looks for runs whose launcher is gone (net.orphaned_runs), which cleans up a
+    # dead run's folder after keeping its answers with the real module's bounds (liveness.keep_answers) - on a CI
+    # runner the run folders here were so taken away between two keep_ended calls (CI 2026-12-02: 3849 <= 2500).
+    monkeypatch.setattr(ap, "orphan_questions", lambda: [])
     return tmp_path
 
 

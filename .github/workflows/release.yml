@@ -35,14 +35,14 @@ permissions:
 # The app (projects/sandbox-ai-app) is part of this repository; the bundle and the packages take it from the checkout.
 
 jobs:
-  # The suite in four parts at once, as ci.yml runs it: in one job it ran longer than two hours on a runner before a
+  # The suite in six parts at once, as ci.yml runs it: in one job it ran longer than two hours on a runner before a
   # package was built (2026-12-02, 0.2.55). The packages are built only once every part passed.
   tests:
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5]
     name: tests (part ${{ matrix.shard }})
     timeout-minutes: 75
     steps:
@@ -59,7 +59,7 @@ jobs:
         run: |
           # Into a file, not a pipe: a process a test leaves behind would hold the pipe open and the step would hang.
           # In a session of its own (setsid): a signal a test sends to its process group cannot end this step first.
-          files=$(ls tests/test_*.py | awk -v part=${{ matrix.shard }} 'NR % 4 == part')
+          files=$(ls tests/test_*.py | awk -v part=${{ matrix.shard }} 'NR % 6 == part')
           timeout --signal=INT --kill-after=60 4200 setsid --wait python -m pytest -q -rfE -o faulthandler_timeout=300 \
             $files > pytest.txt 2>&1 &
           status=0; wait $! || status=$?

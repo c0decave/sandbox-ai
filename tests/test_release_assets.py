@@ -118,17 +118,17 @@ def test_release_yml_builds_every_file_ci_can_build_and_checks_the_set():
     sums, check = release.index("make_dist.py --sums-only --out dist --add packages/*"), \
         release.index("scripts/release_check.py --dir dist --ci")
     assert sums < check < release.index("GitHub release"), "the set is checked before anything is published"
-    # The update tests against a fake GitHub run with the suite of a release: in a job of its own, in four parts at once
+    # The update tests against a fake GitHub run with the suite of a release: in a job of its own, in six parts at once
     # (in the build job it ran longer than two hours, 2026-12-02), every test file in exactly one part; nothing is
     # built before every part passed (a quick workflow_dispatch skips them).
     tests = workflow[workflow.index("\n  tests:"):workflow.index("\n  build:")]
-    assert "shard: [0, 1, 2, 3]" in tests and "'NR % 4 == part'" in tests and "python -m pytest -q -rfE" in tests
+    assert "shard: [0, 1, 2, 3, 4, 5]" in tests and "'NR % 6 == part'" in tests and "python -m pytest -q -rfE" in tests
     assert "faulthandler_timeout=300" in tests and "inputs.quick" in tests
     build = workflow[workflow.index("\n  build:"):workflow.index("\n  build-appimage:")]
     assert "needs: tests" in build and "python -m pytest" not in build
     assert tests.index("inputs.quick") > tests.index("name: Tests"), "quick skips the step, never the job"
     files = sorted(path.name for path in (ROOT / "tests").glob("test_*.py"))
-    parts = [[name for number, name in enumerate(files, 1) if number % 4 == part] for part in range(4)]
+    parts = [[name for number, name in enumerate(files, 1) if number % 6 == part] for part in range(6)]
     assert sorted(sum(parts, [])) == files and all(parts)
 
 

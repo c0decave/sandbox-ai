@@ -405,24 +405,28 @@ def test_live_an_mcp_servers_limits_changed_while_its_start_runs(tmp_path):
                "--mcp", "demo", "--binary", "/bin/sh", "--", "-c", MCP_CHANGED_LATER]
     process = subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                start_new_session=True)
-    changed = None
+    changed = ended = None
     try:
-        deadline = time.monotonic() + 240
+        # (until the start is registered - its MCP server's image may be built first, minutes on a CI runner: 240 s
+        # were not enough there, CI 2026-12-02 - or until the start has ended without that)
+        deadline = time.monotonic() + 600
         while time.monotonic() < deadline:
             changed = subprocess.run([str(ROOT / "sandbox-ai"), "mcp", "change", "demo", name, "--limits",
                                       "memory=1g", "--json"], capture_output=True, text=True, timeout=900)
-            if not not_up_yet(changed):
+            if not not_up_yet(changed) or process.poll() is not None:
                 break
             time.sleep(2)
-        assert changed is not None and changed.returncode == 0, (changed.stdout + changed.stderr) if changed else \
-            "not tried"
+        if changed is None or changed.returncode != 0:
+            stdout, stderr = ended = finish(process)
+            pytest.fail(f"mcp change: {(changed.stdout + changed.stderr) if changed else 'not tried'}\nthe start: "
+                        f"exit {process.returncode}\nSTDOUT:\n{stdout[-3000:]}\nSTDERR:\n{stderr[-3000:]}")
         result = json.loads(changed.stdout)
         assert result["changed"] and result["instance"].startswith("demo."), result
         listed = subprocess.run([str(ROOT / "sandbox-ai"), "mcp", "list", "--json"], capture_output=True, text=True,
                                 timeout=120)
         assert result["instance"] in listed.stdout, listed.stdout[-3000:]
     finally:
-        stdout, stderr = finish(process)
+        stdout, stderr = ended or finish(process)
         subprocess.run([str(ROOT / "sandbox-ai"), "mcp", "stop", "demo"], capture_output=True, timeout=300)
         subprocess.run([str(ROOT / "sandbox-ai"), "delete", name, "--yes"], capture_output=True, timeout=300)
     report = f"exit {process.returncode}\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"

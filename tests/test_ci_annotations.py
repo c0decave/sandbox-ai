@@ -355,7 +355,7 @@ def test_the_app_suite_runs_in_six_parts():
     parts since 2026-12-02 (a part of four ran into its 2700 s at 0.2.55)."""
     core, app = job("test"), job("app")
     split = "ls tests/test_*.py | awk -v part=${{ matrix.%s }} 'NR %% %d == part'"
-    assert split % ("shard", 4) in core and "shard: [0, 1, 2, 3]" in core
+    assert split % ("shard", 6) in core and "shard: [0, 1, 2, 3, 4, 5]" in core
     assert split % ("part", 6) in app and "part: [0, 1, 2, 3, 4, 5]" in app and "fail-fast: false" in app
     assert "-o faulthandler_timeout=300 $files > tests.txt" in app and " tests > tests.txt" not in app
     assert "name: app (part ${{ matrix.part }})" in app and "app tests failed (part ${{ matrix.part }})" in app

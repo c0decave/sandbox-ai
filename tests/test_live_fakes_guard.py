@@ -20,9 +20,20 @@ import live_fakes  # noqa: E402
 def detached(*words):
     """A process of its own session (as the launcher's background servers are: ppid 1 once it is gone) whose command
     line names WORDS."""
-    return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", *map(str, words)],
-                            start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL)
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)", *map(str, words)],
+                               start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+    # Its command line once it runs: until its exec it is this pytest's (CI 3.9 2026-12-02: the guard looked before
+    # and found nothing to end - which is what it should find then).
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        try:
+            if str(words[-1]).encode() in Path(f"/proc/{process.pid}/cmdline").read_bytes():
+                break
+        except OSError:
+            break
+        time.sleep(0.02)
+    return process
 
 
 def test_the_processes_naming_a_folder_are_found_and_ended_by_their_pid(tmp_path):

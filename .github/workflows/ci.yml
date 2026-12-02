@@ -15,8 +15,9 @@ jobs:
       fail-fast: false
       matrix:
         python: ["3.9", "3.10", "3.11", "3.12", "3.13"]
-        # The suite runs longer than an hour on a runner: each Python version in four parts of the test files.
-        shard: [0, 1, 2, 3]
+        # The suite runs longer than an hour on a runner: each Python version in six parts of the test files (four: a part
+        # ran 59 minutes on 3.12 and was killed at 60 on 3.9 and 3.10, CI 2026-12-02).
+        shard: [0, 1, 2, 3, 4, 5]
     name: test (${{ matrix.python }}, part ${{ matrix.shard }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, published 2026-07-20
@@ -34,7 +35,7 @@ jobs:
           # it says where the run stopped (part runs ended with exit 143 and no word).
           # -v names each test as it starts, so a test that hangs (a part is killed after 60 minutes) is named in the
           # annotation; faulthandler prints the tracebacks of a test that runs longer than 5 minutes.
-          files=$(ls tests/test_*.py | awk -v part=${{ matrix.shard }} 'NR % 4 == part')
+          files=$(ls tests/test_*.py | awk -v part=${{ matrix.shard }} 'NR % 6 == part')
           # A SIGTERM to this shell itself (3.13 part 0 ended so, exit 143 without a word): say which tests ran last.
           trap 'last=$(grep -E "^tests/.*::" pytest.txt | tail -n 5 | cut -c1-200 | sed ":a;N;\$!ba;s/%/%25/g;s/\n/%0A/g"); echo "::error title=step shell got SIGTERM::last tests:%0A$last"; exit 143' TERM
           timeout --signal=INT --kill-after=60 3600 setsid --wait python -m pytest -v -rfE -o faulthandler_timeout=300 \
