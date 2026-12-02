@@ -824,6 +824,24 @@ def test_allow_always_with_an_unreadable_store_is_allowed_for_the_run_and_says_w
     assert "not remembered for the project" in said[0] and "could not be read" in said[0]
 
 
+@pytest.mark.parametrize("damaged", [{"push_warnings": {"a": 1}}, {"hosts": "x", "tcp": 7, "details": []}, [], "x"])
+def test_a_damaged_project_entry_is_made_anew_where_something_is_remembered(tmp_path, monkeypatch, damaged):
+    """Review 2026-12-02 r1-5: an approved.json whose project entry (or one of its lists) was no dict or list made
+    remembering raise AttributeError - after the sandbox had applied the answer, and nothing said why."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    ap.approved_file().parent.mkdir(parents=True)
+    ap.approved_file().write_text(json.dumps({str(workspace.resolve()): damaged}))
+    entry = "push:password-in-url@https://git.example.org/team/app"
+    ap.remember(workspace, push=[entry])
+    ap.remember(workspace, host="db.example.org")
+    ap.remember(workspace, privacy=["privacy:password-in-url@db.example.org"])
+    kept = json.loads(ap.approved_file().read_text())[str(workspace.resolve())]
+    assert kept["push_warnings"] == [entry] and kept["hosts"] == ["db.example.org"]
+    assert kept["privacy_warnings"] == ["privacy:password-in-url@db.example.org"]
+
+
 def test_an_always_answer_says_it_is_kept_for_the_project_and_how_to_lift_it(run, tmp_path):
     """No confirmation for "always" (user 2026-11-17: a click acts): the answer's line says that later starts of the
     project get it without a question and how to forget it (the app and the web show that line after the click)."""

@@ -111,3 +111,22 @@ def test_a_display_its_runtime_refused_is_said_and_not_waited_for(qapp, tmp_path
         assert opened == [] and not panel.timer.isActive()
     finally:
         panel.close()
+
+
+def test_the_why_of_the_display_is_plain_text_never_rich_text_review_2026_12_02_r4_6(qapp, tmp_path):
+    """review 2026-12-02 r4-6: display.json's `why` comes from the browser's container (the agent can influence it): the
+    status label showed it as rich text (<a href>, <img>, <b>), and escape characters unescaped."""
+    from PySide6.QtCore import Qt
+    why = "<a href='https://evil.test/'>click</a><img src='file:///etc/passwd'>\x1b[31m\u202e"
+    (tmp_path / V.DISPLAY_STATE).write_text(json.dumps({"size": [1280, 800], "resizable": False, "why": why,
+                                                        "refused": True}))
+    shown = V.display_state(tmp_path)["why"]
+    assert "\x1b" not in shown and "\u202e" not in shown
+    panel = V.BrowserPanel("Browser", tmp_path / "vnc.sock", tor=None)
+    panel.client.open = lambda *args: None
+    try:
+        panel.connect_now()
+        assert panel.status.textFormat() == Qt.TextFormat.PlainText
+        assert "<a href" in panel.status.text()  # (shown as the text it is)
+    finally:
+        panel.close()

@@ -89,7 +89,8 @@ def test_the_board_says_what_the_launcher_would_refuse(sai):
     assert not any("Tor profile" in text for text in found)
     _, said = B.badges(B.from_argv(sai, "claude", ["--vpn", "anon", "--browser", "torbrowser", "--browser-control",
                                                    "both"]))
-    assert any("The agent drives Tor Browser" in badge.text and "not inspected" in badge.text for badge in said)
+    assert any("The agent drives Tor Browser" in badge.text and "allow-list" in badge.text and
+               "DNS blocklists" in badge.text and "secret guard" in badge.text for badge in said)  # (r4-1)
     assert any("{kind}" not in text and "wireguard profile" in text
                for text in texts(sai, ["--vpn", "home", "--browser", "torbrowser"], vpn_types={"home": "wireguard"}))
     assert not any("Tor Browser" in text for text in texts(sai, ["--vpn", "anon", "--browser", "torbrowser"],

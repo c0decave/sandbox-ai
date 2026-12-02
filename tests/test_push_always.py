@@ -93,6 +93,25 @@ def test_a_push_whose_warnings_are_all_allowed_always_passes_without_a_question(
     assert list((tmp_path / "approvals").iterdir()) == []  # no question was filed
 
 
+def test_a_remembered_push_is_taken_back_by_a_deny_of_it_and_by_a_stricter_mode(tmp_path):
+    """Review 2026-12-02 (r1-1): the project's always held over the human's "deny" of that very push for the run, and
+    after a switch to a mode that allows nothing always (paranoid: forget_allowed) - the push still passed unasked."""
+    broker = rt.ApprovalBroker(tmp_path / "approvals", None, timeout=0.2, poll=0.01, push_allowed=[ENTRY],
+                               privacy_allowed=[], max_scope="always")
+    asked = details("password-in-url")
+    assert broker.ask("push", asked)["reason"] == rt.PUSH_ALWAYS_REASON
+    broker.decided[broker.key("push", asked)] = {"decision": "deny", "scope": "run", "reason": "answered"}
+    assert broker.ask("push", asked)["decision"] == "deny"
+    other = details("password-in-url", message="another push")  # (another push of the run: the project's always)
+    assert broker.ask("push", other)["reason"] == rt.PUSH_ALWAYS_REASON
+    broker.max_scope = "run"  # (a switch to high: nothing always while it holds)
+    assert broker.ask("push", other, wait=False) is None  # (asked: filed as a question)
+    broker.max_scope = "once"
+    assert broker.forget_allowed() >= 1 and broker.push_allowed == set()
+    broker.max_scope = "always"
+    assert broker.ask("push", details("password-in-url", message="third"), wait=False) is None
+
+
 def test_a_new_kind_of_warning_another_repository_or_none_named_asks(tmp_path):
     broker = rt.ApprovalBroker(tmp_path / "approvals", None, timeout=1, poll=0.01, push_allowed=TWO)
     asked = {"new warning": details("password-in-url", "host-trusted-file"),
@@ -244,6 +263,10 @@ def test_a_real_push_to_a_remembered_repository_passes_and_everything_else_stays
     (kind, first), = questions
     push = first["push"]
     assert kind == "push" and push["ids"] == ["password-in-url"] and push["repository"].endswith("/repo")
+    # (its port: the server's, not the scheme's own - a push to :8443 was remembered as the repository on 443, review
+    # 2026-12-02 r1-2)
+    port = int(push["repository"].split("://", 1)[1].split("/", 1)[0].rsplit(":", 1)[1])
+    assert port not in (80, 443) and first["url"].startswith(f"http://127.0.0.1:{port}/")
     assert push["remember"] == [f"push:password-in-url@{push['repository']}"] and "new" not in push
     assert rt.push_repository(first["url"]) == push["repository"]
     allowed = push["remember"][0]
@@ -494,3 +517,12 @@ def test_the_documentation_and_the_other_front_ends_know_the_entry():
     assert '["push_warnings", N_("allowed")]' in (pc.ROOT / "sandbox/web/app.js").read_text()
     backend = (pc.ROOT / "projects/sandbox-ai-app/sandbox_ai_app/backend.py").read_text()
     assert '("push-warning", "push_warnings")' in backend
+
+
+def test_a_push_whose_host_header_names_another_site_is_never_remembered_always():
+    """Review 2026-12-02 r1-2: a front that routes by the Host header may take a push for the site that header names,
+    not the server the proxy verified - its question offers no "always" (pushes to the verified one are remembered)."""
+    verdict = {"rules": ["password-in-url"]}
+    assert rt.push_details(f"{REPO}.git", verdict)["push"]["remember"] == [ENTRY]
+    assert "remember" not in rt.push_details(f"{REPO}.git", verdict, rememberable=False)["push"]
+    assert rt.origin_host("Git.Example.org.") == "git.example.org" and rt.origin_host("[::1]:8443") == "::1"

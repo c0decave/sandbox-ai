@@ -397,7 +397,7 @@ def test_live_an_mcp_servers_limits_changed_while_its_start_runs(tmp_path):
     for it while it runs (sandbox-ai mcp change demo NAME --limits memory=1g): its own instance demo.HASH is started,
     the run's relay is switched to it (run.json mcp_instances), the agent - under Firejail, never restarted - keeps
     calling through the same socket and its calls after the change are answered by the new instance."""
-    name = f"mcp-change-live-{os.getpid()}"
+    name = f"live-mcp-change-{os.getpid()}"  # (never mcp-...: those names are the MCP servers' own sandboxes)
     work, logs = tmp_path / "work", tmp_path / "logs"
     work.mkdir()
     command = [str(ROOT / "sandbox-ai"), "claude", "--image", IMAGE, "--workspace", str(work), "--no-config",

@@ -227,4 +227,15 @@ def test_a_mullvad_profile_refused_after_its_new_account_secret_was_kept_removes
         assert wait(lambda: widgets.SHOWN, 10)
         assert "no such location" in widgets.SHOWN[-1][1] and said in widgets.SHOWN[-1][1]
         assert "1234123412341234" not in widgets.SHOWN[-1][1]
+    # A secret of that name kept before (or that could not be told): its value is the one typed now, and the refusal
+    # says so - it went silently (review 2026-12-02 r5-6).
+    for exists, said in ((True, "its earlier value is gone"), (None, "could not be told")):
+        monkeypatch.setattr(widgets, "SHOWN", [])
+        monkeypatch.setattr(sai, "secret_exists", lambda name, host="local", exists=exists: exists)
+        removed = []
+        monkeypatch.setattr(sai, "delete_secret", lambda name, host="local": removed.append(name) or (0, "", ""))
+        vpn_page.add_profile(parent, sai, lambda name: None)
+        assert wait(lambda: [text for _title, text, *_ in widgets.SHOWN if "no such location" in text], 10)
+        text = next(text for _title, text, *_ in widgets.SHOWN if "no such location" in text)
+        assert said in text and "MV_ACCOUNT" in text and removed == []
     parent.deleteLater()

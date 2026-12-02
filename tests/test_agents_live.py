@@ -603,3 +603,33 @@ def test_inside_a_companion_confined_otherwise_is_ended(tmp_path, change, proble
     assert answer["started"] and answer["ended"] and not answer["verified"]["ok"]
     assert problem in answer["verified"]["problems"]
     assert "kill-session -t =agent-codex" in (tmp_path / "tmux.log").read_text()
+
+
+def test_a_companion_tab_whose_program_ended_is_started_again_by_agents_add(running, sandbox, monkeypatch):
+    """Review 2026-12-02 r3-9: a companion of the start whose program exited (its tmux session gone) was refused by
+    `agents add` ("its terminal is attach ...") and `attach` failed: nothing started it again short of a restart.
+    Both look at whether its tmux session is there; add starts it again, as a live add does, in its own tmux session."""
+    run = running.make(record={"companions": ["codex"], "companion_tabs": ["codex"]})
+    # (it runs: as before, add says where its terminal is)
+    sandbox.sessions.add("agent-codex")
+    with pytest.raises(al.Refused, match="its terminal is sandbox-ai attach web --agent codex") as caught:
+        al.add_companion("web", "codex", out=lambda line: None)
+    assert caught.value.code == "exists"
+    # (it ended)
+    sandbox.sessions.clear()
+    shells = []
+    monkeypatch.setattr(al.sessions(), "shell", lambda key, argv, tty=None: shells.append((argv, tty)) or 0)
+    with pytest.raises(al.Refused, match="program in web ended.*sandbox-ai agents add web codex") as caught:
+        al.attach("web", "codex")
+    assert shells == [] and caught.value.code == "ended"
+    plan = al.add_companion("web", "codex", dry_run=True, out=lambda line: None)
+    assert plan["would"] == "live" and plan["revive"] is True and sandbox.sessions == set()
+    result = al.add_companion("web", "codex", out=lambda line: None)
+    assert result["added"] == "live" and sandbox.sessions == {"agent-codex"} and result["verified"]["ok"]
+    assert "runs again" in result["message"]
+    recorded = json.loads((run / "run.json").read_text())
+    assert recorded.get("companions_live", []) == [] and recorded["companions"] == ["codex"], \
+        "it stays the start's own companion: no second row"
+    rows = [row for row in al.list_agents("web")["agents"] if row["agent"] == "codex"]
+    assert [(row["how"], row["state"]) for row in rows] == [("start", "running")]
+    assert al.attach("web", "codex") == 0 and shells == [(["tmux", "-u", "attach-session", "-t", "=agent-codex"], True)]

@@ -126,6 +126,8 @@ def test_only_what_the_live_list_shows_is_kept_no_secret_no_action_no_page(state
     text = "".join(path.read_text() for path in (state / "state" / "sandbox-ai" / "approvals-ended").iterdir())
     assert "hunter2" not in text, "a tool call's arguments in full are not kept"
     assert "arguments_full" not in text
+    # (nor the page's address: its query held a token - only its host, review 2026-12-02 r1-4)
+    assert "SECRETVALUE" not in text and "/cb" not in text and "example.org" in text
     (entry,) = ap.listed("allowed")
     for field in ("url", "url_refused", "url_host", "details", "arguments_full", "callback", "kind_choices", "name_offer",
                   "allow_refused", "domains"):

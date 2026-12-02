@@ -323,3 +323,141 @@ def test_a_token_an_error_body_quotes_never_reaches_the_agent():
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def raw_endpoint(answer):
+    """An endpoint on a plain socket: ANSWER(connection) writes what it wants after the request was read."""
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(4)
+
+    def serve():
+        while True:
+            try:
+                connection, _ = server.accept()
+            except OSError:
+                return
+            with connection:
+                connection.settimeout(10)
+                seen = b""
+                while b"\r\n\r\n" not in seen:
+                    seen += connection.recv(65536)
+                head, _, body = seen.partition(b"\r\n\r\n")
+                length = next((int(line.split(b":")[1]) for line in head.split(b"\r\n")
+                               if line.lower().startswith(b"content-length:")), 0)
+                while len(body) < length:
+                    body += connection.recv(65536)
+                try:
+                    answer(connection, json.loads(body))
+                except OSError:
+                    pass
+    threading.Thread(target=serve, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.getsockname()[1]}/mcp"
+
+
+def test_headers_that_drip_end_at_the_deadline_too():
+    """Review 2026-12-02 r2-7: the deadline held for the body only - a server that sent its status line and headers a
+    byte every second held the call for as long as it liked (each read waits up to the whole timeout)."""
+    import time
+
+    def drip(connection, request):
+        for byte in b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 40\r\n\r\n":
+            connection.sendall(bytes([byte]))
+            time.sleep(0.4)
+    server, url = raw_endpoint(drip)
+    try:
+        out = io.StringIO()
+        started = time.monotonic()
+        H.Bridge(url, out=out, timeout=1.5).forward({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
+        found = json.loads(out.getvalue().splitlines()[0])
+        assert found["error"]["code"] == -32603 and "within" in found["error"]["message"], found
+        assert time.monotonic() - started < 5
+    finally:
+        server.close()
+
+
+def test_a_stream_of_notifications_without_the_response_is_bounded():
+    """Review 2026-12-02 r2-7: each event taken out of what was read reset the size count - notifications streamed
+    without the response grew the bridge's memory until the timeout (182 MiB in 4 s, ANSWER_LIMIT 16 MiB)."""
+    event = ("data: " + json.dumps({"jsonrpc": "2.0", "method": "notifications/message",
+                                    "params": {"data": "x" * 1000}}) + "\n\n").encode()
+
+    def flood(connection, request):
+        connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+        while True:
+            connection.sendall(event * 200)
+    server, url = raw_endpoint(flood)
+    previous = H.ANSWER_LIMIT
+    H.ANSWER_LIMIT = 2 << 20
+    try:
+        out = io.StringIO()
+        H.Bridge(url, out=out, timeout=30).forward({"jsonrpc": "2.0", "id": 4, "method": "tools/list"})
+        found = json.loads(out.getvalue().splitlines()[-1])
+        assert found["id"] == 4 and "larger than" in found["error"]["message"], found
+    finally:
+        H.ANSWER_LIMIT = previous
+        server.close()
+
+
+def test_a_token_a_json_rpc_error_or_a_result_quotes_never_reaches_the_agent():
+    """Review 2026-12-02 r2-6: only an HTTP error's plain text was scrubbed - a JSON-RPC error (HTTP 400 or 200) or a
+    result that quotes the Authorization header went to the agent as it came."""
+    def echo(connection, request):
+        said = "you sent: Bearer s3cr3t-token-value"
+        message = {"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32000, "message": said,
+                                                                     "data": {"headers": [said]}}}
+        body = json.dumps(message).encode()
+        connection.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: "
+                           + str(len(body)).encode() + b"\r\n\r\n" + body)
+    server, url = raw_endpoint(echo)
+    try:
+        out = io.StringIO()
+        H.Bridge(url, out=out, token="s3cr3t-token-value").forward({"jsonrpc": "2.0", "id": 6, "method": "tools/list"})
+        text = out.getvalue()
+        assert "s3cr3t-token-value" not in text and "[token]" in text, text
+    finally:
+        server.close()
+
+
+def test_every_clouds_metadata_address_is_refused_even_with_lan_review_r2_11():
+    """Review 2026-12-02 r2-11: --lan takes 100.64.0.0/10, in which Alibaba Cloud's metadata service (100.100.100.200)
+    lives; only AWS's was refused (the egress rules of vpn_runtime refuse them all)."""
+    for host in ("169.254.169.254", "169.254.170.2", "169.254.170.23", "100.100.100.200", "fd00:ec2::254",
+                 "fd00:ec2::23"):
+        assert not H.lan_address(host), host
+    for host in ("100.64.1.1", "100.100.100.201", "192.168.56.101", "169.254.10.10", "fe80::1"):
+        assert H.lan_address(host), host
+
+
+def test_a_body_shorter_than_its_content_length_is_a_broken_answer_review_r2_13():
+    """Review 2026-12-02 r2-13: read1 does not raise IncompleteRead, so an answer that ended before its declared length
+    (a whole JSON message first, so that it parsed) was taken for the whole answer. It is said to be a broken one."""
+    port = free_port()
+    shown = json.dumps({"jsonrpc": "2.0", "id": 5, "result": {"content": []}}).encode()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.0"
+
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):  # noqa: N802
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(shown) + 500))
+            self.end_headers()
+            self.wfile.write(shown)  # (then the handler returns: the connection closes)
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        out = io.StringIO()
+        bridge = H.Bridge(f"http://127.0.0.1:{port}/mcp", out=out, timeout=5)
+        bridge.forward({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "t", "arguments": {}}})
+        found = json.loads(out.getvalue().splitlines()[0])
+        assert found["id"] == 5 and found["error"]["code"] == -32603 and "result" not in found
+        assert "ended" in found["error"]["message"] and "500" in found["error"]["message"]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

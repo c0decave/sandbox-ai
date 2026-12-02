@@ -335,26 +335,6 @@ def values_shown_as_found():
         widgets._values_shown[0] = found
 
 
-@pytest.fixture(autouse=True)
-def dialog_hooks_as_found():
-    """What the app installs once per process on every dialog (main.py: fitting_dialogs, window_close_controls - each
-    replaces QDialog's and QMessageBox's showEvent) goes with the test that installed it: test_files_review_p3 left the
-    [x] corner on without the fitting that grows a dialog for it, and every later dialog of its part lacked a line
-    (GitHub CI 0.2.56: Add agent's note "needs 70 px high, has 48"; the app, with both, fits)."""
-    if "PySide6.QtWidgets" not in sys.modules:
-        yield
-        return
-    from PySide6.QtWidgets import QDialog, QMessageBox
-    found = [(cls, name, cls.__dict__.get(name)) for cls in (QDialog, QMessageBox) for name in ("showEvent", "hideEvent")]
-    yield
-    for cls, name, method in found:
-        if cls.__dict__.get(name) is not method:
-            if method is None:
-                delattr(cls, name)
-            else:
-                setattr(cls, name, method)
-
-
 def started_here(pid):
     """Whether process PID was started by this test session: it has the session's HOME (home_guard moved it to a
     temporary folder of its own; what the tests start inherits it, detached or not). False if its environment cannot

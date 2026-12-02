@@ -193,8 +193,9 @@ NEW_IDENTITY = "new-identity"
 TOR_BROWSER_NOTE = ("Tor Browser's connections go straight to Tor's SocksPort (127.0.0.1:{port}, its alone), past the "
                     "connection proxy: not inspected and not logged one by one (the connection log says once: Tor "
                     "Browser, not inspected), the privacy check does not see what you upload there, and approvals and "
-                    "canaries do not apply - it is your browser, not the agent's. The kill switch (sandbox-ai net cut) "
-                    "still stops it")
+                    "canaries do not apply - neither do the allow-list, the DNS stub with its DNS blocklists, or the "
+                    "secret guard (review 2026-12-02 r4-1): only Tor's own exit stands between it and a site. It is your "
+                    "browser, not the agent's. The kill switch (sandbox-ai net cut) still stops it")
 
 
 def control_of(a):
@@ -420,6 +421,7 @@ def notes(a):
     kind, path = parse_profile(getattr(a, "browser_profile", None))
     if kind == "dir":
         found.append(f"browser: its profile (logins, cookies, history) is kept in {path}")
+        found += profile_folder_notes(a)
     elif kind == "session":
         found.append("browser: its profile (logins, cookies, history) is kept with the session, outside its HOME")
     if kind != "fresh" and launcher_tor(a):
@@ -469,11 +471,22 @@ def released_ports(a, l=None):
 
 TOR_BROWSER_AGENT_NOTE = (
     "browser: the agent drives Tor Browser ({control}, WebDriver BiDi at {url}, its MCP server {server}) - your "
-    "choice, so it is given: what the agent sends through it is not inspected by the connection proxy either (not "
-    "logged one by one, the privacy check, approvals and canaries do not apply); it can change its settings (its "
+    "choice, so it is given: what the agent sends through it speaks SOCKS5 to Tor itself and skips the connection "
+    "proxy altogether - the allow-list (it reaches any site Tor does), the DNS stub and the DNS blocklists, the secret "
+    "guard, the canaries, the privacy check and approvals - and is not logged one by one; it can change its settings (its "
     "preferences page: the security level - each start sets it again); and sites can tell a driven Tor Browser "
     "(navigator.webdriver), which weakens what makes Tor Browser users look alike. Keep its security level (safer or "
     "safest), and let it browse there only where that is acceptable")
+
+
+def tor_browser_dns_lists(a):
+    """The ids of the DNS blocklists this start enforces ([] when none or when they cannot be told): said beside the
+    agent-driven Tor Browser, which they do not reach (review 2026-12-02 r4-1)."""
+    try:
+        plan = getattr(a, "_dns_lists_plan", None) or launcher().dns_lists_plan(a)
+        return [str(item) for item in plan.get("ids") or []] if plan.get("settings") else []
+    except Exception:  # (a note only: never stops the start)
+        return []
 
 
 def tor_browser_notes(a):
@@ -489,6 +502,11 @@ def tor_browser_notes(a):
              "each start of it; the app's New identity starts it again on new circuits"]
     if control != "human":
         found.append(TOR_BROWSER_AGENT_NOTE.format(control=control, url=BIDI_URL, server=MCP_SERVER))
+        lists = tor_browser_dns_lists(a)
+        if lists:
+            found.append("browser: the DNS blocklists of this start (" + ", ".join(lists) + ") do not hold for this "
+                         "browser: the agent drives it past the DNS stub and the proxy, so a name on a list that "
+                         "this Tor Browser looks up through Tor is answered all the same")
     kind, path = parse_profile(getattr(a, "browser_profile", None))
     if kind != "fresh":
         found.append("browser: Tor Browser keeps its profile " + (f"in {path}" if kind == "dir" else
@@ -564,9 +582,40 @@ def prepare_folders(a, l=None):
     profile = profile_dir(a, l)
     if profile is not None:
         profile.mkdir(mode=0o700, parents=True, exist_ok=True)
-        profile.chmod(0o700)
+        if not profile.is_symlink():  # (a link at its end: the folder it names keeps its mode - review 2026-12-02 r4-7)
+            profile.chmod(0o700)
     a.browser_vnc_dir = folder
     return folder
+
+
+def profile_folder_notes(a):
+    """What a start says of the mode it gives a --browser-profile folder (prepare_folders): 0700, yours alone - but not
+    through a link at its end, whose target keeps its mode. [] for another profile."""
+    kind, path = parse_profile(getattr(a, "browser_profile", None))
+    if kind != "dir":
+        return []
+    if path.is_symlink():
+        return [f"browser: {path} is a link: the folder it names keeps its mode (make it 0700 yourself - its databases "
+                "are readable by others otherwise)"]
+    return [f"browser: its profile folder {path} is set to mode 0700 (yours alone: Firefox's databases in it would be "
+            "readable by every user otherwise)"]
+
+
+def forget_run_cas_on_host(a, l=None, run=subprocess.run):
+    """A kept Firefox profile (session, a folder of yours) without the CA of this run, taken out here when the run has
+    ended: the browser's own runtime does it on a clean exit only, and a container that was killed left the CA in the
+    profile's database for later starts (review 2026-12-02 r4-7). Done with certutil where the host has it. The number
+    of certificates removed; never an error of the run's end."""
+    kind, _ = parse_profile(getattr(a, "browser_profile", None))
+    if getattr(a, "browser", None) != "firefox" or kind not in ("session", "dir") or not shutil.which("certutil"):
+        return 0
+    try:
+        profile = profile_dir(a, l)
+        if profile is None or not (profile / "cert9.db").is_file():
+            return 0
+        return _module("browser_runtime").forget_run_cas({"kind": "firefox", "profile": kind}, profile, run)
+    except Exception:  # noqa: BLE001 - a step of the cleanup
+        return 0
 
 
 def image_of(a):
@@ -866,6 +915,14 @@ def request_size(folder, width, height):
     return width, height
 
 
+def printable_text(text):
+    """TEXT with control, escape and bidi characters escaped (\\x1b, \\u202e): the browser's container writes
+    display.json's "why", and the agent can influence that container (review 2026-12-02 r4-6). Line breaks go too: it is
+    one line."""
+    return "".join(c if c.isprintable() else f"\\x{ord(c):02x}" if ord(c) < 256 else f"\\u{ord(c):04x}"
+                   for c in str(text))
+
+
 def display_state(folder):
     """What the browser's runtime says of its display (DISPLAY_STATE: {"size": [w, h], "max": [w, h], "min": [w, h],
     "resizable": bool, "why": text or None, "refused": bool}), checked; None when it says nothing (a runtime of an
@@ -889,7 +946,7 @@ def display_state(folder):
     why = data.get("why")
     return {"size": size, "max": pair(data.get("max")) or list(MAX_SCREEN), "min": pair(data.get("min"))
             or list(MIN_SCREEN), "resizable": data.get("resizable") is True,
-            "why": why[:600] if isinstance(why, str) else None,
+            "why": printable_text(why[:600]) if isinstance(why, str) else None,
             # (the display was not started, or ended, for WHY: the name of its X socket was another process's)
             "refused": data.get("refused") is True}
 def request_new_identity(folder):

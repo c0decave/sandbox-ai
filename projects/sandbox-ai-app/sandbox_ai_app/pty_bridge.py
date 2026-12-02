@@ -152,9 +152,12 @@ class AttentionScan:
 
 
 # What the human typed, and what the terminal answers by itself: focus reports and replies to a program's queries
-# (cursor position, device attributes, status, mode reports, OSC and DCS answers) are no typing.
-TERMINAL_REPLY = re.compile(rb"\x1b(?:\[[IO]|\[\??[0-9;:]*[Rcn]|\[[0-9;:?]*\$y|\][^\x07\x1b]*(?:\x07|\x1b\\)|"
-                            rb"P[^\x1b]*\x1b\\)")
+# (cursor position, device attributes - primary "?", secondary ">", tertiary "=" -, status, colour scheme, mode reports,
+# kitty keyboard flags "?...u", size reports "4/8/9;...t", OSC and DCS answers) are no typing. Review 2026-12-02 r3-6:
+# xterm.js's replies to the DA2, kitty keyboard and size queries were counted as typing and cleared the "(?)" waiting
+# mark of a tab that waited for an answer. A key of the kitty protocol ("\x1b[97u", no "?") is typing.
+TERMINAL_REPLY = re.compile(rb"\x1b(?:\[[IO]|\[[?>=]?[0-9;:]*[Rcn]|\[\?[0-9;:]*u|\[[489];[0-9;:]*t|"
+                            rb"\[[0-9;:?]*\$y|\][^\x07\x1b]*(?:\x07|\x1b\\)|P[^\x1b]*\x1b\\)")
 
 
 def is_typing(data):

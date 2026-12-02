@@ -130,3 +130,12 @@ def test_no_number_or_date_is_formatted_by_hand_where_it_is_shown():
                 found.append(f"{path.name}:{number}: {line.strip()[:120]}")
     assert found == [], "format these through l10n (or name why not in NOT_SHOWN):\n" + "\n".join(found)
     assert used == set(NOT_SHOWN), f"no longer there: {sorted(set(NOT_SHOWN) - used)}"
+
+
+def test_an_unparsable_time_is_shown_printable_and_cut():
+    """Review 2026-12-02 r3-10: a "started"/"ended" value that is no time came back as it was (str(text)): a session
+    record the agent can write may hold control characters or a page of text there."""
+    from sandbox_ai_app import widgets
+    assert widgets.local_time("not a time") == "not a time" and widgets.local_time(None) == ""
+    shown = widgets.local_time("evil\x1b[31m\x07" + "x" * 500)
+    assert "\x1b" not in shown and "\x07" not in shown and "\\x1b" in shown and len(shown) <= 64

@@ -380,9 +380,14 @@ class TerminalView(QWidget):
     # -- what the terminal's tools need of it --
 
     def title(self):
+        """The tab's name, read for a log line or a question ("Paste into <tab>"): without the " (?)" of a program
+        that waits (review 2026-12-02 r3-10: it is the tab's mark, not part of its name)."""
         tabs = self.tabs_widget()
         if tabs is not None and tabs.indexOf(self) >= 0:
-            return tabs.tabText(tabs.indexOf(self))
+            text = tabs.tabText(tabs.indexOf(self))
+            if getattr(self, "asks", False) and text.endswith(ASKS_MARK):
+                return text[:-len(ASKS_MARK)]
+            return text
         return self.tab_title
 
     def tabs_widget(self):

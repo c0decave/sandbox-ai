@@ -177,6 +177,47 @@ def test_a_download_that_drips_is_given_up_whatever_its_size():
         server.close()
 
 
+def test_a_download_whose_headers_drip_is_given_up_at_the_deadline_too_review_r2_13():
+    """Review 2026-12-02 r2-13: the deadline was checked between the reads of the body; the answer's header phase
+    (opener.open) had the socket's timeout of each read only, so a server that sent a header byte every few seconds held
+    the download for as long as it liked. A watchdog closes the connection at the deadline."""
+    import socket
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(5)
+    port, stop = listener.getsockname()[1], threading.Event()
+
+    def serve():
+        listener.settimeout(0.2)
+        while not stop.is_set():
+            try:
+                connection, _ = listener.accept()
+            except OSError:
+                continue
+            threading.Thread(target=drip, args=(connection,), daemon=True).start()
+
+    def drip(connection):
+        try:
+            connection.recv(65536)
+            for byte in b"HTTP/1.0 200 OK\r\nX-Slow: " + b"y" * 5000:
+                connection.sendall(bytes([byte]))
+                if stop.wait(0.1):
+                    return
+        except OSError:
+            pass
+        finally:
+            connection.close()
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        began = time.monotonic()
+        with pytest.raises(TimeoutError, match="not finished within"):
+            rootfs.read_https(f"http://127.0.0.1:{port}/x", 1 << 20, timeout=5, seconds=0.5)
+        assert time.monotonic() - began < 4  # (without the watchdog: until the headers end, 500 s)
+    finally:
+        stop.set()
+        listener.close()
+
+
 def test_the_deadline_of_a_download_grows_with_its_size_and_has_a_floor():
     assert rootfs.fetch_seconds(0) >= 120  # minutes, not seconds, for any
     assert rootfs.fetch_seconds(2 << 30) > rootfs.fetch_seconds(128 << 20) > rootfs.fetch_seconds(0)

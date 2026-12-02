@@ -33,6 +33,7 @@ and expects the client to resume it: not done here) is answered with an error th
     python3 -I mcp_http.py [--lan] URL
 """
 import base64
+import contextlib
 import http.client
 import ipaddress
 import json
@@ -47,12 +48,17 @@ from urllib.parse import urlsplit
 VERSION = "1"
 MESSAGE_LIMIT = 8 << 20  # bytes of one message from the client
 ANSWER_LIMIT = 16 << 20  # bytes of one HTTP answer of the server
+ANSWER_MESSAGES = 100_000  # messages of one SSE answer (notifications before the response), at most
 TIMEOUT = 3600  # seconds one request may take (a call can wait for your approval in Burp)
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 # --lan: a private address of a machine of yours (a VM's host-only network) - these networks, never the metadata one.
 LAN_NETWORKS = tuple(ipaddress.ip_network(net) for net in (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "fc00::/7", "fe80::/10"))
-METADATA = (ipaddress.ip_address("169.254.169.254"), ipaddress.ip_address("fd00:ec2::254"))
+# The clouds' metadata services (instance credentials), as vpn_runtime.EGRESS_METADATA refuses them for the servers of
+# the catalog: AWS/GCP/Azure/..., ECS, Oracle's, Alibaba Cloud's (100.100.100.200 lies in the 100.64.0.0/10 --lan takes:
+# review 2026-12-02 r2-11) and AWS's IPv6 ones.
+METADATA = tuple(ipaddress.ip_address(address) for address in (
+    "169.254.169.254", "169.254.170.2", "169.254.170.23", "100.100.100.200", "fd00:ec2::254", "fd00:ec2::23"))
 TOKEN_ENV = "SANDBOX_AI_MCP_HTTP_TOKEN"
 HINT_ENV = "SANDBOX_AI_MCP_HTTP_HINT"
 BURP_HINT = ("is Burp running with its MCP extension loaded and enabled (its MCP tab)? sandbox-ai mcp burp extension "
@@ -222,7 +228,11 @@ class Bridge:
         self.session_lock = threading.Lock()
 
     def write(self, message):
-        line = json.dumps(message, separators=(",", ":"), ensure_ascii=False)
+        # (every string of it without the token: a server may quote the Authorization header it was sent in a
+        # JSON-RPC error or a result, not only in an HTTP error's text - review 2026-12-02 r2-6; replaced in the
+        # strings, never in the serialized line, whose escaping of a quote or a backslash would differ)
+        line = json.dumps(self.scrubbed_message(message) if self.token else message, separators=(",", ":"),
+                          ensure_ascii=False)
         with self.write_lock:
             self.out.write(line + "\n")
             self.out.flush()
@@ -245,14 +255,37 @@ class Bridge:
                 headers["MCP-Protocol-Version"] = self.protocol
         deadline = time.monotonic() + self.timeout  # one deadline for the whole answer, however it drips
         connection = http.client.HTTPConnection(self.host, self.port, timeout=self.timeout)
+        # The deadline holds for the status line and the headers too: their reads wait up to the timeout each, and a
+        # server that sends a byte of its headers now and then held the call for ever (review 2026-12-02 r2-7).
+        # When it has passed, the connection is shut: what reads it then ends at once.
+        expired = threading.Event()
+
+        def expire():
+            expired.set()
+            with contextlib.suppress(OSError, AttributeError):
+                connection.sock.shutdown(socket.SHUT_RDWR)
+        watchdog = threading.Timer(self.timeout, expire)
+        watchdog.daemon = True
         try:
             try:
                 connection.request(method, self.path, body=body, headers=headers)
                 sock = connection.sock  # (getresponse drops it from the connection of an answer that closes it)
+                watchdog.start()
                 answer = connection.getresponse()
-            except (ConnectionError, OSError) as exc:
+            except (ConnectionError, OSError, http.client.HTTPException) as exc:
+                if expired.is_set():
+                    raise ValueError(f"the server did not finish its answer within {self.timeout:g} s") from None
+                if isinstance(exc, http.client.HTTPException):
+                    raise
                 raise NotAnswering(f"{self.url} does not answer ({exc.__class__.__name__}: {exc})") from None
-            data = self.read_answer(sock, answer, deadline, message)
+            try:
+                data = self.read_answer(sock, answer, deadline, message)
+            except ValueError:
+                if expired.is_set():
+                    raise ValueError(f"the server did not finish its answer within {self.timeout:g} s") from None
+                raise
+            if expired.is_set():  # (a read the shutdown ended looks like the answer's end: it is cut, not whole)
+                raise ValueError(f"the server did not finish its answer within {self.timeout:g} s")
             if answer.status == 404 and "Mcp-Session-Id" in headers and method == "POST":
                 raise SessionGone()
             if answer.status in (202, 204) or method == "DELETE":
@@ -270,7 +303,21 @@ class Bridge:
             return data if isinstance(data, list) else parse_answer(
                 answer.getheader("Content-Type"), data), answer.getheader("Mcp-Session-Id")
         finally:
+            watchdog.cancel()
             connection.close()
+
+    def scrubbed_message(self, value, depth=0):
+        """VALUE (a message as parsed) with the token taken out of every string in it, keys too."""
+        if isinstance(value, str):
+            return self.scrubbed(value)
+        if depth > 64:  # (json.loads keeps to the interpreter's recursion limit; deeper is no message of a server)
+            return value
+        if isinstance(value, dict):
+            return {self.scrubbed(key) if isinstance(key, str) else key: self.scrubbed_message(item, depth + 1)
+                    for key, item in value.items()}
+        if isinstance(value, list):
+            return [self.scrubbed_message(item, depth + 1) for item in value]
+        return value
 
     def scrubbed(self, text):
         """TEXT of a server's answer without this bridge's token: a server's error body may quote what it was sent
@@ -287,7 +334,7 @@ class Bridge:
         kind = (answer.getheader("Content-Type") or "").split(";")[0].strip().lower()
         wanted = message.get("id") if isinstance(message, dict) and "method" in message else None
         stream = kind == "text/event-stream" and answer.status == 200 and wanted is not None
-        data, found = b"", []
+        data, found, total = b"", [], 0
         while True:
             left = deadline - time.monotonic()
             if left <= 0:
@@ -306,7 +353,9 @@ class Bridge:
             except OSError as exc:
                 raise ValueError(f"the connection broke while the answer was read ({exc.__class__.__name__})") from None
             data += chunk
-            if len(data) > ANSWER_LIMIT:
+            total += len(chunk)  # (the whole answer: a stream's events are taken out of DATA as they are read, and a
+            # server that streamed notifications without its response grew without a limit - review 2026-12-02 r2-7)
+            if len(data) > ANSWER_LIMIT or total > ANSWER_LIMIT or len(found) > ANSWER_MESSAGES:
                 raise ValueError(f"the server's answer is larger than {ANSWER_LIMIT >> 20} MiB")
             if stream:
                 text = data.replace(b"\r\n", b"\n")
@@ -320,6 +369,12 @@ class Bridge:
                            for item in found):
                         return found
             if not chunk:
+                # read1 does not raise IncompleteRead where the body is shorter than its Content-Length (chunked
+                # truncation is reported by http.client itself): what is left of the declared length is counted here
+                # (review 2026-12-02 r2-13) - a whole JSON message that parsed would be taken for a whole answer.
+                if isinstance(answer.length, int) and answer.length > 0:
+                    raise ValueError(f"the answer ended {answer.length} bytes before its Content-Length (a broken "
+                                     "answer)")
                 return found if stream else data
 
     @staticmethod

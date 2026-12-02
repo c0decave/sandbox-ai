@@ -190,6 +190,8 @@ def locate(name, found=None):
             record = records.get(entry["run"]) or orphans.get(entry["run"]) or {}
             if isinstance(record.get("agent_home"), str) and os.path.isabs(record["agent_home"]):
                 home = record["agent_home"]
+    if home is None and isinstance(entry.get("own_home"), str) and os.path.isabs(entry["own_home"]):
+        home = entry["own_home"]  # (a folder of yours: the start was made with --state-dir)
     if home is None and directory is not None and entry.get("keep"):
         home = str(directory / "home")
     if home is None:

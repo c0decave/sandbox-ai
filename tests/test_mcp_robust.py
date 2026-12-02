@@ -297,7 +297,7 @@ def test_ensure_running_refuses_a_host_without_catatonit_for_an_image_without_an
 def test_a_running_server_whose_image_was_removed_is_not_used_again(isolated, monkeypatch):
     define({"gowitness": {"image": IMAGE, "network": "none"}})
     monkeypatch.setattr(m, "status", lambda name: "running")
-    monkeypatch.setattr(m, "start_instance", lambda name, a, lent_by=None: ("gowitness", {}, "same", None))
+    monkeypatch.setattr(m, "start_instance", lambda name, a, lent_by=None, stop=False: ("gowitness", {}, "same", None))
     monkeypatch.setattr(m, "image_present", lambda image, run=None: False)
     with pytest.raises(ValueError, match="is not there"):
         m.ensure_running("gowitness", s.parse_args(["codex"]))

@@ -1755,3 +1755,118 @@ def test_session_list_is_a_readable_table(tmp_path, capsys, monkeypatch):
     assert m.cli(["list", "--no-trunc"]) == 0
     whole = capsys.readouterr().out
     assert "~/src/a-very-long-folder-name-" in whole.replace("\n", " ")
+
+
+# --- a start with the user's own HOME folder (--state-dir) is kept (review 2026-12-02 r3-1) ----------------------
+
+
+def test_a_start_with_your_own_home_is_a_kept_session_that_resumes_on_that_folder(tmp_path, monkeypatch):
+    """Review 2026-12-02 r3-1: a session started with --state-dir was saved with keep False, so `list` pruned it once
+    stopped, resume refused it and a restart stopped it for good. It keeps its record (options, name) and names the
+    folder as its own; no home/ of its own is made, and its runs get the folder."""
+    mine = tmp_path / "my home"
+    mine.mkdir()
+    launched = []
+
+    def popen(cmd, **kwargs):
+        launched.append(cmd)
+        relay_up(m.session_dir(cmd[cmd.index("--start-id") + 1]))
+        return Mock(pid=4260, poll=Mock(return_value=None))
+    monkeypatch.setattr(m.subprocess, "Popen", popen)
+    monkeypatch.setattr(m, "clear_stale_pod", Mock())
+    monkeypatch.chdir(tmp_path)
+    argv = ["claude", "--workspace", "/srv/shop", "--name", "mine", "--state-dir", str(mine)]
+    a = m.launcher().parse_args(argv)
+    a.start_name, a.keep_home = "mine", False
+    assert m.start(a, argv) == 0
+    data = m.load("mine")
+    directory = m.session_dir("mine")
+    assert data["keep"] is True and data["own_home"] == str(mine) and m.keeps_home(data)
+    assert m.own_home(data) == str(mine)
+    assert not (directory / "home").exists()  # (the folder is yours: none of the session's own beside it)
+    cmd = launched[0]
+    given = [cmd[i + 1] for i, word in enumerate(cmd) if word == "--state-dir"]
+    assert given and set(given) == {str(mine)}  # (the last one wins: always yours)
+    # Stopped: it is kept (never pruned), `list` says whose HOME it has, and a resume starts on the same folder.
+    assert m.prune("mine") is False and directory.exists()
+    assert m.details("mine", probe=False)["home"] == "own"
+    monkeypatch.setattr(m, "check_keep_policy", lambda shown: None)
+    monkeypatch.setattr(m, "check_start_folder", lambda *args: None)
+    monkeypatch.setattr(m, "check_servers", lambda *args, **kw: None)
+    monkeypatch.setattr(m, "fix_first", lambda *args, **kw: [])
+    resumed = []
+    monkeypatch.setattr(m, "launch", lambda name, data, args, a, **kw: resumed.append(data) or 0)
+    assert m.resume("mine") == 0
+    assert resumed and m.own_home(resumed[0]) == str(mine)
+    assert mine.is_dir() and list(mine.iterdir()) == []  # (nothing of yours was made or removed)
+
+
+def test_your_own_home_is_not_chmoded_or_made_by_a_launch(tmp_path, monkeypatch):
+    """Review 2026-12-02 r3-1: launch() made and chmod'ed `home/` of the session for every kept HOME: for your own
+    folder it must leave the folder alone and pass it as --state-dir (the saved one, whatever the options say)."""
+    mine = tmp_path / "mine"
+    mine.mkdir(mode=0o755)
+    mine.chmod(0o755)
+    stopped_session("own", keep=True, own_home=str(mine), options=["--state-dir", str(mine)], mode="tmux",
+                    name="own", run="claude-1")
+    seen = {}
+
+    def popen(cmd, **kwargs):
+        seen["cmd"] = cmd
+        return Mock(pid=4261, poll=Mock(return_value=None))
+    monkeypatch.setattr(m.subprocess, "Popen", popen)
+    monkeypatch.setattr(m, "clear_stale_pod", Mock())
+    monkeypatch.setattr(m, "wait_ready", lambda *args, **kw: 0)
+    data = m.load("own")
+    m.launch("own", data, [], None)
+    assert mine.stat().st_mode & 0o777 == 0o755 and not (m.session_dir("own") / "home").exists()
+    cmd = seen["cmd"]
+    given = [cmd[i + 1] for i, word in enumerate(cmd) if word == "--state-dir"]
+    assert given and set(given) == {str(mine)}
+    assert str(m.session_dir("own") / "home") not in cmd
+
+
+def test_a_session_saved_before_with_your_own_home_is_recognized(tmp_path):
+    """Review 2026-12-02 r3-1: sessions saved by 0.2.55 and before have keep False and the folder only among their
+    options: they are kept too (the pruning of the stopped one is what lost them)."""
+    mine = tmp_path / "old"
+    mine.mkdir()
+    stopped_session("old", keep=False, options=["--workspace", "/srv/w", "--state-dir", str(mine)])
+    data = m.load("old")
+    assert m.own_home(data) == str(mine) and m.keeps_home(data)
+    assert m.prune("old") is False and m.session_dir("old").exists()
+    # without a folder in its options it stays what it was: a start that discards its HOME
+    stopped_session("gone2", keep=False)
+    assert m.own_home(m.load("gone2")) is None and not m.keeps_home(m.load("gone2"))
+    # (a --state-dir that is no folder of this machine's own is no HOME of yours)
+    stopped_session("rel", keep=False, options=["--state-dir", "relative/home"])
+    assert m.own_home(m.load("rel")) is None
+
+
+def test_deleting_a_session_with_your_own_home_leaves_the_folder(tmp_path, no_podman):
+    """Review 2026-12-02 r3-1: nothing of your folder is ever deleted: deleting the session removes its record only."""
+    mine = tmp_path / "keepme"
+    mine.mkdir()
+    (mine / "work.txt").write_text("yours")
+    stopped_session("own2", keep=True, own_home=str(mine), options=["--state-dir", str(mine)])
+    assert m.delete("own2", yes=True) == 0
+    assert not m.session_dir("own2").exists() and (mine / "work.txt").read_text() == "yours"
+
+
+def test_check_restart_refuses_before_stopping_a_session_that_could_not_be_resumed(tmp_path, monkeypatch):
+    """Review 2026-12-02 r3-1: a restart passed the checks, stopped the session and then found it had no HOME to
+    resume (the pruned record: "No session named X"). The check says so while it still runs."""
+    stopped_session("nohome", keep=False)
+    monkeypatch.setattr(m, "check_servers", lambda *args, **kw: None)
+    monkeypatch.setattr(m, "check_start", lambda *args, **kw: None)
+    monkeypatch.setattr(m, "space_problem_for_restart", lambda *args: None)
+    with pytest.raises(ValueError, match="was not restarted.*--no-keep"):
+        m.check_restart("nohome")
+
+
+def test_a_swap_of_a_session_on_your_own_home_says_why_not(tmp_path):
+    """Review 2026-12-02 r3-1: swap parks `home/` of the session; your own folder is not moved: it refuses with that
+    reason (not with "keeps no HOME (--no-keep)", which is not true of it)."""
+    stopped_session("own3", keep=True, own_home=str(tmp_path), options=["--state-dir", str(tmp_path)], mode="tmux")
+    with pytest.raises(ValueError, match="your own HOME folder"):
+        m.swap_plan("own3", "claude")

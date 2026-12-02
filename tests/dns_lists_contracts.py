@@ -66,7 +66,8 @@ def contract_dns_lists_plan(scenario, tmp_path, monkeypatch):
         plan = s.dns_lists_plan(a)
         assert plan["ids"] == ["fake-ads"] and plan["missing"] == [] and plan["unknown"] == []
         assert plan["settings"]["lists"][0]["file"] == "fake-ads.list" and plan["settings"]["asker"] == "agent"
-        assert plan["settings"]["allow"] == ["exempt.tracker.test"]  # (an exact --allow-host name; never a wildcard)
+        # (an exact --allow-host name, kept apart from `dns-lists allow` entries - review 2026-12-02 r4-4; never a wildcard)
+        assert plan["settings"]["allow"] == [] and plan["settings"]["allow_exact"] == ["exempt.tracker.test"]
         assert s.dns_lists_plan(a) is plan  # worked out once for a start
     elif scenario == "sad":  # ticked but not on this machine: nothing to search, said
         lists_home(tmp_path, monkeypatch, synced=())
@@ -84,6 +85,34 @@ def contract_dns_lists_plan(scenario, tmp_path, monkeypatch):
         b = s.parse_args(["claude"])
         b.dns_lists_default = False
         assert s.dns_lists_plan(b)["ids"] == []
+
+
+def contract_check_dns_lists(scenario, tmp_path, monkeypatch):
+    """review 2026-12-02 r4-3: a typo, both options together or (in high and paranoid) a failed plan refuse the start."""
+    lists_home(tmp_path, monkeypatch)
+    if scenario == "happy":
+        s.check_dns_lists(s.parse_args(["claude", "--dns-lists", "fake-ads"]))
+        s.check_dns_lists(s.parse_args(["claude", "--mode", "high"]))
+    elif scenario == "sad":
+        for options in (["--dns-lists", "fake-adz"], ["--dns-lists", "fake-ads", "--no-dns-lists"]):
+            try:
+                s.check_dns_lists(s.parse_args(["claude", *options]))
+            except ValueError as exc:
+                assert "dns-lists" in str(exc)
+            else:
+                raise AssertionError(options)
+    else:  # a damaged choices file: loud in the lax modes, a refusal in the strict ones, none with --no-dns-lists
+        (tmp_path / "config" / "sandbox-ai").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "config" / "sandbox-ai" / "dns-lists.json").write_text("{")
+        monkeypatch.setattr(s, "warner", lambda warn=None: (lambda text: None))
+        s.check_dns_lists(s.parse_args(["claude", "--mode", "medium"]))
+        s.check_dns_lists(s.parse_args(["claude", "--mode", "paranoid", "--no-dns-lists"]))
+        try:
+            s.check_dns_lists(s.parse_args(["claude", "--mode", "paranoid"]))
+        except ValueError as exc:
+            assert "dns-lists.json" in str(exc)
+        else:
+            raise AssertionError("paranoid")
 
 
 def contract_dns_lists_covered(scenario, tmp_path, monkeypatch):

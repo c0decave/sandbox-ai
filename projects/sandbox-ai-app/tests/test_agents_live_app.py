@@ -273,3 +273,14 @@ def test_the_backend_takes_only_an_agents_own_terminal_words(sai):
         sai.agents_add("local", "--all", "codex")
     with pytest.raises(ValueError):
         sai.team_add_member("local", "api", "codex", own={"--allow-host": "x"})
+
+
+def test_the_swap_question_says_the_companions_conversations_go_with_the_parked_home():
+    """Review 2026-12-02 r3-10: the conversations of the companions are in the HOME that is parked: said in the one
+    question before a swap, in every language of the catalog."""
+    from sandbox_ai_app import i18n
+    sentence = "The conversations of its companions are in that HOME and go with it."
+    plan = {"state": "stopped", "back": False, "parked_options": []}
+    assert sentence in agents_live_view.swap_question("api", "claude", "codex", plan)
+    for language in ("de", "pl", "fi"):
+        assert i18n.text_in(language, sentence) != sentence

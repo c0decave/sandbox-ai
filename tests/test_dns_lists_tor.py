@@ -82,10 +82,54 @@ def test_the_search_is_the_one_of_the_agents_container(tmp_path):
     block = vr.DnsBlock({"lists": [{"id": "fake-ads", "name": "F", "category": "c", "file": "fake-ads.list"}]}, tmp_path)
     runtime_list = rt.DnsList.open(tmp_path / "fake-ads.list")
     probes = [f"{prefix}h{random.randrange(4000)}.zone{random.randrange(60)}.test" for prefix in ("", "a.", "b.c.")]
-    probes += ["tracker.test", "a.tracker.test", "trackertest", "x.org", "y.x.org", "org", "x.org.evil", "ünï.test"]
+    probes += ["tracker.test", "a.tracker.test", "trackertest", "x.org", "y.x.org", "org", "x.org.evil", "ünï.test", "é.tracker.test", "a.ü.x.org"]
     for name in probes:
         found = block.find(name)
         assert (found["matched"] if found else None) == runtime_list.matches(name), name
+
+
+def labels(name):
+    return b"".join(bytes([len(part)]) + part.encode() for part in name.split(".")) + b"\0"
+
+
+def test_a_question_that_cannot_be_read_simply_is_not_handed_to_tor_while_lists_are_loaded(tmp_path):
+    """review 2026-12-02 r4-2: two questions, a compression pointer, an opcode and a record beside the question each
+    reached tor unchecked - the listed name inside them was never looked at. With lists loaded: FORMERR, no tor."""
+    asked = []
+    block = vr.DnsBlock(config(tmp_path), tmp_path, tell=lambda **fields: None)
+    front = vr.TorDnsFront(ask=lambda query: asked.append(query) or b"tor", blocked=block)
+    tail = struct.pack("!HH", 1, 1)
+    two = struct.pack("!HHHHHH", 0x4242, 0x0100, 2, 0, 0, 0) + labels("fine.example.org") + tail + labels("tracker.test") + tail
+    pointer = struct.pack("!HHHHHH", 0x4242, 0x0100, 1, 0, 0, 0) + struct.pack("!H", 0xC000 | 18) + tail + labels("tracker.test")
+    opcode = struct.pack("!HHHHHH", 0x4242, 0x0900, 1, 0, 0, 0) + labels("tracker.test") + tail
+    records = struct.pack("!HHHHHH", 0x4242, 0x0100, 1, 1, 0, 0) + labels("tracker.test") + tail + b"\0" * 12
+    for shape in (two, pointer, opcode, records):
+        answer = front.answer(shape)
+        assert answer and answer[:2] == b"\x42\x42" and answer[2] & 0x80 and answer[3] & 0xF == 1, shape
+    assert asked == []
+    # a response is no question: not answered (no loop between two resolvers), not handed on either
+    assert front.answer(struct.pack("!HHHHHH", 0x4242, 0x8100, 1, 0, 0, 0) + labels("tracker.test") + tail) is None
+    assert asked == []
+    # a plain question with an EDNS record (what resolvers send) still goes through
+    edns = struct.pack("!HHHHHH", 0x4242, 0x0100, 1, 0, 0, 1) + labels("fine.example.org") + tail + b"\0\0\x29\x10\0\0\0\0\0\0\0"
+    assert front.answer(edns) == b"tor"
+    # no list loaded: nothing to check, every shape goes on as before
+    plain = vr.TorDnsFront(ask=lambda query: b"tor")
+    assert plain.answer(two) == b"tor"
+
+
+def test_a_non_ascii_label_below_a_listed_name_is_still_found(tmp_path):
+    """review 2026-12-02 r4-2: DnsBlock.find gave up at the first non-ASCII name before it looked at the parents, the
+    agent's container's DnsList.matches checks each parent by itself."""
+    block = vr.DnsBlock(config(tmp_path), tmp_path, tell=lambda **fields: None)
+    runtime_list = rt.DnsList.open(tmp_path / "fake-ads.list")
+    for name in ("\u00e9x.tracker.test", "a.\u00fc.tracker.test", "\u00e9x.fine.example"):
+        found = block.find(name)
+        assert (found["matched"] if found else None) == runtime_list.matches(name), name
+    assert block.find("\u00e9x.tracker.test")["matched"] == "tracker.test"
+    front = vr.TorDnsFront(ask=lambda query: b"tor", blocked=block)
+    pkt = struct.pack("!HHHHHH", 0x4242, 0x0100, 1, 0, 0, 0) + b"\x03\xc3\xa9x" + labels("tracker.test") + struct.pack("!HH", 1, 1)
+    assert front.answer(pkt)[3] & 0xF == 3
 
 
 def test_the_container_gets_the_lists_read_only_for_tor_only_and_the_payload_carries_them():
@@ -116,3 +160,13 @@ def test_a_hit_reported_by_the_container_is_recorded_like_the_supervisors_own(tm
     entry = safeguards.from_egress(record, "r1", safeguards.Redactor())
     assert entry["kind"] == "dns-list" and entry["details"]["hits"] == 10
     vpn.dns_list_hit(type("A", (), {"log_dir": tmp_path / "missing"})(), {"event": "dns-list"})  # (never raises)
+
+
+def test_a_name_the_start_allowed_exactly_passes_alone_not_the_names_below_it(tmp_path):
+    """review 2026-12-02 r4-4: the front's DnsBlock reads the start's "allow_exact" as the agent's container does."""
+    settings = {**config(tmp_path, allow=["ads.tracker.test"]), "allow_exact": ["tracker.test"]}
+    block = vr.DnsBlock(settings, tmp_path, tell=lambda **fields: None)
+    guard = rt.DnsBlocklists(settings, tmp_path)
+    for name, passes in (("tracker.test", True), ("sub.tracker.test", False), ("ads.tracker.test", True),
+                         ("x.ads.tracker.test", True)):
+        assert (block.find(name) is None) == passes == (guard.find(name) is None), name

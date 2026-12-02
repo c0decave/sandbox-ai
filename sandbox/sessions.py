@@ -590,9 +590,44 @@ def attach_if_terminal(name):
     return 0
 
 
+def own_home(data):
+    """The folder of yours that is the session's HOME (a start with --state-dir, the command line's or the project
+    file's), or None. Review 2026-12-02 r3-1: such a start was saved with "keep": False (it has no HOME of its own to
+    keep), so a stopped one was pruned, its resume refused and a restart ended it for good - though its resumes are
+    meant to use that folder. It is recorded as "own_home" now; a session saved before (keep False, the folder only
+    among its options) is read the same. Only an absolute path counts."""
+    if not isinstance(data, dict):
+        return None
+    named = data.get("own_home")
+    if isinstance(named, str) and named and os.path.isabs(named):
+        return named
+    options = data.get("options")
+    if data.get("keep") is False and isinstance(options, list):
+        found = None
+        for index, value in enumerate(options):
+            if value == "--state-dir" and index + 1 < len(options):
+                found = options[index + 1]
+            elif isinstance(value, str) and value.startswith("--state-dir="):
+                found = value.partition("=")[2]
+        if isinstance(found, str) and found and os.path.isabs(found):
+            return found
+    return None
+
+
 def keeps_home(data):
-    """The session keeps its HOME (sessions of versions before 0.1.30 always do)."""
-    return data.get("keep", True) is not False
+    """The session keeps its HOME (sessions of versions before 0.1.30 always do): its own, or - own_home - yours."""
+    return data.get("keep", True) is not False or own_home(data) is not None
+
+
+def home_dir(name, data):
+    """The HOME folder of the session NAME (DATA: its session.json): yours (own_home), else home/ of its folder."""
+    return Path(own_home(data) or session_dir(name) / "home")
+
+
+def state_dir_args(name, data):
+    """The --state-dir a run of the session gets: its kept HOME's folder - yours, or home/ of its own folder - and none
+    for a start that discards its HOME (the launcher makes a fresh one)."""
+    return ["--state-dir", str(home_dir(name, data))] if keeps_home(data) else []
 
 
 # session.json "shell_relay": 1 - the sandbox has the relay of `sandbox-ai shell` (0.1.97), both relays' sockets in the
@@ -1314,7 +1349,7 @@ def launch(name, data, agent_args, a=None, event="rebirth", extra=(), last_confi
     # Without a kept HOME the launcher makes a fresh one and discards it at the end.
     cmd = [sys.executable, "-I", str(launcher().launcher_script()), data["agent"], *run_options(data), *extra,
            *(["--last-config"] if last_config else []),
-           *(["--state-dir", str(directory / "home")] if keeps_home(data) else []),
+           *state_dir_args(name, data),
            "--tmux-socket-dir", str(directory / "tmux"),
            "--pod-name", data["pod"], "--start-id", name, *(["--", *agent_args] if agent_args else [])]
     (directory / "paused").unlink(missing_ok=True)
@@ -1324,7 +1359,7 @@ def launch(name, data, agent_args, a=None, event="rebirth", extra=(), last_confi
     # look ready at once; a directory in its place would block the start) and a private HOME again.
     shutil.rmtree(directory / "tmux", ignore_errors=True)
     (directory / "tmux").mkdir(mode=0o700, exist_ok=True)
-    if keeps_home(data):
+    if keeps_home(data) and own_home(data) is None:
         unpack_home(name, data)  # never an empty HOME in place of a packed one
         (directory / "home").mkdir(mode=0o700, exist_ok=True)
         (directory / "home").chmod(0o700)
@@ -1658,7 +1693,9 @@ def start_locked(a, argv, key=None):
             "workspace": (getattr(a, "remote_given", None) or {}).get(a.workspace, a.workspace),
             "cwd_project": getattr(a, "cwd_project", None),
             "ready": False, "name": a.session if a.session is not None else a.start_name,
-            "project": launcher().project_label(a), "keep": keep, "mode": "tmux"}
+            "project": launcher().project_label(a), "keep": keep or bool(home), "mode": "tmux",
+            # Your own HOME folder (review 2026-12-02 r3-1): the session is kept all the same, its resumes use it
+            **({"own_home": home} if home else {})}
     claim_name(name, data["name"], data)  # refused if a start of the same name saved its own meanwhile
     LOG.info("session", f"{data['name']}: a new session of {a.agent} in {directory}")
     return launch(name, data, agent_args, a, event="start")
@@ -1733,8 +1770,8 @@ def details(name, data=None, probe=True):
     start: {"name", "id", "agent", "state", "foreground", "supervisor": {"pid", "alive"}, "terminal" (terminal_state:
     ready, starting, missing, ended; None when it does not run), "terminal_log" or "terminal_step", "relay" (PROBE:
     whether its terminal relay answers a connection; None when not asked or not running in tmux), "pod", "pod_live"
-    (PROBE: Podman's word, None when it gave none), "run", "started", "created", "workspace", "home" (kept or
-    discarded), "login" (its HOME holds its agent's login file: a start of it needs no other), "attachable",
+    (PROBE: Podman's word, None when it gave none), "run", "started", "created", "workspace", "home" (kept, own - a folder
+    of yours - or discarded), "login" (its HOME holds its agent's login file: a start of it needs no other), "attachable",
     "attach_why" (starts.attach_why's word), "ended" (why its tmux session ended, in words), "seen" (seen_text)}."""
     data = load(name) if data is None else data
     state = status(name, data)
@@ -1753,7 +1790,7 @@ def details(name, data=None, probe=True):
     target = launcher().AUTH_TARGETS.get(data.get("agent"))
     if target and keeps_home(data):
         with contextlib.suppress(OSError):
-            path = session_dir(name) / "home" / target
+            path = home_dir(name, data) / target
             login = path.is_file() and not path.is_symlink() and path.stat().st_size > 0
     entry = {"kind": "run" if fore else "session", "state": state,
              "attachable": state in ("running", "orphaned") and not fore and terminal[0] not in ("missing", "ended"),
@@ -1768,7 +1805,7 @@ def details(name, data=None, probe=True):
             "relay": relay, "pod": pod, "pod_live": pod_live,
             "run": data.get("run") if isinstance(data.get("run"), str) else None,
             "started": started if isinstance(started, str) else None, "created": data.get("created"),
-            "workspace": data.get("workspace"), "home": "kept" if keeps_home(data) else "discarded", "login": login,
+            "workspace": data.get("workspace"), "home": "own" if own_home(data) else "kept" if keeps_home(data) else "discarded", "login": login,
             "attachable": entry["attachable"], "attach_why": starts().attach_why(entry),
             "ended": ended_why(ended) if ended else None, "seen": seen_text(name, data, state, terminal)}
 
@@ -2294,7 +2331,7 @@ def plan_of(name, data):
     fix, an older answer: the start itself says what is wrong)."""
     directory = session_dir(name)
     cmd = [sys.executable, "-I", str(launcher().launcher_script()), data["agent"], *run_options(data),
-           *(["--state-dir", str(directory / "home")] if keeps_home(data) else []), "--start-id", name, "--fix-plan"]
+           *state_dir_args(name, data), "--start-id", name, "--fix-plan"]
     try:
         result = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, cwd=data["cwd"],
                                 timeout=READY_TIMEOUT)
@@ -2337,7 +2374,7 @@ def check_start(name, data, lookup=False, last_config=False):
     directory = session_dir(name)
     cmd = [sys.executable, "-I", str(launcher().launcher_script()), data["agent"], *run_options(data),
            *(["--last-config"] if last_config else []),
-           *(["--state-dir", str(directory / "home")] if keeps_home(data) else []),
+           *state_dir_args(name, data),
            "--tmux-socket-dir", str(directory / "tmux"), "--start-id", name, "--dry-run"]
     env = {**os.environ, launcher().DRY_RUN_LOOKUP: "1"} if lookup else None
     try:
@@ -2396,6 +2433,11 @@ def check_restart(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=()
     the session was stopped first and the start then failed - it had ended for a server that could not be added."""
     data = load(name)
     shown = launcher().printable(display(name, data))
+    if not keeps_home(data):
+        # Review 2026-12-02 r3-1: the restart would stop it, and resume then refuses a session whose HOME was
+        # discarded (it is pruned at once): said now, while it still runs.
+        raise ValueError(f"{shown} was not restarted (it runs on as it was): it keeps no HOME (--no-keep), so it "
+                         "could not be started again once stopped")
     changed = dict(data)
     try:
         if workspaces or mounts or mcp:
@@ -2547,7 +2589,10 @@ SWAPPED_STATE = "swapped.json"  # in SWAPPED_HOMES/AGENT: {"agent_args", "ready"
 HOME_FILES = ("home-manifest.json", "home-review.json")  # home_review.MANIFEST, REVIEW: the HOME's own records
 # The saved options that are an agent's own, not the session's (they mean nothing to another agent or are refused
 # for it): parked with its HOME and given back when it is the session's agent again.
-OWN_OPTION_DESTS = ("model", "effort", "show_thinking", "binary", "image_variant", "import_codex_auth")
+# Review 2026-12-02 r3-5: also its login and config files (--auth-file: prepare_home copied Claude's credential JSON to
+# Codex's auth path; --auth-from-session: the login of a session of the old agent; --local-config: OpenCode only).
+OWN_OPTION_DESTS = ("model", "effort", "show_thinking", "binary", "image_variant", "import_codex_auth", "auth_file",
+                    "auth_from_session", "local_config")
 
 
 def swap_split(data, agent):
@@ -2589,6 +2634,10 @@ def swap_plan(name, agent):
         raise ValueError(f"no agent {launcher().printable(agent)}; one of {', '.join(sorted(launcher().AUTH_TARGETS))}")
     if agent == data["agent"]:
         raise ValueError(f"{title} is the agent of {shown} already")
+    if own_home(data):
+        raise ValueError(f"{shown} runs on your own HOME folder ({launcher().printable(own_home(data))}): a swap parks "
+                         f"the session's HOME and gives {title} another, and your folder is never moved; start a new "
+                         f"session with {title} (and the same --state-dir if it should use that folder)")
     if not keeps_home(data):
         raise ValueError(f"{shown} keeps no HOME (--no-keep): nothing of it is kept to start {title} with; start "
                          "anew with it")
@@ -2621,7 +2670,8 @@ def swap_text(plan):
     return (f"{l.printable(plan['name'])}: {new} takes {old}'s place - {restart} with {new}, everything else of it "
             f"kept (workspaces, mounts, network rules, MCP servers, services, approvals, its name); {home}; {old}'s "
             f"HOME is kept beside it (swapping back brings it back: sandbox-ai agents swap "
-            f"{l.printable(plan['name'])} {plan['from']}){own}")
+            f"{l.printable(plan['name'])} {plan['from']}); the companions' conversations go with the parked "
+            f"HOME{own}")
 
 
 def park_home(name, data, agent):
@@ -2654,12 +2704,25 @@ def unpark_home(name, agent):
     (directory / "home").mkdir(mode=0o700, exist_ok=True)
 
 
-def swap(name, agent, out=None):
-    """`sandbox-ai agents swap NAME AGENT` (asked first by the caller): the session's agent replaced by AGENT (the
-    comment above). Its new start is checked before anything is stopped or moved (a refusal leaves it as it was);
-    a running one is stopped, the HOMEs swapped, and it starts with AGENT. The result of its start (resume)."""
-    say = out or (lambda line: print(f"agent-sandbox: {line}", file=sys.stderr))
-    plan = swap_plan(name, agent)
+def swap_hint(why, agent):
+    """What helps when the project file blocks a swap (check_start: "... is for OLD (the project file's "agent"), and
+    this start runs AGENT"): the file is made for the old agent, so the new one is refused with it. '' for any other
+    refusal."""
+    if "the project file's \"agent\"" not in why:
+        return ""
+    return (f". What helps for a swap: set \"agent\" to \"{agent}\" in the project file (its settings then hold for "
+            f"{agent}, no longer for the agent it names now), or swap in a start without the file (--no-config, saved "
+            "with sandbox-ai resume NAME --no-config; none of its settings then)")
+
+
+def swap_checks(name, agent, plan=None):
+    """The checks of a swap to AGENT, as swap makes them before anything is stopped or moved: the MCP servers its
+    saved options name (check_servers), the launcher's own checks of the start with AGENT as its agent (check_start:
+    its project file and whether it is trusted, the policy, the security mode ...), room for the new start
+    (space_problem_for_restart). ValueError with why the session keeps its agent; nothing is stopped, moved or written
+    - the dry run (`agents swap --dry-run`, the app's question) makes them too: review 2026-12-02 r3-2 (it promised a
+    swap that --yes then refused). The plan (swap_plan), which it makes when none is given."""
+    plan = plan or swap_plan(name, agent)
     data = load(name)
     shown = launcher().printable(display(name, data))
     changed = {**data, "agent": agent, "options": plan["options"], "agent_args": plan["agent_args"]}
@@ -2669,7 +2732,52 @@ def swap(name, agent, out=None):
         space_problem_for_restart(name, data)
     except ValueError as exc:
         LOG.info("session", f"{display(name, data)}: its agent not swapped to {agent}: its new start would fail", exc)
-        raise ValueError(f"{shown} keeps {data['agent']} (nothing was changed): {exc}") from None
+        raise ValueError(f"{shown} keeps {data['agent']} (nothing was changed): {exc}"
+                         + swap_hint(str(exc), agent)) from None
+    return plan
+
+
+def restore_parked_home(name, agent, old, back):
+    """A swap to AGENT failed after park_home moved the HOME of OLD (the session's agent) away: what the session got
+    for AGENT is taken away again - its own HOME parked again where it came from (BACK: it had one), a fresh one
+    removed - and OLD's HOME, manifest and review are put back as they were. Never raises (a failure of its own is
+    logged: what was moved is findable under homes/OLD)."""
+    directory = session_dir(name)
+    parked_old = directory / SWAPPED_HOMES / old
+    home = directory / "home"
+    try:
+        if (parked_old / "home").is_dir() and not (parked_old / "home").is_symlink():
+            if home.is_dir() and not home.is_symlink():
+                if back:
+                    place = directory / SWAPPED_HOMES / agent
+                    place.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    if not (place / "home").exists():
+                        os.replace(home, place / "home")
+                        for file in HOME_FILES:
+                            if (directory / file).is_file():
+                                os.replace(directory / file, place / file)
+                else:
+                    shutil.rmtree(home, ignore_errors=True)  # (a fresh one: the new agent never ran in it)
+            os.replace(parked_old / "home", home)
+        for file in HOME_FILES:
+            if (parked_old / file).is_file():
+                os.replace(parked_old / file, directory / file)
+        (parked_old / SWAPPED_STATE).unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            parked_old.rmdir()
+    except OSError as exc:
+        LOG.info("session", f"the HOME of {old} could not be put back after a failed swap of {name}: it is in "
+                            f"{parked_old}", exc)
+
+
+def swap(name, agent, out=None):
+    """`sandbox-ai agents swap NAME AGENT` (asked first by the caller): the session's agent replaced by AGENT (the
+    comment above). Its new start is checked before anything is stopped or moved (a refusal leaves it as it was);
+    a running one is stopped, the HOMEs swapped, and it starts with AGENT. The result of its start (resume)."""
+    say = out or (lambda line: print(f"agent-sandbox: {line}", file=sys.stderr))
+    plan = swap_checks(name, agent)
+    data = load(name)
+    shown = launcher().printable(display(name, data))
     if plan["state"] in ("running", "paused", "orphaned"):
         say(f"{shown}: stopping it to start it again with {agent}")
         starts().keep_module().remember_running(display(name, data))
@@ -2679,12 +2787,18 @@ def swap(name, agent, out=None):
         old = data["agent"]
         unpack_home(name, data)  # (packed by gc --pack: whole again before it is parked)
         parked = park_home(name, data, old)
-        state = {"agent_args": list(data.get("agent_args") or []), "ready": data.get("ready") is not False,
-                 "options": plan["own"]}
-        (parked / SWAPPED_STATE).write_text(json.dumps(state, indent=2) + "\n")
-        unpark_home(name, agent)
-        data.update(agent=agent, options=plan["options"], agent_args=plan["agent_args"], ready=plan["ready"])
-        save(name, data)
+        try:
+            state = {"agent_args": list(data.get("agent_args") or []), "ready": data.get("ready") is not False,
+                     "options": plan["own"]}
+            (parked / SWAPPED_STATE).write_text(json.dumps(state, indent=2) + "\n")
+            unpark_home(name, agent)
+            data.update(agent=agent, options=plan["options"], agent_args=plan["agent_args"], ready=plan["ready"])
+            save(name, data)
+        except BaseException:
+            # Review 2026-12-02 r3-8: a failure after the old HOME was moved away (no space left for swapped.json or
+            # the saved record) left it stranded in homes/ and the session on an empty one: put back, as it was.
+            restore_parked_home(name, agent, old, plan["back"])
+            raise
     activity_event(name, "agent-swap", note=f"{old} -> {agent}")
     LOG.info("session", f"{display(name, data)}: its agent swapped: {old} -> {agent} (its HOME parked in "
                         f"{parked}, {agent}'s {'back' if plan['back'] else 'new'})")
@@ -2713,8 +2827,8 @@ def unpack_home(name, data):
     """Before a kept HOME is used again (a start, resume, --review-home, --restore-home; the caller holds the start's
     lock): a HOME `sandbox-ai gc --pack` packed is unpacked (said), what an interrupted pack or unpack left is
     tidied. ValueError: it could not be unpacked (the archive stays as it was). The record of what was unpacked,
-    else None."""
-    if not keeps_home(data):
+    else None. Never of your own HOME folder (own_home): sandbox-ai packs and moves the HOMEs it made itself."""
+    if not keeps_home(data) or own_home(data):
         return None
     packs, directory = homepack(), session_dir(name)
     shown = launcher().printable(display(name, data))
@@ -2774,8 +2888,9 @@ def home_review():
 def review_home(name, data):
     """Before a kept HOME starts again: name what changed in its start files since its last start (compared with
     the manifest its launcher recorded then), keep that review for --review-home, and in a terminal let the user
-    stop here. Raises ValueError when the user says no."""
-    if not keeps_home(data):
+    stop here. Raises ValueError when the user says no. Not for your own HOME folder (own_home): no manifest of it is
+    kept in the session's folder."""
+    if not keeps_home(data) or own_home(data):
         return None
     unpack_home(name, data)  # (packed by gc --pack: whole again before it is compared and started)
     reviews = home_review()
@@ -2804,8 +2919,9 @@ def review(name, as_json=False, out=print):
     will name), or what its latest start found (running or paused)."""
     data = load(name)
     shown = display(name, data)
-    if not keeps_home(data):
-        raise ValueError(f"{launcher().printable(shown)} keeps no HOME: there is nothing to review")
+    if not keeps_home(data) or own_home(data):
+        raise ValueError(f"{launcher().printable(shown)} keeps no HOME of its own (" + (
+            "its HOME is your own folder" if own_home(data) else "--no-keep") + "): there is nothing to review")
     state = status(name, data)
     if state == "stopped" and homepack().packed(session_dir(name)):
         with session_lock(name):
@@ -2834,8 +2950,9 @@ def restore_home(name, paths=(), yes=False, as_json=False, out=print, ask=None):
         data = load(name)
         shown = display(name, data)
         printable = launcher().printable
-        if not keeps_home(data):
-            raise ValueError(f"{printable(shown)} keeps no HOME: there is nothing to restore")
+        if not keeps_home(data) or own_home(data):
+            raise ValueError(f"{printable(shown)} keeps no HOME of its own (" + (
+                "its HOME is your own folder" if own_home(data) else "--no-keep") + "): there is nothing to restore")
         state = status(name, data)
         if state != "stopped":
             raise ValueError(f"{printable(shown)} is {state}: its agent could write the files again meanwhile; stop it "
@@ -3038,10 +3155,13 @@ def delete_locked(name, yes):
         raise ValueError(f"Podman does not answer: whether {shown} still runs in its pod cannot be told, so it is "
                          "not deleted; try again once Podman answers (or stop it first)")
     if not yes:
-        raise ValueError(f"Deleting removes {session_dir(name)} including its HOME; repeat with --yes")
-    home = session_dir(name) / "home"
+        raise ValueError(f"Deleting removes {session_dir(name)}"
+                         + (f", but not its HOME: that is your own folder ({launcher().printable(own_home(data))})"
+                            if own_home(data) else " including its HOME") + "; repeat with --yes")
+    home = home_dir(name, data)
     shutil.rmtree(session_dir(name), onerror=make_writable_and_retry)
-    forget_canaries(home)
+    if not own_home(data):
+        forget_canaries(home)  # (your own folder stays as it is, its canaries' record with it)
     forget_service_volumes(name)
     starts().record(display(name, data), "delete", name)
     print(f"agent-sandbox: session {shown} deleted", file=sys.stderr)

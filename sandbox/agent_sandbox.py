@@ -612,7 +612,7 @@ NAME_STYLES = ("codename", "project")  # starts.NAME_STYLES: how a start without
 SESSION_NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}"
 # The directory of a start: its first name, with a suffix when that directory is taken (sessions.new_key).
 START_ID = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,47}"
-__version__ = "0.2.57"
+__version__ = "0.2.58"
 CONFIG_NAME = ".sandbox-ai.json"
 RULES_NAME = "rules.json"  # ~/.config/sandbox-ai/rules.json: your own rules, for every start
 # Label on session pods: the session's tmux directory, so a stale pod can be told apart from someone else's.
@@ -713,7 +713,7 @@ CONFIG_FORBIDDEN = ("--config", "--no-config", "--last-config", "--tmux-socket-d
                     # another session's login is this machine's, never a project's choice (the Board passes it with
                     # the start, as --name)
                     "--auth-from-session",
-                    "--start-id", "--")
+                    "--start-id", "--dns-lists-allow", "--")
 # Mutually exclusive auth choices: one given on the command line replaces the file's.
 AUTH_OPTIONS = {"--copy-auth": False, "--no-auth": False, "--auth-file": True, "--import-codex-auth": True,
                 "--auth-from-session": True}
@@ -1239,6 +1239,9 @@ def build_parser(agent=None):
                    help="The DNS blocklists this run enforces, instead of the ones you ticked (sandbox-ai dns-lists "
                         "catalog): a name on one - or below one - gets no address and no connection, whatever else "
                         f"allows it, and every refusal is recorded and shown; {LIST_HELP}")
+    # Internal: the start's own exceptions (`sandbox-ai dns-lists allow`), handed on to its MCP servers (mcp.py)
+    p.add_argument("--dns-lists-allow", action="append", default=[], metavar="NAME", type=str.lower,
+                   help=argparse.SUPPRESS)
     p.add_argument("--no-dns-lists", action="store_true",
                    help="Without DNS blocklists in this run, whatever you ticked (sandbox-ai dns-lists)")
     p.add_argument("--allow-send", action="append", default=[], metavar="WHAT@HOST",
@@ -2873,18 +2876,48 @@ SOCKET_SCAN_DEPTH = 64
 SOCKET_SCAN_SECONDS = 10  # (a slow network file system: said, as a tree too large)
 
 
+UNIX_PATH_MAX = 107  # the bytes of a Unix socket's path (sun_path less its end)
+
+
+def socket_state(path):
+    """"live" (a connection is taken or waits, or it is no stream socket, or the connect is not allowed: someone is
+    there), "stale" (refused or gone: nothing listens there any longer) or "unknown" (it could not be tried) for the
+    Unix socket file PATH. A path over UNIX_PATH_MAX bytes is connected to through an open descriptor of its folder
+    (/proc/self/fd/N/NAME), which a plain connect() refuses: that error used to make every such socket - a stale one
+    too - a live one (review 2026-12-02 r4-8); where that is not possible (no /proc, a name too long even so) the state
+    is "unknown"."""
+    target, folder = os.fsdecode(path), None
+    try:
+        if len(os.fsencode(target)) > UNIX_PATH_MAX:
+            directory, name = os.path.split(target)
+            if not hasattr(os, "O_PATH") or not os.path.isdir("/proc/self/fd") or not name:
+                return "unknown"
+            folder = os.open(directory, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+            target = f"/proc/self/fd/{folder}/{name}"
+            if len(os.fsencode(target)) > UNIX_PATH_MAX:
+                return "unknown"
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+            probe.setblocking(False)
+            try:
+                probe.connect(target)
+            except (ConnectionRefusedError, FileNotFoundError):
+                return "stale"
+            except OSError as exc:
+                # waiting (backlog), a datagram socket (EPROTOTYPE), not allowed: someone is there; anything else
+                # (a path the system will not take) could not be tried
+                return "live" if exc.errno in (errno.EAGAIN, errno.EPROTOTYPE, errno.EACCES, errno.EPERM) else "unknown"
+            return "live"
+    except OSError:
+        return "unknown"
+    finally:
+        if folder is not None:
+            os.close(folder)
+
+
 def live_socket(path):
     """Something listens on the Unix socket file PATH (a connection is taken or waits, or it is no stream socket),
-    or cannot be told; False for a stale one (refused: nothing listens there any longer)."""
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
-        probe.setblocking(False)
-        try:
-            probe.connect(str(path))
-        except (ConnectionRefusedError, FileNotFoundError):
-            return False
-        except OSError:
-            return True  # waiting (backlog), a datagram socket (EPROTOTYPE), not allowed: someone is there
-        return True
+    or cannot be told (socket_state); False for a stale one (refused: nothing listens there any longer)."""
+    return socket_state(path) != "stale"
 
 
 def sockets_below(path, entries=None, depth=None, seconds=None, clock=time.monotonic):
@@ -2946,6 +2979,13 @@ def check_sockets_below(path, option, warn=None):
     what runs behind it, even through a read-only mount; a warning too when the tree is too large to look at all of
     it, with how to look yourself. The warning, or None."""
     found, complete = sockets_below(path)
+    if found is not None and socket_state(found) == "unknown":
+        text = (f"{option} {path} {'is' if Path(found) == Path(path) else 'holds'} the socket {found}, which could not "
+                "be tried (its path is too long to connect to): it may be one a program of yours listens on, and then "
+                "the agent can connect to it and get what runs behind it, even through a read-only mount; check it, "
+                "or give a folder beside it")
+        warner(warn)(text)
+        return text
     if found is not None:
         text = (f"{option} {path} {'is' if Path(found) == Path(path) else 'holds'} the socket {found}, where a "
                 "program of yours listens: the agent can connect to it and get what runs behind it (an agent of "
@@ -7394,6 +7434,7 @@ def validate(a):
     check_cairn(a)  # after the services' too (their names and ports); it may bring the browser
     check_artex(a)  # after the services' too: their names and ports
     check_browser(a)  # after the services': their names and ports
+    check_dns_lists(a)  # after the options and the mode are final: a typo or a damaged file never means "no list"
     check_tmp_size(a)
     check_agent_hooks(a)
     check_enable_agents(a)
@@ -12393,12 +12434,14 @@ def dns_lists_plan(a):
     done = getattr(a, "_dns_lists_plan", None)
     if done is not None:
         return done
-    plan = {"settings": None, "ids": [], "missing": [], "unknown": [], "exceptions": [], "stale": [], "ticked": []}
+    plan = {"settings": None, "ids": [], "missing": [], "unknown": [], "exceptions": [], "stale": [], "ticked": [],
+            "empty": [], "error": None}
     try:
         lists = load_dns_lists_module()
         ids, unknown = lists.start_lists(getattr(a, "dns_lists", None), getattr(a, "no_dns_lists", False),
                                          getattr(a, "dns_lists_default", None))
-        plan["ticked"] = lists.enabled_ids()
+        with contextlib.suppress(ValueError):  # (--no-dns-lists: your choices are not read; a damaged file said above)
+            plan["ticked"] = lists.enabled_ids()
         if ids:
             # Your choices and the lists themselves are read (and mounted) as the host's: where the agent could write
             # them (XDG_CONFIG_HOME or XDG_DATA_HOME inside a workspace) it could add its own exceptions or empty a
@@ -12412,21 +12455,57 @@ def dns_lists_plan(a):
                         warner()(f"{inside} (the agent could change what it enforces for its next start)")
                 kept = lists.exceptions_for(Path(a.workspaces[0]).expanduser() if getattr(a, "workspaces", None)
                                             else None)
+                # (an MCP server's sandbox: the exceptions its start handed on - the workspace here is its own)
+                kept += [name for name in map(lists.clean_name, getattr(a, "dns_lists_allow", None) or []) if name]
             except ValueError as exc:
                 warner()(f"{exc}; no DNS blocklist exceptions are read")
+            # --allow-host (and --allow-domain, which adds its name) lets that very name pass, not the names below
+            # it: only `dns-lists allow` entries match below (review 2026-12-02 r4-4)
             named = [host.lower() for host in getattr(a, "allow_host", []) if not host.startswith("*.")]
-            settings, missing = lists.proxy_settings(ids, [*kept, *named], asker=dns_lists_asker(a),
-                                                     muted=lists.muted_lists())
+            settings, missing = lists.proxy_settings(ids, kept, asker=dns_lists_asker(a),
+                                                     muted=lists.muted_lists(), exact=named)
             state = lists.read_state()
             plan.update(ids=ids, missing=missing, exceptions=sorted(set(kept)),
                         stale=[i for i in ids if i not in missing and lists.entry_status(
                             lists.lists_by_id()[i], state.get(i), True)["stale"]])
             plan["settings"] = settings if settings["lists"] else None
+            # A list file that is there but empty is dropped by the proxy and the stub without a word: said here.
+            for item in settings["lists"]:
+                with contextlib.suppress(OSError):
+                    if lists.list_path(item["id"]).stat().st_size == 0:
+                        plan["empty"].append(item["id"])
         plan["unknown"] = unknown
     except (ValueError, OSError) as exc:
-        warner()(f"the DNS blocklists are not used in this start: {exc}")
+        # Not "nothing ticked": the start enforces no list, said loudly here, and refused in the strict modes
+        # (check_dns_lists; review 2026-12-02 r4-3).
+        plan["error"] = printable(str(exc))[:600]
+        warner()(f"the DNS blocklists are NOT enforced in this start (not used): {plan['error']}")
     a._dns_lists_plan = plan
     return plan
+
+
+def check_dns_lists(a):
+    """The start's choice of DNS blocklists, refused where it would enforce none unnoticed (review 2026-12-02 r4-3):
+    --dns-lists with --no-dns-lists (the app's Board warns of the same), --dns-lists with an id no list has (the known
+    ids said), and - in the modes high and paranoid - any failure of the plan (a damaged dns-lists.json, a list the
+    catalog does not know in your defaults, an unreadable folder). In the other modes the failure is said loudly and
+    the run starts without lists."""
+    chosen = getattr(a, "dns_lists", None)
+    if chosen is not None and getattr(a, "no_dns_lists", False):
+        raise ValueError("--dns-lists and --no-dns-lists together: one says which lists this run enforces, the other "
+                         "that it enforces none; give one of them")
+    plan = dns_lists_plan(a)
+    if chosen is not None and plan["unknown"]:
+        known = sorted(load_dns_lists_module().lists_by_id())
+        raise ValueError(f"--dns-lists {printable(', '.join(plan['unknown']))}: no such list (the run would enforce "
+                         f"none of them); the lists are: {', '.join(known)} (sandbox-ai dns-lists catalog)")
+    if strict_mode(a):
+        if plan["error"]:
+            raise ValueError(f"the DNS blocklists cannot be set up ({plan['error']}); in the mode {a.mode} a start does "
+                             "not go on without the lists it was given (--no-dns-lists to start without them)")
+        if plan["unknown"]:
+            raise ValueError(f"the DNS blocklists {printable(', '.join(plan['unknown']))} are not in the catalog; in the "
+                             f"mode {a.mode} a start does not go on without them (sandbox-ai dns-lists catalog)")
 
 
 def dns_lists_covered(a, hosts):
@@ -12459,7 +12538,7 @@ def dns_lists_notes(a, covered=()):
     return load_dns_lists_module().start_notes(
         plan["ids"], plan["missing"], plan["unknown"], plan["stale"], covered,
         recommend=mode in ("high", "paranoid") and not plan["ticked"] and not getattr(a, "no_dns_lists", False)
-        and getattr(a, "dns_lists", None) is None)
+        and getattr(a, "dns_lists", None) is None, empty=plan["empty"])
 
 
 def sandbox_identity(a):
@@ -17827,13 +17906,16 @@ def preset_value_fixes(exc, argv):
     preset that nobody gave (presets.NeedsValues EXC): the start's own command line with --preset-value NAME=VALUE."""
     typed = FIXES.without_options(canonical_options(list(argv)))
     at = typed.index("--") if "--" in typed else len(typed)
+    # One command that gives every value nobody gave, with the first of them: a command for each value with only its
+    # own was refused again for the others (review 2026-12-02 r2-8: two lines to copy, neither of which started).
+    given = [part for name, _spec in exc.unset for part in ("--preset-value", f"{name}=VALUE")]
     found = []
-    for name, spec in exc.unset:
+    for index, (name, spec) in enumerate(exc.unset):
         label = printable(str(spec.get("label", name)))
         hint = printable(str(spec.get("hint", "")))
         found.append(FIXES.fix(
             "value", name, f"the preset {exc.preset} needs {label}", f"give it: --preset-value {name}=VALUE",
-            [["sandbox-ai", *typed[:at], "--preset-value", f"{name}=VALUE", *typed[at:]]],
+            [["sandbox-ai", *typed[:at], *given, *typed[at:]]] if index == 0 else [],
             manual="only you can say it" + (f" ({hint})" if hint else "") + "; a start on a terminal asks for it"))
     return found
 
@@ -18985,6 +19067,9 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
             profile = browser.profile_dir(a, launcher_namespace())
             if profile is not None:  # a kept profile: one browser at a time (each clears the other's lock)
                 cleanup.enter_context(state_dir_lock(profile, "--browser-profile"))
+                # (the lock is still held when it runs: a container killed before its runtime's own cleanup left the
+                # run's CA in a kept Firefox profile - review 2026-12-02 r4-7)
+                cleanup.callback(unless_outlived, a, browser.forget_run_cas_on_host, a, launcher_namespace())
         elif live_components(a):
             # A browser added while it runs (sandbox-ai browser start) leaves its display's folder: it goes with the
             # run as a start's does.

@@ -197,3 +197,79 @@ def test_a_teams_start_is_not_swapped(monkeypatch):
     with pytest.raises(al.Refused, match="lead of the team app.*team add-member app codex"):
         al.swap_agent("web", "codex", yes=True, out=lambda line: None)
     assert m.load("web")["agent"] == "claude"
+
+
+def test_the_old_agents_login_and_config_options_leave_with_it():
+    """Review 2026-12-02 r3-5: --auth-file stayed and prepare_home copied Claude's credential JSON to Codex's auth
+    path; --auth-from-session (the old agent's login) and --local-config (OpenCode only) stayed too."""
+    make(options=["--workspace", "/srv/w", "--auth-file", "/srv/claude.json", "--local-config", "/srv/oc.json",
+                  "--auth-from-session", "other", "--allow-host", "example.org"])
+    kept, own = m.swap_split(m.load("web"), "codex")
+    assert kept == ["--workspace", "/srv/w", "--allow-host", "example.org"]
+    assert own == ["--auth-file", "/srv/claude.json", "--local-config", "/srv/oc.json", "--auth-from-session", "other"]
+
+
+def swap_live(monkeypatch):
+    al = load("agents_live_swap_dry_test", "agents_live.py")
+    monkeypatch.setattr(al, "team_of", lambda name: None)
+    monkeypatch.setattr(al, "sessions", lambda: m)
+    return al
+
+
+def test_the_dry_run_makes_the_checks_of_the_real_swap(started, monkeypatch):
+    """Review 2026-12-02 r3-2: `agents swap --dry-run` promised a swap that --yes then refused (a trusted
+    .sandbox-ai.json whose "agent" is the old agent). The dry run refuses with the same words, changing nothing."""
+    make()
+    al = swap_live(monkeypatch)
+
+    def refuse(name, data, **kw):
+        raise ValueError("/srv/w/.sandbox-ai.json is for claude (the project file's \"agent\"), and this start runs "
+                         "codex: it would not apply")
+    monkeypatch.setattr(m, "check_start", refuse)
+    with pytest.raises(al.Refused, match="web keeps claude \\(nothing was changed\\).*the project file's \"agent\""):
+        al.swap_agent("web", "codex", dry_run=True, out=lambda line: None)
+    assert started["stopped"] == [] and started["resumed"] == [] and not (m.session_dir("web") / "homes").exists()
+    # and it says what to change in that case
+    with pytest.raises(al.Refused, match="set \"agent\" to \"codex\" in the project file"):
+        al.swap_agent("web", "codex", dry_run=True, out=lambda line: None)
+    # a clean dry run still says what it would do, after the same checks (new start checked as the real one)
+    monkeypatch.setattr(m, "check_start", lambda name, data, **kw: started["checked"].append((dict(data), kw)))
+    result = al.swap_agent("web", "codex", dry_run=True, out=lambda line: None)
+    assert result["dry_run"] is True and started["checked"][0][0]["agent"] == "codex"
+    assert started["checked"][0][1] == {"lookup": True}
+
+
+def test_the_swap_text_says_the_companions_go_with_the_parked_home():
+    """Review 2026-12-02 r3-10: the companions' conversations are in the HOME that is parked."""
+    make()
+    text = m.swap_text(m.swap_plan("web", "codex"))
+    assert "companions' conversations go with the parked HOME" in text
+
+
+def test_a_swap_that_fails_midway_puts_the_old_home_back(started, monkeypatch):
+    """Review 2026-12-02 r3-8: park_home moved home/ first; a failure after it (no space for swapped.json, the saved
+    record) left the old agent's HOME stranded in homes/. It is moved back, and nothing is changed."""
+    directory = make()
+    (directory / "home" / "mine").write_text("x")
+    (directory / "home-manifest.json").write_text("{}")
+    real_unpark = m.unpark_home
+
+    def full(name, agent):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(m, "unpark_home", full)
+    with pytest.raises(OSError):
+        m.swap("web", "codex", out=lambda line: None)
+    assert (directory / "home" / "mine").read_text() == "x" and (directory / "home-manifest.json").exists()
+    assert not (directory / "homes" / "claude").exists() and m.load("web")["agent"] == "claude"
+    # a failure when the new agent's record is saved: the new agent's HOME goes back to its parking place too
+    monkeypatch.setattr(m, "unpark_home", real_unpark)
+    real_save = m.save
+
+    def save_fails(name, data):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(m, "save", save_fails)
+    with pytest.raises(OSError):
+        m.swap("web", "codex", out=lambda line: None)
+    monkeypatch.setattr(m, "save", real_save)
+    assert (directory / "home" / "mine").read_text() == "x" and (directory / "home-manifest.json").exists()
+    assert m.load("web")["agent"] == "claude" and not (directory / "homes" / "claude").exists()

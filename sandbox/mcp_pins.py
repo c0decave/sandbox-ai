@@ -40,13 +40,16 @@ import time
 VERSION = 1
 SERVER = re.compile(r"[A-Za-z0-9_-]{1,32}")
 TOOLS_LIMIT = 500          # tools one pin keeps
+NAME_LIMIT = 2000          # characters of an entry's name (a tool's name, a resource's URI, a template): longer ones are not pinned
 DEFINITION_LIMIT = 4 << 10  # characters of one definition kept (runtime.McpToolPins.SHOWN)
 FILE_LIMIT = 8 << 20
 RECORDS_FILE = "mcp-tools.jsonl"  # in the run's control directory: what the run's relay saw first (McpToolPins.note)
 DIGEST = re.compile(r"[0-9a-f]{64}")
 # What else a server lists, pinned like its tools (runtime.McpToolPins.LISTS has the same names): the list's key in the
 # answer. "tools" is the first and has the files without a kind in their name.
-LIST_KINDS = ("prompts", "resources", "resourceTemplates")
+# "instructions": what the server says about itself in its initialize answer (server/discover's too), which a harness may
+# put into the model's context - one entry, named "instructions" (review 2026-12-02 r2-10).
+LIST_KINDS = ("prompts", "resources", "resourceTemplates", "instructions")
 KINDS = ("tools",) + LIST_KINDS
 
 
@@ -112,7 +115,7 @@ def clean_tools(tools):
     for name, entry in (tools.items() if isinstance(tools, dict) else []):
         if len(found) >= TOOLS_LIMIT:
             break
-        if not isinstance(name, str) or not 0 < len(name) <= 200 or not isinstance(entry, dict):
+        if not isinstance(name, str) or not 0 < len(name) <= NAME_LIMIT or not isinstance(entry, dict):
             continue
         digest = entry.get("digest")
         if not isinstance(digest, str) or not DIGEST.fullmatch(digest):
@@ -168,13 +171,16 @@ def save(project, server, tools, how, kind="tools"):
     return path
 
 
-def pin_answer(project, server, digests, definitions, question="", kind="tools"):
+def pin_answer(project, server, digests, definitions, question="", kind="tools", merge=False):
     """An "Allow always" of an mcp-tools question: the list it showed (DIGESTS {name: digest}; of the list KIND: the
     tools, or the prompts, resources or resource templates) pinned, each with its definition from the question
-    (DEFINITIONS) or, unchanged, from the pin before."""
+    (DEFINITIONS) or, unchanged, from the pin before. MERGE: the question was about a page of a list, or about the
+    first LIST_LIMIT entries of a longer one - the entries of the pin before that it did not show stay (review
+    2026-12-02 r2-4: the pin was replaced by that page's entries alone, and the others were asked about again at
+    every start)."""
     check_server(server)
     before = (load(project, server, kind) or {}).get("tools", {})
-    tools = {}
+    tools = dict(before) if merge else {}
     for name, digest in (digests.items() if isinstance(digests, dict) else []):
         if not isinstance(digest, str):
             continue
@@ -218,10 +224,10 @@ def pin_after_run(project, control_dir):
         if load(project, server, kind) is not None:
             continue  # pinned meanwhile (an "always" answer, another run): that one holds
         tools = clean_tools(entry.get("tools"))
-        if tools or kind != "tools":  # (a server that listed no prompts yet: pinned empty, a later one is new)
+        if tools or kind not in ("tools", "instructions"):  # (a server that listed no prompts yet: pinned empty, a later
+            # one is new; a server with no instructions is not "pinned" so: its next run says nothing of them)
             save(project, server, tools, "first use", kind)
-            what = {"tools": "tool", "prompts": "prompt", "resources": "resource",
-                    "resourceTemplates": "resource template"}[kind]
+            what = LABELS[kind]
             notes.append(f"MCP server {server}: its {len(tools)} {what} definition(s) pinned for this project; a later "
                          f"change is asked about (sandbox-ai mcp tools {server})")
     for (server, kind), entry in last.items():  # what each server listed last: compared with the pin, --repin pins it
@@ -297,7 +303,8 @@ def lint_findings(tools, label="tool"):
     return lines
 
 
-LABELS = {"tools": "tool", "prompts": "prompt", "resources": "resource", "resourceTemplates": "resource template"}
+LABELS = {"tools": "tool", "prompts": "prompt", "resources": "resource", "resourceTemplates": "resource template",
+          "instructions": "server instructions"}
 
 
 def repin(project, server):

@@ -179,7 +179,7 @@ def plan(key, data, mode, last_config=False):
     # (paranoid keeps no HOME beyond a run: planned as the fresh start it would be - what it sets while the sandbox
     # runs does not depend on the HOME; its restart is refused, restart_refusal)
     cmd = [sys.executable, "-I", str(l.launcher_script()), data["agent"], *options, "--mode", mode,
-           *(["--state-dir", str(directory / "home")] if sessions.keeps_home(data) and mode != "paranoid" else []),
+           *(sessions.state_dir_args(key, data) if mode != "paranoid" else []),
            "--tmux-socket-dir", str(directory / "tmux"), "--start-id", key, "--dry-run"]
     try:
         result = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, cwd=data["cwd"],

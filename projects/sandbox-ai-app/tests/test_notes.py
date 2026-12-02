@@ -162,3 +162,47 @@ def test_notes_are_reached_from_a_tab_look_inside_and_the_operator_window(env, w
             any(t.strip() == "Notes…" for t, _e in widgets.menu_entries(menu)), "Look inside › Notes…"
     finally:
         menu.deleteLater()
+
+
+def test_a_rename_leaves_exactly_the_new_note(env, window, config, tmp_path, monkeypatch):  # noqa: F811
+    """Review 2026-12-02 r3-3: Rename moved the file, then fill() selected the new note, whose change of selection saved
+    the editor's text under the OLD name (self.current) - the old note came back beside the new one."""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    instance = session(window, workspace)
+    notes_window = window.open_notes(instance)
+    folder = notes.notes_folder("local", "web")
+    try:
+        monkeypatch.setattr(QtWidgets.QInputDialog, "getText", lambda *a, **k: ("Plan", True))
+        notes_window.new_note()
+        notes_window.editor.setPlainText("# Plan\n\nFix the tests.")
+        notes_window.save()
+        monkeypatch.setattr(QtWidgets.QInputDialog, "getText", lambda *a, **k: ("Plan 2", True))
+        notes_window.rename()
+        assert notes.note_names(folder) == ["Plan 2"], "the old note did not come back"
+        assert notes_window.current == "Plan 2" and notes.read_note(folder, "Plan 2") == "# Plan\n\nFix the tests."
+        # renamed while the text was typed but not saved yet: the rename keeps it under the new name
+        notes_window.editor.setPlainText("# Plan\n\nand more")
+        monkeypatch.setattr(QtWidgets.QInputDialog, "getText", lambda *a, **k: ("Plan 3", True))
+        notes_window.rename()
+        assert notes.note_names(folder) == ["Plan 3"] and notes.read_note(folder, "Plan 3") == "# Plan\n\nand more"
+    finally:
+        notes_window.close()
+
+
+def test_names_are_compared_casefolded_for_file_systems_that_ignore_case(config):
+    """Review 2026-12-02 r3-7: on macOS (a supported platform) "plan" is "Plan.md": a new note of that name replaced
+    it, and a case-only rename was refused as taken. A name is taken when it equals another casefolded; a note is
+    created exclusively; a rename that only changes the case is allowed."""
+    folder = notes.notes_folder("local", "mac")
+    notes.write_note(folder, "Plan", "mine")
+    assert notes.taken_name(folder, "plan") == "Plan" and notes.taken_name(folder, "Other") is None
+    assert notes.create_note(folder, "plan") is False, "never replaces Plan.md, whatever the file system folds"
+    assert notes.read_note(folder, "Plan") == "mine" and notes.note_names(folder) == ["Plan"]
+    assert notes.create_note(folder, "Fresh") is True and notes.read_note(folder, "Fresh") == ""
+    assert notes.create_note(folder, "Fresh") is False, "exclusive: made once"
+    notes.write_note(folder, "Plan B", "b")
+    assert not notes.rename_note(folder, "Plan B", "PLAN"), "taken by Plan, whatever the case"
+    assert notes.rename_note(folder, "Plan", "plan") and notes.read_note(folder, "plan") == "mine"
+    assert notes.note_names(folder) == ["Fresh", "plan", "Plan B"]
+    assert (os.stat(folder / "Fresh.md").st_mode & 0o777) == 0o600

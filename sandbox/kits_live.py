@@ -40,6 +40,7 @@ Standard library only.
 import argparse
 import contextlib
 import fcntl
+import hashlib
 import importlib.util
 import json
 import os
@@ -521,6 +522,45 @@ def is_builtin_entry(path):
     return Path(os.path.normpath(path)).is_relative_to(root)
 
 
+def builtin_unchanged(path):
+    """Whether the built-in kit entry PATH (is_builtin_entry) is as sandbox-ai ships it, so that it may pass the
+    hidden-text check unchecked: no link anywhere in it (the copy follows links: one into a folder of yours was exempt
+    too), and every file as its kit.json pins it (path and sha256) where the kit pins its files - a built-in kit
+    changed on disk (a checkout, an install the user can write) is checked like any other (review 2026-12-02 r5-3)."""
+    root = Path(os.path.normpath(kits().BUILTIN_KITS))
+    entry = Path(os.path.normpath(path))
+    try:
+        kit_root = root / entry.relative_to(root).parts[0]
+        if os.path.realpath(entry) != str(entry) or os.path.realpath(kit_root) != str(kit_root):
+            return False
+        pins = None
+        if (kit_root / "kit.json").is_file():
+            data = json.loads((kit_root / "kit.json").read_text())
+            pins = data.get("files") if isinstance(data, dict) else None
+            if not isinstance(pins, dict):
+                pins = None
+        files = [entry] if not entry.is_dir() else None
+        if files is None:
+            files = []
+            for folder, dirs, names in os.walk(entry):
+                for name in dirs + names:
+                    if os.path.islink(os.path.join(folder, name)):
+                        return False
+                files += [Path(folder) / name for name in names]
+        elif entry.is_symlink():
+            return False
+        for file in files:
+            if not file.is_file():
+                return False
+            if pins is not None:
+                pin = pins.get(str(file.relative_to(kit_root)))
+                if not isinstance(pin, dict) or pin.get("sha256") != hashlib.sha256(file.read_bytes()).hexdigest():
+                    return False
+        return True
+    except (OSError, ValueError, IndexError, RecursionError):
+        return False
+
+
 def attach(start, kit=None, skill=None, command=None, agent_file=None, agent=None, keep=False, restart=False,
            out=print, allow_findings=False):
     """`sandbox-ai kits attach START (KIT | --skill DIR | --command FILE | --agent-file FILE)`: into the running
@@ -551,8 +591,10 @@ def attach(start, kit=None, skill=None, command=None, agent_file=None, agent=Non
     # A built-in kit's entries are not (pinned and reviewed, see is_builtin_entry); the output says so.
     findings = [dict(item, file=f"{kind}/{name}/{item['file']}" if item["file"] else f"{kind}/{name}")
                 for kind, items in entries.items() for name, (_, path) in items.items()
-                if not is_builtin_entry(path) for item in lint().check_tree(linked(path))]
-    if any(is_builtin_entry(path) for items in entries.values() for _, path in items.values()):
+                if not (is_builtin_entry(path) and builtin_unchanged(path))
+                for item in lint().check_tree(linked(path))]
+    if any(is_builtin_entry(path) and builtin_unchanged(path) for items in entries.values()
+           for _, path in items.values()):
         notes.append(f"{label}: a built-in kit: pinned and reviewed (its kit.json hashes, "
                      "docs/skills-review.md), so not put through the hidden-text check")
     if findings and not allow_findings:

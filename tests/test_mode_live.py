@@ -448,6 +448,22 @@ def test_a_stricter_mode_is_taken_whole(tmp_path, network):
     assert mode.switch({"op": "mode"})["mode"]["name"] == "high"
 
 
+def test_a_reset_to_a_stricter_mode_takes_back_the_runs_own_allows_of_a_kind(tmp_path, network):
+    """Review 2026-12-02 r1-3: --decide pushes=allow (or set so during the run) survived a switch that took back every
+    other allow of the run - every push with warnings still passed without a question. A switch with reset, or to a
+    mode that approves at most once, makes those kinds ask again (a deny stays)."""
+    proxy_run = tmp_path / "proxy-run"
+    proxy_run.mkdir()
+    mode = run_mode(tmp_path, network, broker=Broker())
+    mode.decisions = rt.RunDecisions({"pushes": "allow", "young-packages": "deny"}, proxy_run, None)
+    mode.switch(request(reset=False))  # (high without reset: approves for the run, the allows stay)
+    assert mode.decisions.decide["pushes"] == "allow"
+    mode.switch(request())
+    assert mode.decisions.decide["pushes"] == "ask" and mode.decisions.decide["young-packages"] == "deny"
+    assert rt.read_decisions(proxy_run)["pushes"] == "ask"  # (where the proxy reads it: its next push asks)
+    assert mode.decisions.forget_allows() == []
+
+
 def test_the_administrators_minimum_and_the_starts_floor_hold_here_too(tmp_path, network, monkeypatch):
     events = []
     monkeypatch.setattr(rt, "safeguard_event", lambda kind, what, why, **fields: events.append((kind, what, why)))

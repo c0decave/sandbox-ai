@@ -87,3 +87,24 @@ def test_the_same_lines_outside_the_kit_stay_blocked():
     for path in ("sandbox/runtime.py", "sandbox/builtin/kits/hyperframes/skills/a/x.py", "bughunter/secret_scan.py"):
         assert blocked(path, line) == ["private-key"], path
         assert blocked(path, f'  echo "{EXAMPLE_ID}" | python3 secret_scan.py') == ["aws-access-key-id"], path
+
+
+def test_the_same_content_at_a_path_no_allow_covers_is_checked_there(tmp_path):
+    """Review 2026-12-02 r5-2: a pushed content was checked once, at the first of its paths - the same allowed lines at
+    another path (the kit's file copied to tests/, or a rule file's path_glob fixture copied to src/) were never
+    reported there. Each path is checked."""
+    import subprocess
+    line = '    ("RSA_KEY", SEV_CRITICAL, "private_key", r"' + HEADER + '"),\n'
+    for relative in (KIT_FILE, "tests/copied.py"):
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(line)
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.hooksPath=/dev/null",
+           "-C", str(tmp_path)]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "x"], check=True)
+    report = privacy.Report("x")
+    privacy.scan_commits(privacy.Git(tmp_path), privacy.builtin_rules(), ["HEAD"], report, [10 ** 9])
+    where = [finding.where for finding in report.findings if finding.pattern.severity == privacy.BLOCK]
+    assert where and all(entry.startswith("tests/copied.py:") for entry in where), where

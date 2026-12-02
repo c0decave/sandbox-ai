@@ -381,6 +381,16 @@ def add_profile(parent, sai, done=None, host=LOCAL, host_label=""):
             if status != 0 and first and existed is False:
                 err = ((err or out).strip() + "\n" + sai.remove_orphan_secret(fields["secret"], host)).strip()
                 out = ""
+            elif status != 0 and first:
+                # (the secret was kept before, or that could not be told: its value is the one typed now - a value
+                # kept is never read back, so the earlier one cannot be put back; said, never silently: review
+                # 2026-12-02 r5-6)
+                err = ((err or out).strip() + "\n" + (tr(
+                    "The secret {name} holds the account number typed now (its earlier value is gone).",
+                    name=printable(fields["secret"])) if existed else tr(
+                    "The secret {name} may hold the account number typed now: whether it was kept before could not "
+                    "be told.", name=printable(fields["secret"])))).strip()
+                out = ""
             if status != 0 or not value or first:
                 return (status, out, err), None
             kept = sai.set_secret(fields["secret"], value, host=host)

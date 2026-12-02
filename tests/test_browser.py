@@ -748,3 +748,86 @@ def test_the_browser_keeps_its_shared_memory_out_of_the_pods_dev_shm(tmp_path, k
     assert len(shm) == 1, argv
     assert {"rw", "nosuid", "nodev", "noexec"} <= set(shm[0].split(":", 1)[1].split(","))
     assert "size=512m" in shm[0]
+
+
+# -- review 2026-12-02 r4-7 ----------------------------------------------------------------------------------------
+
+def test_a_lock_of_a_live_browser_is_left_a_stale_one_is_cleared(tmp_path, monkeypatch):
+    """review 2026-12-02 r4-7: clear_locks removed Firefox's lock files without a look: a Firefox of yours that uses the
+    same kept profile folder lost its lock and a second one opened the profile. A lock names its owner (IP:+PID,
+    host-PID): one whose process is a live browser stays."""
+    profile = tmp_path / "profile"
+    profile.mkdir()
+
+    def lock(target):
+        for name in ("lock", ".parentlock"):
+            (profile / name).unlink(missing_ok=True)
+        (profile / "lock").symlink_to(target)
+        (profile / ".parentlock").write_text("")
+    live = {4242: "firefox-esr"}
+    monkeypatch.setattr(rt, "browser_process_name", lambda pid: live.get(pid))
+    lock("127.0.0.1:+4242")
+    assert rt.clear_locks("firefox", profile) == ["lock"], "a live Firefox holds it"
+    assert (profile / "lock").is_symlink() and (profile / ".parentlock").exists()
+    lock("127.0.0.1:+4343")  # (no such process: stale)
+    assert rt.clear_locks("firefox", profile) == []
+    assert not (profile / "lock").is_symlink() and not (profile / ".parentlock").exists()
+    live[5000] = None  # (a process of that number that is no browser: the number was reused)
+    lock("10.0.0.2:+5000")
+    assert rt.clear_locks("firefox", profile) == []
+    assert not (profile / "lock").is_symlink()
+    lock("not-a-lock")  # (no owner told: as before, cleared)
+    assert rt.clear_locks("firefox", profile) == []
+    # the real probe: this very process is no browser; a number nobody has is none
+    monkeypatch.undo()
+    assert rt.browser_process_name(2 ** 22 + 12345) is None and rt.browser_process_name(os.getpid()) is None
+
+
+def test_the_profile_folders_chmod_is_said_and_never_follows_a_link_at_its_end(tmp_path):
+    """review 2026-12-02 r4-7: --browser-profile DIR was chmodded 0700 following a link at its end, and the start did
+    not say it changed the folder's mode."""
+    real = tmp_path / "real"
+    real.mkdir(mode=0o755)
+    real.chmod(0o755)
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    a = start("--browser", "--browser-profile", str(link), "--workspace", str(tmp_path / "work"))
+    a.control_dir = tmp_path / "run" / "claude-1234abcd"
+    a.control_dir.parent.mkdir()
+    b.prepare_folders(a, s.launcher_namespace())
+    assert oct(real.stat().st_mode & 0o777) == "0o755", "the link's target was not touched"
+    note = " ".join(b.profile_folder_notes(a))
+    assert str(link) in note and "0700" in note and "link" in note
+    plain = tmp_path / "plain"
+    plain.mkdir(mode=0o755)
+    plain.chmod(0o755)
+    c = start("--browser", "--browser-profile", str(plain), "--workspace", str(tmp_path / "work"))
+    c.control_dir = a.control_dir
+    b.prepare_folders(c, s.launcher_namespace())
+    assert oct(plain.stat().st_mode & 0o777) == "0o700"
+    assert "0700" in " ".join(b.profile_folder_notes(c))
+    assert b.profile_folder_notes(start("--browser")) == []
+
+
+def test_the_run_cas_are_forgotten_on_the_host_when_the_run_ended_without_the_runtime(tmp_path, monkeypatch):
+    """review 2026-12-02 r4-7: forget_run_cas ran only on the container's clean exit - a killed container left the run's
+    CA in a kept Firefox profile. The launcher's own cleanup does it too, where certutil is on the host."""
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    (profile / "cert9.db").write_bytes(b"")
+    a = start("--browser", "firefox", "--browser-profile", str(profile), "--workspace", str(tmp_path / "work"))
+    calls = []
+    monkeypatch.setattr(b.shutil, "which", lambda name: "/usr/bin/certutil")
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, LISTED if argv[1] == "-L" and not calls[:-1] else "", "")
+    assert b.forget_run_cas_on_host(a, s.launcher_namespace(), run=run) == 2
+    assert calls and all(f"sql:{profile}" in argv for argv in calls)
+    calls.clear()
+    monkeypatch.setattr(b.shutil, "which", lambda name: None)
+    assert b.forget_run_cas_on_host(a, s.launcher_namespace(), run=run) == 0 and calls == []  # (no certutil here)
+    monkeypatch.setattr(b.shutil, "which", lambda name: "/usr/bin/certutil")
+    assert b.forget_run_cas_on_host(start("--browser", "chromium", "--browser-profile", str(profile)),
+                                    s.launcher_namespace(), run=run) == 0 and calls == []
+    assert b.forget_run_cas_on_host(start("--browser", "firefox"), s.launcher_namespace(), run=run) == 0

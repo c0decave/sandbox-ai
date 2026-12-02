@@ -396,7 +396,7 @@ def test_a_markdown_file_of_countless_remote_images_keeps_few_pictures(tmp_path,
 @pytest.mark.parametrize("look", ["system", "light", "hacker", "win311", "mac", "fallout", "amber"])
 @pytest.mark.parametrize("points", [0, 1, 3])
 @pytest.mark.parametrize("language", ["en", "de"])
-def test_the_git_server_note_never_needs_the_dialog_to_grow(qapp, wait, language, points, look):
+def test_the_git_server_note_never_needs_the_dialog_to_grow(qapp, wait, language, points, look, monkeypatch):
     """When the Git server's choice appears, the dialog had to grow: a window manager that keeps a dialog's size once it
     is shown (tiling, some Wayland compositors) left it as it was, and the note above the choice was cut to one line."""
     from PySide6.QtGui import QFont
@@ -410,7 +410,13 @@ def test_the_git_server_note_never_needs_the_dialog_to_grow(qapp, wait, language
     try:
         class Run:
             name, agent, run = "claude-abc", "claude", "r1"
-        widgets.window_close_controls()  # (as the app: every dialog's [x] makes room at its top as it is shown)
+        # (as the app: every dialog's [x] makes room at its top as it is shown - for this test only: installed for
+        # good, without the fitting that grows a dialog for it, it left every later dialog of the process a line short,
+        # GitHub CI 0.2.56: Add agent's note "needs 70 px high, has 48")
+        from PySide6.QtWidgets import QDialog, QMessageBox
+        for cls in (QDialog, QMessageBox):
+            monkeypatch.setattr(cls, "showEvent", cls.showEvent)
+        widgets.window_close_controls()
         dialog = credentials_page.GiveDialog(None, [Run()], secret="FORGE_TOKEN", git_hosts=["forge.example"])
         dialog.show()
         for _ in range(5):

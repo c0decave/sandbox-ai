@@ -450,8 +450,9 @@ TOR_NOTE = N_("Behind Tor this is {name}, not Tor Browser: sites can fingerprint
 KIND_NAMES = {"chromium": "Chromium", "firefox": "Firefox ESR", "torbrowser": "Tor Browser"}
 # Tor Browser (run.json "browser": {"kind": "torbrowser"}): what passes it, said where you browse.
 TOR_BROWSER_NOTE = N_("This is Tor Browser, yours alone: it goes straight to Tor's SocksPort, past the connection "
-                      "proxy - what passes it is not inspected and not seen by the privacy check of uploads; approvals and "
-                      "canaries do not apply. sandbox-ai net cut still stops it.")
+                      "proxy - what passes it is not inspected and not seen by the privacy check of uploads; approvals, "
+                      "canaries, the allow-list, the DNS blocklists and the secret guard do not apply. sandbox-ai net "
+                      "cut still stops it.")
 # The request the browser's container takes (browser.NEW_IDENTITY, in the folder of its VNC socket): Tor Browser started
 # anew on new circuits, a fresh profile emptied first.
 NEW_IDENTITY = "new-identity"
@@ -499,7 +500,9 @@ def display_state(folder):
         return None
     return {"size": pair(data["size"]), "max": pair(data.get("max")) or MAX_DISPLAY,
             "min": pair(data.get("min")) or MIN_DISPLAY, "resizable": data.get("resizable") is True,
-            "why": str(data["why"])[:600] if isinstance(data.get("why"), str) else None,
+            # (escaped: the browser's container writes it and the agent can influence that container - review
+            # 2026-12-02 r4-6; the status label shows it as plain text as well)
+            "why": printable_text(str(data["why"])[:600]) if isinstance(data.get("why"), str) else None,
             # (not started, or ended, for WHY: the name of its X socket was another process's - the agent's can be)
             "refused": data.get("refused") is True}
 
@@ -729,6 +732,7 @@ class BrowserPanel(QWidget):
         self.link.setObjectName("browserLink")
         self.status = QLabel()
         self.status.setWordWrap(True)
+        self.status.setTextFormat(Qt.TextFormat.PlainText)  # (it can hold text a container wrote: never markup)
         self.status.setObjectName("browserStatus")
         self.link_state, self.reconnecting = LINK_WAIT, False
         self.notice_timer = QTimer(self)

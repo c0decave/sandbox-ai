@@ -435,6 +435,8 @@ def test_doctor_says_nothing_ticked_is_fine_and_a_list_not_loaded_or_old_is_a_wa
     status, _, detail, hint = doctor.check_dns_lists({"enabled": ["a", "b"], "entries": 5,
                                                       "problems": ["B: not synced: nothing is refused by it yet"]})
     assert status == "warn" and "not synced" in detail and hint == "sandbox-ai dns-lists sync"
+    status, _, detail, _ = doctor.check_dns_lists({"enabled": [], "error": "x/dns-lists.json: damaged", "problems": []})
+    assert status == "warn" and "no DNS blocklist is enforced" in detail  # (review 2026-12-02 r4-3)
     test_catalog_for(fake_server[0], home, monkeypatch)  # (the real status of this machine)
     dl.enable(["fake-plain"])
     assert doctor.check_dns_lists()[0] == "warn"
@@ -460,3 +462,76 @@ def test_an_update_syncs_the_ticked_lists_along_and_says_so(home, fake_server, m
     said.clear()
     assert main.update_then_packages(lambda rest: 0, ["--check"]) == 0 and not said  # (a check fetches nothing)
     assert main.update_then_packages(lambda rest: 1, []) == 1 and not said  # (a failed update neither)
+
+
+# --- review 2026-12-02 r4-3, r4-9 ---------------------------------------------------------------------------------
+
+def test_a_choices_file_that_exists_but_is_damaged_is_an_error_never_nothing_ticked(home):
+    """review 2026-12-02 r4-3: read_config turned an unreadable or invalid dns-lists.json into 'nothing ticked'."""
+    assert dl.read_config()["enabled"] == []  # (no file: no choice made)
+    path = dl.config_file()
+    path.parent.mkdir(parents=True)
+    for text in ("{not json", "[]", "", json.dumps({"enabled": "all"}), json.dumps({"allow": []})):
+        path.write_text(text)
+        with pytest.raises(ValueError, match="dns-lists.json"):
+            dl.read_config()
+    path.write_text("{not json")
+    with pytest.raises(ValueError):
+        dl.enable(["hagezi-pro"])
+    assert path.read_text() == "{not json", "a damaged file is not written over"
+    info = dl.status()
+    assert info["enabled"] == [] and info["error"] and info["problems"] == [info["error"]]
+    assert "dns-lists.json" in "\n".join(dl.status_lines(info))
+    assert dl.main(["status"], out=lambda line: None) == 1
+    path.write_text(json.dumps({"enabled": ["hagezi-pro"]}))
+    assert dl.read_config()["enabled"] == ["hagezi-pro"]
+
+
+def test_a_redirect_is_checked_like_the_first_address_and_the_kelvin_sign_is_no_k(home, monkeypatch):
+    """review 2026-12-02 r4-9: urllib followed a redirect from https to plain http or ftp; U+212A lower-cased to a k."""
+    answers = {"/down": "http://example.test/list", "/ftp": "ftp://example.test/list", "/loop": "http://127.0.0.1:{port}/ok",
+               "/user": "https://user:pw@example.test/list"}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            target = answers.get(self.path)
+            if target is None:
+                body = b"a.example.com\n"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(302)
+            self.send_header("Location", target.format(port=server.server_address[1]))
+            self.end_headers()
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        import io
+        for path in ("/down", "/ftp", "/user"):
+            with pytest.raises(ValueError, match="https:// address"):
+                dl.fetch(base + path, io.BytesIO())
+        into = io.BytesIO()
+        assert dl.fetch(base + "/loop", into) == 14 and into.getvalue() == b"a.example.com\n"  # (loopback: as before)
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert dl.clean_name("Kaos.example.com") is None and dl.clean_name("K.Example.com") == "k.example.com"
+    assert dl.parse_line("0.0.0.0 Kaos.example.com") == []
+    assert dl.clean_name("*.Ads.Example.com.") == "ads.example.com"
+
+
+def test_proxy_settings_carry_the_exact_names_apart_from_the_exceptions(home, fake_server, monkeypatch):
+    """review 2026-12-02 r4-4: the names of --allow-host are not `dns-lists allow` entries."""
+    test_catalog_for(fake_server[0], home, monkeypatch)
+    dl.sync(["fake-plain"])
+    settings, _ = dl.proxy_settings(["fake-plain"], ["b.example.com"], exact=["z.example.com", "a.example.com"])
+    assert settings["allow"] == ["b.example.com"] and settings["allow_exact"] == ["a.example.com", "z.example.com"]
+    assert "allow_exact" not in dl.proxy_settings(["fake-plain"], ["b.example.com"])[0]
+    notes = dl.start_notes(["fake-plain"], [], [], empty=["fake-plain"])
+    assert len(notes) == 1 and "fake-plain" in notes[0] and "empty" in notes[0]

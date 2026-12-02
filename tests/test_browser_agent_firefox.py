@@ -110,6 +110,27 @@ def test_tor_browser_driven_by_the_agent_is_said_plainly_never_refused():
     assert "the agent can neither reach nor drive it" not in said
 
 
+def test_tor_browser_driven_by_the_agent_names_everything_it_skips_and_the_lists_that_do_not_hold():
+    """review 2026-12-02 r4-1: the agent's Tor Browser speaks SOCKS5 to tor itself - the connection proxy's allow-list,
+    the DNS stub and the DNS blocklists, the secret guard, canaries and the privacy check are all skipped. The start's
+    note says each of them, and with DNS lists in force says that they do not hold for this browser."""
+    a = checked("--browser", "torbrowser", "--browser-control", "agent", tor=True)
+    a._dns_lists_plan = {"settings": {"lists": [{"id": "x"}]}, "ids": ["hagezi-pro"], "missing": [], "unknown": [],
+                         "exceptions": [], "stale": [], "ticked": ["hagezi-pro"]}
+    said = " ".join(b.notes(a))
+    for words in ("allow-list", "DNS blocklists", "secret guard", "do not hold for this browser", "hagezi-pro",
+                  "canaries", "privacy check"):
+        assert words in said, words
+    plain = checked("--browser", "torbrowser", "--browser-control", "both", tor=True)
+    plain._dns_lists_plan = {"settings": None, "ids": [], "missing": [], "unknown": [], "exceptions": [], "stale": [],
+                             "ticked": []}
+    said = " ".join(b.notes(plain))
+    assert "allow-list" in said and "secret guard" in said and "do not hold for this browser" not in said
+    human = checked("--browser", "torbrowser", tor=True)
+    human._dns_lists_plan = a._dns_lists_plan
+    assert "do not hold for this browser" not in " ".join(b.notes(human))  # (yours alone: the human's own browser)
+
+
 def test_firefox_driven_by_the_agent_is_said_with_its_endpoint_and_server():
     a = checked("--browser", "firefox", "--browser-control", "agent")
     said = " ".join(b.notes(a))

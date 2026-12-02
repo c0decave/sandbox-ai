@@ -331,6 +331,11 @@ ACTIONS = [
      [["plugins", "attach", "web", "sandcastle@sandbox-ai", "--allow-findings", "--json"]]),
     ("POST", "/starts/web/kits-live/remove", {"name": "fresh", "kind": "skills", "confirm": True},
      [["kits", "detach", "web", "fresh", "--kind=skills", "--json"]]),
+    # one part of a kept kit: the page passes the human's answer (review 2026-12-02 r5-5)
+    ("POST", "/starts/web/kits-live/remove", {"name": "fresh", "part": "this-run", "confirm": True},
+     [["kits", "detach", "web", "fresh", "--this-run", "--json"]]),
+    ("POST", "/starts/web/kits-live/remove", {"name": "fresh", "part": "whole-kit", "confirm": True},
+     [["kits", "detach", "web", "fresh", "--whole-kit", "--json"]]),
     ("POST", "/starts/web/kits-live/remove", {"plugin": "sandcastle@sandbox-ai", "confirm": True},
      [["plugins", "detach", "web", "sandcastle@sandbox-ai", "--json"]]),
     ("POST", "/starts/web/agent-restart", {"confirm": True}, [["kits", "restart-agent", "web", "--json"]]),

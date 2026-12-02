@@ -945,6 +945,41 @@ def dns_question_end(query):
     return None
 
 
+def dns_query_fault(query):
+    """Why QUERY is not one plain DNS query the blocklists can judge, or None: runtime.dns_query_fault's test - a
+    standard query (QR 0, opcode 0) with one question of plain labels (no compression pointer, none over 63 bytes),
+    no answer or authority records, an EDNS OPT record at most beside it, the packet ending there. Review
+    2026-12-02 r4-2: TorDnsFront handed every other shape to tor unchecked - a second question, a pointer to a name
+    further on or an opcode other than 0 carried a listed name past the lists."""
+    if len(query) < 12:
+        return "shorter than its header"
+    flags, qdcount, ancount, nscount, arcount = struct.unpack("!HHHHH", query[2:12])
+    if flags & 0x8000 or (flags >> 11) & 0xF:
+        return "not a standard query"
+    if qdcount != 1 or ancount or nscount or arcount > 1:
+        return "not one question alone"
+    end, size = 12, 0
+    while True:
+        if end >= len(query):
+            return "its name does not end"
+        length = query[end]
+        if not length:
+            break
+        if length > 63:
+            return "a compressed name or a label over 63 bytes"
+        end, size = end + 1 + length, size + 1 + length
+        if size > 254:
+            return "a name over 255 bytes"
+    end += 5  # the final zero, type and class
+    if end > len(query):
+        return "its question is cut off"
+    if arcount:
+        if query[end:end + 3] != b"\0\0\x29" or end + 11 > len(query):
+            return "an additional record other than EDNS"
+        end += 11 + struct.unpack("!H", query[end + 9:end + 11])[0]
+    return None if end == len(query) else "bytes past its records"
+
+
 DNS_LISTS_DIR = "/vpn/dns-lists"  # the host's DNS blocklists the start ticked (read-only; the launcher mounts them)
 DNS_LIST_FILE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}\.list")
 
@@ -973,6 +1008,8 @@ class DnsBlock:
             self.lists.append(({"list": str(entry.get("id", ""))[:64], "list_name": str(entry.get("name", ""))[:80],
                                 "category": str(entry.get("category", ""))[:40]}, data))
         self.allowed = {str(name).lower().rstrip(".") for name in config.get("allow") or [] if isinstance(name, str)}
+        # a start's --allow-host names: that very name only, not what is below it (review 2026-12-02 r4-4)
+        self.exact = {str(name).lower().rstrip(".") for name in config.get("allow_exact") or [] if isinstance(name, str)}
         self.asker = str(config.get("asker") or "agent")[:80]
 
     @staticmethod
@@ -996,13 +1033,13 @@ class DnsBlock:
         parts = name.split(".")[-24:]
         parents = [".".join(parts[index:]) for index in range(max(1, len(parts) - 1))]
         if not self.lists or not name or "\n" in name or any(parent in self.allowed for parent in parents) \
-                or name in self.allowed:
+                or name in self.allowed or name in self.exact:
             return None
-        if not name.isascii():
-            return None
+        # Each parent on its own (as runtime.DnsList.matches does): a non-ASCII label low in the name must not end the
+        # search of the ASCII names above it (review 2026-12-02 r4-2).
         for meta, data in self.lists:
             for parent in parents:
-                if self.has(data, parent.encode("ascii")):
+                if parent.isascii() and self.has(data, parent.encode("ascii")):
                     return {**meta, "matched": parent}
         return None
 
@@ -1081,6 +1118,14 @@ class TorDnsFront:
         if len(query) < 12:
             return None
         end = dns_question_end(query)
+        if self.blocked is not None and self.blocked.lists and dns_query_fault(query):
+            # A question the lists cannot judge (two questions, a pointer, another opcode ...) is not handed to tor
+            # unchecked, as the agent's container's stub does not forward it (review 2026-12-02 r4-2): FORMERR, id and
+            # RD kept; a response is no question and gets no answer.
+            if struct.unpack("!H", query[2:4])[0] & 0x8000:
+                return None
+            flags = 0x8001 | (struct.unpack("!H", query[2:4])[0] & 0x0100)
+            return query[:2] + struct.pack("!HHHHH", flags, 0, 0, 0, 0)
         if self.blocked is not None and end is not None:
             name = dns_question_name(query)
             found = self.blocked.find(name) if name else None

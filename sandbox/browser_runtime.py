@@ -471,11 +471,49 @@ def forget_run_cas(cfg, profile, run=subprocess.run):
     return removed
 
 
+LOCK_OWNER = re.compile(r".*[:-]\+?([0-9]{1,9})")  # a lock's target: Firefox "IP:+PID", Chromium "HOST-PID"
+BROWSER_NAMES = ("firefox", "chrom", "tor-browser", "tor browser")  # (the name of a process, /proc/PID/comm)
+
+
+def browser_process_name(pid):
+    """The name of the live browser process PID, or None (no such process, none that is a browser, or not told)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return None
+    except OSError:  # (not ours to signal: it exists)
+        pass
+    try:
+        name = (Path("/proc") / str(pid) / "comm").read_text().strip()
+    except OSError:
+        return None
+    return name if any(word in name.lower() for word in BROWSER_NAMES) else None
+
+
 def clear_locks(kind, profile):
+    """The lock files of a browser that is gone out of PROFILE (a kept profile: its last run ended without removing
+    them). A lock names its owner (Firefox: lock -> IP:+PID, Chromium: SingletonLock -> HOST-PID): where that process
+    is a live browser the locks are LEFT - a browser of yours that uses the same folder (--browser-profile DIR) would
+    otherwise lose its lock and a second one open the profile (review 2026-12-02 r4-7). Returns the names left."""
+    held = []
+    for name in LOCKS[kind]:
+        path = Path(profile) / name
+        if path.is_symlink():
+            try:
+                owner = LOCK_OWNER.fullmatch(os.readlink(path))
+            except OSError:
+                owner = None
+            if owner and browser_process_name(int(owner[1])):
+                held.append(name)
+    if held:
+        print(f"sandbox-ai browser: {', '.join(held)} in its profile belongs to a browser that is still running; the "
+              "locks are left (close that browser, or use another profile folder)", file=sys.stderr)
+        return held
     for name in LOCKS[kind]:
         path = Path(profile) / name
         if path.is_symlink() or path.is_file():
             path.unlink()
+    return held
 
 
 class Restarts:

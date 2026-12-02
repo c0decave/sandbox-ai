@@ -13,6 +13,8 @@ import tempfile
 import threading
 import time
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -97,6 +99,48 @@ def test_a_tool_call_answered_with_an_error_logs_its_message():
     assert result["is_error"] is True and result["why"] == "-32602: Missing required parameter: file_path"
 
 
+SECRET = "hunter2-custom-credential-value"  # a value of the run's (a secret given to it), not one a pattern knows
+
+
+def test_a_value_of_the_runs_in_an_error_text_or_on_the_servers_error_output_is_masked():
+    """Review 2026-12-02 r2-5: the call's arguments were masked with the run's own secret values, its error text (the
+    log's "why") and the server's error output only by the patterns - a key the server repeated stood in the log."""
+    code = FAILING.replace('"result": {"content": [{"type": "text", "text": text}], "isError": True}',
+                           '"error": {"code": -32000, "message": "auth failed for key ' + SECRET + '"}')
+    code = code.replace("import json, sys", "import json, sys\nprint('token was " + SECRET + "', file=sys.stderr, "
+                        "flush=True)", 1)
+    out = io.StringIO()
+    gate = rt.McpGateway({"server": "files"}, out, values=[SECRET])
+    sock = Path(tempfile.mkdtemp(prefix="mcp-", dir="/tmp")) / "s.sock"
+    threading.Thread(target=rt.mcp_serve, args=(str(sock), [sys.executable, "-I", "-c", code]),
+                     kwargs={"cwd": "/", "out": out, "gateway": gate}, daemon=True).start()
+    deadline = time.monotonic() + 5
+    while not sock.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    errors = io.StringIO()
+    real = sys.stderr
+    sys.stderr = errors  # (the server's error output goes to the supervisor's log: stderr)
+    try:
+        with socket.socket(socket.AF_UNIX) as client:
+            client.connect(str(sock))
+            client.sendall((json.dumps({"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                                        "params": {"name": "open_file", "arguments": {"key": SECRET}}})
+                            + "\n").encode())
+            client.settimeout(5)
+            client.makefile("r").readline()
+        result, = records(out, "result")
+        deadline = time.monotonic() + 5
+        while "token was" not in errors.getvalue() and time.monotonic() < deadline:
+            time.sleep(0.02)
+    finally:
+        sys.stderr = real
+    assert result["why"] == "-32000: auth failed for key [redacted]"
+    assert "token was [redacted]" in errors.getvalue() and SECRET not in errors.getvalue() + out.getvalue()
+    tail = rt.StderrTail(hide=gate.hidden)
+    tail.add("fatal: " + SECRET)
+    assert SECRET not in tail.why(None, wait=0)
+
+
 def test_a_server_that_ends_by_itself_says_why_in_its_log():
     sock, out = serve(DYING)
     with socket.socket(socket.AF_UNIX) as client:
@@ -136,3 +180,42 @@ def test_mcp_logs_follow_prints_what_its_supervisor_log_gets(tmp_path, monkeypat
     assert m.logs("radare2", lines=5, follow=True, out=said.append, rounds=1, sleep=later) == 0
     assert "    mcp-server: first" in said
     assert said[-1] == "mcp-server: [ERROR] open_file: Failed to open file /work/x: no such file", said
+
+
+def test_a_failed_answer_without_an_error_text_passes_where_the_run_has_secret_values():
+    """Review 2026-12-02 r5-1: masking the run's values in the log's "why" raised on an answer without an error text
+    (isError with no text, an empty error) - the thread carrying the server's answers ended, and the call hung."""
+    gate = rt.McpGateway({"server": "files"}, io.StringIO(), values=[SECRET])
+    assert gate.hidden(None) is None and gate.hidden("") == ""
+    code = FAILING.replace('"result": {"content": [{"type": "text", "text": text}], "isError": True}',
+                           '"result": {"content": [], "isError": True}')
+    out = io.StringIO()
+    gate = rt.McpGateway({"server": "files"}, out, values=[SECRET])
+    sock = Path(tempfile.mkdtemp(prefix="mcp-", dir="/tmp")) / "s.sock"
+    threading.Thread(target=rt.mcp_serve, args=(str(sock), [sys.executable, "-I", "-c", code]),
+                     kwargs={"cwd": "/", "out": out, "gateway": gate}, daemon=True).start()
+    deadline = time.monotonic() + 5
+    while not sock.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    with socket.socket(socket.AF_UNIX) as client:
+        client.connect(str(sock))
+        client.sendall((json.dumps({"jsonrpc": "2.0", "id": 11, "method": "tools/call",
+                                    "params": {"name": "open_file", "arguments": {}}}) + "\n").encode())
+        client.settimeout(5)
+        answer = json.loads(client.makefile("r").readline())
+    assert answer["result"]["isError"] is True
+    result, = records(out, "result")
+    assert result["is_error"] is True and "why" not in result
+
+
+@pytest.mark.parametrize("line, kept", [
+    ("X-Api-Key: abcd1234efgh", "abcd1234efgh"), ("Cookie: session=abcdef12; theme=dark", "abcdef12"),
+    ("Set-Cookie: sid=xyz12345; Path=/", "xyz12345"), ("client_secret: 'abcdef'", "abcdef"),
+    ("api_key=abcdefghijklmnop", "abcdefghijklmnop"), ("password: hunter22", "hunter22"),
+    ("Authorization: Bearer abcdefgh12345", "abcdefgh12345")])
+def test_a_secret_a_server_prints_in_a_headers_or_a_configurations_form_is_masked_in_the_log(line, kept):
+    """Review 2026-12-02 r5-4: what a server printed of its own configuration or a request's headers reached
+    supervisor.log - the request patterns know JSON keys, form fields and options, not "X-Api-Key: ..."."""
+    out = io.StringIO()
+    rt.relay_server_stderr(io.BytesIO((line + "\nlistening on port 8080\n").encode()), out)
+    assert kept not in out.getvalue() and "[redacted]" in out.getvalue() and "port 8080" in out.getvalue()

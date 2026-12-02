@@ -843,6 +843,8 @@ def check_dns_lists(status=None):
             status = loaded.status()
     except Exception as exc:  # noqa: BLE001 - the other checks still run
         return "skip", DNS_LISTS_CHECK, f"not checked: {exc}", ""
+    if status.get("error"):  # (a damaged choices file: no list is enforced, review 2026-12-02 r4-3)
+        return "warn", DNS_LISTS_CHECK, f"no DNS blocklist is enforced: {status['error']}", "sandbox-ai dns-lists status"
     if not status.get("enabled"):
         return "ok", DNS_LISTS_CHECK, "none ticked (sandbox-ai dns-lists catalog: names a sandbox may not look up)", ""
     detail = f"{len(status['enabled'])} ticked, {status.get('entries', 0)} entries here"

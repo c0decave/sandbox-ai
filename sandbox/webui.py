@@ -3110,9 +3110,14 @@ class Api:
             raise Refused(400, "name is the skill, subagent or command (its file name), or the kit")
         if kind not in (None, "", "skills", "agents", "commands", "prompts"):
             raise Refused(400, "kind is skills, agents, commands or prompts")
+        # One part of a kit kept for the later starts: the CLI asks which (only this run, or the whole kit) and the
+        # page passes the answer (review 2026-12-02 r5-5: it never could, and showed the refusal only).
+        part = body.get("part")
+        if part not in (None, "", "this-run", "whole-kit"):
+            raise Refused(400, "part is this-run or whole-kit")
         confirmed(body, "kits-detach", f"{name} from {start}")
         return self.json_of(params["host"], ["kits", "detach", start, name, *([f"--kind={kind}"] if kind else []),
-                                             *flags], timeout=120)
+                                             *([f"--{part}"] if part else []), *flags], timeout=120)
 
     def agent_restart(self, params, body):
         """sandbox-ai kits restart-agent START --json: the agent of the running start started again in its tmux window,

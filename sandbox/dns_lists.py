@@ -175,7 +175,10 @@ def check_url(url):
 
 def clean_name(text):
     """TEXT as a lower-case domain name in the lists' form (no wildcard, no dot at the end), or None."""
-    name = text.strip().lower().rstrip(".")
+    text = text.strip()
+    if not text.isascii():  # (U+212A, the Kelvin sign, lower-cases to "k": review 2026-12-02 r4-9)
+        return None
+    name = text.lower().rstrip(".")
     if name.startswith("*."):
         name = name[2:]
     name = name.lstrip(".")
@@ -337,7 +340,29 @@ def entry_status(entry, info, enabled, directory=None, now=None, verify=False):
 # --- the human's choices ---------------------------------------------------------------------------------------
 
 def read_config(path=None):
-    data = read_json(path or config_file(), 4 << 20) or {}
+    """Your choices (dns-lists.json). A file that is not there is no choice made; one that is there but cannot be read
+    or is not what this module writes is a ValueError (review 2026-12-02 r4-3): it used to become 'nothing ticked',
+    and a start enforced no list without a word."""
+    path = Path(path or config_file())
+    try:
+        raw = path.read_bytes()[:4 << 20]
+    except FileNotFoundError:
+        raw = None
+    except OSError as exc:
+        raise ValueError(f"{printable(path)}: your DNS blocklist choices cannot be read ({printable(exc.strerror or exc)})"
+                         ) from None
+    data = {}
+    if raw is not None:
+        try:
+            data = json.loads(raw)
+        except (ValueError, RecursionError):
+            data = None
+        if not isinstance(data, dict) or any(
+                key in data and not isinstance(data[key], expected)
+                for key, expected in (("enabled", list), ("muted", list), ("allow", dict))):
+            raise ValueError(f"{printable(path)}: your DNS blocklist choices are not valid JSON of the form "
+                             "sandbox-ai writes, so none would be ticked: repair or remove the file "
+                             "(sandbox-ai dns-lists status)")
     allow = data.get("allow") if isinstance(data.get("allow"), dict) else {}
     projects = allow.get("projects") if isinstance(allow.get("projects"), dict) else {}
     return {"enabled": [i for i in data.get("enabled", []) if isinstance(i, str) and ID.fullmatch(i)]
@@ -503,10 +528,19 @@ def fetch(url, into, limit=SIZE_LIMIT, timeout=FETCH_TIMEOUT, total=FETCH_TOTAL)
     import urllib.error
     import urllib.request
     check_url(url)
+
+    class Checked(urllib.request.HTTPRedirectHandler):
+        """Every redirect is looked at as the first address was (review 2026-12-02 r4-9): no step down from https to
+        plain http (or to ftp, which urllib would follow), no address with a user or password."""
+
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            check_url(urllib.parse.urljoin(req.full_url, newurl))
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
     request = urllib.request.Request(url, headers={"User-Agent": "sandbox-ai-dns-lists", "Accept": "*/*"})
     begun, size = time.monotonic(), 0
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as answer:  # noqa: S310 - check_url
+        with urllib.request.build_opener(Checked).open(request, timeout=timeout) as answer:  # noqa: S310 - check_url
             declared = answer.headers.get("Content-Length")
             if declared and declared.isdigit() and int(declared) > limit:
                 raise ValueError(f"{printable(url)}: larger than {limit >> 20} MiB")
@@ -612,7 +646,11 @@ def status(directory=None, now=None, catalog=None, config=None, verify=False):
     "problems": [text], "entries"}. Reads the state only (never the lists) unless VERIFY."""
     directory = Path(directory) if directory is not None else data_dir()
     catalog = catalog or load_catalog()
-    config = config or read_config()
+    try:
+        config = config or read_config()
+    except ValueError as exc:  # (said as the one problem: nothing is ticked as far as a start can tell)
+        return {"directory": str(directory), "enabled": [], "lists": [], "muted": [], "stale": False, "entries": 0,
+                "problems": [str(exc)], "error": str(exc)}
     state = read_state(directory)
     enabled = enabled_ids(catalog, config)
     rows = [entry_status(entry, state.get(entry["id"]), entry["id"] in enabled, directory, now, verify)
@@ -624,6 +662,8 @@ def status(directory=None, now=None, catalog=None, config=None, verify=False):
 
 def status_lines(info, colour=None):
     t = module("textout")
+    if info.get("error"):
+        return [t.style(f"problem: {info['error']}", "bad", colour)]
     if not info["enabled"]:
         return ["no DNS blocklist is ticked: nothing is refused by name beyond your allow-list",
                 "Tick some: sandbox-ai dns-lists catalog, then sandbox-ai dns-lists enable ID... (or --recommended)"]
@@ -671,9 +711,11 @@ def start_lists(chosen=None, off=False, default=None, catalog=None, config=None)
     return [ident for ident in dict.fromkeys(wanted) if ident in known], [ident for ident in wanted if ident not in known]
 
 
-def proxy_settings(ids, exceptions=(), directory=None, catalog=None, asker=None, muted=()):
+def proxy_settings(ids, exceptions=(), directory=None, catalog=None, asker=None, muted=(), exact=()):
     """proxy.json's "dns_lists" (runtime.DnsBlocklists): the lists to search, which exist here (a ticked list that is
-    not synced refuses nothing), and the names that pass anyway. Returns (settings, missing)."""
+    not synced refuses nothing), and the names that pass anyway: EXCEPTIONS (yours, `dns-lists allow`) with the names
+    below them, EXACT (a start's --allow-host names) that very name only (review 2026-12-02 r4-4). Returns
+    (settings, missing)."""
     known = lists_by_id(catalog)
     directory = Path(directory) if directory is not None else data_dir()
     lists, missing = [], []
@@ -687,12 +729,14 @@ def proxy_settings(ids, exceptions=(), directory=None, catalog=None, asker=None,
         lists.append({"id": ident, "name": entry["name"], "category": entry["category"],
                       "kind": entry.get("kind", "domains"), "file": f"{ident}.list"})
     settings = {"lists": lists, "allow": sorted(set(exceptions)), "muted": sorted(set(muted))}
+    if exact:
+        settings["allow_exact"] = sorted(set(exact))
     if asker:
         settings["asker"] = asker
     return settings, missing
 
 
-def start_notes(ids, missing, unknown, stale=(), covered=(), recommend=False):
+def start_notes(ids, missing, unknown, stale=(), covered=(), recommend=False, empty=()):
     """The lines a start says about the lists: ticked but not synced, stale, a host it allows that a list has, an
     unknown id, and (modes high and paranoid, nothing ticked: RECOMMEND) a suggestion."""
     notes = []
@@ -701,6 +745,10 @@ def start_notes(ids, missing, unknown, stale=(), covered=(), recommend=False):
     if missing:
         notes.append(f"note: the DNS blocklist{'s' if len(missing) > 1 else ''} {', '.join(missing)} {'are' if len(missing) > 1 else 'is'} "
                      "ticked but not synced on this machine, so nothing is refused by it: sandbox-ai dns-lists sync")
+    if empty:
+        notes.append(f"note: the DNS blocklist file{'s' if len(empty) > 1 else ''} of {', '.join(empty)} "
+                     f"{'are' if len(empty) > 1 else 'is'} empty on this machine, so nothing is refused by "
+                     f"{'them' if len(empty) > 1 else 'it'}: sandbox-ai dns-lists sync")
     if stale:
         notes.append(f"note: the DNS blocklist copies of {', '.join(stale)} are older than {STALE_DAYS} days: "
                      "sandbox-ai dns-lists sync")
@@ -822,7 +870,9 @@ def catalog_lines(document, colour=None):
 def parser():
     p = argparse.ArgumentParser(prog="sandbox-ai dns-lists", description=__doc__.split("\n\n")[0],
                                 epilog="Nothing is looked up outside this machine except by sync, which downloads "
-                                       "the lists you ticked from their projects.")
+                                       "the lists you ticked from their projects. The lists judge names: a CNAME that "
+                                       "hides a listed name behind an unlisted one, and a raw TCP connection to an "
+                                       "allowed IP address, are not covered by them.")
     sub = p.add_subparsers(dest="command")
     for name, text in (("catalog", "The lists, by category, with what is ticked"),
                        ("status", "What is ticked, how old each copy is, how many names")):
@@ -877,7 +927,7 @@ def main(argv=None, out=print):
             info = status()
             for line in [json.dumps(info, indent=2)] if a.json else status_lines(info):
                 out(line)
-            return 0
+            return 1 if info.get("error") else 0  # (a damaged choices file: said, and not "fine")
         if a.command == "enable":
             ids = list(a.ids) + (recommended() if a.recommended else [])
             if not ids:

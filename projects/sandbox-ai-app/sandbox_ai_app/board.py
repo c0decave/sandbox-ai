@@ -3144,7 +3144,8 @@ def capabilities(board, launcher=None, definitions=None, bases=None):
     if browser is not None and values_.get("--browser") == "torbrowser":
         # Its own way past the connection proxy, said where the risks are listed (as --no-proxy is).
         add("reach", "warn", tr("Tor Browser goes straight to Tor's SocksPort, past the connection proxy: what passes "
-                               "it is not inspected, and the privacy check of uploads does not see it"), browser, 5)
+                               "it is not inspected, and the allow-list, the DNS blocklists, the secret guard and the privacy "
+                               "check of uploads do not apply to it"), browser, 5)
     if browser is not None and values_.get("--browser"):
         control = values_.get("--browser-control") or "human"
         if control in ("agent", "both"):
@@ -3152,8 +3153,10 @@ def capabilities(board, launcher=None, definitions=None, bases=None):
                 ("; " + tr("whatever you sign in to there, the agent can use") if control == "both" else ""),
                 browser, 8 if control == "both" else 5)
             if values_.get("--browser") == "torbrowser":  # (a note, no gate: the user's rule)
-                add("reach", "warn", tr("The agent drives Tor Browser: what it sends there is not inspected either, it "
-                                        "can change its settings, and sites can tell it is driven"), browser, 8)
+                add("reach", "warn", tr("The agent drives Tor Browser: it skips the connection proxy altogether - the "
+                                        "allow-list, the DNS blocklists, the secret guard, canaries, the privacy "
+                                        "check and approvals do not apply - it can change its settings, and sites "
+                                        "can tell it is driven"), browser, 8)
         profile = str(values_.get("--browser-profile") or "fresh")
         if profile not in ("fresh", "session"):
             add("write", "warn", tr("The browser keeps its profile (logins, cookies) in {path}", path=printable(profile)),

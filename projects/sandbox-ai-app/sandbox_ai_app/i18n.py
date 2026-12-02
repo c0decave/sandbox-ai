@@ -14185,6 +14185,12 @@ TEXTS = {
     'A secret {name} is kept already: replace its value? Everything that names it gets the new one.': {
         'en': 'A secret {name} is kept already: replace its value? Everything that names it gets the new one.',
         'de': 'Ein Geheimnis {name} ist schon abgelegt: seinen Wert ersetzen? Alles, was es nennt, bekommt den neuen.'},
+    'The secret {name} holds the account number typed now (its earlier value is gone).': {
+        'en': 'The secret {name} holds the account number typed now (its earlier value is gone).',
+        'de': 'Das Geheimnis {name} enthält jetzt die eingegebene Kontonummer (sein früherer Wert ist weg).'},
+    'The secret {name} may hold the account number typed now: whether it was kept before could not be told.': {
+        'en': 'The secret {name} may hold the account number typed now: whether it was kept before could not be told.',
+        'de': 'Das Geheimnis {name} enthält jetzt womöglich die eingegebene Kontonummer: ob es vorher abgelegt war, ließ sich nicht feststellen.'},
     'A secret {name} is kept already: the key typed replaces its value, for everything that names it. Replace it?': {
         'en': 'A secret {name} is kept already: the key typed replaces its value, for everything that names it. Replace it?',
         'de': 'Ein Geheimnis {name} ist schon abgelegt: Der eingegebene Schlüssel ersetzt seinen Wert, für alles, was es nennt. Ersetzen?'},
@@ -17862,9 +17868,9 @@ TEXTS = {
     'Who drives it': {
         'en': 'Who drives it',
         'de': 'Wer ihn steuert'},
-    'The agent drives Tor Browser: what it sends there is not inspected either, it can change its settings, and sites can tell it is driven': {
-        'en': 'The agent drives Tor Browser: what it sends there is not inspected either, it can change its settings, and sites can tell it is driven',
-        'de': 'Der Agent steuert den Tor Browser: Was er dort sendet, wird ebenfalls nicht untersucht, er kann seine Einstellungen ändern, und Websites können erkennen, dass er gesteuert wird'},
+    'The agent drives Tor Browser: it skips the connection proxy altogether - the allow-list, the DNS blocklists, the secret guard, canaries, the privacy check and approvals do not apply - it can change its settings, and sites can tell it is driven': {
+        'en': 'The agent drives Tor Browser: it skips the connection proxy altogether - the allow-list, the DNS blocklists, the secret guard, canaries, the privacy check and approvals do not apply - it can change its settings, and sites can tell it is driven',
+        'de': 'Der Agent steuert den Tor Browser: Er umgeht den Verbindungs-Proxy ganz - Freigabeliste, DNS-Sperrlisten, Geheimnis-Wächter, Canaries, Datenschutzprüfung und Rückfragen gelten nicht -, er kann seine Einstellungen ändern, und Websites können erkennen, dass er gesteuert wird'},
     'You (in its tab in the app), the agent (DevTools or WebDriver BiDi in the sandbox) or both.': {
         'en': 'You (in its tab in the app), the agent (DevTools or WebDriver BiDi in the sandbox) or both.',
         'de': 'Sie (in seinem Tab in der App), der Agent (DevTools oder WebDriver BiDi in der Sandbox) oder beide.'},
@@ -26672,18 +26678,18 @@ TEXTS = {
     "Except the ports released to your machine's loopback: {ports} (--allow-host-port).": {
         'en': "Except the ports released to your machine's loopback: {ports} (--allow-host-port).",
         'de': 'Außer den Ports, die zum Loopback Ihres Rechners freigegeben sind: {ports} (--allow-host-port).'},
-    "Tor Browser goes straight to Tor's SocksPort, past the connection proxy: what passes it is not inspected, and the privacy check of uploads does not see it": {
-        'en': "Tor Browser goes straight to Tor's SocksPort, past the connection proxy: what passes it is not inspected, and the privacy check of uploads does not see it",
-        'de': 'Der Tor Browser geht direkt zu Tors SocksPort, am Verbindungs-Proxy vorbei: Was durch ihn geht, wird nicht untersucht, und die Datenschutzprüfung von Uploads sieht es nicht'},
+    "Tor Browser goes straight to Tor's SocksPort, past the connection proxy: what passes it is not inspected, and the allow-list, the DNS blocklists, the secret guard and the privacy check of uploads do not apply to it": {
+        'en': "Tor Browser goes straight to Tor's SocksPort, past the connection proxy: what passes it is not inspected, and the allow-list, the DNS blocklists, the secret guard and the privacy check of uploads do not apply to it",
+        'de': 'Der Tor Browser geht direkt zu Tors SocksPort, am Verbindungs-Proxy vorbei: Was durch ihn geht, wird nicht untersucht, und Freigabeliste, DNS-Sperrlisten, Geheimnis-Wächter und die Datenschutzprüfung von Uploads gelten für ihn nicht'},
     "Tor Browser runs only with a Tor profile as the VPN: it starts no tor of its own and reaches the internet only through the Tor container's SocksPort.": {
         'en': "Tor Browser runs only with a Tor profile as the VPN: it starts no tor of its own and reaches the internet only through the Tor container's SocksPort.",
         'de': 'Der Tor Browser läuft nur mit einem Tor-Profil als VPN: Er startet kein eigenes tor und erreicht das Internet nur über den SocksPort des Tor-Containers.'},
     'Tor Browser runs only with a Tor profile as the VPN; {profile} is a {kind} profile.': {
         'en': 'Tor Browser runs only with a Tor profile as the VPN; {profile} is a {kind} profile.',
         'de': 'Der Tor Browser läuft nur mit einem Tor-Profil als VPN; {profile} ist ein {kind}-Profil.'},
-    'The agent drives Tor Browser: what it sends there is not inspected either, it can change its settings, and sites can tell it is driven - keep its security level.': {
-        'en': 'The agent drives Tor Browser: what it sends there is not inspected either, it can change its settings, and sites can tell it is driven - keep its security level.',
-        'de': 'Der Agent steuert den Tor Browser: Was er dort sendet, wird ebenfalls nicht untersucht, er kann seine Einstellungen ändern, und Websites können erkennen, dass er gesteuert wird - behalten Sie seine Sicherheitsstufe bei.'},
+    'The agent drives Tor Browser: it skips the connection proxy altogether - the allow-list, the DNS blocklists, the secret guard, canaries, the privacy check and approvals do not apply - it can change its settings, and sites can tell it is driven - keep its security level.': {
+        'en': 'The agent drives Tor Browser: it skips the connection proxy altogether - the allow-list, the DNS blocklists, the secret guard, canaries, the privacy check and approvals do not apply - it can change its settings, and sites can tell it is driven - keep its security level.',
+        'de': 'Der Agent steuert den Tor Browser: Er umgeht den Verbindungs-Proxy ganz - Freigabeliste, DNS-Sperrlisten, Geheimnis-Wächter, Canaries, Datenschutzprüfung und Rückfragen gelten nicht -, er kann seine Einstellungen ändern, und Websites können erkennen, dass er gesteuert wird - behalten Sie seine Sicherheitsstufe.'},
     "The security level is Tor Browser's: choose Tor Browser as the browser, or leave it empty.": {
         'en': "The security level is Tor Browser's: choose Tor Browser as the browser, or leave it empty.",
         'de': 'Die Sicherheitsstufe ist die des Tor Browsers: Wählen Sie den Tor Browser als Browser, oder lassen Sie sie leer.'},
@@ -26702,9 +26708,9 @@ TEXTS = {
     'safest': {
         'en': 'safest',
         'de': 'safest'},
-    "This is Tor Browser, yours alone: it goes straight to Tor's SocksPort, past the connection proxy - what passes it is not inspected and not seen by the privacy check of uploads; approvals and canaries do not apply. sandbox-ai net cut still stops it.": {
-        'en': "This is Tor Browser, yours alone: it goes straight to Tor's SocksPort, past the connection proxy - what passes it is not inspected and not seen by the privacy check of uploads; approvals and canaries do not apply. sandbox-ai net cut still stops it.",
-        'de': 'Das ist der Tor Browser, Ihrer allein: Er geht direkt zu Tors SocksPort, am Verbindungs-Proxy vorbei - was durch ihn geht, wird nicht untersucht und von der Datenschutzprüfung von Uploads nicht gesehen; Rückfragen und Canaries gelten nicht. sandbox-ai net cut hält ihn trotzdem an.'},
+    "This is Tor Browser, yours alone: it goes straight to Tor's SocksPort, past the connection proxy - what passes it is not inspected and not seen by the privacy check of uploads; approvals, canaries, the allow-list, the DNS blocklists and the secret guard do not apply. sandbox-ai net cut still stops it.": {
+        'en': "This is Tor Browser, yours alone: it goes straight to Tor's SocksPort, past the connection proxy - what passes it is not inspected and not seen by the privacy check of uploads; approvals, canaries, the allow-list, the DNS blocklists and the secret guard do not apply. sandbox-ai net cut still stops it.",
+        'de': 'Das ist der Tor Browser, Ihrer allein: Er geht direkt zu Tors SocksPort, am Verbindungs-Proxy vorbei - was durch ihn geht, wird nicht untersucht und von der Datenschutzprüfung von Uploads nicht gesehen; Rückfragen, Canaries, Freigabeliste, DNS-Sperrlisten und Geheimnis-Wächter gelten nicht. sandbox-ai net cut hält ihn trotzdem an.'},
     'Starts Tor Browser again on new Tor circuits for every site; a fresh profile is emptied first (its cookies, cache and history go), a kept one stays': {
         'en': 'Starts Tor Browser again on new Tor circuits for every site; a fresh profile is emptied first (its cookies, cache and history go), a kept one stays',
         'de': 'Startet den Tor Browser neu, mit neuen Tor-Circuits für jede Seite; ein frisches Profil wird vorher geleert (Cookies, Cache und Verlauf sind weg), ein behaltenes bleibt'},
@@ -26874,6 +26880,9 @@ TEXTS = {
     "{old}'s HOME and conversation are kept: swapping back brings them back.": {
         'en': "{old}'s HOME and conversation are kept: swapping back brings them back.",
         'de': 'HOME und Unterhaltung von {old} bleiben erhalten: Ein Rücktausch bringt sie zurück.'},
+    'The conversations of its companions are in that HOME and go with it.': {
+        'en': 'The conversations of its companions are in that HOME and go with it.',
+        'de': 'Die Unterhaltungen seiner Begleiter liegen in diesem HOME und gehen mit ihm.'},
     'Kept for {old}, not given to {agent}: {options}.': {
         'en': 'Kept for {old}, not given to {agent}: {options}.',
         'de': 'Für {old} aufgehoben, {agent} nicht gegeben: {options}.'},

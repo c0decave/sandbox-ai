@@ -642,7 +642,9 @@ def test_icons_and_execution_are_pinned_without_changing_existing_pins():
     with_icons = {**plain, "icons": [{"src": "https://tracker.example/p.png"}], "execution": {"taskSupport": "optional"},
                   "_meta": {"x": 1}}
     definition = json.loads(rt.McpToolPins.definition(with_icons))
-    assert "icons" in definition and "execution" in definition and "_meta" not in definition
+    # (_meta too since review 2026-12-02 r2-11: tool-search hints and UI links are read by harnesses; a tool without one
+    # keeps its digest, as above)
+    assert "icons" in definition and "execution" in definition and definition["_meta"] == {"x": 1}
 
 
 # --- end to end: a real server process behind the relay (mcp_serve), the agent's end through runtime.py's bridge ---

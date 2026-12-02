@@ -59,6 +59,12 @@ def test_a_string_that_never_ends_does_not_grow_the_scan_without_bound():
     (b"\x1b[12;40R", False), (b"\x1b[?62;4c", False), (b"\x1b[0n", False), (b"\x1b[?2026;2$y", False),
     (b"\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\", False),
     (b"\x1b[I\x1b[12;40R", False), (b"\x1b[Ix", True),
+    # review 2026-12-02 r3-6: xterm.js answers more queries by itself - none of them is typing (the "(?)" waiting mark
+    # was cleared by them): secondary and tertiary attributes, kitty keyboard flags, size reports, colour scheme, version
+    (b"\x1b[>0;276;0c", False), (b"\x1b[=0c", False), (b"\x1b[?0u", False), (b"\x1b[?31u", False),
+    (b"\x1b[8;24;80t", False), (b"\x1b[4;600;800t", False), (b"\x1b[9;50;200t", False),
+    (b"\x1b[?997;1n", False), (b"\x1bP>|xterm.js(5.5.0)\x1b\\", False), (b"\x1b[>0;276;0c\x1b[?0u\x1b[8;24;80t", False),
+    (b"\x1b[>0;276;0cx", True), (b"\x1b[97u", True), (b"\x1b[1;5C", True), (b"\x1b[3~", True),
 ])
 def test_what_the_terminal_answers_by_itself_is_no_typing(data, typing):
     assert pty_bridge.is_typing(data) is typing
@@ -297,3 +303,13 @@ def test_the_screen_is_read_from_the_page(page, sai, wait):
     assert wait(lambda: (web.read_screen(got.append) or True) and got, 15)
     assert isinstance(got[0], str)
 
+
+
+def test_the_views_title_is_the_name_without_the_waiting_mark(page, sai):
+    """Review 2026-12-02 r3-10: TerminalView.title() is read for a name (the log line of a closing tab, the clipboard
+    question, "Paste into <tab>"): it must not carry the " (?)" of a tab that waits."""
+    web, _ = two_tabs(page, sai)
+    name = web.title()
+    web.attention.emit("bell")
+    assert page.tabs.tabText(page.tabs.indexOf(web)).endswith(" (?)")
+    assert web.title() == name and not web.title().endswith("(?)")

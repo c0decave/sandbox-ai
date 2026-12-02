@@ -11580,6 +11580,28 @@ def test_host_header_problem(scenario):
         assert rt.host_header_problem([("Host", "myendpoint.hf.space:8443")], "https", 8443, names) is None
 
 
+def test_origin_host(scenario):
+    """The host a verified origin names: a name in lower case without its dot, an address in its usual form."""
+    if scenario == "happy":
+        assert rt.origin_host("Git.Example.org.") == "git.example.org"
+    elif scenario == "sad":
+        assert rt.origin_host("10.0.0.5:8080") == "10.0.0.5"
+    else:
+        assert rt.origin_host("[::1]:8443") == "::1" and rt.origin_host("2001:db8::1") == "2001:db8::1"
+
+
+def test_redact_log_line(scenario):
+    """A log line's secrets in a header's or a configuration's form masked, besides SECRET_TEXT's (review r5-4)."""
+    if scenario == "happy":
+        assert rt.redact_log_line("X-Api-Key: abcd1234efgh") == "X-Api-Key: [redacted]"
+    elif scenario == "sad":
+        assert rt.redact_log_line("listening on port 8080, the token is fine") == \
+            "listening on port 8080, the token is fine"
+    else:
+        assert rt.redact_log_line("client_secret: 'abc'") == "client_secret: '[redacted]'"
+        assert "hunter22" not in rt.redact_log_line("password=hunter22")
+
+
 def test_verified_authority(scenario):
     """Review 5 M1: a request is shown and logged as where it goes; a different Host is only a claim."""
     record = {"destination": "198.51.100.7:443"}
@@ -14727,6 +14749,24 @@ def test_live_socket(scenario):
             with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as datagram:
                 datagram.bind(str(directory / "d"))
                 assert s.live_socket(directory / "d")
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def test_socket_state(scenario):
+    directory = short_dir("ss-")
+    try:
+        if scenario == "happy":
+            with listening_socket(directory / "s"):
+                assert s.socket_state(directory / "s") == "live"
+        elif scenario == "sad":
+            listening_socket(directory / "s").close()
+            assert s.socket_state(directory / "s") == "stale" and s.socket_state(directory / "gone") == "stale"
+        else:  # a datagram socket: someone is there; a path no connect can take: not told (the long paths: below)
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as datagram:
+                datagram.bind(str(directory / "d"))
+                assert s.socket_state(directory / "d") == "live"
+            assert s.socket_state("x" * 300) in ("unknown", "stale")
     finally:
         shutil.rmtree(directory, ignore_errors=True)
 
@@ -24536,7 +24576,8 @@ def test_preset_value_fixes(scenario):
         assert fix["why"] == "only you can say it (an address); a start on a terminal asks for it"
     elif scenario == "sad":
         assert s.preset_value_fixes(needing(), ["claude", "--preset", "web"]) == []
-    else:  # no label or hint: the name; hint-less why; several values: one fix each; escapes; the fix options leave
+    else:  # no label or hint: the name; hint-less why; several values: one fix each, one command; escapes; the fix
+        # options leave
         port = ("port", {"kind": "port"})
         found = s.preset_value_fixes(needing(port, ("x", {"label": "A\x1b[0m"})), ["claude", "-fx", "-fo", "mcp:x",
                                                                                     "--preset", "web"])
@@ -24544,7 +24585,12 @@ def test_preset_value_fixes(scenario):
         assert found[0]["missing"] == "the preset web needs port" and found[0]["why"] == \
             "only you can say it; a start on a terminal asks for it"
         assert "\x1b" not in found[1]["missing"]
-        assert found[0]["commands"] == [["sandbox-ai", "claude", "--preset", "web", "--preset-value", "port=VALUE"]]
+        # (one command gives them all, with the first: one per value was refused again for the others - review
+        # 2026-12-02 r2-8)
+        assert found[0]["commands"] == [["sandbox-ai", "claude", "--preset", "web", "--preset-value", "port=VALUE",
+                                         "--preset-value", "x=VALUE"]]
+        assert found[1]["commands"] == [] and s.FIXES.block(found) == [
+            "sandbox-ai claude --preset web --preset-value port=VALUE --preset-value x=VALUE"]
 
 
 def test_plan_beside_values(scenario, monkeypatch):
@@ -24953,3 +24999,59 @@ def test_logger_kept(scenario):
                                             "Resource temporarily unavailable); it starts again in 0 s"]
     else:  # the same kind three times: said once
         assert len(calls) == 4 and len(said) == 1 and "OSError" in said[0]
+
+
+
+def deep_socket_dir(prefix):
+    """A folder whose path is longer than a Unix socket path may be (107 bytes), and a socket made in it through an
+    open descriptor of it."""
+    root = short_dir(prefix)
+    directory = root
+    while len(str(directory)) < 130:
+        directory = directory / ("d" * 40)
+    directory.mkdir(parents=True)
+    return root, directory
+
+
+def bind_in(directory, name, kind=socket.SOCK_STREAM):
+    folder = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        listener = socket.socket(socket.AF_UNIX, kind)
+        listener.bind(f"/proc/self/fd/{folder}/{name}")
+    finally:
+        os.close(folder)
+    return listener
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc")
+def test_live_socket_at_a_path_beyond_the_unix_limit_review_2026_12_02_r4_8():
+    """review 2026-12-02 r4-8: connect() raised OSError for a path over 107 bytes and `except OSError: return True` made
+    every such socket - a stale one too - a live one. Connected through the folder's descriptor now; where that cannot be
+    done the state is 'unknown' (live_socket stays True: you decide), said with a softer warning."""
+    root, directory = deep_socket_dir("r48-")
+    try:
+        assert len(str(directory / "s")) > 107
+        listener = bind_in(directory, "s")
+        listener.listen(1)
+        assert s.socket_state(directory / "s") == "live" and s.live_socket(directory / "s")
+        listener.close()
+        assert s.socket_state(directory / "s") == "stale" and not s.live_socket(directory / "s")
+        assert s.socket_state(directory / "gone") == "stale" and not s.live_socket(directory / "gone")
+        assert s.sockets_below(directory) == (None, True)
+        (directory / "s").unlink()
+        listener = bind_in(directory, "s")
+        listener.listen(1)
+        try:
+            assert s.sockets_below(directory) == (directory / "s", True)
+        finally:
+            listener.close()
+        # a name too long for the descriptor's path cannot be tried: unknown, found (softer words)
+        long_name = "n" * 100
+        bind_in(directory, "t").close()
+        os.rename(directory / "t", directory / long_name)  # (made short, renamed: a socket file whatever its name)
+        assert s.socket_state(directory / long_name) == "unknown" and s.live_socket(directory / long_name)
+        said = []
+        text = s.check_sockets_below(directory, "--mount", said.append)
+        assert text and said == [text] and "could not be tried" in text and "may" in text
+    finally:
+        shutil.rmtree(root, ignore_errors=True)

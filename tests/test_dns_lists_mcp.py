@@ -145,3 +145,40 @@ def test_an_image_server_is_said_not_to_be_checked_where_lists_are_enforced(home
     note = m.dns_lists_image_note("fetch", a)
     assert "fetch" in note and "not checked against the DNS blocklists" in note
     assert m.dns_lists_image_note("fetch", start("--no-dns-lists")) is None, "no list is enforced: nothing to say"
+
+
+# --- review 2026-12-02 r4-5 ---------------------------------------------------------------------------------------
+
+def test_a_start_that_names_the_ticked_lists_still_strips_the_servers_own_dns_options(home):
+    """review 2026-12-02 r4-5: start_dns_words was [] when the start's set equalled the ticked set, and with_start_dns
+    then left a server's own --no-dns-lists (or --dns-lists OTHER) in place: the one setting of the start did not hold."""
+    off = {**COMMAND, "options": ["--no-dns-lists", "--allow-host", "x.example.org"]}
+    other = {**COMMAND, "options": ["-dl", "fake-sec", "--allow-host", "x.example.org"]}
+    for own in (off, other):
+        for setting in (("--dns-lists", "fake-ads"),):  # (the very lists ticked)
+            given = m.with_start_dns(start(*setting), own)
+            assert given["options"] == ["--allow-host", "x.example.org"], own
+    a = start()
+    a.dns_lists_default = ["fake-ads"]
+    assert m.with_start_dns(a, off)["options"] == ["--allow-host", "x.example.org"]
+    assert m.with_start_dns(start(), off) == off, "no setting of the start at all: the server's own stays"
+
+
+def test_the_starts_project_exceptions_reach_its_servers_and_a_servers_own_are_not_taken(home, tmp_path):
+    """review 2026-12-02 r4-5: `dns-lists allow --project` is keyed on the start's workspace, which a server's sandbox
+    (its own workspace) never matches - the server refused a name the human had allowed."""
+    project = tmp_path / "proj"
+    project.mkdir()
+    home.allow(["cdn.tracker.test"], project)
+    a = s.parse_args(["claude", "--workspace", str(project)])
+    a.project_document = {}
+    assert m.start_dns_allow_words(a) == ["--dns-lists-allow", "cdn.tracker.test"]
+    given = m.with_start_dns(a, COMMAND)
+    assert given["options"] == [*COMMAND["options"], "--dns-lists-allow", "cdn.tracker.test"]
+    sneaky = {**COMMAND, "options": ["--dns-lists-allow", "evil.test", "--allow-host", "x.example.org"]}
+    assert m.with_start_dns(start(), sneaky)["options"] == ["--allow-host", "x.example.org"]
+    # the server's sandbox reads them as exceptions of its own start - and a project file cannot set them
+    own = s.parse_args(["codex", "--dns-lists-allow", "CDN.tracker.test", "--workspace", str(tmp_path)])
+    assert s.dns_lists_plan(own)["settings"]["allow"] == ["cdn.tracker.test"]
+    assert "--dns-lists-allow" in s.CONFIG_FORBIDDEN
+    assert m.start_dns_allow_words(start()) == []

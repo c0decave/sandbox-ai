@@ -2337,8 +2337,12 @@ function buildMcpServer(container, host, body, done, fail) {
         sha256: p.archive_sha256 || "?", catalog: p.catalog_label || "?", signed: p.signature === "good" ? t("signed: the entry was reviewed, its image is not published yet") : t("NOT signed: nobody vouched for the entry") }),
       mounts ? t("Its folders: {mounts}.", { mounts }) : null,
       t("Podman builds it as the catalog's CI does (base images pinned by digest) and its smoke test checks it with sandbox-ai's own run line; that takes minutes. Built here, not signed: nobody signed this image.")].filter(Boolean).join(" ");
-    confirmIn(container, question, t("Build it, unsigned"), async () => {
-      try { done(await send({ commit: p.commit, source_sha256: p.archive_sha256, confirm_build: true, confirm: true })); }
+    // An entry under license terms (CodeQL's): they are shown with the question and its yes accepts them - the page
+    // never sent that yes, and the build was refused for terms not accepted (review 2026-12-02 r5-5).
+    const terms = p.terms_url && p.terms_accepted !== "yes";
+    const said = terms ? question + " " + t("License terms: {name} ({url}). Building it accepts them; that is kept once for your user on {host} in {kept}.", { name: p.terms_name || "?", url: p.terms_url, host, kept: p.terms_kept_in || "?" }) : question;
+    confirmIn(container, said, terms ? t("Accept the terms and build it, unsigned") : t("Build it, unsigned"), async () => {
+      try { done(await send(Object.assign({ commit: p.commit, source_sha256: p.archive_sha256, confirm_build: true, confirm: true }, terms ? { accept_terms: true } : {}))); }
       catch (e) { fail(e); }
     }, { kind: "primary", onCancel: () => fail(asked) });
   })();
@@ -4404,11 +4408,28 @@ function resourcesCard(main, s) {
     if (!value) { toast("warning", t("What to take out?"), t("What was given: its name, or a plugin as NAME@MARKETPLACE.")); return; }
     const body = value.includes("@") && !value.startsWith("@") ? { plugin: value } : { name: value };
     confirmIn(kitGoneActions, t("Take {what} out of {name} on {host} now (and out of its later starts where it was kept)?", { what: value, name, host }), t("Yes, take it out"), async () => {
-      try {
-        const r = await api("POST", hostPath(`/starts/${encodeURIComponent(name)}/kits-live/remove`, host), Object.assign({}, body, { confirm: true }));
+      const takeOut = async part => {
+        const r = await api("POST", hostPath(`/starts/${encodeURIComponent(name)}/kits-live/remove`, host), Object.assign({}, body, { confirm: true }, part ? { part } : {}));
         toast("success", t("{what} taken out of {where}", { what: value, where }), (r && r.message) || "");
         kitShow(r);
-      } catch (e) { failed(t("Could not take {what} out of {where}", { what: value, where }))(e); }
+      };
+      try {
+        await takeOut(null);
+      } catch (e) {
+        // One part of a kit kept for the later starts: sandbox-ai asks which - only this run, or the whole kit.
+        if (/--this-run/.test(String((e && e.message) || e)) && /--whole-kit/.test(String((e && e.message) || e))) {
+          clear(kitResult);
+          const which = el("div", { class: "note" }, el("p", {}, t("{what} is part of a kit kept for the later starts of {name}: taken out of this run only, it comes back at the next start.", { what: value, name })));
+          const choose = part => async () => {
+            try { await takeOut(part); which.remove(); } catch (e2) { failed(t("Could not take {what} out of {where}", { what: value, where }))(e2); }
+          };
+          which.append(el("button", { onclick: choose("this-run") }, t("Only this run")), " ",
+                       el("button", { class: "danger", onclick: choose("whole-kit") }, t("The whole kit, later starts too")));
+          kitResult.append(which);
+          return;
+        }
+        failed(t("Could not take {what} out of {where}", { what: value, where }))(e);
+      }
     }, { trigger: removeKit });
   } }, t("Take out…"));
   kitGoneActions.append(removeKit);

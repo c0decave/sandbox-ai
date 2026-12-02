@@ -589,7 +589,8 @@ _pins = []
 
 def noun_of(kind):
     """What the entries of an MCP list of KIND (an mcp-tools question's "list") are called."""
-    return {"prompts": "prompt", "resources": "resource", "resourceTemplates": "resource template"}.get(kind, "tool")
+    return {"prompts": "prompt", "resources": "resource", "resourceTemplates": "resource template",
+            "instructions": "server instruction"}.get(kind, "tool")
 
 
 def pins_module():
@@ -786,6 +787,23 @@ def detail_key(field, value):
     return f"{field}:{value}"
 
 
+def project_entry(data, workspace):
+    """The entry of WORKSPACE's project in the approved.json DATA, made where there is none - and where a damaged file
+    has anything else there (a hand edit, a list): remembering raised AttributeError, after the sandbox had applied the
+    answer, and the human was told nothing (review 2026-12-02 r1-5)."""
+    key = str(Path(workspace).resolve())
+    if not isinstance(data.get(key), dict):
+        data[key] = {"hosts": [], "tcp": []}
+    return data[key]
+
+
+def kept_list(entry, field):
+    """ENTRY's list FIELD, made (or made again in place of anything that is no list)."""
+    if not isinstance(entry.get(field), list):
+        entry[field] = []
+    return entry[field]
+
+
 def remember_in(data, workspace, host=None, tcp=None, blocked=False, details=None, mcp_request=None, privacy=None,
                 push=None):
     """Remember HOST or TCP as allowed (or, BLOCKED, as blocked) always for WORKSPACE; one excludes the other.
@@ -797,8 +815,8 @@ def remember_in(data, workspace, host=None, tcp=None, blocked=False, details=Non
         values = list(push) if isinstance(push, (list, tuple)) else [push]
         if blocked or not values or not all(push_entry_valid(v) for v in values):
             raise ValueError(f"not a push warning to remember: {shown(values)}")
-        entry = data.setdefault(str(Path(workspace).resolve()), {"hosts": [], "tcp": []})
-        kept = entry.setdefault("push_warnings", [])
+        entry = project_entry(data, workspace)
+        kept = kept_list(entry, "push_warnings")
         notes = entry.get("details")
         if not isinstance(notes, dict):
             notes = entry["details"] = {}
@@ -812,8 +830,8 @@ def remember_in(data, workspace, host=None, tcp=None, blocked=False, details=Non
         values = list(privacy) if isinstance(privacy, (list, tuple)) else [privacy]
         if blocked or not values or not all(privacy_entry_valid(v) for v in values):
             raise ValueError(f"not a privacy warning to remember: {shown(values)}")
-        entry = data.setdefault(str(Path(workspace).resolve()), {"hosts": [], "tcp": []})
-        kept = entry.setdefault("privacy_warnings", [])
+        entry = project_entry(data, workspace)
+        kept = kept_list(entry, "privacy_warnings")
         notes = entry.get("details")
         if not isinstance(notes, dict):
             notes = entry["details"] = {}
@@ -826,8 +844,8 @@ def remember_in(data, workspace, host=None, tcp=None, blocked=False, details=Non
     if mcp_request is not None:
         if not request_entry(mcp_request) or blocked:
             raise ValueError(f"not a server request to remember: {shown(mcp_request)}")
-        entry = data.setdefault(str(Path(workspace).resolve()), {"hosts": [], "tcp": []})
-        values = entry.setdefault("mcp_requests", [])
+        entry = project_entry(data, workspace)
+        values = kept_list(entry, "mcp_requests")
         if mcp_request not in values:
             values.append(mcp_request)
         notes = entry.get("details")
@@ -840,17 +858,17 @@ def remember_in(data, workspace, host=None, tcp=None, blocked=False, details=Non
         raise ValueError(f"not a host name to remember: {shown(host)}")
     if tcp is not None and not valid_tcp(tcp):
         raise ValueError(f"not an address to remember: {shown(tcp)}")
-    entry = data.setdefault(str(Path(workspace).resolve()), {"hosts": [], "tcp": []})
+    entry = project_entry(data, workspace)
     keep, drop = ("blocked_", "") if blocked else ("", "blocked_")
     notes = entry.get("details")
     if not isinstance(notes, dict):
         notes = entry["details"] = {}
     for field, value in (("hosts", host), ("tcp", tcp)):
         if value:
-            values = entry.setdefault(keep + field, [])
+            values = kept_list(entry, keep + field)
             if value not in values:
                 values.append(value)
-            if value in entry.get(drop + field, []):
+            if isinstance(entry.get(drop + field), list) and value in entry[drop + field]:
                 entry[drop + field] = [v for v in entry[drop + field] if v != value]
                 notes.pop(detail_key(drop + field, value), None)
             notes[detail_key(keep + field, value)] = {"added": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -906,8 +924,8 @@ def remember_domain(workspace, domain, details=None):
     if not DOMAIN_ENTRY.fullmatch(value):
         raise ValueError(f"not a domain to remember: {shown(domain)}")
     with approved_store() as data:
-        entry = data.setdefault(str(Path(workspace).resolve()), {"hosts": [], "tcp": []})
-        kept = entry.setdefault("kept_domains", [])
+        entry = project_entry(data, workspace)
+        kept = kept_list(entry, "kept_domains")
         if value not in kept:
             kept.append(value)
         notes = entry.get("details")
@@ -1717,8 +1735,15 @@ def plain_values(value, keys=16):
 
 
 def ended_form(entry):
-    """What of the listed ENTRY of an ended run is written down (ENDED_KEPT)."""
-    return {key: entry[key] for key in ENDED_KEPT if key in entry}
+    """What of the listed ENTRY of an ended run is written down (ENDED_KEPT). A browser question's address is not
+    (its path and query may hold a login's code or a token): only the host it opened - review 2026-12-02 r1-4, the
+    release note of 0.2.55 said so and the whole URL was kept."""
+    found = {key: entry[key] for key in ENDED_KEPT if key in entry}
+    if entry.get("kind") == "browser":
+        host = entry.get("url_host")
+        found["question"] = "open a page in your browser" + (f" (host {host})" if isinstance(host, str) and host
+                                                             else "")
+    return found
 
 
 def ended_entry(raw, ended_at=None):
@@ -2148,10 +2173,11 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
         if decision == "allow" and kind == "mcp-tools" and scope == "always":
             # The list the question showed becomes the project's pin (mcp_pins.py): its later starts take it as known.
             try:
-                kind = question.get("list") if question.get("list") in ("prompts", "resources", "resourceTemplates") \
+                kind = question.get("list") if question.get("list") in ("prompts", "resources", "resourceTemplates", "instructions") \
                     else "tools"
                 pins_module().pin_answer(record["workspace"], question.get("server"), question.get("pin"),
-                                         question.get("definitions"), ident, kind)
+                                         question.get("definitions"), ident, kind,
+                                         merge=question.get("merge") is True)
                 notes.append(f"the {noun_of(kind)} definitions of {shown(question.get('server'), 40)} are pinned for "
                              "this project (sandbox-ai mcp tools)")
             except (OSError, ValueError, KeyError, TypeError) as exc:

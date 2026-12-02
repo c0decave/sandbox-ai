@@ -9989,7 +9989,9 @@ registry: a program that fetches a package file without asking for its metadata 
 Someone else keeps lists of names that sandboxes have no business asking for: ads and trackers, malware and phishing
 hosts, an operating system's telemetry, DNS-over-HTTPS and VPN services that go around a DNS stub, cryptominers. You only
 **tick** the lists you want; every start then refuses a name on one of them - the name itself or any name below it - and
-**shows** when a sandbox asked for it.
+**shows** when a sandbox asked for it. The lists judge **names**: a CNAME that hides a listed name behind an unlisted
+one, and a raw TCP connection to an address an allow-list opens, are not covered by them (and Tor Browser driven by the
+agent skips them altogether).
 
 ```sh
 sandbox-ai dns-lists catalog                 # the lists, by category, with what is ticked

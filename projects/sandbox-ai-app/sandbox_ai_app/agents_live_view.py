@@ -249,6 +249,8 @@ def swap_question(start, old, agent, plan):
                    if plan.get("back") else
                    tr("{agent} gets a HOME of its own (its login copied in, as at any start).", agent=title(agent)))
     text += " " + tr("{old}'s HOME and conversation are kept: swapping back brings them back.", old=title(old))
+    # Review 2026-12-02 r3-10: the companions' conversations are in that HOME: they go with it, not to the new agent
+    text += " " + tr("The conversations of its companions are in that HOME and go with it.")
     parked = [printable(word) for word in plan.get("parked_options") or [] if isinstance(word, str)]
     if parked:
         text += " " + tr("Kept for {old}, not given to {agent}: {options}.", old=title(old), agent=title(agent),

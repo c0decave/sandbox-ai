@@ -99,12 +99,18 @@ def ago(seconds):
     return tr("1 day ago") if days == 1 else tr("{days} days ago", days=days)
 
 
+LOCAL_TIME_LIMIT = 64  # characters of a "time" that is none (local_time)
+
+
 def local_time(text, seconds=False):
-    """A time as sandbox-ai writes it (UTC, 2026-11-03T10:00:00Z) in local time, or the text itself."""
+    """A time as sandbox-ai writes it (UTC, 2026-11-03T10:00:00Z) in local time, or the text itself - for the screen
+    (printable) and cut (LOCAL_TIME_LIMIT): review 2026-12-02 r3-10, a value no time that a session's record - which
+    its agent can write - made as long as it liked, with control characters."""
     from .backend import parse_time
     moment = parse_time(text)
     if moment is None:
-        return str(text or "")
+        from .files import printable
+        return printable(str(text or "")[:LOCAL_TIME_LIMIT])[:LOCAL_TIME_LIMIT]
     return l10n.date_time(moment, seconds=seconds)
 
 

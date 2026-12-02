@@ -911,9 +911,12 @@ def scan_commits(git, rules, revisions, report, budget, limit=None):
     contents, skipped = read_blobs(git, [oid for change in changes for oid in change[:2] if oid], budget, limit)
     seen = set()
     for oid, before, path, commit in changes:
-        if (oid, before) in seen:
+        # Once per path, not once per content: an allow limited to paths (the built-in kit's, a rule file's
+        # path_glob) covered the same lines at every other path the same content was pushed to, when the allowed path
+        # came first (review 2026-12-02 r5-2).
+        if (oid, before, path) in seen:
             continue
-        seen.add((oid, before))
+        seen.add((oid, before, path))
         if oid in skipped:
             report.notes.append(f"{path} (commit {commit[:10]}) not checked: larger than {limit >> 20} MiB "
                                 "or over the size budget")

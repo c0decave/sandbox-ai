@@ -26,6 +26,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -73,17 +74,61 @@ def https_opener(context=None):
                 raise ValueError(f"{req.full_url[:200]} redirects to {str(newurl)[:200]}, which is not https: not "
                                  "followed")
             return super().redirect_request(req, fp, code, msg, headers, newurl)
-    return urllib.request.build_opener(HttpsOnly, *([urllib.request.HTTPSHandler(context=context)] if context else []))
+    opener_connections = []  # the connections this opener made (read_https closes them at its deadline)
+
+    def tracked(base):
+        class Tracked(base):
+            def do_open(self, http_class, req, **kwargs):
+                def connection(*args, **more):
+                    found = http_class(*args, **more)
+                    opener_connections.append(found)
+                    del opener_connections[:-16]  # (the last few: a download makes one, a redirect another)
+                    return found
+                return super().do_open(connection, req, **kwargs)
+        return Tracked
+    opener = urllib.request.build_opener(HttpsOnly, tracked(urllib.request.HTTPHandler)(),
+                                         tracked(urllib.request.HTTPSHandler)(context=context))
+    opener.connections = opener_connections
+    return opener
 
 
 def read_https(url, limit, headers=None, timeout=60, seconds=None, opener=None):
     """The bytes of URL, at most LIMIT + 1 (more than LIMIT: the caller refuses it), read in pieces under one deadline
     (SECONDS, else fetch_seconds of its declared size or LIMIT) - TimeoutError when it is over - and closed; a
     redirect to another scheme than https is refused (https_opener). TIMEOUT: the socket's, for each read."""
+    import threading
     import urllib.request
     request = urllib.request.Request(url, headers=headers or {})
     began, found = time.monotonic(), []
-    with (opener or https_opener()).open(request, timeout=timeout) as response:
+    opener = opener or https_opener()
+    # The header phase (review 2026-12-02 r2-13): opener.open waits for the answer's headers with the socket's timeout of
+    # each read, so a server that sends a header byte every few seconds held it as long as it liked. A watchdog closes the
+    # connections the opener made at the deadline (SECONDS, else FETCH_FLOOR_SECONDS: the size is not known before the
+    # headers have come); an opener built elsewhere (no record of its connections) is left to the socket's timeout.
+    late = threading.Event()
+
+    def expire():
+        late.set()
+        for connection in list(getattr(opener, "connections", ())):
+            with contextlib.suppress(Exception):
+                connection.sock.shutdown(socket.SHUT_RDWR)
+    watchdog = threading.Timer(seconds if seconds is not None else FETCH_FLOOR_SECONDS, expire)
+    watchdog.daemon = True
+    watchdog.start()
+    try:
+        response = opener.open(request, timeout=timeout)
+    except Exception:
+        if late.is_set():
+            raise TimeoutError(f"{url}: the download was not finished within "
+                               f"{seconds if seconds is not None else FETCH_FLOOR_SECONDS:g} s") from None
+        raise
+    finally:
+        watchdog.cancel()
+    if late.is_set():
+        response.close()
+        raise TimeoutError(f"{url}: the download was not finished within "
+                           f"{seconds if seconds is not None else FETCH_FLOOR_SECONDS:g} s")
+    with response:
         declared = (getattr(response, "headers", None) or {}).get("Content-Length")
         if seconds is None:
             seconds = fetch_seconds(min(int(declared), limit) if str(declared).isdigit() else limit)

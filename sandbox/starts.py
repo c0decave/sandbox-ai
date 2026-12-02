@@ -656,6 +656,7 @@ def start_entries(prune=True):
                 terminal = ("ready", "")
         ended = read_json(directory / "exit.json") or {}
         keep = sessions.keeps_home(data)
+        own = sessions.own_home(data)
         used = max(value for value in (text(data.get("created")), text(data.get("started")), text(ended.get("ended")),
                                        "") if value is not None)
         expires = iso(seconds(used) + days * 86400) if days and keep and seconds(used) else None
@@ -674,7 +675,8 @@ def start_entries(prune=True):
         found[key] = {"name": sessions.display(key, data), "id": key,
                       "kind": "run" if sessions.foreground(data) else "session", "agent": data["agent"],
                       "backend": text(data.get("backend")), "state": state,
-                      "home": "kept" if keep else "discarded", "keep": keep,
+                      "home": "own" if own else "kept" if keep else "discarded", "keep": keep,
+                      **({"own_home": own} if own else {}),  # (a folder of yours: review 2026-12-02 r3-1)
                       "attachable": state in ("running", "orphaned") and not sessions.foreground(data)
                       and terminal[0] not in ("missing", "ended"),
                       # (a running session: whether its terminal is there yet - starting - or it runs without one)

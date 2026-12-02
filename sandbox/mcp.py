@@ -4846,13 +4846,30 @@ def start_servers(a):
 
 # --- the DNS blocklists of a start reach its servers (sandbox-ai dns-lists; 0.2.54) --------------------------------
 
+def start_gave_dns_setting(a):
+    """The start A gave a DNS blocklist setting: --dns-lists, --no-dns-lists or your defaults' dns_lists."""
+    return not (getattr(a, "dns_lists", None) is None and not getattr(a, "no_dns_lists", False)
+                and getattr(a, "dns_lists_default", None) is None)
+
+
+def start_dns_allow_words(a):
+    """--dns-lists-allow NAME for each exception of the start A (`dns-lists allow`: everywhere and for its project):
+    those are keyed on the start's workspace, which a server's sandbox (a workspace of its own) never matches (review
+    2026-12-02 r4-5). [] where the start has none or its lists were not read."""
+    try:
+        names = launcher().dns_lists_plan(a).get("exceptions") or []
+    except Exception as exc:  # noqa: BLE001 - the lists are not read: the server's own plan holds (the start says it)
+        LOG.debug("mcp", "the DNS exceptions of the start were not read for its MCP servers", exc)
+        return []
+    return [word for name in names for word in ("--dns-lists-allow", str(name))]
+
+
 def start_dns_words(a):
     """The options that give the servers of the start A the DNS blocklists the start enforces: --dns-lists ID for each
     list, or --no-dns-lists where it enforces none - [] where the start gave no setting (--dns-lists, --no-dns-lists,
     your defaults' dns_lists) or enforces the very lists you ticked: a server's own sandbox enforces those anyway.
     One setting for the whole start."""
-    if getattr(a, "dns_lists", None) is None and not getattr(a, "no_dns_lists", False) \
-            and getattr(a, "dns_lists_default", None) is None:
+    if not start_gave_dns_setting(a):
         return []
     try:
         plan = launcher().dns_lists_plan(a)
@@ -4865,16 +4882,18 @@ def start_dns_words(a):
     return [word for ident in ids for word in ("--dns-lists", ident)] or ["--no-dns-lists"]
 
 
-def without_dns_options(options):
+def without_dns_options(options, setting=True):
     """OPTIONS (a server's own, as written) without its DNS blocklist options (--dns-lists ID, --no-dns-lists, their
-    short forms): where the start gives its setting, the server's own gives way."""
+    short forms, and --dns-lists-allow NAME, which only the start hands on): where the start gives its setting, the
+    server's own gives way. SETTING False: only --dns-lists-allow goes (a server's own exceptions are never taken)."""
     canonical, kept, skip = launcher().canonical_options([str(word) for word in options]), [], False
     for word in canonical:
         if skip:
             skip = False
-        elif word == "--dns-lists":
+        elif word == "--dns-lists-allow" or (setting and word == "--dns-lists"):
             skip = True
-        elif word.startswith("--dns-lists=") or word == "--no-dns-lists":
+        elif word.startswith("--dns-lists-allow=") or (setting and (word.startswith("--dns-lists=")
+                                                                    or word == "--no-dns-lists")):
             continue
         else:
             kept.append(word)
@@ -4888,10 +4907,15 @@ def with_start_dns(a, definition):
     the setting itself) and a team's board are left as they are."""
     if "command" not in definition or "helper" in definition or "image" in definition or "rootfs" in definition:
         return definition
-    words = start_dns_words(a)
-    if not words:
+    words, allow = start_dns_words(a), start_dns_allow_words(a)
+    own = definition.get("options") or []
+    if not start_gave_dns_setting(a) and not allow and not any(
+            str(word).startswith("--dns-lists-allow") for word in own):
         return definition
-    return {**definition, "options": [*without_dns_options(definition.get("options") or []), *words]}
+    # Where the start gave a setting, the server's own DNS options give way whatever it is - also when it is the lists
+    # you ticked, which the server enforces by default (review 2026-12-02 r4-5); the exceptions only the start hands on.
+    kept = without_dns_options(own, setting=start_gave_dns_setting(a))
+    return {**definition, "options": [*kept, *words, *allow]}
 
 
 def dns_lists_image_note(name, a):
@@ -4944,7 +4968,7 @@ def own_instance(name, digest):
     return f"{name}.{hashlib.sha256(str(digest).encode()).hexdigest()[:8]}"
 
 
-def start_instance(name, a, servers=None, lent_by=None):
+def start_instance(name, a, servers=None, lent_by=None, stop=False):
     """(instance, definition, digest, note) of server NAME for the start A (start_definition), where an instance of
     the same name runs with another definition or other rules already (another project's server of this name, a
     definition changed by mcp set, another ruleset): an instance of its own for this start, NAME.HASH of what it runs
@@ -4952,7 +4976,10 @@ def start_instance(name, a, servers=None, lent_by=None):
     instance is the start's as it is). ValueError for a helper or a team's board (one of each runs) and for an unknown
     server. LENT_BY (the run whose tunnel it borrows, vpn_for_servers): always an instance of that run's own,
     NAME.HASH of the run too - it serves that run alone and goes with it (stop_lent), and no other start, another
-    tunnel behind it, ever reaches it (a helper is its start's own already, by its name)."""
+    tunnel behind it, ever reaches it (a helper is its start's own already, by its name). STOP: a helper or a team's
+    board that no running start reaches is stopped here (ensure_running, begin_running: the start itself); without it
+    this only looks and says in NOTE what the start would do (start_problems: the dry run, --fix-plan, the checks of a
+    restart or of a swap - review 2026-12-02 r3-4: commit 19fb9514 stopped it in those too)."""
     instance, definition, digest = start_definition(name, a, servers)
     if definition.get("service_link"):
         # Linked to a service of this run: an instance of that run alone, whatever else runs (linked_instance).
@@ -4976,19 +5003,22 @@ def start_instance(name, a, servers=None, lent_by=None):
         # One of it runs (a helper, a team's board). Left running by a start that ended (user report 2026-12-01: a
         # session's own board after its run had ended), no running start reaches it: stopped, and started anew for
         # this start. A running start that uses it keeps it: refused, naming that start and both ways out.
-        users = []
-        for run, record in sorted(serving_runs(name).items()):
-            chosen = record.get("mcp_instances") if isinstance(record.get("mcp_instances"), dict) else {}
-            if chosen.get(name, name) == instance:
-                users.append(str(record.get("name") or record.get("run") or run))
+        users = board_users(name, instance, a)
         what = "a helper" if "helper" in definition else "a team's board"
+        if not users and not stop:
+            return instance, definition, digest, (
+                f"MCP server {instance} runs with another definition or other rules and no running start reaches it "
+                f"any more (left by a start that ended): it would be stopped and started anew as this start has it")
         if not users:
             with server_lock(instance):
-                stop_locked(instance, quiet=True)
-            LOG.info("mcp", f"{instance}: stopped - it ran with another definition and no running start reached it")
-            return instance, definition, digest, (
-                f"MCP server {instance} ran with another definition or other rules and no running start reaches it any "
-                f"more (left by a start that ended): it was stopped and starts again as this start has it")
+                users = board_users(name, instance, a)  # (a start may have come to use it meanwhile)
+                if not users:
+                    stop_locked(instance, quiet=True)
+            if not users:
+                LOG.info("mcp", f"{instance}: stopped - it ran with another definition and no running start reached it")
+                return instance, definition, digest, (
+                    f"MCP server {instance} ran with another definition or other rules and no running start reaches it "
+                    f"any more (left by a start that ended): it was stopped and starts again as this start has it")
         printable = launcher().printable
         shown = ", ".join(printable(user) for user in users)
         raise ValueError(f"MCP server {instance} is running with a different definition or other rules, and {what} "
@@ -5004,6 +5034,21 @@ def start_instance(name, a, servers=None, lent_by=None):
         f"MCP server {instance} runs with another definition or other rules (another project's server of that name, a "
         f"definition changed since it started, or other MCP rules): this start gets an instance of its own, {own}; "
         f"the running one serves its starts on (sandbox-ai mcp stop {instance} ends it)")
+
+
+def board_users(name, instance, a):
+    """The names of the running (or orphaned: serving_runs) starts that reach INSTANCE of the server NAME - not the run
+    of the start A itself that is started again over it (a restart stops that one first: it is no reason to refuse)."""
+    own = getattr(a, "start_key", None) or getattr(a, "start_id", None)
+    users = []
+    for run, record in sorted(serving_runs(name).items()):
+        chosen = record.get("mcp_instances") if isinstance(record.get("mcp_instances"), dict) else {}
+        if chosen.get(name, name) != instance:
+            continue
+        if isinstance(own, str) and own and record.get("start") == own:
+            continue
+        users.append(str(record.get("name") or record.get("run") or run))
+    return users
 
 
 def image_present(image, run=subprocess.run):
@@ -5210,7 +5255,7 @@ def start_problems(a, names, servers=None, present=None, fixes=None):
                          "is up, and stops with the start")
         elif not own_problems:
             try:
-                instance, _definition, _digest, note = start_instance(name, a, servers)
+                instance, _definition, _digest, note = start_instance(name, a, servers, stop=False)  # (looks only)
             except ValueError as exc:
                 own_problems.append(str(exc))
             else:
@@ -5257,7 +5302,7 @@ def ensure_running(name, a, vpn=None):
     mcp start --vpn) puts that VPN profile in front for this start, whatever the definition says. The instance is
     start_instance's: NAME, NAME.HASH for a start with limits, folders or variables of its own, or one of its own
     where NAME runs with another definition; behind the start's tunnel, borrowed (a LentVpn), the run's own."""
-    instance, _definition, _digest, note = start_instance(name, a, lent_by=lent_run(name, vpn))
+    instance, _definition, _digest, note = start_instance(name, a, lent_by=lent_run(name, vpn), stop=True)
     if note and (getattr(a, "mcp_instances", None) or {}).get(name) != instance:
         print(f"agent-sandbox: {note}", file=sys.stderr)  # (the start's check said it already otherwise)
     remember_instance(a, name, instance)
@@ -5280,7 +5325,7 @@ def begin_running(name, a, vpn=None):
     returned waits until it is ready (its socket, its network checked, "started" said) and returns 'running' or
     'started'. The server's lock is held until then: a start begins each of its servers, then waits for them, so that
     their sandboxes come up side by side instead of one after another."""
-    instance, _definition, _digest, note = start_instance(name, a, lent_by=lent_run(name, vpn))
+    instance, _definition, _digest, note = start_instance(name, a, lent_by=lent_run(name, vpn), stop=True)
     if note and (getattr(a, "mcp_instances", None) or {}).get(name) != instance:
         print(f"agent-sandbox: {note}", file=sys.stderr)  # (the start's check said it already otherwise)
     remember_instance(a, name, instance)
@@ -5333,7 +5378,7 @@ def helper_command(name, plan, a, directory, sock, gateway):
     return [sys.executable, "-I", str(launcher().launcher_script()), agent,
             "--backend", a.backend, *(["--podman-url", a.podman_url] if a.podman_url else []),
             "--no-config", "--helper-of", name, *[value for path in rules for value in ("--rules", path)],
-            *start_dns_words(a),  # (the starts' DNS blocklists: one setting for the whole start)
+            *start_dns_words(a), *start_dns_allow_words(a),  # (the starts' DNS blocklists and exceptions: one setting)
             # What narrows the lead narrows its helper: the security mode, a read-only workspace, no login.
             "--mode", definition.get("mode") or "medium", "--telemetry", definition.get("telemetry") or "off",
             *(["--workspace-ro"] if definition.get("workspace_ro") else []),
@@ -5957,8 +6002,13 @@ def released_of(instance):
 
 def serving_runs(name, runs=None):
     """{run: record} of the running agent starts that reach server NAME (or an instance of it): their run records
-    (net.running) - "mcp_servers", "mcp_instances", "mode"."""
-    runs = net_module().running() if runs is None else runs
+    (net.running) - "mcp_servers", "mcp_instances", "mode". Without RUNS, the runs whose launcher was killed while their
+    pod still runs (orphaned) count too: their agents reach their servers all the same."""
+    if runs is None:
+        orphans = {}
+        runs = {**net_module().running(orphans)}
+        for run, record in orphans.items():
+            runs.setdefault(run, record)
     found = {}
     for run, record in runs.items():
         if not isinstance(record, dict) or record.get("kind") == "mcp" or str(run).startswith("mcp-"):

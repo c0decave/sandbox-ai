@@ -123,3 +123,69 @@ def test_the_agent_never_sees_the_lists_folder_and_a_start_mounts_the_copies(hom
     assert f"--blacklist={folder}" in command
     a = s.parse_args(["claude"])
     assert s.dns_lists_mount(a) == home.data_dir()
+
+
+# --- review 2026-12-02 r4-3: a start that would enforce no list says so, or is refused -----------------------------
+
+def test_an_unknown_list_id_or_both_options_together_refuse_the_start(home):
+    """review 2026-12-02 r4-3: `--dns-lists hagezi-pr0` (a typo) used to note and start with no list at all."""
+    a = s.parse_args(["claude", "--dns-lists", "hagezi-pr0"])
+    with pytest.raises(ValueError, match="hagezi-pr0") as raised:
+        s.check_dns_lists(a)
+    assert "fake-ads" in str(raised.value) and "fake-sec" in str(raised.value)  # (the known ids, said)
+    both = s.parse_args(["claude", "--dns-lists", "fake-ads", "--no-dns-lists"])
+    with pytest.raises(ValueError, match="--dns-lists.*--no-dns-lists|--no-dns-lists.*--dns-lists"):
+        s.check_dns_lists(both)
+    s.check_dns_lists(s.parse_args(["claude", "--dns-lists", "fake-ads"]))  # (fine)
+    s.check_dns_lists(s.parse_args(["claude", "--no-dns-lists"]))
+    s.check_dns_lists(s.parse_args(["claude"]))
+
+
+def test_a_damaged_choices_file_or_a_failed_plan_refuses_in_the_strict_modes_and_warns_loudly_elsewhere(
+        home, tmp_path, monkeypatch):
+    """review 2026-12-02 r4-3: a dns-lists.json that existed but did not parse became 'nothing ticked', and any
+    error in the plan ended in a normal start - also in high and paranoid."""
+    (tmp_path / "config" / "sandbox-ai" / "dns-lists.json").write_text("{not json")
+    said = []
+    monkeypatch.setattr(s, "warner", lambda warn=None: said.append)
+    lax = s.parse_args(["claude", "--mode", "medium"])
+    s.check_dns_lists(lax)  # (warned, started)
+    assert lax._dns_lists_plan["settings"] is None and lax._dns_lists_plan["error"]
+    assert any("NOT enforced" in line and "dns-lists.json" in line for line in said)
+    for mode in ("high", "paranoid"):
+        strict = s.parse_args(["claude", "--mode", mode])
+        with pytest.raises(ValueError, match="dns-lists.json"):
+            s.check_dns_lists(strict)
+    # --no-dns-lists is the human's explicit choice: the file is not even read
+    s.check_dns_lists(s.parse_args(["claude", "--mode", "high", "--no-dns-lists"]))
+    # any other failure of the plan is the same
+    (tmp_path / "config" / "sandbox-ai" / "dns-lists.json").write_text(json.dumps({"enabled": ["fake-ads"]}))
+
+    def boom(*args, **kwargs):
+        raise OSError("boom")
+    monkeypatch.setattr(s.load_dns_lists_module(), "proxy_settings", boom)
+    with pytest.raises(ValueError, match="boom"):
+        s.check_dns_lists(s.parse_args(["claude", "--mode", "high"]))
+
+
+def test_a_list_file_that_is_empty_is_said_at_the_start(home):
+    """review 2026-12-02 r4-3: runtime.DnsBlocklists drops a list that opens empty without a word."""
+    home.list_path("fake-ads").write_bytes(b"")
+    a = s.parse_args(["claude"])
+    plan = s.dns_lists_plan(a)
+    assert plan["empty"] == ["fake-ads"]
+    assert any("fake-ads" in line and "empty" in line for line in s.dns_lists_notes(a))
+
+
+def test_allow_host_exceptions_are_exact_and_only_dns_lists_allow_matches_the_names_below(home, tmp_path):
+    """review 2026-12-02 r4-4: --allow-host tracker.test (and --allow-domain, which adds that name) exempted every name
+    below it from the lists as well."""
+    project = tmp_path / "proj"
+    project.mkdir()
+    home.allow(["ads.tracker.test"], project)
+    a = s.parse_args(["claude", "--workspace", str(project), "--allow-host", "tracker.test"])
+    settings = s.dns_lists_plan(a)["settings"]
+    assert settings["allow"] == ["ads.tracker.test"] and settings["allow_exact"] == ["tracker.test"]
+    guard = s.RUNTIME.DnsBlocklists(settings, home.data_dir())
+    assert guard.excepted("tracker.test") and not guard.excepted("sub.tracker.test")
+    assert guard.excepted("ads.tracker.test") and guard.excepted("x.ads.tracker.test")

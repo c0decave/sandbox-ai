@@ -455,3 +455,16 @@ def test_the_display_state_is_never_read_from_a_fifo(tmp_path, monkeypatch):
     (folder / b.DISPLAY_STATE).unlink()
     (folder / b.DISPLAY_STATE).write_text('{"size": [1600, 1000], "resizable": true}')
     assert b.display_state(folder)["size"] == [1600, 1000]
+
+
+def test_the_why_of_the_display_state_is_shown_safe_review_2026_12_02_r4_6(tmp_path):
+    """review 2026-12-02 r4-6: `why` is written by the browser's container, which the agent can influence: control
+    characters, escape sequences and bidi marks reach a terminal and the web page through the launcher."""
+    folder = tmp_path / "vnc"
+    folder.mkdir()
+    (folder / b.DISPLAY_STATE).write_text(json.dumps({"size": [1280, 800], "why": "\x1b[31mred\x1b[0m \u202eevil <b>x</b>\r\x07"}))
+    why = b.display_state(folder)["why"]
+    assert "\x1b" not in why and "\u202e" not in why and "\x07" not in why and "\r" not in why
+    assert "red" in why and "evil" in why
+    (folder / b.DISPLAY_STATE).write_text(json.dumps({"size": [1280, 800], "why": "x" * 1000}))
+    assert len(b.display_state(folder)["why"]) <= 600

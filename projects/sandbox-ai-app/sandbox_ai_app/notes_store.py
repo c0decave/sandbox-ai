@@ -74,10 +74,41 @@ def remove_note(folder, name):
         os.unlink(Path(folder) / f"{name}.md")
 
 
+def taken_name(folder, name, ignoring=None):
+    """The name of the note in FOLDER that NAME is the same as, compared casefolded - or None. Review 2026-12-02 r3-7:
+    on a file system that ignores case (macOS, a supported platform) "plan" is the file Plan.md: it was replaced by a
+    new note of that name. IGNORING: a note's own name (its rename, which may change only the case)."""
+    wanted = str(name).casefold()
+    for other in note_names(folder):
+        if other.casefold() == wanted and other != ignoring:
+            return other
+    return None
+
+
+def create_note(folder, name):
+    """A new, empty note NAME in FOLDER (made 0700 where it is not there, the file 0600); False where one of that name
+    - casefolded - is there already. Made exclusively (O_EXCL, never through a link): a name that only the file system
+    finds equal (case) or a note written meanwhile is never replaced by an empty one."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if taken_name(folder, name) is not None:
+        return False
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(folder / f"{name}.md", flags, 0o600)
+    except FileExistsError:
+        return False
+    os.close(fd)
+    return True
+
+
 def rename_note(folder, old, new):
-    """The note OLD named NEW; False where NEW is taken."""
+    """The note OLD named NEW; False where NEW is taken (casefolded: taken_name). A rename that only changes the
+    case of its own name is allowed - a file system that ignores case finds NEW "there" already, it is OLD."""
     source, target = Path(folder) / f"{old}.md", Path(folder) / f"{new}.md"
-    if target.exists():
+    if taken_name(folder, new, ignoring=old) is not None:
+        return False
+    if old.casefold() != new.casefold() and target.exists():
         return False
     os.rename(source, target)
     return True

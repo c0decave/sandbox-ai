@@ -21,7 +21,8 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QInputDialog, 
 
 from . import widgets
 from .notes_store import (LOCAL, folder_name, note_names, notes_folder, read_note, remove_note,  # noqa: F401
-                          rename_note, sandbox_path, typed_text, valid_name, write_into_workspace, write_note)
+                          rename_note, sandbox_path, typed_text, valid_name, write_into_workspace, write_note,
+                          create_note, taken_name)
 from .files import printable, printable_text
 from .i18n import tr
 
@@ -183,12 +184,15 @@ class NotesWindow(QWidget):
         name = self.ask_name(tr("New note"))
         if name is None:
             return
-        if name in note_names(self.folder):
-            self.fill(select=name)
+        same = taken_name(self.folder, name)
+        if same is not None:  # (casefolded: on a file system that ignores case "plan" is Plan.md)
+            self.fill(select=same)
             return
         self.save()
         try:
-            write_note(self.folder, name, "")
+            if not create_note(self.folder, name):  # (exclusive: never over a note of that name)
+                self.fill(select=taken_name(self.folder, name))
+                return
         except OSError as exc:
             self.say(tr("Not kept: {error}", error=printable_text(exc)))
             return
@@ -209,6 +213,9 @@ class NotesWindow(QWidget):
         except OSError as exc:
             self.say(tr("Not renamed: {error}", error=printable_text(exc)))
             return
+        # Review 2026-12-02 r3-3: the window's note is the new one from here on: fill() selects it, and the change of
+        # selection saves the editor's text under self.current - the old name, which came back beside the new note.
+        self.current = name
         self.fill(select=name)
 
     def remove(self):

@@ -242,7 +242,7 @@ def test_servers_begun_are_each_waited_for_and_the_earliest_error_is_raised():
 def test_a_server_begun_keeps_its_lock_until_it_is_waited_for(tmp_path, monkeypatch):
     import fcntl
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    monkeypatch.setattr(m, "start_instance", lambda name, a, servers=None, lent_by=None: (name, {}, "digest", None))
+    monkeypatch.setattr(m, "start_instance", lambda name, a, servers=None, lent_by=None, stop=False: (name, {}, "digest", None))
     seen = []
     monkeypatch.setattr(m, "ensure_running_locked", lambda name, a, vpn=None, instance=None, wait=True:
                         seen.append(wait) or (lambda: "started"))

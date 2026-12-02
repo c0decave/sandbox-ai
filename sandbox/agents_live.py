@@ -358,6 +358,19 @@ def terminal_companions(record):
     return list(dict.fromkeys([*tab_companions(record), *live_companions(record)]))
 
 
+def tab_session_there(entry, record, agent):
+    """Whether AGENT's tmux session (its terminal) is still in the sandbox of ENTRY: True or False; None when that
+    cannot be said (the start does not run, its shell relay gives no answer). Review 2026-12-02 r3-9: a companion of
+    the start whose program exited has its session gone - its terminal is no more, whatever the run's record says."""
+    if entry.get("state") != "running":
+        return None
+    try:
+        found = run_inside(entry, record, "list", agent).get("sessions", [])
+    except Refused:
+        return None
+    return TMUX_SESSION.format(agent=agent) in found
+
+
 def opened_hosts(data, record, a, agent):
     """The hosts a start with --with AGENT (A) opens for AGENT that the running start without it (DATA's own, its
     run RECORD's project file) does not: its provider's (none with --no-provider-defaults or --local-config, as at a
@@ -382,14 +395,17 @@ def companion_plan(start, agent):
     if agent == lead:
         raise Refused(f"{title(agent)} is the agent of {shown} already")
     restart = ["resume", entry["name"], "--restart", "--with", agent]
+    revive = False
     if agent in tab_companions(record):
-        raise Refused(f"{title(agent)} is in {shown} already (--with at its start): its terminal is sandbox-ai attach "
-                      f"{shown} --agent {agent}", "exists")
-    if agent in (record.get("companions") or []):
+        if tab_session_there(entry, record, agent) is not False:
+            raise Refused(f"{title(agent)} is in {shown} already (--with at its start): its terminal is sandbox-ai "
+                          f"attach {shown} --agent {agent}", "exists")
+        revive = True  # (its program ended and its tmux session with it: started again below, as a live add does)
+    elif agent in (record.get("companions") or []):
         raise Refused(f"{title(agent)} is in {shown} already (--with at its start): type {agent} in its shell", "exists")
     a = with_arguments(data, record, agent, entry["name"])
     plan = {"entry": entry, "record": record, "data": data, "a": a, "would": "live", "why": None,
-            "opened": opened_hosts(data, record, a, agent)}
+            "opened": opened_hosts(data, record, a, agent), "revive": revive}
     if agent in live_companions(record):
         plan["would"] = "already"
         return plan
@@ -501,7 +517,9 @@ def add_companion(start, agent, dry_run=False, restart=False, out=print):
     mcp().project_note(a, result)  # (a project file changed under it: said, never obeyed)
     if dry_run:
         return {**result, "dry_run": True, "would": plan["would"],
-                "message": f"{title(agent)} would join {shown} in its sandbox" + (
+                "revive": plan["revive"],
+                "message": (f"{title(agent)}'s program in {shown} had ended: it would run again in its tmux session"
+                            if plan["revive"] else f"{title(agent)} would join {shown} in its sandbox") + (
                     f"; this opens {', '.join(plan['opened'])} for the run" if plan["opened"] else "")}
     if plan["would"] == "already":
         found = run_inside(entry, record, "list", agent)
@@ -523,13 +541,16 @@ def add_companion(start, agent, dry_run=False, restart=False, out=print):
         raise Refused(f"{title(agent)} was not added to {shown}: {printable(why)}" + (
             " - it was ended again" if verified is not None else ""), "refused" if verified is not None else "failed",
             verified=verified)
-    record_companion(record, agent)
+    if not plan["revive"]:  # (one of the start's own companions stays that: no second row in the list)
+        record_companion(record, agent)
     result.update(added="already" if answer.get("already") else "live", login=login, verified=verified)
     words = {"kept": "its login in the sandbox HOME", "none": "no login of its own",
              "missing": "no login of it in this sandbox: it asks in its terminal - a login of the login store or this "
                         "host is copied in only by a start, which also writes a refreshed one back (sandbox-ai resume "
                         f"{shown} --restart --with {agent})"}
-    result["message"] = (f"{title(agent)} joined {shown} in its sandbox ({words[login]}"
+    result["message"] = (f"{title(agent)} runs again in {shown} (its program had ended; {words[login]}). Its terminal: "
+                         f"sandbox-ai attach {shown} --agent {agent}") if plan["revive"] else (
+                         f"{title(agent)} joined {shown} in its sandbox ({words[login]}"
                          + (f"; {', '.join(plan['opened'])} opened for this run" if plan["opened"] else "")
                          + f"). Its terminal: sandbox-ai attach {shown} --agent {agent}. It goes with this run; its "
                          f"later starts get it with: sandbox-ai resume {shown} --restart --with {agent}")
@@ -933,6 +954,10 @@ def swap_agent(start, agent, yes=False, dry_run=False, out=print, ask=None):
                       f"(sandbox-ai team add-member {printable(team['name'])} {agent})", "refused")
     try:
         plan = sessions().swap_plan(entry["id"], agent)
+        if dry_run:
+            # Review 2026-12-02 r3-2: the dry run makes the checks of the real swap (nothing is stopped or moved), so it
+            # never promises what --yes then refuses (the app asks its question from this answer).
+            sessions().swap_checks(entry["id"], agent, plan)
     except ValueError as exc:
         raise Refused(str(exc)) from None
     text = sessions().swap_text(plan)
@@ -980,6 +1005,11 @@ def attach(start, agent):
                           "no-companion-tabs where it was started with that)", "unknown")
         raise Refused(f"{title(agent)} has no terminal in {printable(entry['name'])} (sandbox-ai agents "
                       f"list {printable(entry['name'])})", "unknown")
+    if tab_session_there(entry, record, agent) is False:
+        # Review 2026-12-02 r3-9: its program exited and its tmux session with it: attach said "can't find session"
+        raise Refused(f"{title(agent)}'s program in {printable(entry['name'])} ended, and its terminal with it (its "
+                      f"tmux session is gone): start it again: sandbox-ai agents add {printable(entry['name'])} "
+                      f"{agent}", "ended")
     return sessions().shell(entry["id"], ["tmux", "-u", "attach-session", "-t", "=" + TMUX_SESSION.format(agent=agent)],
                             tty=True)
 

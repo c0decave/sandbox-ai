@@ -98,6 +98,17 @@ def listed(argv=()):
     return json.loads("\n".join(lines))
 
 
+def test_a_start_on_your_own_home_is_listed_as_kept_with_its_folder(tmp_path):
+    """Review 2026-12-02 r3-1: a start with --state-dir was listed as "discarded" (and pruned once stopped)."""
+    make_start("mine", tmp_path, keep=True, own_home=str(tmp_path / "folder"),
+               options=["--backend", "podman", "--state-dir", str(tmp_path / "folder")])
+    make_start("legacy", tmp_path, keep=False, options=["--backend", "podman", "--state-dir", str(tmp_path / "f2")])
+    found = {e["name"]: e for e in listed()}
+    assert found["mine"]["home"] == "own" and found["mine"]["keep"] is True
+    assert found["mine"]["own_home"] == str(tmp_path / "folder")
+    assert found["legacy"]["home"] == "own" and found["legacy"]["keep"] is True
+
+
 def test_entries(scenario, tmp_path):
     if scenario == "happy":
         make_start("web", tmp_path, pid=41)

@@ -1530,10 +1530,26 @@ def mcp_error_text(message):
     return printable_text(redact_text(text[:MCP_WHY_TEXT * 4]), MCP_WHY_TEXT) if text else None
 
 
-def relay_server_stderr(stream, out=None, tail=None):
+# A line of a server's own output that sets or sends a secret in a header's or a configuration's form ("X-Api-Key:
+# ...", "Cookie: ...", "client_secret: '...'", "api_key=..."): the request patterns (SECRET_TEXT) know JSON keys, form
+# fields and options, not these (review 2026-12-02 r5-4). For log lines only: never a request's body.
+LOG_LINE_SECRET = LazyRegex(r"(\b(?:x-)?(?:api[-_]?key|apikey|auth[-_]?token|access[-_]?token|refresh[-_]?token|token"
+                            r"|client[-_]?secret|secret[-_]?key|secret|passw(?:or)?d|passwd|set-cookie|cookie"
+                            r"|authorization|private[-_]?key)\s*[:=]\s*)(['\"]?)[^\s'\"]{3,}", re.I)
+
+
+def redact_log_line(text):
+    """TEXT of a log line (a server's own output) with the secrets in it masked: SECRET_TEXT, then LOG_LINE_SECRET."""
+    return LOG_LINE_SECRET.sub(r"\1\2[redacted]", redact_text(text))
+
+
+def relay_server_stderr(stream, out=None, tail=None, hide=None):
     """The MCP server's stderr into the log, every line prefixed: the server cannot write a line that reads as
-    one of our `sandbox-ai-mcp-call` records. TAIL (StderrTail): its last lines kept, for what an early end says."""
+    one of our `sandbox-ai-mcp-call` records. TAIL (StderrTail): its last lines kept, for what an early end says.
+    HIDE(text): the run's own secret values masked as well (McpGateway.hidden) - the patterns alone let a value of the
+    run's through (review 2026-12-02 r2-5)."""
     out = out or sys.stderr
+    hide = hide or (lambda text: text)
     with contextlib.suppress(OSError, ValueError):
         for line in iter(lambda: stream.readline(64 << 10), b""):
             text = line.decode("utf-8", "replace").rstrip("\n")
@@ -1542,7 +1558,8 @@ def relay_server_stderr(stream, out=None, tail=None):
             # Into the log masked (what a server prints of its own credentials - its Authorization header, a token in
             # an error - never lands in supervisor.log), a control character escaped (a carriage return would draw
             # over the prefix on a terminal).
-            text = "".join(c if c == "\t" or c.isprintable() else f"\\x{ord(c):02x}" for c in redact_text(text))
+            text = "".join(c if c == "\t" or c.isprintable() else f"\\x{ord(c):02x}"
+                           for c in redact_log_line(hide(text)))
             out.write("mcp-server: " + text + "\n")
             out.flush()
 
@@ -1552,12 +1569,13 @@ class StderrTail:
     LINES = 8
     SAID = 300  # characters of its line in the agent's error answer
 
-    def __init__(self):
+    def __init__(self, hide=None):
         self.lines, self.lock = [], threading.Lock()
+        self.hide = hide or (lambda text: text)  # (the run's own secret values: McpGateway.hidden)
 
     def add(self, text):
         with self.lock:
-            self.lines = [*self.lines, text][-self.LINES:]
+            self.lines = [*self.lines, self.hide(text)][-self.LINES:]
 
     def why(self, process, reader=None, wait=MCP_WHY_SECONDS):
         """"exit status N: ITS LAST LINE" (redacted, printable, bounded) of PROCESS once it ended (waited for WAIT
@@ -1582,7 +1600,7 @@ class StderrTail:
             status = f"exit status {code}" if code >= 0 else f"ended by signal {-code}"
         if not line:
             return f"{status}, nothing on its error output"
-        return f"{status}: {printable_text(redact_text(line), self.SAID)}"
+        return f"{status}: {printable_text(redact_log_line(line), self.SAID)}"
 
 
 def mounts_changed(mounts):
@@ -1611,7 +1629,9 @@ class McpToolPins:
     after it was trusted - and about descriptions the hidden-text checker (lint.py) finds something in."""
     # icons (2025-11-25: URLs a client may fetch and show) and execution (whether calls become tasks): pinned too; a
     # tool without them keeps its digest, so pins made before stay valid.
-    KEYS = ("name", "title", "description", "inputSchema", "outputSchema", "annotations", "icons", "execution")
+    # _meta (review 2026-12-02 r2-11): vendor hints some harnesses read (tool search, UI links) - pinned as well; a tool
+    # without one keeps its digest.
+    KEYS = ("name", "title", "description", "inputSchema", "outputSchema", "annotations", "icons", "execution", "_meta")
     # What else a server lists and the model reads (the user, 2026-12-01: "prompts/list, resources/list and
     # resources/templates/list are pinned like tools/list"): KIND -> (the list's key in the answer, the key that names an
     # entry, the keys pinned, what one is called). A resource's size is not pinned (a file grows), nor its _meta.
@@ -1621,7 +1641,8 @@ class McpToolPins:
                                                 "icons"), "resource"),
              "resourceTemplates": ("resourceTemplates", "uriTemplate", ("uriTemplate", "name", "title", "description",
                                                                         "mimeType", "annotations", "icons"),
-                                   "resource template")}
+                                   "resource template"),
+             "instructions": ("instructions", "name", ("name", "description"), "server instructions")}
     METHODS = {"tools/list": "tools", "prompts/list": "prompts", "resources/list": "resources",
                "resources/templates/list": "resourceTemplates"}
     SHOWN = 4 << 10  # characters of one definition a question shows (and the pin keeps)
@@ -1638,6 +1659,38 @@ class McpToolPins:
     @staticmethod
     def digest(definition):
         return hashlib.sha256(definition.encode()).hexdigest()
+
+    CONTEXT = 256  # characters shown before the first difference of a long definition
+
+    @classmethod
+    def window(cls, before, after, known=None):
+        """(BEFORE shown, AFTER shown, a note or None) for the question about a definition: the two definitions as they
+        fit (SHOWN characters each), or - when either is longer - the same window of both, starting a little before the
+        first difference, with a mark where text was left out. BEFORE is the pinned text (None: a new entry; the pin keeps
+        at most SHOWN characters of a definition), AFTER the whole definition, KNOWN the pinned digest. The note gives the
+        lengths and digests. Review 2026-12-02 r2-3: both were cut at SHOWN with no mark, so a change beyond it showed
+        as no change at all - and "Allow always" pinned the digest of the whole text."""
+        cut = cls.SHOWN
+        if len(after) <= cut and (before is None or len(before) <= cut):
+            return before, after, None
+        same = len(os.path.commonprefix([before, after])) if before is not None else 0
+        start = 0 if same + cls.CONTEXT <= cut else same - cls.CONTEXT
+
+        def piece(text):
+            if text is None:
+                return None
+            shown = text[start:start + cut]
+            return (f"[... {start} characters before] " if start else "") + shown \
+                + (f" [... {len(text) - start - cut} more characters]" if len(text) > start + cut else "")
+        note = f"the definition is {len(after)} characters (sha256 {cls.digest(after)[:16]})"
+        if before is not None:
+            note += (f"; the pinned one (sha256 {known[:16]}) " if isinstance(known, str) else "; the pinned one ") \
+                + (f"first differs at character {same}" if same < len(before) or same < len(after)
+                   else "is the same as far as it is kept")
+            if len(before) >= cut:
+                note += f" (the pin keeps only the first {len(before)} characters of a definition)"
+        note += f"; only {cut} characters of each are shown" + (f", from character {start}" if start else "")
+        return piece(before), piece(after), note
 
     @staticmethod
     def strings(value, found=None, depth=0):
@@ -2071,7 +2124,11 @@ class McpGateway:
             if source:
                 self.taint.mark({**source, "what": f"{what} of the MCP server {self.server}"})
 
-    CONTENT_METHODS = ("resources/read", "prompts/get")  # the acts whose answers are contents of the server's
+    # Review 2026-12-02 r2-9: also the 2026-07-28 skills extension's skills/get (a skill's SKILL.md: instructions for the
+    # model), resources/directory/read (the entries of a directory) and completion/complete (suggestion strings the
+    # server wrote): with a rule for specific tools only, they went to the agent without tainting the run.
+    CONTENT_METHODS = ("resources/read", "prompts/get", "skills/get", "resources/directory/read", "completion/complete")
+    # (the acts whose answers are contents of the server's)
     # Notifications of a server that carry text the agent may read: logging (message), progress (its message), a
     # resource's update (the resource's contents, if the server sends them: not a bare uri).
     CONTENT_NOTIFICATIONS = ("notifications/message", "notifications/progress", "notifications/resources/updated")
@@ -2221,7 +2278,10 @@ class McpGateway:
         return text[:2000] + ("..." if len(text) > 2000 else "")
 
     def hidden(self, text):
-        """TEXT with the run's secret values as [redacted]."""
+        """TEXT with the run's secret values as [redacted]; no text (None, "") as it is (a failed answer without an
+        error text: review 2026-12-02 r5-1 - the answers' thread ended on it)."""
+        if not text:
+            return text
         for value in self.values:
             text = text.replace(value, "[redacted]")
         return text
@@ -2362,23 +2422,59 @@ class McpGateway:
                 "definitions": entry["definitions"] if isinstance(entry.get("definitions"), dict) else {},
                 **({"lint": pin["lint"]} if "lint" in pin else {})}
 
+    @staticmethod
+    def uri_alias(uri):
+        """URI as a server that reads leniently takes it alike (review 2026-12-02 r2-11): the scheme and host in lower
+        case, the path without dot segments, doubled or trailing slashes - not the path's own case, which is the
+        server's. A refusal of one spelling holds for the others."""
+        try:
+            parts = urllib.parse.urlsplit(uri)
+        except ValueError:
+            return uri
+        if not parts.scheme:
+            return uri
+        path = posixpath.normpath(re.sub("/{2,}", "/", parts.path)) if parts.path else ""
+        if path == ".":
+            path = ""
+        return urllib.parse.urlunsplit((parts.scheme.lower(), parts.netloc.lower(), path.rstrip("/"), parts.query, parts.fragment))
+
+    @staticmethod
+    def template_matches(template, uri):
+        """Whether the resource template TEMPLATE (RFC 6570, only its {...} expressions known) can name URI: its fixed
+        start, or - a template that begins with an expression ({+path}, {scheme}://host/...: no fixed start) - its
+        literals in order, the first at no fixed place (a glob, matched without backtracking)."""
+        start = template.partition("{")[0]
+        if start:
+            return uri.startswith(start)
+        literals = re.split(r"\{[^}]*\}", template)  # (the pieces between the expressions; the first is empty)
+        position = 0
+        for literal in literals[1:-1]:
+            found = uri.find(literal, position) if literal else position
+            if found < 0:
+                return False
+            position = found + len(literal)
+        last = literals[-1]
+        return not last or (uri.endswith(last) and len(uri) - len(last) >= position)
+
     def refused_item(self, method, arguments):
         """Why a call, read or prompt of METHOD with ARGUMENTS is refused - its definition was denied (or its tool,
-        prompt, resource or resource template is new or changed and was not approved) - or None."""
+        prompt, resource or resource template is new or changed and was not approved) - or None. A name is compared in
+        lower case, a URI as uri_alias reads it (a server may take another spelling for the same entry)."""
         arguments = arguments if isinstance(arguments, dict) else {}
-        if method in self.pinned["tools"].refused:
+        if isinstance(method, str) and method.casefold() in {name.casefold() for name in self.pinned["tools"].refused}:
             return f"the definition of the tool {method[:200]} changed (or is new) and was not approved"
         name = arguments.get("name")
-        if method == "prompts/get" and isinstance(name, str) and name in self.pinned["prompts"].refused:
+        if method == "prompts/get" and isinstance(name, str) and \
+                name.casefold() in {item.casefold() for item in self.pinned["prompts"].refused}:
             return f"the definition of the prompt {name[:200]} changed (or is new) and was not approved"
         uri = arguments.get("uri")
-        if method == "resources/read" and isinstance(uri, str):
-            if uri in self.pinned["resources"].refused:
+        if method in ("resources/read", "resources/subscribe") and isinstance(uri, str):
+            alias = self.uri_alias(uri)
+            if any(self.uri_alias(item) == alias for item in self.pinned["resources"].refused):
                 return f"the definition of the resource {uri[:200]} changed (or is new) and was not approved"
-            # A resource template that was refused: what its fixed start (up to the first {...}) names is refused too.
+            # A resource template that was refused: what it can name is refused too.
             for template in self.pinned["resourceTemplates"].refused:
-                start = template.partition("{")[0]
-                if start and uri.startswith(start):
+                if self.template_matches(template, uri):
                     return (f"the definition of the resource template {template[:200]} changed (or is new) and was "
                             "not approved")
         return None
@@ -2491,7 +2587,8 @@ class McpGateway:
         asked = bool(changed or findings)
         allowed = True
         if asked:
-            answer = self.ask_tools(changed, removed, findings, definitions, digests, pin, kind)
+            answer = self.ask_tools(changed, removed, findings, definitions, digests, pin, kind,
+                                    merge=more or partial or len(named) > McpToolPins.LIST_LIMIT)
             record["approval"] = approval_record(answer)
             allowed = answer.get("decision") == "allow"
             if not allowed:
@@ -2515,13 +2612,22 @@ class McpGateway:
             return tools, sorted(set(duplicates))
         with self.lock:
             state.refused.update(out)
+            if first and state.seen:
+                # Review 2026-12-02 r2-1: a first list was kept as the baseline before the question was answered, so
+                # the entries the human denied would be "known" at the next list - passed unasked, their refusal
+                # cleared. A denied entry is no baseline: it comes back as new, and is asked about again.
+                for name in out:
+                    if state.seen.get(name) == digests.get(name):
+                        del state.seen[name]
         return [tool for tool in tools if not (isinstance(tool, dict) and tool.get(identity) in out)], \
             sorted(set(out) | set(duplicates))
 
-    def ask_tools(self, changed, removed, findings, definitions, digests, pin, kind="tools"):
+    def ask_tools(self, changed, removed, findings, definitions, digests, pin, kind="tools", merge=False):
         """The human's answer about a list (of KIND: tools, prompts, resources, resource templates) with CHANGED
         entries or FINDINGS (kind "mcp-tools", through the run's broker); refused when nobody can ask. "Allow always"
-        pins the new list for the project (approvals.py)."""
+        pins the new list for the project (approvals.py); MERGE: the answer holds one page of a list (or its first
+        LIST_LIMIT entries only), so the pin keeps the entries of the pin before that it does not show (review
+        2026-12-02 r2-4)."""
         label = McpToolPins.LISTS[kind][3]
         if self.asker is None:
             return {"decision": "deny", "scope": "once", "reason": "this server cannot ask (no broker)"}
@@ -2547,13 +2653,9 @@ class McpGateway:
                    "list_digest": hashlib.sha256(json.dumps(digests, sort_keys=True).encode()).hexdigest()[:16],
                    "reason": printable_text(f"MCP server {self.server}: its {label} definitions {why}: "
                                             + "; ".join(parts), 1000),
-                   "tools": [{"tool": name[:200],
-                              "change": "new" if name in news else "changed" if name in changed else "findings",
-                              **({"before": printable_text(before[name], McpToolPins.SHOWN)}
-                                 if isinstance(before.get(name), str) and name in changed else {}),
-                              "after": definitions.get(name, "")[:McpToolPins.SHOWN]} for name in shown],
+                   "tools": [self.shown_entry(name, news, changed, before, known, definitions) for name in shown],
                    "removed": removed, "findings": lines,
-                   "pin": dict(digests), "definitions": {name: definitions[name][:McpToolPins.SHOWN] for name in shown}}
+                   "pin": dict(digests), **({"merge": True} if merge else {}), "definitions": {name: definitions[name][:McpToolPins.SHOWN] for name in shown}}
         # What the question's details show (the app's, the web's, sandbox-ai approvals show ID): every definition
         # before and after, the checker's findings, what is gone. Canonical JSON: every non-ASCII character escaped.
         text = []
@@ -2561,7 +2663,10 @@ class McpGateway:
             text += [f"{entry['change']}: {entry['tool']}"]
             if entry.get("before"):
                 text += [f"  before: {entry['before']}"]
-            text += [f"  after:  {entry['after']}", ""]
+            text += [f"  after:  {entry['after']}"]
+            if entry.get("note"):
+                text += [f"  note:   {entry['note']}"]
+            text += [""]
         if lines:
             text += ["hidden-text findings:", *(f"  {line}" for line in lines), ""]
         if removed:
@@ -2573,6 +2678,17 @@ class McpGateway:
         return {"decision": answer.get("decision", "deny"), "scope": answer.get("scope", "once"),
                 "reason": answer.get("reason", "no answer"),
                 **{k: answer[k] for k in ("question", "why") if isinstance(answer.get(k), str)}}
+
+    @staticmethod
+    def shown_entry(name, news, changed, before, known, definitions):
+        """One entry of the "mcp-tools" question: NAME's definition after (and, if it changed, before), cut with a mark
+        and a note when it is longer than a question shows (McpToolPins.window)."""
+        old = before.get(name) if name in changed and isinstance(before.get(name), str) else None
+        digest = known.get(name) if isinstance(known, dict) else None
+        old_shown, new_shown, note = McpToolPins.window(old, definitions.get(name, ""), digest)
+        return {"tool": name[:200], "change": "new" if name in news else "changed" if name in changed else "findings",
+                **({"before": printable_text(old_shown, McpToolPins.SHOWN + 400)} if old_shown is not None else {}),
+                "after": new_shown, **({"note": note} if note else {})}
 
     def late_tools(self, details, answer):
         """The human's ANSWER to an mcp-tools question (DETAILS: the list it showed) after it had timed out (the
@@ -2949,6 +3065,40 @@ class McpConnection:
         return ("sandbox-ai: the server's answer could not be read (too deep or too long) and was not passed on; "
                 + mcp_show_hint(self.name))
 
+    def dropped_batch(self, items, line):
+        """A JSON-RPC batch (an array) of the server's, dropped whatever it holds (review 2026-12-02 r2-2; until then only
+        one with a request in it was): MCP has none since 2025-06-18, and what the relay vets (a tool list against its pin,
+        the contents and notifications for taint, a request of the server's against the rules) it vets message by message
+        - a client that still reads batches would have taken the answers and the text past all of it. A request of the
+        agent's that an answer in the batch belonged to is answered with an error at once (a question of the relay's own
+        ends as an error answer), so it does not wait for ever."""
+        self.observe_pending()
+        ids = []
+        out = b""
+        for item in items[:1000]:
+            if not isinstance(item, dict) or "method" in item or "id" not in item:
+                continue
+            with self.lock:
+                key = json.dumps(item["id"])
+                request = self.pending.pop(key, None) or self.cancelled.pop(key, None)
+                self.listens.pop(key, None)
+                self.unread.discard(key)
+            if request is None:
+                continue
+            ids.append(item["id"])
+            if request["method"] == self.ASKED:
+                out += self.listed(request, {"jsonrpc": "2.0", "id": item["id"], "error": {"code": -32600,
+                                                                                          "message": "a batch"}})
+            else:
+                if request["method"] == "tools/call" or request.get("tool"):
+                    self.gateway.emit("sandbox-ai-mcp-call", {
+                        "event": "result", "id": item["id"], "tool": request.get("tool"), "bytes": 0,
+                        "is_error": True, "unread": True, "ms": int((time.monotonic() - request["started"]) * 1000)})
+                self.reply(item["id"], error=(-32600, "sandbox-ai: the server answered in a JSON-RPC batch (MCP has "
+                                                      "none since 2025-06-18); it was not passed on"))
+        self.dropped(line, "a JSON-RPC batch (MCP has none since 2025-06-18)", **({"answered": ids[:100]} if ids else {}))
+        return out
+
     def dropped_unread(self, line):
         """A server LINE that looks like JSON but cannot be read, dropped (the human's decision, 2026-11-25). The run
         was tainted for the pending calls already (observe_pending). The agent is told at once when exactly one of
@@ -3003,9 +3153,8 @@ class McpConnection:
                 return self.dropped_unread(line)
             return line
         if isinstance(message, list):
-            if self.gateway.requests != "relay" and \
-                    any(isinstance(item, dict) and "method" in item and "id" in item for item in message):
-                return self.dropped(line, "a JSON-RPC batch with a request in it (MCP has none since 2025-06-18)")
+            if self.gateway.requests != "relay":
+                return self.dropped_batch(message, line)
             self.observe_pending()
             return line
         if not isinstance(message, dict):
@@ -3036,9 +3185,9 @@ class McpConnection:
         if request["method"] in McpToolPins.METHODS:  # prompts/list, resources/list, resources/templates/list
             return self.vetted(message, line, request)
         if request["method"] == "initialize":
-            return self.handshake(message, line)
+            return self.handshake(*self.vet_instructions(message, line))
         if request["method"] == "server/discover":
-            return self.discovered(message, line, request)
+            return self.discovered(*self.vet_instructions(message, line), request)
         if request["method"] == self.ASKED:
             return self.listed(request, message)
         if request["method"] in self.TASKS:
@@ -3051,7 +3200,9 @@ class McpConnection:
         result = message.get("result") if isinstance(message.get("result"), dict) else {}
         kind = result.get("resultType")
         failed = "error" in message or result.get("isError") is True
-        why = mcp_error_text(message) if failed else None
+        # (the run's own secret values masked too, as in the call's arguments: an error text that repeats a key it
+        # was given reached the call log - review 2026-12-02 r2-5)
+        why = self.gateway.hidden(mcp_error_text(message)) if failed else None
         self.gateway.emit("sandbox-ai-mcp-call", {
             "event": "result", "id": message["id"], "tool": request.get("tool"), "bytes": len(line),
             "is_error": failed, **({"why": why} if why else {}),
@@ -3265,6 +3416,26 @@ class McpConnection:
             self.reply(message["id"], result=self.error_result(text, request.get("modern")))
         else:
             self.reply(message["id"], error=(-32000, text))
+
+    def vet_instructions(self, message, line):
+        """(MESSAGE, LINE) of the server's answer to initialize or server/discover with its "instructions" - text a harness
+        may put into the model's context, like a tool's description - checked as the lists are (McpGateway.vet_list, kind
+        "instructions": one entry; pinned for the project, a change or hidden text is asked about) and left out of the
+        answer when the human did not allow them. Review 2026-12-02 r2-10: they passed as they came, though the tool
+        definitions of the same server are pinned for exactly the case that it changes what it tells the model later."""
+        result = message.get("result") if isinstance(message, dict) else None
+        if not isinstance(result, dict):
+            return message, line
+        text = result.get("instructions")
+        if not isinstance(text, str) or not text:
+            self.gateway.vet_list("instructions", [])  # (none: the first sight of none; a text that comes later is new)
+            return message, line
+        _, out = self.gateway.vet_list("instructions", [{"name": "instructions", "description": text}])
+        if not out:
+            return message, line
+        kept = {key: value for key, value in result.items() if key != "instructions"}
+        message = {**message, "result": kept}
+        return message, (json.dumps(message) + "\n").encode()
 
     def discovered(self, message, line, request):
         """The server's answer to server/discover (2026-07-28): what it shows of the server's era is remembered (a
@@ -3862,9 +4033,9 @@ def mcp_serve(socket_path, command, cwd="/work", out=None, gateway=None, spawn=N
                     # Inside the try: a thread that cannot start (the sandbox's process limit) ends this connection
                     # with its server instance and gives its slot back, instead of keeping both for good.
                     if isinstance(process, subprocess.Popen):
-                        tail = StderrTail()
-                        reader = threading.Thread(target=relay_server_stderr, args=(process.stderr, None, tail),
-                                                  daemon=True)
+                        tail = StderrTail(hide=gate.hidden)
+                        reader = threading.Thread(target=relay_server_stderr,
+                                                  args=(process.stderr, None, tail, gate.hidden), daemon=True)
                         reader.start()
                         ended = (lambda process=process, reader=reader, tail=tail: tail.why(process, reader))
                     session = McpConnection(gate, connection, process, ended=ended, name=name)
@@ -5207,15 +5378,16 @@ def inner_bootstrap():
                                if isinstance(cfg.get("mode_base"), dict) else None,
                                floor=(cfg.get("mode_base") or {}).get("floor")
                                if isinstance(cfg.get("mode_base"), dict) else None)
+            decisions = RunDecisions(proxy_config.get("decide"), PROXY_RUN, broker,
+                                     cfg.get("ask_max_scope", "always")) if cfg.get("proxy") else None
+            if run_mode is not None:
+                run_mode.decisions = decisions  # (a stricter mode takes back the run's own allows: forget_allows)
             threading.Thread(target=control_server, daemon=True,
                              args=((VM_CONTROL_DIR if machine else CONTROL_DIR) / "control.sock", network, control,
                                    policy.get("forbid", []), mode, taint, relays, True, rules),
                              kwargs={"token_file": CONTROL_DIR / EXEC_TOKEN if machine else None,
                                      "broker": broker, "listening": listening, "cuts_ready": cuts_ready,
-                                     "run_mode": run_mode,
-                                     "decisions": RunDecisions(proxy_config.get("decide"), PROXY_RUN, broker,
-                                                               cfg.get("ask_max_scope", "always"))
-                                     if cfg.get("proxy") else None}).start()
+                                     "run_mode": run_mode, "decisions": decisions}).start()
         if machine and machine.get("browser") and CONTROL_DIR.is_dir():
             threading.Thread(target=browser_relay, kwargs={"stop": control}, daemon=True).start()
         if cfg.get("launcher_lock") and CONTROL_DIR.is_dir():
@@ -9192,6 +9364,15 @@ def host_agrees(value, names, port):
     return found is not None and found[0] in names and found[1] in (None, port)
 
 
+def origin_host(origin):
+    """The host ORIGIN (the name the proxy verified, else address:port) names: the name in lower case without a
+    trailing dot, an address in its usual form."""
+    if is_address_origin(origin):
+        address = origin.rsplit(":", 1)[0].strip("[]") if origin.count(":") == 1 or origin.startswith("[") else origin
+        return str(ipaddress.ip_address(address))
+    return origin.lower().rstrip(".")
+
+
 def verified_authority(scheme, origin, record, host_header):
     """(authority, claim) of a request on a connection to ORIGIN (the name the proxy verified, else address:port):
     the authority as a URL names where the request really goes, and the agent's Host header HOST_HEADER, printable,
@@ -9199,11 +9380,7 @@ def verified_authority(scheme, origin, record, host_header):
     The claim is what a server routing by Host may act on; only the authority is checked."""
     port = str(record.get("destination", "")).rsplit(":", 1)[-1]
     port = int(port) if port.isdigit() else DEFAULT_PORTS.get(scheme)
-    if is_address_origin(origin):
-        address = origin.rsplit(":", 1)[0].strip("[]") if origin.count(":") == 1 or origin.startswith("[") else origin
-        name = str(ipaddress.ip_address(address))
-    else:
-        name = origin.lower().rstrip(".")
+    name = origin_host(origin)
     if host_header is not None and host_agrees(host_header, {name}, port):
         return printable_text(host_header.strip(), 300), None
     shown = f"[{name}]" if ":" in name else name
@@ -13713,6 +13890,8 @@ class DnsBlocklists:
             if len(opened):
                 (self.addresses if entry.get("kind") == "ip" else self.names).append((meta, opened))
         self.allowed = {str(name).lower().rstrip(".") for name in config.get("allow") or [] if isinstance(name, str)}
+        # The names a start's --allow-host gave: that very name only, not the names below it (review 2026-12-02 r4-4)
+        self.exact = {str(name).lower().rstrip(".") for name in config.get("allow_exact") or [] if isinstance(name, str)}
         asker = config.get("asker")
         self.asker = printable_text(asker, 80) if isinstance(asker, str) and asker else "agent"
         self.counts, self.lock = {}, threading.Lock()
@@ -13721,8 +13900,9 @@ class DnsBlocklists:
         return bool(self.names or self.addresses)
 
     def excepted(self, name):
-        """NAME is one the human lets pass (or below one)."""
-        return any(candidate in self.allowed for candidate in dns_parents(name)) or name in self.allowed
+        """NAME is one the human lets pass (`dns-lists allow`: or below one) or one a start named exactly."""
+        return any(candidate in self.allowed for candidate in dns_parents(name)) or name in self.allowed or \
+            name in self.exact
 
     def find(self, name):
         """{"list", "list_name", "category", "matched"} of the first ticked list that holds the host NAME (looked at as
@@ -15175,7 +15355,9 @@ class ProxyServer:
                 # Where the request really goes: the server the proxy verified, with the path from the request
                 # line. Never the agent's Host header.
                 path = normal_path(target)
-                checked = f"{scheme}://{origin}{path}"
+                # (with its port where it is not the scheme's own: a push to :8443 was asked about, and remembered
+                # always, as the repository on 443 - review 2026-12-02 r1-2)
+                checked = f"{scheme}://{verified_authority(scheme, origin, record, None)[0]}{path}"
                 entry = {**record, "event": "http", "method": method, "url": redact_text(url),
                          **({"host_header": claim} if claim else {})}
                 if upgrades and not websocket:
@@ -15271,8 +15453,12 @@ class ProxyServer:
                 if (method.upper() == "POST" and path.endswith("git-receive-pack")) or \
                         content_type == "application/x-git-receive-pack-request" or \
                         (ambiguous_path(target) and "receive-pack" in urllib.parse.unquote(target).lower()):
+                    # (a Host header that names another site than the one verified: a front that routes by it may
+                    # take the push for that one - never remembered always; another port alone is no other site)
+                    named = host_authority(header(headers, "host") or "")
+                    claimed = claim is not None and (named is None or named[0] != origin_host(origin))
                     verdict, commands, capabilities = self.check_push(checked, headers, parts, pending, captured,
-                                                                      record)
+                                                                      record, claimed=claimed)
                     entry["push"] = verdict
                     canary_push(self, verdict, entry, record)
                     if not verdict["ok"]:
@@ -15826,9 +16012,10 @@ class ProxyServer:
                 return zlib.decompressobj(47).decompress(data, ADVERT_LIMIT)
         return data
 
-    def check_push(self, url, headers, parts, pending, captured, record=None):
+    def check_push(self, url, headers, parts, pending, captured, record=None, claimed=False):
         """(verdict, commands, capabilities) of a receive-pack request; reads the command lines into PENDING.
-        RECORD: the connection's record, whose process a question names."""
+        RECORD: the connection's record, whose process a question names. CLAIMED: the agent's Host header names another
+        site (its question offers no "always")."""
         repository = url.rsplit("/git-receive-pack", 1)[0]
         parts = iter(parts)  # the commands, then (git push -o) the options: read on from where the first stopped
         gzip = (header(headers, "content-encoding") or "").lower() in ("gzip", "x-gzip")
@@ -15899,7 +16086,8 @@ class ProxyServer:
             answer = self.asker("push", {"url": printable_text(repository, 2000),
                                          "refs": [printable_text(ref, 300) for _, _, ref in commands][:50],
                                          "message": printable_text(verdict.get("message", "")),
-                                         "category": "pushes", **push_details(repository, verdict),
+                                         "category": "pushes",
+                                         **push_details(repository, verdict, rememberable=not claimed),
                                          **(self.asked_by(record) if record is not None else {})})
             verdict["approval"] = approval_record(answer)
             if answer.get("decision") != "allow":
@@ -18811,6 +18999,7 @@ class RunMode:
     def __init__(self, record, network, broker=None, rules=None, policy=None, ask_max_scope="always",
                  directory=None, started=None, floor=None):
         self.record, self.network, self.broker, self.rules = record, network, broker, rules
+        self.decisions = None  # the run's RunDecisions (set by the supervisor): a stricter mode takes its allows back
         self.policy = policy if isinstance(policy, dict) else {}
         self.ask_max_scope, self.directory = ask_max_scope, directory
         # (a start in a mode that refuses nothing at run time has no record: its name comes with the base)
@@ -18908,6 +19097,9 @@ class RunMode:
                                          record["name"])
                 if reset or scope == "once":
                     self.broker.forget_allowed()
+            if (reset or narrowest_scope(self.ask_max_scope, record["approval_scope"]) == "once") and \
+                    self.decisions is not None:
+                self.decisions.forget_allows()
             self.record.clear()
             self.record.update(record)
             self.changed = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -20147,6 +20339,21 @@ class RunDecisions:
         self.proxy_run, self.broker, self.max_scope = proxy_run, broker, max_scope
         self.lock = threading.Lock()
 
+    def forget_allows(self):
+        """Every kind the run allows without a question (--decide KIND=allow, or set so during the run) asks again: a
+        switch to a stricter security mode (one that approves at most once, or a reset) took back what the run had
+        opened, and these opened every push, every young package ... of their kind (review 2026-12-02 r1-3). The
+        kinds that ask again."""
+        with self.lock:
+            taken = sorted(kind for kind, value in self.decide.items() if value == "allow")
+            if not taken:
+                return []
+            changed = {**self.decide, **{kind: "ask" for kind in taken}}
+            if self.proxy_run is not None and Path(self.proxy_run).is_dir():
+                write_decisions(self.proxy_run, changed)
+            self.decide = changed
+        return taken
+
     def control(self, request):
         """The op: {"action": "list"} gives {"decide"}; {"action": "set", "category", "value"} changes one and gives
         {"decide", "answered", "was"}. ValueError says why a request is none."""
@@ -21004,6 +21211,11 @@ class ApprovalBroker:
             return (*key, str(details["call_digest"]))
         return key
 
+    def denied_for_run(self, kind, details):
+        """Whether the human denied this request (its key()) for the run."""
+        with self.lock:
+            return (self.decided.get(self.key(kind, details)) or {}).get("decision") == "deny"
+
     @staticmethod
     def push_remember(details):
         """What "Allow always" of the push question DETAILS remembers (its "push" part: push_details), or [] where it
@@ -21055,11 +21267,16 @@ class ApprovalBroker:
             return {"decision": "deny", "scope": "run", "reason": "blocked always for this project"}
         remember = (details.get("privacy") or {}).get("remember") if kind == "http" and isinstance(
             details.get("privacy"), dict) else None
-        if isinstance(remember, list) and remember and all(entry in self.privacy_allowed for entry in remember):
+        # What the project allows always holds only while the run may allow always (a stricter mode switched to
+        # takes it back: forget_allowed), and never over the human's "deny" of this very request for the run (review
+        # 2026-12-02: a remembered push passed after its question was denied, and after a switch to paranoid).
+        always_holds = self.max_scope == "always" and not self.denied_for_run(kind, details)
+        if always_holds and isinstance(remember, list) and remember and \
+                all(entry in self.privacy_allowed for entry in remember):
             return {"decision": "allow", "scope": "run", "reason": PRIVACY_ALWAYS_REASON}
         if kind == "push":
             remember = self.push_remember(details)
-            if remember and all(entry in self.push_allowed for entry in remember):
+            if always_holds and remember and all(entry in self.push_allowed for entry in remember):
                 return {"decision": "allow", "scope": "run", "reason": PUSH_ALWAYS_REASON}
             if remember and any(entry in self.push_allowed for entry in remember):
                 # Some of its warnings are allowed always for this repository, others are new: the question says which
@@ -21629,7 +21846,12 @@ class ApprovalBroker:
             slots = [slot for slot, entry in self.granted.items() if entry.get("decision") == "allow"]
             for slot in slots:
                 self.granted.pop(slot, None)
-        return len(keys) + len(slots)
+            # (and what the project allows always: pushes and publish warnings, loaded at the start - review
+            # 2026-12-02: they passed on after a switch to paranoid; a new start loads them as its mode allows)
+            remembered = len(self.push_allowed) + len(self.privacy_allowed)
+            self.push_allowed.clear()
+            self.privacy_allowed.clear()
+        return len(keys) + len(slots) + remembered
 
     def pinned(self):
         """{name: {addresses}} sandbox-ai pinned for this run (the sandbox's /etc/hosts, written by the launcher
@@ -23007,12 +23229,14 @@ def push_entry(rule, url):
     return entry if entry and PUSH_ENTRY.fullmatch(entry) else None
 
 
-def push_details(repository, verdict):
+def push_details(repository, verdict, rememberable=True):
     """The "push" part of the question about a push with warnings: {"repository": its normalized URL, "ids": the ids
     of the rules whose warnings the check found, "remember": what "Allow always" remembers - one push_entry per rule}.
     Without "remember" where "always" cannot name it exactly: the checker did not say which rules (an older one), a
     rule or the URL that is no plain name, or the push carries a canary token the run allows (--canary-block off: that
-    is never a standing approval). {} when the check named no rule."""
+    is never a standing approval) or the agent's Host header names another site than the server the push goes to
+    (REMEMBERABLE False: a server that routes by it may take the push for that one - review 2026-12-02 r1-2). {} when
+    the check named no rule."""
     rules = verdict.get("rules")
     ids = sorted({printable_text(rule, 120) for rule in rules if isinstance(rule, str) and rule}) \
         if isinstance(rules, list) else []
@@ -23020,7 +23244,8 @@ def push_details(repository, verdict):
         return {}
     remember = [push_entry(rule, repository) for rule in ids]
     return {"push": {"repository": printable_text(push_repository(repository) or "", 2000), "ids": ids,
-                     **({"remember": remember} if all(remember) and not verdict.get("canary") else {})}}
+                     **({"remember": remember} if all(remember) and not verdict.get("canary") and rememberable
+                        else {})}}
 
 
 def publish_request(server, target, headers, parts, entry, record, origin, method, authority, path, url,
