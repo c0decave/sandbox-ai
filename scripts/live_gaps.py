@@ -672,7 +672,7 @@ def preset_plan(preset, given=None, llm=None, provider_login=False, folders=None
     values, made, yours = {}, [], {}
     plan = {"preset": preset["id"], "agent": agent, "values": values, "folders": made, "options": [], "mcp": [],
             "toolchains": [], "services": [], "api_keys": [], "backends": ["podman", "bwrap"], "podman_only": [], "parts": [],
-            "vpn": None, "skip": None, "by_hand": ""}
+            "vpn": None, "skip": None, "by_hand": "", "notes": []}
     for name, spec in (preset.get("values") or {}).items():
         kind = spec.get("kind", "text")
         if name in given:
@@ -708,6 +708,33 @@ def preset_plan(preset, given=None, llm=None, provider_login=False, folders=None
     except ValueError as exc:
         plan["skip"] = f"its values: {exc}"
         return plan
+    # A service whose image is sandbox-ai's own Containerfile built from downloads under a license (android-debugging's
+    # emulator: Google's SDK) is never built by a check for you - like a licensed toolchain (below). Carried by optional
+    # values only (its kvm: the default /dev/kvm, there on a CI runner, 2026-12-02), it is left out as
+    # --preset-value kvm= leaves it out, and said; carried otherwise, the preset is skipped with the license named.
+    for value in option_pairs(options, "--service"):
+        service = value.split(":", 1)[0]
+        terms = module.licensed_service(service) if hasattr(module, "licensed_service") else None
+        if not terms:
+            continue
+        carriers = [name for option in preset.get("options", []) if option.split(":", 1)[0] == service
+                    for name in module.PLACEHOLDER.findall(option)]
+        if not carriers or any(not (preset.get("values") or {}).get(name, {}).get("optional") or name in given
+                               for name in carriers):
+            plan["skip"] = (f"needs a license of yours: the service {service} is built from {terms['by']}'s downloads "
+                            f"once you accepted the {terms['title']} (sandbox-ai images build-image {service} --builtin "
+                            f"{service}); run: {plan['by_hand']}")
+            return plan
+        for name in carriers:
+            values[name] = ""
+        plan["notes"].append(f"without the service {service}: built from {terms['by']}'s downloads under their license "
+                             f"({terms['title']}), which a check never accepts for you ("
+                             + ", ".join(f"--preset-value {name}=" for name in carriers) + ")")
+        try:
+            options = module.expand(preset, values)
+        except ValueError as exc:
+            plan["skip"] = f"its values: {exc}"
+            return plan
     for flag, what in DESKTOP.items():
         if flag in options:
             plan["skip"] = f"needs {what}, which the check's own runtime folder does not reach; run: {plan['by_hand']}"

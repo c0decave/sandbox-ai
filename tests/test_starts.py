@@ -929,6 +929,9 @@ def test_resume_with_workspaces_and_restart(scenario, tmp_path, monkeypatch):
         assert not resumed.called
     else:
         monkeypatch.setattr(st, "find", lambda name: {**st.entries(True)[0], "state": "running"})
+        # (the checks of the new start run the real launcher's dry run: on a host with Podman and no image built - a
+        # CI runner, 2026-12-02 - it refused; what is tested here is the stop and the resume, not those checks)
+        monkeypatch.setattr(sessions, "check_restart", lambda *args, **kwargs: None)
         lines = []
         assert st.main(["resume", "web", "--restart"], out=lines.append) == 0
         assert stopped.called and resumed.call_args.args[1:] == ([], [], [], [], [], None) and "stopping it" in lines[0]

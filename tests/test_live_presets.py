@@ -127,6 +127,7 @@ def test_a_gpu_preset_without_a_gpu_and_the_podman_only_ones(tmp_path):
     android = LG.preset_plan(PRESETS["android-debugging"], llm=LLM, folders=tmp_path)
     assert [server for server, _ in android["mcp"]] == ["jadx", "cfr", "smali", "frida"]
     assert dict(android["mcp"])["smali"] == ["/work", "/out"], "the folders the preset mounts into each server"
+    assert android["services"] == [], "no emulator in the check: its image is under a license (below)"
     goose = LG.preset_plan(PRESETS["coding-goose"], llm=LLM, folders=tmp_path)
     assert goose["api_keys"] == ["ANTHROPIC_API_KEY"], "a made-up key of the check's own, its host closed"
 
@@ -680,3 +681,23 @@ console.log(JSON.stringify(found));
         assert green == "✓ Live-Prüfung bestanden am 2026-11-23, sandbox-ai 0.1.212"
         assert red == "✗ Live-Prüfung fehlgeschlagen am 2026-11-23, sandbox-ai 0.1.212: bwrap: x"
     assert none == ["", "", ""], "no data yet: nothing shown"
+
+
+def test_a_service_built_under_a_license_is_left_out_where_its_value_is_optional(tmp_path, monkeypatch):
+    """android-debugging's emulator (--service android-emulator:device={kvm}) is built from Google's SDK downloads,
+    under their license, which a check never accepts for you. Its value kvm is optional with the default /dev/kvm:
+    where this computer has one (a CI runner, 2026-12-02: "--service android-emulator: no image android-emulator of
+    yours", the dry run refused) the check runs the preset without it - as --preset-value kvm= does - and says so; a
+    service under a license that no optional value carries is skipped with the license named."""
+    module = LG.presets_module()
+    monkeypatch.setattr(module, "absent_default", lambda spec, value: False)  # (a computer with /dev/kvm)
+    android = LG.preset_plan(PRESETS["android-debugging"], llm=LLM, folders=tmp_path, module=module)
+    assert android["skip"] is None and android["services"] == []
+    assert android["values"]["kvm"] == ""
+    assert any("android-emulator" in note and "license" in note for note in android["notes"]), android["notes"]
+    assert "--preset-value kvm=" in " ".join(android["options"]) or android["values"]["kvm"] == ""
+    forced = {**PRESETS["android-debugging"], "values": {**PRESETS["android-debugging"]["values"],
+                                                          "kvm": {**PRESETS["android-debugging"]["values"]["kvm"],
+                                                                  "optional": False}}}
+    skipped = LG.preset_plan(forced, llm=LLM, folders=tmp_path, module=module)
+    assert skipped["skip"] and "license" in skipped["skip"] and "android-emulator" in skipped["skip"]

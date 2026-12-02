@@ -348,14 +348,15 @@ def test_the_last_tests_of_a_stopped_run_are_those_it_was_running(tmp_path, name
         "tests/test_wizard_llm.py::test_any_agent_with_an_own_server_on_the_board[a-codex] "], done.stdout
 
 
-def test_the_app_suite_runs_in_four_parts_as_the_core_tests_do():
+def test_the_app_suite_runs_in_six_parts():
     """5892 app tests (3379 at 0.1.96, whose one job already needed 45-70 minutes) ran into the job's 4200 s at 0.1.187:
-    the app job is a matrix of four parts of the test files, chosen as the core tests' parts are, each under a timeout
-    of its own that says so in the annotation; the gdb repetition of the board's drop tests runs in one part only."""
+    the app job is a matrix of parts of the test files, chosen as the core tests' parts are, each under a timeout of
+    its own that says so in the annotation; the gdb repetition of the board's drop tests runs in one part only. Six
+    parts since 2026-12-02 (a part of four ran into its 2700 s at 0.2.55)."""
     core, app = job("test"), job("app")
-    split = "ls tests/test_*.py | awk -v part=${{ matrix.%s }} 'NR %% 4 == part'"
-    assert split % "shard" in core and "shard: [0, 1, 2, 3]" in core
-    assert split % "part" in app and "part: [0, 1, 2, 3]" in app and "fail-fast: false" in app
+    split = "ls tests/test_*.py | awk -v part=${{ matrix.%s }} 'NR %% %d == part'"
+    assert split % ("shard", 4) in core and "shard: [0, 1, 2, 3]" in core
+    assert split % ("part", 6) in app and "part: [0, 1, 2, 3, 4, 5]" in app and "fail-fast: false" in app
     assert "-o faulthandler_timeout=300 $files > tests.txt" in app and " tests > tests.txt" not in app
     assert "name: app (part ${{ matrix.part }})" in app and "app tests failed (part ${{ matrix.part }})" in app
     assert app.count("if: matrix.part == 0") == 1

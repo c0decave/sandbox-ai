@@ -5499,7 +5499,7 @@ function approvalsRecords() {
     const rows = [];
     for (const [project, entry] of Object.entries(found && typeof found === "object" ? found : {})) {
       if (!entry || typeof entry !== "object") continue;
-      for (const [field, verb] of [["hosts", N_("allowed")], ["tcp", N_("allowed")], ["mcp_requests", N_("allowed")], ["privacy_warnings", N_("allowed")], ["kept_domains", N_("allowed")], ["blocked_hosts", N_("blocked")], ["blocked_tcp", N_("blocked")]]) {
+      for (const [field, verb] of [["hosts", N_("allowed")], ["tcp", N_("allowed")], ["mcp_requests", N_("allowed")], ["privacy_warnings", N_("allowed")], ["push_warnings", N_("allowed")], ["kept_domains", N_("allowed")], ["blocked_hosts", N_("blocked")], ["blocked_tcp", N_("blocked")]]) {
         for (const value of Array.isArray(entry[field]) ? entry[field] : []) {
           const cell = el("td", { class: "actions" });
           const forget = el("button", { class: "danger", onclick: () => confirmIn(cell, verb === "blocked"
@@ -5513,7 +5513,10 @@ function approvalsRecords() {
             } catch (e) { failed(t("Could not forget {entry}", { entry: value }))(e); }
           }, { trigger: forget }) }, t("Forget…"));
           cell.append(forget);
-          rows.push(el("tr", {}, el("td", { class: "mono" }, project), el("td", {}, t(verb)), el("td", { class: "mono" }, String(value)), cell));
+          // a push's warning allowed always (push:RULE@REPOSITORY): said in words under the entry (forget takes the entry as it is)
+          const pushed = /^push:([^@]+)@(.+)$/.exec(String(value));
+          const said = pushed ? [el("div", { class: "hint" }, t("pushes to {repository} with the warning {rule}", { repository: pushed[2], rule: pushed[1] }))] : [];
+          rows.push(el("tr", {}, el("td", { class: "mono" }, project), el("td", {}, t(verb)), el("td", { class: "mono" }, String(value), ...said), cell));
         }
       }
     }

@@ -59,8 +59,19 @@ try:
         print("RESULT opened", answer.status)
 except OSError as exc:
     print("RESULT cdp none", type(exc).__name__)
-abstract = [line.split()[-1] for line in open("/proc/net/unix") if line.split()[-1].startswith("@/tmp/.X11-unix/X42")]
-print("RESULT abstract", len(abstract))
+# The abstract names of the display's X socket in the pod's network namespace: the runtime holds the name (bound, never
+# listening: the guard against the agent taking it), nothing LISTENS there - /proc/net/unix's Flags 00010000 is
+# __SO_ACCEPTCON - and a connection is refused, so an X client goes on to the file socket in the browser's own /tmp.
+rows = [line.split() for line in open("/proc/net/unix")]
+abstract = [row for row in rows if len(row) > 7 and row[-1].startswith("@/tmp/.X11-unix/X42")]
+print("RESULT abstract", sum(1 for row in abstract if int(row[3], 16) & 0x10000))
+print("RESULT held", len(abstract))
+probe = socket.socket(socket.AF_UNIX)
+try:
+    probe.connect("\0/tmp/.X11-unix/X42")
+    print("RESULT xconnect accepted")
+except OSError as exc:
+    print("RESULT xconnect", type(exc).__name__)
 EOF
 sleep 40
 """
@@ -73,6 +84,15 @@ def results(stdout):
             _, name, value = (line.split(" ", 2) + [""])[:3]
             found[name] = value
     return found
+
+
+def not_up_yet(done):
+    """Whether the command DONE (a finished subprocess.run of `sandbox-ai ... NAME ...` for a start begun a moment ago)
+    only came too early, so the test asks again: the start is not in `sandbox-ai list` yet ("nothing named NAME runs
+    or is kept": it is registered once its launcher has checked and prepared - the first seconds, which the commands
+    were asked in at once) or it does not run yet ("does not run"). Any other answer, or success, ends the asking."""
+    text = done.stdout + done.stderr
+    return done.returncode != 0 and ("does not run" in text or "nothing named" in text)
 
 
 def wait_for_container(label, timeout=240):
@@ -150,7 +170,11 @@ def test_a_browser_for_the_human_only(tmp_path, browser_image):
     found = results(stdout)
     assert greeting.startswith(b"RFB 003."), report
     assert found.get("cdp", "").startswith("none"), "the agent reached DevTools of a browser for the human\n" + report
-    assert found.get("abstract") == "0", "an abstract X socket in the pod's network namespace\n" + report
+    # (the name is held by the browser's runtime - bound, not listening - since review 2026-11-28, revtb 1: before it
+    # nothing was bound there at all, so this said "no line named X42"; what must hold is that nothing LISTENS there)
+    assert found.get("abstract") == "0", "an abstract X socket in the pod's network namespace listens\n" + report
+    assert found.get("held") == "1" and found.get("xconnect") == "ConnectionRefusedError", \
+        "the name of the display's X socket is not held by its runtime\n" + report
     assert inspect["HostConfig"]["ReadonlyRootfs"] is True and not inspect["HostConfig"].get("PortBindings"), report
     caps = {line.split(":")[0]: line.split()[1] for line in status.splitlines() if line.startswith("Cap")}
     assert caps.get("CapEff") == "0000000000000000" and "NoNewPrivs:\t1" in status, report
@@ -250,7 +274,7 @@ def test_live_a_browser_added_to_a_running_start(tmp_path, browser_image):
         while time.monotonic() < deadline:
             added = subprocess.run([str(ROOT / "sandbox-ai"), "browser", "start", name, "--control", "both",
                                     "--json"], capture_output=True, text=True, timeout=600)
-            if added.returncode == 0 or "does not run" not in added.stdout + added.stderr:
+            if not not_up_yet(added):
                 break
             time.sleep(2)
         assert added is not None and added.returncode == 0, (added.stdout + added.stderr) if added else "not tried"
@@ -323,7 +347,7 @@ def test_live_a_service_added_to_a_running_start(tmp_path):
         while time.monotonic() < deadline:
             added = subprocess.run([str(ROOT / "sandbox-ai"), "service", "add", name, "web:image=web,port=8080",
                                     "--json"], capture_output=True, text=True, timeout=900)
-            if added.returncode == 0 or "does not run" not in added.stdout + added.stderr:
+            if not not_up_yet(added):
                 break
             time.sleep(2)
         assert added is not None and added.returncode == 0, (added.stdout + added.stderr) if added else "not tried"
@@ -387,7 +411,7 @@ def test_live_an_mcp_servers_limits_changed_while_its_start_runs(tmp_path):
         while time.monotonic() < deadline:
             changed = subprocess.run([str(ROOT / "sandbox-ai"), "mcp", "change", "demo", name, "--limits",
                                       "memory=1g", "--json"], capture_output=True, text=True, timeout=900)
-            if changed.returncode == 0 or "does not run" not in changed.stdout + changed.stderr:
+            if not not_up_yet(changed):
                 break
             time.sleep(2)
         assert changed is not None and changed.returncode == 0, (changed.stdout + changed.stderr) if changed else \
@@ -447,7 +471,7 @@ def test_live_a_secret_given_as_a_variable_while_it_runs(tmp_path):
         while time.monotonic() < deadline:
             given = subprocess.run([str(ROOT / "sandbox-ai"), "secrets", "give", name, secret, "--env", "--as",
                                     "LIVE_SECRET_CHECK"], capture_output=True, text=True, timeout=300, env=env)
-            if given.returncode == 0 or "does not run" not in given.stdout + given.stderr:
+            if not not_up_yet(given):
                 break
             time.sleep(2)
         assert given is not None and given.returncode == 0, (given.stdout + given.stderr) if given else "not tried"
@@ -512,7 +536,7 @@ def test_live_the_browsers_display_follows_the_size_asked_for(tmp_path, browser_
         while time.monotonic() < deadline:
             added = subprocess.run([str(ROOT / "sandbox-ai"), "browser", "start", name, "chromium", "--json"],
                                    capture_output=True, text=True, timeout=600)
-            if added.returncode == 0 or "does not run" not in added.stdout + added.stderr:
+            if not not_up_yet(added):
                 break
             time.sleep(2)
         assert added.returncode == 0, added.stdout + added.stderr
@@ -553,16 +577,26 @@ squat.bind(name)
 squat.listen(8)
 print("RESULT squatting yes", flush=True)
 got = []
+stop = threading.Event()
+squat.settimeout(1)
 def take():
-    while True:
+    while not stop.is_set():
         try:
             connection, _ = squat.accept()
+        except socket.timeout:
+            continue
         except OSError:
             return
         got.append(1)
         connection.close()
-threading.Thread(target=take, daemon=True).start()
+taker = threading.Thread(target=take, daemon=True)
+taker.start()
 time.sleep(90)
+# Let it go for real: close() of a listening socket while another thread sits in accept() on it does NOT end the
+# listener - the kernel keeps the socket for as long as that call runs (the CI of 2026-12-02 saw "connect accepted" and
+# "bind 98" from an agent that had "closed" it). So the thread stops first and is joined, then the socket is closed.
+stop.set()
+taker.join()
 squat.close()
 print("RESULT reached", len(got), flush=True)
 time.sleep(90)
@@ -586,7 +620,7 @@ def test_live_the_agent_cannot_take_the_browsers_display(tmp_path, browser_image
     """browser-x-socket-live (review 2026-11-28, revtb 1): abstract socket names are the network namespace's, which
     the agent shares with the browser, and X clients try the display's abstract name before its file socket. The
     agent holds "@/tmp/.X11-unix/X42" first: `sandbox-ai browser start NAME chromium` does not start a display on it
-    (`browser status` says why), and nothing of the browser's container ever connects to the agent. Once the agent
+    (it is refused with the reason, and no browser is left), and nothing of the browser's container ever connects to the agent. Once the agent
     lets it go, the next browser's runtime holds the name: the agent's connection there is refused (it is no listener)
     and its bind fails (EADDRINUSE: 98)."""
     name = f"browser-live-x-{os.getpid()}"
@@ -604,10 +638,13 @@ def test_live_the_agent_cannot_take_the_browsers_display(tmp_path, browser_image
         while time.monotonic() < deadline:
             added = subprocess.run([str(ROOT / "sandbox-ai"), "browser", "start", name, "chromium", "--json"],
                                    capture_output=True, text=True, timeout=600)
-            if added.returncode == 0 or "does not run" not in added.stdout + added.stderr:
+            if not not_up_yet(added):
                 break
             time.sleep(2)
-        time.sleep(20)  # (its runtime finds the name taken, says so and ends)
+        # (its runtime finds the name taken, says so and ends: the start says why - the refused browser is removed with
+        # its display's folder, so `browser status` afterwards has no display to speak of)
+        refusal = added.stdout + added.stderr
+        time.sleep(20)
         status = subprocess.run([str(ROOT / "sandbox-ai"), "browser", "status", name, "--json"],
                                 capture_output=True, text=True, timeout=60)
         subprocess.run([str(ROOT / "sandbox-ai"), "browser", "stop", name], capture_output=True, timeout=300)
@@ -621,9 +658,8 @@ def test_live_the_agent_cannot_take_the_browsers_display(tmp_path, browser_image
     found = results(stdout)
     assert found.get("squatting") == "yes", report
     assert status is not None and status.returncode == 0, report
-    display = json.loads(status.stdout).get("display") or {}
-    assert display.get("refused") is True and "holds the name of this display's X socket" in display.get("why", ""), \
-        status.stdout + report
+    assert added.returncode != 0 and "holds the name of this display's X socket" in refusal, refusal + report
+    assert json.loads(status.stdout).get("browser") is None, status.stdout + report
     assert found.get("reached") == "0", "a client of the browser's container connected to the agent\n" + report
     assert second is not None and second.returncode == 0, (second.stdout + second.stderr if second else "") + report
     assert found.get("connect") == "ConnectionRefusedError" and found.get("bind") == "98", report

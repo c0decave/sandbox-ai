@@ -23436,6 +23436,44 @@ def test_privacy_entry(scenario):
         assert rt.privacy_entry("R-1", "192.0.2.7") == "privacy:R-1@192.0.2.7"
 
 
+def test_push_repository(scenario):
+    if scenario == "happy":  # no login, host in lower case, no .git or slash
+        assert rt.push_repository("https://me:pw@GIT.Example.org/team/app.git/") == "https://git.example.org/team/app"
+    elif scenario == "sad":  # none named exactly: a query, a dot segment, a backslash, no path, not a string
+        for url in ("https://h.example/a?b", "https://h.example/a/../b", "https://h.example\\@x.example/a",
+                    "https://h.example", None):
+            assert rt.push_repository(url) is None, url
+    else:  # the scheme's own port is left out, another port and another path case count
+        assert rt.push_repository("https://h.example:443/A/b") == "https://h.example/A/b"
+        assert rt.push_repository("https://h.example:8443/A/b") == "https://h.example:8443/A/b"
+        assert rt.push_repository("https://h.example/a/b") != rt.push_repository("https://h.example/A/b")
+
+
+def test_push_entry(scenario):
+    if scenario == "happy":
+        assert rt.push_entry("password-in-url", "https://h.example/a/b.git") == "push:password-in-url@https://h.example/a/b"
+    elif scenario == "sad":  # a rule that is no plain name, a URL that names no repository
+        assert rt.push_entry("two words", "https://h.example/a") is None and rt.push_entry("x", "https://h.example") is None
+        assert rt.push_entry(None, "https://h.example/a") is None
+    else:
+        assert rt.PUSH_ENTRY.fullmatch(rt.push_entry("R-1/a.b:c", "http://127.0.0.1:8080/a"))
+
+
+def test_push_details(scenario):
+    url = "https://h.example/a/b.git"
+    if scenario == "happy":
+        assert rt.push_details(url, {"rules": ["hidden-unicode", "password-in-url"]}) == {"push": {
+            "repository": "https://h.example/a/b", "ids": ["hidden-unicode", "password-in-url"],
+            "remember": ["push:hidden-unicode@https://h.example/a/b", "push:password-in-url@https://h.example/a/b"]}}
+    elif scenario == "sad":  # no rule named: nothing; a rule that is no name: shown, not remembered; a canary: none
+        assert rt.push_details(url, {}) == {} and rt.push_details(url, {"rules": "x"}) == {}
+        assert "remember" not in rt.push_details(url, {"rules": ["a b"]})["push"]
+        assert "remember" not in rt.push_details(url, {"rules": ["x"], "canary": ["c"]})["push"]
+    else:
+        assert rt.push_details(url, {"rules": ["x", "x", 7, ""]})["push"]["ids"] == ["x"]
+        assert "remember" not in rt.push_details("https://h.example/a?b", {"rules": ["x"]})["push"]
+
+
 def test_utc_stamp(scenario):
     if scenario == "happy":
         assert rt.utc_stamp(0) == "1970-01-01T00:00:00Z"

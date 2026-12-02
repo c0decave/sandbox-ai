@@ -1070,6 +1070,7 @@ const TEXTS = {
   "Forget the block of {entry} for {project} on {host}? Its later starts ask again (or allow what the options allow).": { "de": "Die Blockierung von {entry} für {project} auf {host} vergessen? Seine späteren Starts fragen wieder (oder erlauben, was die Optionen erlauben)." },
   "Forget…": { "de": "Vergessen…" },
   "Forgot {entry} for {project}": { "de": "{entry} für {project} vergessen" },
+  "pushes to {repository} with the warning {rule}": { "de": "Pushes nach {repository} mit der Warnung {rule}" },
   "History": { "de": "Verlauf" },
   "History of {name} on {host}": { "de": "Verlauf von {name} auf {host}" },
   "ended by a signal": { "de": "durch ein Signal beendet" },

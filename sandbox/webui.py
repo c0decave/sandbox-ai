@@ -892,11 +892,14 @@ REVIEW_RUN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")  # workspace_review
 SAFEGUARDS_TAIL = 500  # safeguard records a page asks a host for at most (the newest)
 # What `approvals remembered` lists for a project: a host name (or *.wildcard), IP:PORT, [IPv6]:PORT, an MCP server's
 # request allowed always (mcp:SERVER:METHOD[@HOST], runtime.MCP_REQUEST_ENTRY), a privacy warning allowed always
-# (privacy:RULE@HOST, runtime.PRIVACY_ENTRY); never "-...".
+# (privacy:RULE@HOST, runtime.PRIVACY_ENTRY), a push's warning allowed always (push:RULE@REPOSITORY,
+# runtime.PUSH_ENTRY); never "-...".
 REMEMBERED_ENTRY = re.compile(r"(?:\*\.)?[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}(?::[0-9]{1,5})?|\[[0-9A-Fa-f:.]{2,45}\]:[0-9]{1,5}"
                               r"|mcp:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}:(?:elicitation/create|sampling/createMessage|"
                               r"roots/list|files/upload)(?:@[a-z0-9.-]{1,253})?"
                               r"|privacy:[A-Za-z0-9][A-Za-z0-9_.:/+-]{0,119}@[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?"
+                              r"|push:[A-Za-z0-9][A-Za-z0-9_.:/+-]{0,119}@(?:https?|ssh|git)://(?:[a-z0-9](?:[a-z0-9.-]{0,251}"
+                              r"[a-z0-9])?|\[[0-9a-f:.]{2,45}\])(?::[0-9]{1,5})?(?:/(?!\.{1,2}(?:/|\Z))[A-Za-z0-9._~%+-]{1,200}){1,16}"
                               r"|domain:[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?")  # (kept from a question)
 VPN_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 VPN_LOCATION = re.compile(r"[a-z]{2}(?:-[a-z0-9-]{1,20})?")
@@ -4411,7 +4414,8 @@ class Api:
         project = no_dots(host_path(body.get("project"), "project"), "project")
         entry = body.get("entry")
         if not (isinstance(entry, str) and REMEMBERED_ENTRY.fullmatch(entry)):
-            raise Refused(400, "entry is a host name, IP:PORT or mcp:SERVER:METHOD[@HOST], as remembered lists it")
+            raise Refused(400, "entry is a host name, IP:PORT, mcp:SERVER:METHOD[@HOST], privacy:RULE@HOST or "
+                               "push:RULE@REPOSITORY, as remembered lists it")
         confirmed(body, "approval-forget", f"{entry} for {project}")
         return self.done(params["host"], ["approvals", "forget", project, entry], 30)
 

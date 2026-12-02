@@ -5130,7 +5130,8 @@ def inner_bootstrap():
         ASK_TIMEOUT_RANGE[0] <= timeout <= ASK_TIMEOUT_RANGE[1] else APPROVAL_SECONDS
     broker = ApprovalBroker(CONTROL_DIR / "approvals", network, timeout=timeout, max_scope=scope,
                             blocked=cfg.get("ask_blocked"), no_inspect=proxy_config.get("no_inspect", []),
-                            privacy_allowed=cfg.get("ask_privacy_allowed") or ()) \
+                            privacy_allowed=cfg.get("ask_privacy_allowed") or (),
+                            push_allowed=cfg.get("ask_push_allowed") or ()) \
         if cfg.get("ask") and CONTROL_DIR.is_dir() else None
     if broker is not None:  # who caps an answer's scope, for the safeguard record of a capped answer
         broker.capped_by = ("policy" if narrowest_scope(cfg.get("ask_max_scope", "always")) == scope else "mode",
@@ -15898,7 +15899,7 @@ class ProxyServer:
             answer = self.asker("push", {"url": printable_text(repository, 2000),
                                          "refs": [printable_text(ref, 300) for _, _, ref in commands][:50],
                                          "message": printable_text(verdict.get("message", "")),
-                                         "category": "pushes",
+                                         "category": "pushes", **push_details(repository, verdict),
                                          **(self.asked_by(record) if record is not None else {})})
             verdict["approval"] = approval_record(answer)
             if answer.get("decision") != "allow":
@@ -20919,7 +20920,7 @@ class ApprovalBroker:
 
     def __init__(self, directory, network, timeout=APPROVAL_SECONDS, poll=0.2, clock=time.monotonic, max_scope="always",
                  blocked=None, hosts_file=Path("/etc/hosts"), no_inspect=(), public=None, verify_seconds=VERIFY_SECONDS,
-                 name_ports=(443,), privacy_allowed=()):
+                 name_ports=(443,), privacy_allowed=(), push_allowed=()):
         self.directory, self.network, self.timeout, self.poll, self.clock = Path(directory), network, timeout, poll, clock
         # What "Allow always" for a connection remembers (see remembers): the names sandbox-ai pinned (HOSTS_FILE,
         # the sandbox's /etc/hosts), the hosts whose TLS is not opened (NO_INSPECT), which addresses count as
@@ -20938,6 +20939,10 @@ class ApprovalBroker:
         # Privacy warnings allowed always for this project (approved.json "privacy_warnings": privacy:RULE@HOST):
         # a write whose warnings are all of them passes without a question.
         self.privacy_allowed = {e for e in privacy_allowed or () if isinstance(e, str) and PRIVACY_ENTRY.fullmatch(e)}
+        # Pushes with privacy warnings allowed always for this project (approved.json "push_warnings":
+        # push:RULE@REPOSITORY): a push to that repository whose warnings are all of them passes without a question.
+        # The human's "Allow always" in this run adds to it at once (remember_push), for the run's later pushes.
+        self.push_allowed = {e for e in push_allowed or () if isinstance(e, str) and PUSH_ENTRY.fullmatch(e)}
         self.lock, self.pending, self.decided, self.counter = threading.Lock(), {}, {}, 0
         # Questions nobody answered in time ({slot: its entry}): still open, answered whenever the human gets to them
         # (late_watch); the next try of the same request waits for the same question again. GRANTED: a late "allow
@@ -21000,6 +21005,31 @@ class ApprovalBroker:
         return key
 
     @staticmethod
+    def push_remember(details):
+        """What "Allow always" of the push question DETAILS remembers (its "push" part: push_details), or [] where it
+        names nothing or anything that is no entry (every one is checked here: a question is built from what a
+        checker said, and only valid entries are ever compared with what the project allows)."""
+        push = details.get("push") if isinstance(details, dict) else None
+        remember = push.get("remember") if isinstance(push, dict) else None
+        if not isinstance(remember, list) or not remember or len(remember) > 64 or \
+                not all(isinstance(entry, str) and PUSH_ENTRY.fullmatch(entry) for entry in remember):
+            return []
+        repositories = {entry.split("@", 1)[1] for entry in remember}
+        return list(dict.fromkeys(remember)) if len(repositories) == 1 else []
+
+    def remember_push(self, details):
+        """The human allowed the push question DETAILS "always" (the host marked its answer remembered and will keep
+        it for the project): the run holds the same from now on, so that its later pushes to this repository with these
+        warnings are not asked about either - only where the administrator's policy and the security mode allow
+        "always" (max_scope), and never beyond PUSH_REMEMBERED entries."""
+        if self.max_scope != "always":
+            return
+        with self.lock:
+            for entry in self.push_remember(details):
+                if len(self.push_allowed) < PUSH_REMEMBERED:
+                    self.push_allowed.add(entry)
+
+    @staticmethod
     def once_only(kind, details):
         """A question whose "allow" never counts beyond the one request: a download the package guard holds as a
         known malicious version."""
@@ -21027,6 +21057,15 @@ class ApprovalBroker:
             details.get("privacy"), dict) else None
         if isinstance(remember, list) and remember and all(entry in self.privacy_allowed for entry in remember):
             return {"decision": "allow", "scope": "run", "reason": PRIVACY_ALWAYS_REASON}
+        if kind == "push":
+            remember = self.push_remember(details)
+            if remember and all(entry in self.push_allowed for entry in remember):
+                return {"decision": "allow", "scope": "run", "reason": PUSH_ALWAYS_REASON}
+            if remember and any(entry in self.push_allowed for entry in remember):
+                # Some of its warnings are allowed always for this repository, others are new: the question says which
+                # (the human decides about those; an answer of "always" then remembers all of them).
+                new = [entry[5:].split("@", 1)[0] for entry in remember if entry not in self.push_allowed]
+                details = {**details, "push": {**details["push"], "new": new}}
         if kind == "dns" and reserved_name(details.get("name", "")):  # (the DNS stub asks for none of them either)
             return {"decision": "deny", "scope": "run", "reason": RESERVED_REASON}
         key = self.key(kind, details)
@@ -21149,7 +21188,10 @@ class ApprovalBroker:
         name = question_name(answer.get("name")) if isinstance(answer.get("name"), str) else None
         return {"decision": answer["decision"], "scope": scope,
                 "reason": answered_reason(answer), "addresses": answer.get("addresses", []),
-                **({"why": printable_text(why, 300)} if why else {}), **({"name": name} if name else {})}
+                **({"why": printable_text(why, 300)} if why else {}), **({"name": name} if name else {}),
+                # (a human's "Allow always" of a push, which the host keeps for the project: approvals.answer)
+                **({"remembered": True} if answer.get("remembered") is True and answer["decision"] == "allow"
+                   and not answer.get("by") else {})}
 
     def _wait(self, key, kind, details, waiting):
         attempt = waiting["attempt"]  # this try's (a later try of a question that timed out waits on its own)
@@ -21335,7 +21377,13 @@ class ApprovalBroker:
         """Apply the human's ANSWER to question WAITING; LATE: given after its try had failed - an "allow once" is
         then kept for the next try of the request (granted) instead of opening something nobody waits for."""
         if kind in ("push", "http", "mcp", "tool") and answer["scope"] == "always":
-            answer = {**answer, "scope": "run"}  # pushes, requests and tool calls are never remembered beyond the run
+            # pushes, requests and tool calls are never remembered beyond the run HERE: what a human's "always" keeps
+            # for the project (a push's repository and rules, a privacy warning) the host writes, and answers "run"
+            answer = {**answer, "scope": "run"}
+        if kind == "push" and answer["decision"] == "allow" and answer.get("remembered") is True:
+            self.remember_push(details)
+        if kind != "push":
+            answer.pop("remembered", None)
         if answer["decision"] == "allow" and answer["scope"] != "once" and self.once_only(kind, details):
             answer = {**answer, "scope": "once"}  # a known malicious package version: this one download, no more
         if answer.get("name") is not None:
@@ -22906,6 +22954,73 @@ def privacy_entry(rule, host):
     """The entry "Allow always" remembers for warnings of RULE (an id) to HOST, or None when it cannot be named."""
     entry = f"privacy:{rule}@{str(host or '').lower().rstrip('.')}"
     return entry if PRIVACY_ENTRY.fullmatch(entry) else None
+
+
+# "Allow always" of a push with privacy warnings (approvals.py: approved.json "push_warnings", per project): the
+# REPOSITORY pushed to (its normalized URL) and the id of each warning's rule - never the whole rule set, never every
+# repository of a host. "push:RULE@SCHEME://HOST[:PORT]/PATH": the host in lower case, the default port left out, no
+# login, no trailing slash or .git, and a path of plain segments only (a URL that cannot be named so is allowed at
+# most for the run). A push with a warning of another rule, or to another repository, is asked about again.
+PUSH_ENTRY = LazyRegex(r"push:([A-Za-z0-9][A-Za-z0-9_.:/+-]{0,119})@((?:https?|ssh|git)://"
+                       r"(?:[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?|\[[0-9a-f:.]{2,45}\])(?::[0-9]{1,5})?"
+                       r"(?:/(?!\.{1,2}(?:/|\Z))[A-Za-z0-9._~%+-]{1,200}){1,16})")
+PUSH_ALWAYS_REASON = "allowed always for this repository and these warnings (sandbox-ai approvals remembered; forget " \
+                     "takes it back)"
+PUSH_DEFAULT_PORTS = {"http": 80, "https": 443}
+PUSH_REMEMBERED = 256  # entries a run adds from answers while it runs (the project's own are loaded at its start)
+
+
+def push_repository(url):
+    """The normalized URL of the repository a push goes to - scheme://host[:port]/path: the scheme and the host in
+    lower case (a final dot dropped), the port left out where it is the scheme's own, no login (user and password are
+    no part of where the push goes), no trailing slash and no .git - or None where the URL cannot be named exactly:
+    no host, a query or fragment, an empty, "." or ".." path segment, a space, control or non-ASCII character, a
+    backslash (a parser that reads it as a slash names another host than this one does), a scheme other than http,
+    https, ssh and git. The path keeps its case: another case is another repository (asked again, never allowed by
+    mistake)."""
+    if not isinstance(url, str) or not url.isascii() or re.search(r"[\s\\\x00-\x1f\x7f]", url) or "?" in url or "#" in url:
+        return None
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https", "ssh", "git") or not host:
+        return None
+    host = host.rstrip(".")
+    if ":" in host:
+        host = f"[{host}]"
+    path = parts.path.rstrip("/")
+    path = path[:-4] if path.endswith(".git") else path
+    if not path.startswith("/") or any(segment in ("", ".", "..") for segment in path[1:].split("/")):
+        return None
+    named = f"{scheme}://{host}" + (f":{port}" if port is not None and port != PUSH_DEFAULT_PORTS.get(scheme) else "") + path
+    return named if PUSH_ENTRY.fullmatch(f"push:x@{named}") else None
+
+
+def push_entry(rule, url):
+    """The entry "Allow always" remembers for warnings of RULE (an id) of a push to URL, or None when it cannot be
+    named (a rule that is no plain name, a URL push_repository does not name)."""
+    repository = push_repository(url)
+    entry = f"push:{rule}@{repository}" if isinstance(rule, str) and repository else None
+    return entry if entry and PUSH_ENTRY.fullmatch(entry) else None
+
+
+def push_details(repository, verdict):
+    """The "push" part of the question about a push with warnings: {"repository": its normalized URL, "ids": the ids
+    of the rules whose warnings the check found, "remember": what "Allow always" remembers - one push_entry per rule}.
+    Without "remember" where "always" cannot name it exactly: the checker did not say which rules (an older one), a
+    rule or the URL that is no plain name, or the push carries a canary token the run allows (--canary-block off: that
+    is never a standing approval). {} when the check named no rule."""
+    rules = verdict.get("rules")
+    ids = sorted({printable_text(rule, 120) for rule in rules if isinstance(rule, str) and rule}) \
+        if isinstance(rules, list) else []
+    if not ids:
+        return {}
+    remember = [push_entry(rule, repository) for rule in ids]
+    return {"push": {"repository": printable_text(push_repository(repository) or "", 2000), "ids": ids,
+                     **({"remember": remember} if all(remember) and not verdict.get("canary") else {})}}
 
 
 def publish_request(server, target, headers, parts, entry, record, origin, method, authority, path, url,

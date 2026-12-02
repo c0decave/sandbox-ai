@@ -612,7 +612,7 @@ NAME_STYLES = ("codename", "project")  # starts.NAME_STYLES: how a start without
 SESSION_NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}"
 # The directory of a start: its first name, with a suffix when that directory is taken (sessions.new_key).
 START_ID = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,47}"
-__version__ = "0.2.55"
+__version__ = "0.2.56"
 CONFIG_NAME = ".sandbox-ai.json"
 RULES_NAME = "rules.json"  # ~/.config/sandbox-ai/rules.json: your own rules, for every start
 # Label on session pods: the session's tmux directory, so a stale pod can be told apart from someone else's.
@@ -11722,6 +11722,9 @@ def apply_remembered_approvals(a):
     a.blocked_approvals = approvals.blocked_for(Path(a.workspaces[0]).expanduser())
     # Privacy warnings allowed always (privacy:RULE@HOST): the supervisor's broker passes them without a question.
     a.privacy_allowed = approvals.privacy_for(Path(a.workspaces[0]).expanduser())
+    # Pushes with privacy warnings allowed always (push:RULE@REPOSITORY): the broker passes a push to that repository
+    # whose warnings are all of them without a question (a push with a new kind of warning is asked).
+    a.push_allowed = approvals.push_for(Path(a.workspaces[0]).expanduser())
     remembered = approvals.approved_for(Path(a.workspaces[0]).expanduser())
     already = set(allowed_hosts(a))
     hosts = [h for h in remembered["hosts"] if h not in already]
@@ -18930,6 +18933,8 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                "ask_blocked": getattr(a, "blocked_approvals", {"hosts": [], "tcp": []}),
                # privacy warnings allowed always for this project (privacy:RULE@HOST): passed without a question
                "ask_privacy_allowed": list(getattr(a, "privacy_allowed", None) or []),
+               # pushes with privacy warnings allowed always for this project (push:RULE@REPOSITORY)
+               "ask_push_allowed": list(getattr(a, "push_allowed", None) or []),
                "policy": getattr(a, "policy", {}),  # the supervisor holds run-time changes to it too
                # The kill switch (sandbox-ai net cut): the model API, the host's ports, Tor; the firewall's cut chain.
                **({"killswitch": a.killswitch} if a.killswitch is not None else {}),

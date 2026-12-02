@@ -2997,4 +2997,5 @@ addLanguage("fi", {
   "You, or the agent too, only behind Tor. Every user looks alike to sites (less so while the agent drives it); the proxy does not inspect it.": "Sinä tai myös agentti, vain Torin takana. Sivustoille kaikki käyttäjät näyttävät samalta (vähemmän, kun agentti ohjaa sitä); välityspalvelin ei tarkasta sitä.",
   "Only in a Tor start (a Tor profile as its VPN): Tor Browser starts no tor of its own.": "Vain Tor-käynnistyksessä (Tor-profiili VPN:nä): Tor Browser ei käynnistä omaa toria.",
   "only in a Tor start": "vain Tor-käynnistyksessä",
+  "pushes to {repository} with the warning {rule}": "pushit kohteeseen {repository} varoituksella {rule}",
 });

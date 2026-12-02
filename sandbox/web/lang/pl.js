@@ -2997,4 +2997,5 @@ addLanguage("pl", {
   "You, or the agent too, only behind Tor. Every user looks alike to sites (less so while the agent drives it); the proxy does not inspect it.": "Ty albo także agent, tylko za Torem. Dla stron wszyscy użytkownicy wyglądają tak samo (mniej, gdy steruje nią agent); proxy jej nie sprawdza.",
   "Only in a Tor start (a Tor profile as its VPN): Tor Browser starts no tor of its own.": "Tylko w uruchomieniu z Torem (profil Tor jako VPN): Tor Browser nie uruchamia własnego tora.",
   "only in a Tor start": "tylko w uruchomieniu z Torem",
+  "pushes to {repository} with the warning {rule}": "pushe do {repository} z ostrzeżeniem {rule}",
 });

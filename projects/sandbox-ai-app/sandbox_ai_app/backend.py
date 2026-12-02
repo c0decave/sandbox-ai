@@ -1496,7 +1496,8 @@ class SandboxAI:
 
     def remembered(self):
         """[(project, entry, kind)] of what was allowed or blocked "always" (approvals.remembered: read from
-        the file, valid entries only); kind: "host", "tcp", "mcp-request", "privacy-warning", "blocked-host" or
+        the file, valid entries only); kind: "host", "tcp", "mcp-request", "privacy-warning", "push-warning",
+        "domain", "blocked-host" or
         "blocked-tcp". Older sandbox-ai
         versions lack it: AttributeError."""
         return remembered_rows(self.module("approvals").remembered())
@@ -6788,7 +6789,8 @@ class ProjectReview:
 
 def remembered_rows(known):
     """[(project, entry, kind)] of approvals.remembered()'s {project: {"hosts", "tcp", "mcp_requests" (an MCP
-    server's request allowed always: mcp:SERVER:METHOD[@HOST]), "privacy_warnings" (privacy:RULE@HOST), "kept_domains"
+    server's request allowed always: mcp:SERVER:METHOD[@HOST]), "privacy_warnings" (privacy:RULE@HOST), "push_warnings"
+    (a push's warning allowed always: push:RULE@REPOSITORY), "kept_domains"
     (domain:D: a domain released always from a question, kept in the project file), "blocked_hosts", "blocked_tcp"}} (also another host's
     JSON: only strings are taken, sorted)."""
     rows = []
@@ -6796,7 +6798,8 @@ def remembered_rows(known):
         if not isinstance(entry, dict):
             continue
         for kind, field in (("host", "hosts"), ("tcp", "tcp"), ("mcp-request", "mcp_requests"),
-                            ("privacy-warning", "privacy_warnings"), ("domain", "kept_domains"),
+                            ("privacy-warning", "privacy_warnings"), ("push-warning", "push_warnings"),
+                            ("domain", "kept_domains"),
                             ("blocked-host", "blocked_hosts"), ("blocked-tcp", "blocked_tcp")):
             values = entry.get(field)
             rows += [(str(project), value, kind) for value in (values if isinstance(values, list) else [])

@@ -373,7 +373,9 @@ def test_every_refusal_says_why_and_changes_nothing(live, monkeypatch):
     assert json.loads((run / "run.json").read_text()).get("components_added") is None
 
 
-def test_the_command_and_its_json(live, capsys):
+def test_the_command_and_its_json(live, capsys, monkeypatch):
+    # (cpus=2 is a change only where the default - half the host's CPUs - is not 2: a 4-CPU CI runner's is, 2026-12-02)
+    monkeypatch.setattr(m, "host_cpus_default", lambda: "1")
     live.make()
     said = []
     assert c.main(["demo", "web", "--limits", "cpus=2", "--json"], out=said.append) == 0

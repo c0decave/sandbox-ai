@@ -34,6 +34,10 @@ def state(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "runtime"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setattr(ap, "policy_scope", lambda: "always")
+    # No run of this machine counts as running: the run folders here name pids (1, 10..14, 4242) that are real
+    # processes on a CI runner, whose questions were then listed as a live run's besides the kept ones (CI
+    # 2026-12-02). A test that wants a live run gives it (listed(STATE, runs)).
+    monkeypatch.setattr(ap, "asking_runs", lambda: [])
     return tmp_path
 
 

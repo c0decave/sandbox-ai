@@ -1388,6 +1388,17 @@ def missing_toolchains(values):
         return []
 
 
+def licensed_service(name):
+    """{"title", "by", "url", "option", ...} of the license the service image of sandbox-ai's own Containerfile NAME
+    is built under (services.template_terms: android-emulator, from Google's SDK downloads), or None - also for a
+    service of yours or one sandbox-ai has no Containerfile for."""
+    try:
+        services = _module("services")
+        return services.template_terms(name)
+    except Exception:  # noqa: BLE001 - only for what check says
+        return None
+
+
 def licensed_toolchain(value):
     """{"title", "url", "option", ...} of the license the toolchain VALUE (NAME[@VERSION]) is known to be under
     (toolchain_recipes.LICENSED: android-sdk, built on this machine from Google's downloads), or None."""

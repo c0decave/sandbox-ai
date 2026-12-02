@@ -35,8 +35,16 @@ permissions:
 # The app (projects/sandbox-ai-app) is part of this repository; the bundle and the packages take it from the checkout.
 
 jobs:
-  build:
+  # The suite in four parts at once, as ci.yml runs it: in one job it ran longer than two hours on a runner before a
+  # package was built (2026-12-02, 0.2.55). The packages are built only once every part passed.
+  tests:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    name: tests (part ${{ matrix.shard }})
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, published 2026-07-20
         with:
@@ -46,16 +54,33 @@ jobs:
           python-version: "3.12"
       - run: "python -m pip install --require-hashes --only-binary :all: -r packaging/requirements-ci.txt"
       - name: Tests (failures summarised as an annotation, readable through the API)
+        # (a quick workflow_dispatch skips the step, not the job: a skipped job skips every job after it)
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.quick) }}
         run: |
           # Into a file, not a pipe: a process a test leaves behind would hold the pipe open and the step would hang.
-          status=0; python -m pytest -q -rfE tests > pytest.txt 2>&1 || status=$?
+          # In a session of its own (setsid): a signal a test sends to its process group cannot end this step first.
+          files=$(ls tests/test_*.py | awk -v part=${{ matrix.shard }} 'NR % 4 == part')
+          timeout --signal=INT --kill-after=60 4200 setsid --wait python -m pytest -q -rfE -o faulthandler_timeout=300 \
+            $files > pytest.txt 2>&1 &
+          status=0; wait $! || status=$?
           tail -n 300 pytest.txt
           if [ "$status" -ne 0 ]; then
             failed=$(grep -E '^(FAILED|ERROR) ' pytest.txt | head -60 | cut -c1-300 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')
-            echo "::error title=pytest failed::${failed:-no summary line; see the log}"
+            echo "::error title=pytest failed (part ${{ matrix.shard }})::exit $status%0A${failed:-no summary line; see the log}"
           fi
           exit "$status"
+
+  build:
+    needs: tests  # (after every part of the suite passed)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, published 2026-07-20
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0, published 2026-10-22
+        with:
+          python-version: "3.12"
+      - run: "python -m pip install --require-hashes --only-binary :all: -r packaging/requirements-ci.txt"
       - name: Tag matches the version
         if: startsWith(github.ref, 'refs/tags/')
         run: |

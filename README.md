@@ -9593,6 +9593,42 @@ NAME.rules.toml`) is read as that file; any other link is refused. A line ending
 blocking findings and 2 when it cannot check (rules unreadable, not a
 repository).
 
+**Pushes to a repository you trust: Allow always.** A push whose commits hold
+only warnings (a `password-in-url`, `hidden-unicode`, `host-trusted-file`
+...) asks you, and the question offers **Allow once**, **Allow for this run**
+and **Allow always**. *Allow always* is limited to the *repository* pushed to
+and to exactly the *rules* of the warnings the question showed, and it counts
+for every later run of the project: it is kept as `push:RULE@REPOSITORY` in
+`~/.config/sandbox-ai/approved.json` ("push_warnings", one entry per rule), for
+example `push:password-in-url@https://git.example.org/team/app`. The repository
+is the push's URL normalized: scheme, host (in lower case) and path, with the
+port only where it is not the scheme's own, without a user or password, without
+a trailing slash and without `.git` - so `https://me:pw@GIT.example.org/team/app.git/`
+is the repository `https://git.example.org/team/app`, while another host, another
+path (its case counts), another scheme or port is another repository. A URL
+that cannot be named exactly (a query, a `..`, a space, a non-ASCII host) is
+allowed at most for the run, as is a push for which the privacy check names no
+rule.
+
+A later push to that repository whose warnings are *all* among the remembered
+rules passes without a question (the log says "allowed always for this
+repository and these warnings"); one with a new kind of warning asks again, and
+its question names the warnings that are not covered ("new warnings, not
+covered by what is allowed always for this repository: hidden-unicode"). A
+running sandbox of the project also holds your *Allow always* for its own later
+pushes from then on; another running sandbox of the project reads it at its
+next start. Blocking findings are never covered: they are refused as before,
+and so are the secret guard, the Git logins, the push-target rules and the
+pause after repeated refusals; `--decide pushes=...` still decides first. The
+administrator's `max_approval_scope` and the security mode's approval scope cap
+the answer as for any other: where *always* is not allowed it is a disabled
+button (the mode `high` approves at most for the run, `paranoid` once). `sandbox-ai
+approvals remembered` lists the entries (`allow push:RULE@REPOSITORY  push to a
+repository with a privacy warning; added ...`; the app's Inspection › Remembered
+and the web interface's Remembered say "pushes to REPOSITORY with the warning
+RULE"), `sandbox-ai approvals forget PROJECT push:RULE@REPOSITORY` or Forget
+takes one back; a sandbox that runs keeps what it holds until it ends.
+
 ### What the agent publishes through an API
 
 A push is not the only way to publish: `gh issue create`, a comment, a release
@@ -10159,8 +10195,10 @@ always`) - the same three words in the desktop notification, the CLI's help and
 outputs and the Help. On a connection or a lookup *Allow for this run* is the
 main (highlighted) button, on everything else *Allow once*; in the app the buttons
 keep their order and places (the toast lists the main one first). A scope the question cannot
-get - the administrator's `max_approval_scope`, the run's security mode, a push,
-request, tool call or device (at most for the run), a canary's alarm or a page
+get - the administrator's `max_approval_scope`, the run's security mode, a push
+whose warnings name no rule, a request, tool call or device (at most for the
+run; a push with named warnings can be allowed always, for its repository and
+those warnings), a canary's alarm or a page
 to open (once) - is a disabled button whose tooltip says why (a popup leaves it
 out). Keys in the app: Ctrl+Return (once), Ctrl+Shift+Return (for this run)
 and Ctrl+Shift+A (always); Enter in the list answers with the main (highlighted)
@@ -10283,7 +10321,8 @@ when it can be proved, else the address, see below; kept in
 remove entries there to forget them; the launcher names the ones it adds). URLs
 with a user part (`https://github.com@evil.example/`) are refused, and every
 URL question names the host it opens. A lookup allowed `once` stays pinned for
-the run; a push is approved for the run at most. At most 20 questions are open
+the run; a push is approved for the run at most - except *Allow always* of a push with privacy
+warnings, which remembers its repository and warnings ([privacy check](#privacy-check-before-publishing)). At most 20 questions are open
 at a time and 500 are asked per run; beyond that the sandbox refuses without
 asking. Everything the agent chose (names, URLs, refs) is shown with control
 characters and non-ASCII escaped, so it cannot fake lines in the list.

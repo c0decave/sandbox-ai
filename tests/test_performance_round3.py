@@ -231,7 +231,11 @@ def test_a_dry_run_start_loads_none_of_the_modules_it_does_not_need(tmp_path):
     report = json.loads(out.stderr.strip().splitlines()[-1])
     if report["status"] not in (0, None):
         pytest.skip(f"no dry run on this machine: {out.stderr[-300:]}")
-    assert set(report["heavy"]) <= {"secrets"}, report  # (secrets: starts.py's names; 1 ms next to hashlib)
+    # (secrets: starts.py's names; 1 ms next to hashlib. Not counted: what importlib.util loads by itself - typing
+    # in Python 3.9, through importlib.abc; CI 2026-12-02)
+    base = subprocess.run([sys.executable, "-I", "-S", "-c", "import importlib.util, sys; print(sorted(sys.modules))"],
+                          capture_output=True, text=True, timeout=60).stdout
+    assert {name for name in report["heavy"] if f"'{name}'" not in base} <= {"secrets"}, report
 
 
 # --- the command line's entry runs main.py from its cached bytecode (launcher/main.py) ----------------------------

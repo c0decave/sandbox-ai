@@ -459,7 +459,7 @@ def test_the_analysis_presets_give_their_servers_the_samples():
     assert PRESETS["hardware-analysis"]["mcp"] == ["mcp:binwalk"]
 
 
-def test_the_android_debugging_preset():
+def test_the_android_debugging_preset(monkeypatch):
     """android-debugging (user 2026-11-19): the APKs read-only everywhere (the sandbox at /mnt/apks, the servers at
     their /work), one writable output folder the agent and the servers share (/mnt/out, the servers' /out), the
     adb server of this host (--allow-host-port 5037), a device as an optional value, the four MCP servers of
@@ -468,7 +468,13 @@ def test_the_android_debugging_preset():
     preset = PRESETS["android-debugging"]
     assert preset["category"] == "security"   # the gallery's "Security analysis" (the old id "analysis" points there)
     assert preset["mcp"] == ["mcp:jadx", "mcp:cfr", "mcp:smali", "mcp:frida"]
-    options = list(option_pairs(P.expand(preset, {"apks": "/x", "out": "/y"}, extras=False)))
+    # kvm given empty: no emulator. Its default /dev/kvm is left out only where this computer has none - a CI
+    # runner has one (CI 2026-12-02: "--service" was there); with it, the emulator is the one service (below).
+    options = list(option_pairs(P.expand(preset, {"apks": "/x", "out": "/y", "kvm": ""}, extras=False)))
+    with monkeypatch.context() as patched:  # (a computer with /dev/kvm, as a CI runner is)
+        patched.setattr(P, "absent_default", lambda spec, value: False)
+        with_kvm = list(option_pairs(P.expand(preset, {"apks": "/x", "out": "/y"}, extras=False)))
+    assert [value for flag, value in with_kvm if flag == "--service"] == ["android-emulator:device=/dev/kvm"]
     assert ("--mount", "/x:/mnt/apks:ro") in options
     assert ("--mount", "/y:/mnt/out:rw") in options
     assert ("--allow-host-port", "5037") in options

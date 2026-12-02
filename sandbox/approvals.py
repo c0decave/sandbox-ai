@@ -376,8 +376,14 @@ def choices(question, record=None, widest=None):
         if decision == "allow":
             if no_name:
                 reason, why = "dns-once", DNS_ONCE
-            elif scope == "always" and kind == "push":
-                reason, why = "push", "pushes are approved at most for the run"
+            elif scope == "always" and kind == "push" and not push_entries(question):
+                reason, why = "push", "pushes are approved at most for the run" + (
+                    "" if push_question(question) else " (the privacy check named no rule: nothing exact to remember)")
+            elif scope == "always" and push_question(question) and (
+                    SCOPES.index(scope) > SCOPES.index(widest) or SCOPES.index(scope) > SCOPES.index(cap)):
+                reason, why = by_policy if SCOPES.index(scope) > SCOPES.index(widest) else by_mode
+            elif scope == "always" and push_question(question):
+                pass  # remembered for the project (answer: approved.json "push_warnings")
             elif scope != "once" and malicious_package(question):
                 reason, why = "malicious-package", MALICIOUS_ONCE
             elif scope == "always" and package_of(question) and package_of(question).get("allow"):
@@ -438,6 +444,10 @@ def choices(question, record=None, widest=None):
         elif enabled and decision == "allow" and scope == "always" and privacy_question(question):
             reason, why = "remembers", f"remembers {shown(', '.join(privacy_entries(question)), 400)} for the " \
                                        "project: this warning to this host is not asked about at its later starts"
+        elif enabled and decision == "allow" and scope == "always" and push_question(question):
+            reason, why = "remembers", f"remembers {shown(', '.join(push_entries(question)), 600)} for the " \
+                                       "project: this repository, these warnings, every later run of the project - a " \
+                                       "push to it with a new kind of warning, and every other repository, still ask"
         found.append({"decision": decision, "scope": scope, "label": label, "enabled": enabled, "why": why,
                       "reason": reason})
     return found + name_choices(question, found)
@@ -651,6 +661,45 @@ def privacy_for(workspace):
     return [v for v in values if privacy_entry_valid(v)]
 
 
+def push_question(question):
+    """QUESTION is about a push with privacy warnings that names what "Allow always" would remember (runtime.push_details:
+    its "push" part's valid "remember" entries)."""
+    return isinstance(question, dict) and question.get("kind") == "push" and bool(push_entries(question))
+
+
+def push_entry_valid(value):
+    """VALUE names a push's warning allowed always (push:RULE@REPOSITORY, runtime.PUSH_ENTRY)."""
+    return isinstance(value, str) and runtime().PUSH_ENTRY.fullmatch(value) is not None
+
+
+def push_entries(question):
+    """What "Allow always" of the push question QUESTION remembers (push:RULE@REPOSITORY, runtime.PUSH_ENTRY: each
+    warning's rule id for the one repository pushed to), or [] when it names none exactly: no rule, an entry that is no
+    entry, entries of several repositories, or a repository that is not the question's own URL normalized (the
+    host's check of what the supervisor wrote - it is compared with the question's url, not trusted)."""
+    push = question.get("push") if isinstance(question, dict) and question.get("kind") == "push" else None
+    values = push.get("remember") if isinstance(push, dict) else None
+    if not isinstance(values, list) or not values or len(values) > 64 or not all(push_entry_valid(v) for v in values):
+        return []
+    repository = runtime().push_repository(question.get("url"))
+    if repository is None or any(v.split("@", 1)[1] != repository for v in values):
+        return []
+    return list(dict.fromkeys(values))
+
+
+def push_for(workspace):
+    """The pushes' warnings allowed always for the project WORKSPACE (push:RULE@REPOSITORY): the run's broker lets a
+    push whose warnings are all of them through without a question."""
+    try:
+        data = json.loads(approved_file().read_text())
+    except (OSError, ValueError, RecursionError):
+        return []
+    entry = data.get(str(Path(workspace).resolve())) if isinstance(data, dict) else None
+    values = entry.get("push_warnings") if isinstance(entry, dict) and isinstance(entry.get("push_warnings"), list) \
+        else []
+    return [v for v in values if push_entry_valid(v)]
+
+
 def request_entry(value):
     """Whether VALUE names a server's request "Allow always" remembered (runtime.MCP_REQUEST_ENTRY: mcp:SERVER:METHOD
     or mcp:SERVER:METHOD@HOST)."""
@@ -727,9 +776,9 @@ def approved_store():
         os.replace(temporary, path)
 
 
-def remember(workspace, host=None, tcp=None, blocked=False, details=None, mcp_request=None, privacy=None):
+def remember(workspace, host=None, tcp=None, blocked=False, details=None, mcp_request=None, privacy=None, push=None):
     with approved_store() as data:
-        remember_in(data, workspace, host, tcp, blocked, details, mcp_request, privacy)
+        remember_in(data, workspace, host, tcp, blocked, details, mcp_request, privacy, push)
 
 
 def detail_key(field, value):
@@ -737,11 +786,28 @@ def detail_key(field, value):
     return f"{field}:{value}"
 
 
-def remember_in(data, workspace, host=None, tcp=None, blocked=False, details=None, mcp_request=None, privacy=None):
+def remember_in(data, workspace, host=None, tcp=None, blocked=False, details=None, mcp_request=None, privacy=None,
+                push=None):
     """Remember HOST or TCP as allowed (or, BLOCKED, as blocked) always for WORKSPACE; one excludes the other.
     MCP_REQUEST: a server's request allowed always ("mcp:SERVER:METHOD[@HOST]", never blocked). PRIVACY: privacy
-    warnings allowed always (a list of privacy:RULE@HOST, never blocked). DETAILS ({"added", "question", "kind",
+    warnings allowed always (a list of privacy:RULE@HOST, never blocked). PUSH: a push's warnings allowed always (a list
+    of push:RULE@REPOSITORY, never blocked: one repository's, one rule each). DETAILS ({"added", "question", "kind",
     "verified", "destination", "why"}) say where it came from."""
+    if push is not None:
+        values = list(push) if isinstance(push, (list, tuple)) else [push]
+        if blocked or not values or not all(push_entry_valid(v) for v in values):
+            raise ValueError(f"not a push warning to remember: {shown(values)}")
+        entry = data.setdefault(str(Path(workspace).resolve()), {"hosts": [], "tcp": []})
+        kept = entry.setdefault("push_warnings", [])
+        notes = entry.get("details")
+        if not isinstance(notes, dict):
+            notes = entry["details"] = {}
+        for value in values:
+            if value not in kept:
+                kept.append(value)
+            notes[detail_key("push_warnings", value)] = {
+                "added": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **(details or {})}
+        return
     if privacy is not None:
         values = list(privacy) if isinstance(privacy, (list, tuple)) else [privacy]
         if blocked or not values or not all(privacy_entry_valid(v) for v in values):
@@ -801,18 +867,19 @@ def remembered():
     result = {}
     for project in sorted(data) if isinstance(data, dict) else []:
         entry, blocked, asked = approved_for(project), blocked_for(project), requests_for(project)
-        warnings, domains = privacy_for(project), kept_domains_for(project)
-        if entry["hosts"] or entry["tcp"] or blocked["hosts"] or blocked["tcp"] or asked or warnings or domains:
+        warnings, domains, pushes = privacy_for(project), kept_domains_for(project), push_for(project)
+        if entry["hosts"] or entry["tcp"] or blocked["hosts"] or blocked["tcp"] or asked or warnings or domains \
+                or pushes:
             known = data[project].get("details") if isinstance(data[project], dict) else None
             listed = {detail_key(field, value) for field, values in (
                 ("hosts", entry["hosts"]), ("tcp", entry["tcp"]), ("blocked_hosts", blocked["hosts"]),
                 ("blocked_tcp", blocked["tcp"]), ("mcp_requests", asked), ("privacy_warnings", warnings),
-                ("kept_domains", domains))
+                ("push_warnings", pushes), ("kept_domains", domains))
                 for value in values}
             details = {key: value for key, value in (known.items() if isinstance(known, dict) else [])
                        if key in listed and isinstance(value, dict)}
             result[project] = {**entry, "blocked_hosts": blocked["hosts"], "blocked_tcp": blocked["tcp"],
-                               "mcp_requests": asked, "privacy_warnings": warnings,
+                               "mcp_requests": asked, "privacy_warnings": warnings, "push_warnings": pushes,
                                **({"kept_domains": domains} if domains else {}), "details": details}
     return result
 
@@ -856,6 +923,7 @@ def origin_of(details, field="tcp"):
     is escaped (see shown)."""
     kind = "name" if field.endswith("hosts") else "MCP server request" if field == "mcp_requests" else \
         "privacy warning" if field == "privacy_warnings" else \
+        "push to a repository with a privacy warning" if field == "push_warnings" else \
         "domain and every name below it, kept in the project file (--allow-domain)" if field == "kept_domains" else \
         "address"
     if not isinstance(details, dict) or not details:
@@ -887,7 +955,8 @@ def forget(project, value):
         if not isinstance(entry, dict):
             return dropped
         found = dropped
-        fields = ("hosts", "tcp", "blocked_hosts", "blocked_tcp", "mcp_requests", "privacy_warnings", "kept_domains")
+        fields = ("hosts", "tcp", "blocked_hosts", "blocked_tcp", "mcp_requests", "privacy_warnings", "push_warnings",
+                  "kept_domains")
         for field in fields:
             values = entry.get(field) if isinstance(entry.get(field), list) else []
             if value in values:
@@ -1294,6 +1363,18 @@ def asked_by(question):
         (f", {shown(exe, 200)}" if exe else "") + f"){where}"
 
 
+def push_new_note(question):
+    """" (new warnings, not covered by what is allowed always for this repository: RULE, RULE)" for a push question
+    some of whose warnings the project allowed always for this repository and others not (the supervisor's
+    "push": {"new": [rule ids]}), else ""."""
+    push = question.get("push") if isinstance(question, dict) else None
+    new = push.get("new") if isinstance(push, dict) else None
+    if not isinstance(new, list) or not new or not all(isinstance(rule, str) for rule in new):
+        return ""
+    return " (new warnings, not covered by what is allowed always for this repository: " \
+           f"{shown(', '.join(new[:20]), 400)})"
+
+
 def what(question):
     """What QUESTION asks for."""
     kind = question.get("kind")
@@ -1311,7 +1392,7 @@ def what(question):
     if kind == "push":
         refs = question.get("refs") if isinstance(question.get("refs"), list) else []
         return f"push {', '.join(shown(r, 200) for r in refs[:10])} to {shown(question.get('url'), 500)} " \
-               "despite privacy warnings"
+               "despite privacy warnings" + push_new_note(question)
     if kind == "http" and package_of(question):  # the package guard's: the package, its age, the advisory
         return f"{package_text(package_of(question))} ({shown(question.get('url'), 500)})"
     if kind == "http" and secret_of(question):  # the secret guard's: what kind of secret, to which host
@@ -1455,8 +1536,8 @@ def widest_answer(question, record, widest="always"):
     malicious package version once). A name is pinned for the run at least: where only "once" is allowed it cannot
     be allowed at all (None)."""
     cap = answer_cap(record, widest)
-    if question.get("kind") in ("push", "http", "mcp", "tool", "device"):
-        cap = min((cap, "run"), key=SCOPES.index)
+    if question.get("kind") in ("push", "http", "mcp", "tool", "device") and not push_question(question):
+        cap = min((cap, "run"), key=SCOPES.index)  # (a push that names what "always" remembers keeps the caps above)
     if malicious_package(question):
         cap = "once"
     if question.get("kind") == "dns" and cap == "once":
@@ -2019,8 +2100,17 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
         if decision == "allow" and cap in SCOPES and SCOPES.index(scope) > SCOPES.index(cap):
             scope, notes = cap, [f"the security mode {shown(mode.get('name'), 20)} of this run approves at most "
                                  f"for {'the run' if cap == 'run' else 'once'}"]
+        remembered_push = None
         if decision == "allow" and kind == "push" and scope == "always":
-            scope, notes = "run", ["pushes are approved at most for the run"]
+            # A push with privacy warnings: "always" remembers each warning's rule id for this repository for the
+            # project (what the question names: push_entries); this run holds it for the run, and its supervisor
+            # also for the run's later pushes (the answer's "remembered" mark). Nothing exact to name: the run only.
+            if push_entries(question) and record.get("workspace"):
+                scope, remembered_push = "run", push_entries(question)
+            else:
+                scope, notes = "run", ["pushes are approved at most for the run" + (
+                    "" if push_entries(question) else " (the privacy check named no rule of its warnings, or this "
+                    "repository cannot be named exactly: nothing to remember)")]
         if decision == "allow" and scope != "once" and malicious_package(question):
             scope, notes = "once", [MALICIOUS_ONCE]
         if decision == "allow" and kind == "bridge" and scope != "once" and question.get("write"):
@@ -2067,7 +2157,8 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 scope, notes = "run", [f"not pinned for the project ({shown(exc, 300)}): allowed for the run"]
         later = {"mcp_request": remembered_request} if remembered_request else \
-            {"privacy": remembered_privacy} if remembered_privacy else None  # remembered for the project once the
+            {"privacy": remembered_privacy} if remembered_privacy else \
+            {"push": remembered_push} if remembered_push else None  # remembered for the project once the
         # sandbox has applied the answer
         if decision == "deny" and scope == "always":
             # Blocked for this project: refused at once at every later start; in this run it counts for the run.
@@ -2079,7 +2170,7 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
                 later = {"tcp": f"[{address}]:{port}" if ":" in address else f"{address}:{port}", "blocked": True}
             else:
                 notes.append("only names and addresses are blocked always; this one is denied for the run")
-        reply = {"decision": decision, "scope": scope}
+        reply = {"decision": decision, "scope": scope, **({"remembered": True} if remembered_push else {})}
         if auto:
             reply["by"] = AUTO_BY
             if isinstance(auto, str):
@@ -2189,6 +2280,9 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
                                  "is not asked about again at its later starts" if later.get("mcp_request") else
                                  f"remembered for this project ({', '.join(later['privacy'])}): this warning to this "
                                  "host is not asked about again at its later starts" if later.get("privacy") else
+                                 f"remembered for this project ({', '.join(later['push'])}): a push to this "
+                                 "repository with these warnings is not asked about again, in this run or at the "
+                                 "project's later starts" if later.get("push") else
                                  "remembered for this project: its later starts get it without a question")
                     notes[-1] += " (sandbox-ai approvals forget, the app's Remembered: Forget)"
                 except OSError as exc:  # (a store that cannot be read: left as it is, read_store)
@@ -4299,7 +4393,8 @@ def main(argv, out=print):
             for project, entry in ({} if args.json else known).items():
                 out(shown(project, 1000))
                 details = entry.get("details", {})
-                for verb, fields in (("allow", ("hosts", "tcp", "mcp_requests", "privacy_warnings", "kept_domains")),
+                for verb, fields in (("allow", ("hosts", "tcp", "mcp_requests", "privacy_warnings", "push_warnings",
+                                          "kept_domains")),
                                      ("block", ("blocked_hosts", "blocked_tcp"))):
                     for field in fields:
                         for value in entry.get(field, []):

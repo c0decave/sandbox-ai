@@ -38,6 +38,7 @@ import ipaddress
 import json
 import os
 import re
+import socket
 import sys
 import threading
 import time
@@ -292,9 +293,15 @@ class Bridge:
             if left <= 0:
                 raise ValueError(f"the server did not finish its answer within {self.timeout:g} s")
             try:
-                sock.settimeout(left)
-                chunk = answer.read1(65536)
-            except TimeoutError:
+                # An answer read to its end is closed - and newer Pythons (3.11.x and 3.12.x of late 2026, 3.13)
+                # then close the socket too, whose settimeout raised OSError: every answer of a known length
+                # "broke while it was read" (CI 2026-12-02, Burp, x64dbg, every HTTP endpoint). Its end, not a break.
+                if answer.isclosed():
+                    chunk = b""
+                else:
+                    sock.settimeout(left)
+                    chunk = answer.read1(65536)
+            except (TimeoutError, socket.timeout):  # (3.9: socket.timeout is no TimeoutError yet)
                 raise ValueError(f"the server did not finish its answer within {self.timeout:g} s") from None
             except OSError as exc:
                 raise ValueError(f"the connection broke while the answer was read ({exc.__class__.__name__})") from None

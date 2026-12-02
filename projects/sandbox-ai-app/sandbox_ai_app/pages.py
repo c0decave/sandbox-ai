@@ -4,6 +4,7 @@ from __future__ import annotations
 import functools
 import json
 import os
+import re
 from pathlib import Path
 import time
 
@@ -238,8 +239,15 @@ def describe_rich(question):
                         "asks again)"), name=R.address(question.get("name", "?")))
     if kind == "push":
         refs = question.get("refs") if isinstance(question.get("refs"), list) else []
-        return R.fmt(tr("push {refs} to {url} despite privacy warnings"),
-                     refs=R.code(", ".join(printable(r) for r in refs[:10])), url=R.address(question.get("url", "?")))
+        new = (question.get("push") or {}).get("new") if isinstance(question.get("push"), dict) else None
+        found = R.fmt(tr("push {refs} to {url} despite privacy warnings"),
+                      refs=R.code(", ".join(printable(r) for r in refs[:10])), url=R.address(question.get("url", "?")))
+        if isinstance(new, list) and new and all(isinstance(rule, str) for rule in new):
+            # some warnings are allowed always for this repository, these are not: the answer must see which
+            found = R.Rich([[*found.lines[0], ("text", " " + tr("(new warnings, not covered by what is allowed always "
+                                                                "for this repository: {rules})",
+                                                                rules=shown(", ".join(new[:20]), 400)))]])
+        return found
     if kind == "browser":
         return R.fmt(tr("open {url} in your browser"), url=R.address(question.get("url", "?")))
     if kind == "bridge":  # sandbox-ai bridge: a call across it (a write: its diff in full below)
@@ -322,7 +330,9 @@ def why_asked(question):
                   "change that.", rule=shown(question.get("rule", "?"), 80), ruleset=shown(question.get("ruleset", "?"),
                                                                                             120))
     if kind == "push":
-        return tr("Asked because the privacy check found warnings in what is pushed.")
+        return tr("Asked because the privacy check found warnings in what is pushed.") + " " + tr(
+            "Allow always remembers this repository and these warnings for the project: a later push to it with other "
+            "warnings asks again.")
     if kind == "browser":
         return tr("The agent asks to open this page in your browser.")
     if kind == "canary":
@@ -860,16 +870,17 @@ def shortcut_of(event):
         return None
 
 
-def local_widest(policy, record, question):
+def local_widest(policy, record, question, remembers=False):
     """The widest answer an allow of a question of this machine keeps, as sandbox-ai's approvals.widest_answer says
     it: the administrator's POLICY, the run's security mode (its run.json RECORD) and the kind's own cap. None: no
     allow at all - a name stays pinned for the run once allowed, so where only "once" is allowed sandbox-ai refuses
-    to allow it (approvals.DNS_ONCE)."""
+    to allow it (approvals.DNS_ONCE). REMEMBERS: the question is a push whose "Allow always" remembers its repository
+    and warnings for the project (approvals.push_question): no cap of the kind then."""
     caps = [policy if policy in backend.SCOPES else "always"]
     mode = record.get("mode") if isinstance(record, dict) and isinstance(record.get("mode"), dict) else {}
     if mode.get("approval_scope") in backend.SCOPES:
         caps.append(mode["approval_scope"])
-    if isinstance(question, dict) and question.get("kind") in RUN_AT_MOST:
+    if isinstance(question, dict) and question.get("kind") in RUN_AT_MOST and not remembers:
         caps.append("run")
     if isinstance(question, dict) and malicious_package(question):
         caps.append("once")  # a known malicious package version: this one download (approvals.widest_answer)
@@ -883,6 +894,16 @@ def remote_browser(entry):
     """True for a question of another host to open a page: the page is opened here, where the human is."""
     return entry is not None and entry[2] != LOCAL and entry[1].get("kind") == "browser"
 
+
+
+def remembered_text(entry, kind):
+    """What the list of remembered answers shows for ENTRY: as it is, except a push's warning allowed always
+    (push:RULE@REPOSITORY, kind "push-warning"), which is said in words - "pushes to REPOSITORY with the warning
+    RULE"; the entry itself (what Forget takes) stays the row's key."""
+    found = re.fullmatch(r"push:([^@\s]+)@(\S+)", entry) if kind == "push-warning" and isinstance(entry, str) else None
+    if found is None:
+        return printable(entry)
+    return tr("pushes to {repository} with the warning {rule}", repository=printable(found[2]), rule=printable(found[1]))
 
 
 def asker(name, record):
@@ -2269,8 +2290,22 @@ class ApprovalsPage(QWidget):
             scope = entry[1].get("max_scope")
             return scope if scope in backend.SCOPES else "once"
         if entry is not None:
-            return local_widest(self.max_scope, self.records.get(self.key_of(entry)), entry[1])
+            return local_widest(self.max_scope, self.records.get(self.key_of(entry)), entry[1],
+                                remembers=self.push_remembers(entry[1]))
         return self.max_scope if self.max_scope in backend.SCOPES else "once"
+
+    def push_remembers(self, question):
+        """QUESTION is a push of this machine whose Allow always sandbox-ai keeps for the project: its repository and
+        the rules of its warnings (approvals.push_question); False for any other question, or from an older sandbox-ai
+        that does not know it."""
+        if not isinstance(question, dict) or question.get("kind") != "push" or isinstance(question, backend.RemoteQuestion):
+            return False
+        try:
+            module = self.sai.module("approvals")
+            return bool(hasattr(module, "push_question") and module.push_question(question))
+        except Exception as exc:  # noqa: BLE001 - the run's own cap, said in the log
+            applog.swallowed("pages", "ApprovalsPage.push_remembers", exc)
+            return False
 
     def expired(self, entry, now=None):
         """True when sandbox-ai refused ENTRY already (its time is up and its sandbox-ai, older than 0.1.98, keeps no
@@ -2721,9 +2756,10 @@ class ApprovalsPage(QWidget):
         kinds = {"host": tr("allowed: host name"), "tcp": tr("allowed: address and port"),
                  "mcp-request": tr("allowed: an MCP server's request"),
                  "privacy-warning": tr("allowed: a privacy warning to one host"),
+                 "push-warning": tr("allowed: a push to one repository with this warning"),
                  "domain": tr("allowed: a domain and every name below it (project file)"),
                  "blocked-host": tr("blocked: host name"), "blocked-tcp": tr("blocked: address and port")}
-        fill(self.always, [[printable(project), printable(entry), kinds.get(kind, printable(kind))]
+        fill(self.always, [[printable(project), remembered_text(entry, kind), kinds.get(kind, printable(kind))]
                            for project, entry, kind in rows], [("bad" if kind.startswith("blocked") else None)
                                                              for _, _, kind in rows],
              keys=[(project, entry) for project, entry, _ in rows])
@@ -2741,7 +2777,8 @@ class ApprovalsPage(QWidget):
         host = getattr(self, "always_shown", LOCAL)  # the host whose list is shown, never the one chosen meanwhile
         text = tr("Forget {entry} for {project}? The project's next sandboxes ask again. Sandboxes running now keep "
                   "what they already allowed until they end (take it back there with Sessions › Revoke…, sandbox-ai "
-                  "net revoke).", entry=printable(entry), project=printable(project))
+                  "net revoke).", entry=remembered_text(entry, "push-warning" if str(entry).startswith("push:") else ""),
+                  project=printable(project))
         if host != LOCAL:
             text = tr("On {host}: {text}", host=printable(host), text=text)
         if not ask_first(self, "approval-forget", tr("Forget"), text, tr("Forget")):

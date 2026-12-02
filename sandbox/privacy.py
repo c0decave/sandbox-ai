@@ -1215,12 +1215,14 @@ def with_push_options(config, request, url, public, verdict):
     if not public or not report.findings:
         return verdict
     lines = [f"push options: {line}" for line in format_report(report, rules)]
+    options_rules = {finding.pattern.id for finding in report.findings}
     if report.blocking:
         return {"ok": False, "blocking": True, "canaries": canaries, "message": "\n".join(
             [f"this push to {remote_host(url)} would publish what must stay private in its push options:", *lines,
              "Leave these out of git push -o, or ask the user whether they are meant to be published."])}
     message = verdict.get("message", "")
     return {**verdict, "warnings": True,
+            "rules": sorted(set(verdict.get("rules", ())) | options_rules),
             "message": "\n".join(([] if message in ("clean", "") else [message]) + lines)}
 
 
@@ -1234,6 +1236,7 @@ def push_findings(config, request, url, public):
         return {"ok": False, "message": "the push names commits in an unknown format"}
     advertised = [str(oid) for oid in request.get("advertised", []) if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", str(oid))]
     remaining, lines, blocking, incomplete, canaries = dict(updates), [], False, [], set()
+    rules_found = set()  # the ids of the rules whose warnings are in the push (the question "Allow always" binds to them)
     for workspace in config.get("workspaces", []):
         if not remaining:
             break
@@ -1269,6 +1272,7 @@ def push_findings(config, request, url, public):
             incomplete += [f"{workspace['path']}: {note}" for note in report.notes]
         if report.findings:
             blocking |= bool(report.blocking)
+            rules_found |= {finding.pattern.id for finding in report.findings}
             lines += [f"{workspace['path']}: {line}" for line in format_report(report, rules)]
     if not public:
         return {"ok": True, "message": "not a public remote", "canaries": sorted(canaries)}
@@ -1287,7 +1291,7 @@ def push_findings(config, request, url, public):
             "Remove these from the commits (rewrite them), or ask the user whether they are meant to be published."]),
             "canaries": sorted(canaries)}
     return {"ok": True, "message": "\n".join(lines) if lines else "clean", "warnings": bool(lines),
-            "canaries": sorted(canaries)}
+            "canaries": sorted(canaries), **({"rules": sorted(rules_found)} if lines and rules_found else {})}
 
 
 def present(git, oids):
@@ -1430,6 +1434,9 @@ def answered_apart(config, request):
     if pid == 0:  # the child: its answer on the pipe, then gone (os._exit: nothing of the server's is flushed)
         code = 1
         try:
+            # A SIGTERM ends the check (the memory limit's): never the ignoring a parent left it (inherited across
+            # fork and exec - CI 2026-12-02: the killed check answered "ok"); a handler of the server's neither.
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
             os.close(read)
             with os.fdopen(write, "wb") as out:
                 out.write(json.dumps(answered(config, request)).encode())

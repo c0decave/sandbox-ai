@@ -615,6 +615,33 @@ def test_size_of_a_display_that_cannot_change_says_the_way_out(live):
         bl.size("web", "1600x1000", sleep=lambda s: None, clock=lambda: next(clock))
 
 
+def test_a_refused_display_is_the_reason_of_the_start_that_did_not_come_up(tmp_path):
+    """browser-x-socket-live (CI 2026-12-02): the agent holds the abstract name of the display's X socket, the browser's
+    runtime refuses the display (DISPLAY_STATE "refused") and its container ends - no VNC socket ever appears. The
+    start's wait read only the socket: it said "did not appear within 60 s" and removed the folder with the reason in
+    it, so `browser status` knew nothing either. It reads the state while it waits and gives the reason at once."""
+    run = tmp_path / "run1"
+    a = SimpleNamespace(control_dir=run, browser_control="human")
+    folder = B.vnc_dir(a)
+    folder.mkdir()
+    why = "a process of the sandbox's pod holds the name of this display's X socket (@/tmp/.X11-unix/X42)"
+    (folder / B.DISPLAY_STATE).write_text(json.dumps({"size": [1280, 800], "max": [1280, 800], "min": [1280, 800],
+                                                      "resizable": False, "why": why, "refused": True}))
+    now = [0.0]
+    pauses = []
+
+    def sleep(seconds):
+        pauses.append(seconds)
+        now[0] += seconds
+    answer = bl.wait_ready(a, {}, {"ready": "none"}, None, sleep=sleep, clock=lambda: now[0])
+    assert answer == f"its display was refused: {why}" and pauses == [] and now[0] < bl.VNC_WAIT
+    # A display that only has not answered yet is waited for as before, and a socket that appears ends the wait.
+    (folder / B.DISPLAY_STATE).write_text(json.dumps({"size": [1280, 800], "resizable": False, "why": None}))
+    assert "did not appear within" in bl.wait_ready(a, {}, {"ready": "none"}, None, sleep=sleep, clock=lambda: now[0])
+    (folder / B.VNC_SOCKET).write_text("")
+    assert bl.wait_ready(a, {}, {"ready": "none"}, None, sleep=sleep, clock=lambda: now[0]) is None
+
+
 def test_size_without_a_browser_is_refused(live):
     live.make()
     with pytest.raises(bl.Refused, match="has no browser now"):

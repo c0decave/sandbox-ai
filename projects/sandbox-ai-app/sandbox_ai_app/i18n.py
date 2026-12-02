@@ -25913,6 +25913,19 @@ TEXTS = {
     'NAME:image=IMAGE,port=PORT': {
         'en': 'NAME:image=IMAGE,port=PORT',
         'de': 'NAME:image=IMAGE,port=PORT'},
+    # == a push with warnings: Allow always (this repository, these warnings; 2026-12-02) ==
+    'allowed: a push to one repository with this warning': {
+        'en': 'allowed: a push to one repository with this warning',
+        'de': 'erlaubt: ein Push in ein Repository mit dieser Warnung'},
+    'pushes to {repository} with the warning {rule}': {
+        'en': 'pushes to {repository} with the warning {rule}',
+        'de': 'Pushes nach {repository} mit der Warnung {rule}'},
+    '(new warnings, not covered by what is allowed always for this repository: {rules})': {
+        'en': '(new warnings, not covered by what is allowed always for this repository: {rules})',
+        'de': '(neue Warnungen, nicht abgedeckt von dem, was für dieses Repository immer erlaubt ist: {rules})'},
+    'Allow always remembers this repository and these warnings for the project: a later push to it with other warnings asks again.': {
+        'en': 'Allow always remembers this repository and these warnings for the project: a later push to it with other warnings asks again.',
+        'de': 'Immer erlauben merkt sich dieses Repository und diese Warnungen für das Projekt: ein späterer Push dorthin mit anderen Warnungen fragt erneut.'},
     # == your own privacy rules on every write (privacy_writes, 2026-11-27) ==
     'allowed: a privacy warning to one host': {
         'en': 'allowed: a privacy warning to one host',

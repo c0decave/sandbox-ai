@@ -406,7 +406,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3]
+        part: [0, 1, 2, 3, 4, 5]  # (six since 2026-12-02: a part of four ran into its 2700 s)
     name: app (part ${{ matrix.part }})
     timeout-minutes: 60
     env:
@@ -445,7 +445,7 @@ jobs:
           # Into a file, not a pipe (see above); a crash (exit 139) names the test it happened in.
           # faulthandler_timeout: a test that runs longer than 5 minutes prints every thread's stack (where it waits),
           # as the core job's tests do; the annotation below carries those frames.
-          files=$(ls tests/test_*.py | awk -v part=${{ matrix.part }} 'NR % 4 == part')
+          files=$(ls tests/test_*.py | awk -v part=${{ matrix.part }} 'NR % 6 == part')
           status=0; timeout --signal=INT --kill-after=60 2700 python -X faulthandler -m pytest -v -rs -rfE \
             -o faulthandler_timeout=300 $files > tests.txt 2>&1 || status=$?
           tail -n 300 tests.txt

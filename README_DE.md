@@ -10370,6 +10370,46 @@ Git-Workspace, `off` schaltet Prüfung und Hooks ab. `privacy-check` endet mit
 1 bei blockierenden Funden und mit 2, wenn es nicht prüfen kann (Regeln nicht
 lesbar, kein Repository).
 
+**Pushes in ein Repository, dem Sie trauen: Immer erlauben.** Ein Push, dessen
+Commits nur Warnungen enthalten (ein `password-in-url`, `hidden-unicode`,
+`host-trusted-file` ...), fragt Sie, und die Rückfrage bietet **Einmal
+erlauben**, **Für diesen Lauf erlauben** und **Immer erlauben**. *Immer erlauben*
+gilt nur für das *Repository*, in das gepusht wird, und für genau die *Regeln*
+der Warnungen, die die Rückfrage zeigte, und zwar für jeden späteren Lauf des
+Projekts: gespeichert als `push:REGEL@REPOSITORY` in
+`~/.config/sandbox-ai/approved.json` („push_warnings“, ein Eintrag je Regel), zum
+Beispiel `push:password-in-url@https://git.example.org/team/app`. Das Repository
+ist die normalisierte URL des Pushs: Schema, Host (klein geschrieben) und Pfad,
+der Port nur, wo er nicht der des Schemas ist, ohne Benutzer und Passwort, ohne
+abschließenden Schrägstrich und ohne `.git` - `https://me:pw@GIT.example.org/team/app.git/`
+ist also das Repository `https://git.example.org/team/app`, ein anderer Host, ein
+anderer Pfad (die Schreibweise zählt), ein anderes Schema oder ein anderer Port
+ist ein anderes Repository. Eine URL, die sich nicht genau benennen lässt (eine
+Query, ein `..`, ein Leerzeichen, ein Host mit Nicht-ASCII-Zeichen), wird höchstens
+für den Lauf erlaubt, ebenso ein Push, zu dem die Datenschutzprüfung keine Regel
+nennt.
+
+Ein späterer Push in dieses Repository, dessen Warnungen *alle* zu den gemerkten
+Regeln gehören, geht ohne Rückfrage durch (das Protokoll sagt „allowed always for
+this repository and these warnings“); einer mit einer neuen Art von Warnung
+fragt wieder, und seine Rückfrage nennt die Warnungen, die nicht abgedeckt sind
+(„new warnings, not covered by what is allowed always for this repository:
+hidden-unicode“). Eine laufende Sandbox des Projekts hält Ihr *Immer erlauben*
+ab dann auch für ihre eigenen späteren Pushes; eine andere laufende Sandbox des
+Projekts liest es bei ihrem nächsten Start. Blockierende Funde deckt es nie ab:
+sie werden wie bisher verweigert, ebenso gelten der Geheimniswächter, die
+Git-Anmeldungen, die Regeln für Push-Ziele und die Pause nach wiederholten
+Verweigerungen weiter; `--decide pushes=...` entscheidet weiterhin zuerst. Das
+`max_approval_scope` des Administrators und die Antwortgeltung des
+Sicherheitsmodus begrenzen die Antwort wie jede andere: wo *immer* nicht erlaubt
+ist, ist es eine abgeschaltete Schaltfläche (der Modus `high` erlaubt höchstens
+für den Lauf, `paranoid` einmal). `sandbox-ai approvals remembered` listet die
+Einträge (`allow push:REGEL@REPOSITORY  push to a repository with a privacy
+warning; added ...`; „Gemerkt“ in der App unter Inspektion und die Weboberfläche
+sagen „Pushes nach REPOSITORY mit der Warnung REGEL“), `sandbox-ai approvals
+forget PROJEKT push:REGEL@REPOSITORY` oder „Vergessen“ nimmt einen zurück; eine
+laufende Sandbox behält, was sie hält, bis sie endet.
+
 ### Was der Agent über eine API veröffentlicht
 
 Ein Push ist nicht der einzige Weg zu veröffentlichen: `gh issue create`, ein
@@ -10982,8 +11022,10 @@ oder Namensauflösung ist *Für diesen Lauf erlauben* die hervorgehobene
 Hauptschaltfläche, sonst *Einmal erlauben*; in der App behalten die Schaltflächen
 Reihenfolge und Platz (die Benachrichtigung nennt die Hauptschaltfläche zuerst). Eine Geltung,
 die die Frage nicht bekommen kann - `max_approval_scope` des Administrators,
-der Sicherheitsmodus des Laufs, ein Push, eine Anfrage, ein Werkzeugaufruf
-oder ein Gerät (höchstens für den Lauf), der Alarm eines Köders oder eine zu
+der Sicherheitsmodus des Laufs, ein Push, dessen Warnungen keine Regel nennen,
+eine Anfrage, ein Werkzeugaufruf oder ein Gerät (höchstens für den Lauf; ein
+Push mit benannten Warnungen lässt sich immer erlauben, für sein Repository und
+diese Warnungen), der Alarm eines Köders oder eine zu
 öffnende Seite (einmal) -, ist eine abgeschaltete Schaltfläche, deren Tooltip
 sagt, warum (eine Benachrichtigung lässt sie weg). Tasten in der App:
 Strg+Eingabe (einmal), Strg+Umschalt+Eingabe (für diesen Lauf) und
@@ -11121,7 +11163,9 @@ hat; URLs mit Benutzerteil (`https://github.com@evil.example/`) werden
 abgewiesen, und jede URL-Frage nennt den Host, den sie öffnet; Einträge dort löschen, um sie zu
 vergessen; der Launcher nennt die übernommenen). Eine mit `once` erlaubte
 Namensauflösung bleibt für den Lauf gepinnt; ein Push wird höchstens für den
-Lauf erlaubt. Höchstens 20 Fragen sind gleichzeitig offen und 500 je Lauf;
+Lauf erlaubt - außer *Immer erlauben* bei einem Push mit Datenschutzwarnungen, das
+sein Repository und seine Warnungen merkt
+([Datenschutzprüfung](#datenschutzprüfung-vor-dem-veröffentlichen)). Höchstens 20 Fragen sind gleichzeitig offen und 500 je Lauf;
 darüber hinaus weist die Sandbox ohne Frage ab. Alles, was der Agent wählt
 (Namen, URLs, Refs), erscheint mit maskierten Steuerzeichen und Nicht-ASCII,
 sodass er keine Zeilen in der Liste vortäuschen kann.

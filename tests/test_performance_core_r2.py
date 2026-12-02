@@ -139,7 +139,10 @@ def test_privacy_loads_no_dataclasses_and_none_of_its_helpers():
             "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
             "print([n for n in ('dataclasses', 'inspect', 'ast', 'dis', 'tokenize', 'typing') if n in sys.modules])\n")
     done = subprocess.run([sys.executable, "-I", "-S", "-c", code], capture_output=True, text=True, timeout=60)
-    assert done.stdout.strip() == "[]", done.stderr[-500:]
+    # Only what privacy.py brings: Python 3.9's importlib.util loads typing itself (importlib.abc; CI 2026-12-02).
+    base = subprocess.run([sys.executable, "-I", "-S", "-c", "import importlib.util, sys; print(sorted(sys.modules))"],
+                          capture_output=True, text=True, timeout=60).stdout
+    assert [name for name in __import__("ast").literal_eval(done.stdout.strip()) if f"'{name}'" not in base] == [], done.stderr[-500:]
 
 
 def test_the_records_equal_hash_and_show_themselves_as_the_dataclasses_did():

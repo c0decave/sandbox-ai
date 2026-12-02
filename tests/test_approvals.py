@@ -465,7 +465,7 @@ def test_remembered_and_forget(run, tmp_path):
     known = ap.remembered()[project]
     assert {k: v for k, v in known.items() if k != "details"} == {
         "hosts": ["pypi.org"], "tcp": ["192.0.2.9:5432"], "blocked_hosts": [], "blocked_tcp": [], "mcp_requests": [],
-        "privacy_warnings": []}
+        "privacy_warnings": [], "push_warnings": []}
     assert set(known["details"]) == {"hosts:pypi.org", "tcp:192.0.2.9:5432"}  # each with the time it was added
     lines = []
     assert ap.main(["remembered"], out=lines.append) == 0 and lines[0] == project

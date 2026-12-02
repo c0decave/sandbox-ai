@@ -297,9 +297,19 @@ def wait_ready(a, record, service, ask, sleep=time.sleep, clock=time.monotonic):
                 return f"its DevTools did not answer on port {service['ready']} within {service['ready_timeout']} s"
             sleep(0.5)
     if b.human_sees(a):
-        socket = b.vnc_dir(a) / b.VNC_SOCKET
+        folder = b.vnc_dir(a)
+        socket = folder / b.VNC_SOCKET
         deadline = clock() + VNC_WAIT
         while not socket.exists():
+            # The browser's runtime says in its display's state when it does not start the display: the name of its X
+            # socket is another process's (the agent shares the pod's network namespace and can bind that abstract
+            # name; runtime.hold_display_name). Its container ends at once, no socket ever appears, and the folder is
+            # removed with the browser that did not come up - `browser status` could not say why afterwards. So the
+            # reason is read here, while it stands in the folder, and given to the human as the refusal, at once
+            # instead of after VNC_WAIT seconds of "did not appear" (live check browser-x-socket-live, 2026-12-02).
+            state = b.display_state(folder)
+            if state is not None and state["refused"]:
+                return f"its display was refused: {state['why'] or 'no reason given'}"
             if clock() > deadline:
                 return f"its display's socket {socket} did not appear within {VNC_WAIT} s"
             sleep(0.25)
