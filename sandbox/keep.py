@@ -486,7 +486,9 @@ RELEASED_OPTIONS = ("--allow-host", "--allow-shared-wildcard", "--allow-tcp", "-
                     "--allow-host-port", "--nameserver")
 RELEASED_LIMIT = 200  # items kept at most (a run that released more: the newest)
 AGAIN_SETTINGS = ("ask", "yes", "off")  # again_at_resume's values, the default first (agent_sandbox.AGAIN_AT_RESUME)
-VALUE = re.compile(r"[A-Za-z0-9.:\[\]/*_-]{1,300}")
+# (never starting with "-": a value goes after its option on a command line, where it would be read as one - review
+# 2026-12-02 r1-6)
+VALUE = re.compile(r"(?!-)[A-Za-z0-9.:\[\]/*_-]{1,300}")
 
 
 def again_setting():

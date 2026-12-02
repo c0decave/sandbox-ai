@@ -20,7 +20,11 @@
     "--mount",
     "{captures}:/mnt/captures:ro",
     "--mcp",
-    "{codec}"
+    "{codec}",
+    "--mcp-mount",
+    "tshark:/work={captures}:ro",
+    "--mcp-mount",
+    "mcpcap:/work={captures}:ro"
   ],
   "mcp": [
     "hub:tshark",
@@ -41,8 +45,9 @@
       "hint": "once: sandbox-ai mcp add mcp:codec (files to decode: --mount /work=DIR:ro)"
     }
   },
-  "prompt": "Analyse the captures in /mnt/captures: hosts and conversations, protocols, DNS names, anything unusual (beaconing, cleartext credentials, odd ports). Write /work/network-report.md with evidence (frame numbers).",
+  "prompt": "Analyse the captures in /mnt/captures: hosts and conversations, protocols, DNS names, anything unusual (beaconing, cleartext credentials, odd ports). Write /work/network-report.md with evidence (frame numbers). The MCP servers (tshark, mcpcap) run in containers of their own and see the same captures as /work: give them /work/NAME for /mnt/captures/NAME.",
   "notes": [
-    "Active scans (hub:nmap) only against targets you may scan: add it yourself, with the policy's allow_within."
+    "Active scans (hub:nmap) only against targets you may scan: add it yourself, with the policy's allow_within.",
+    "tshark and mcpcap run in containers of their own and get the captures folder read-only at their /work for this start (--mcp-mount NAME:/work=FOLDER:ro): the agent's /mnt/captures/X is their /work/X."
   ]
 }

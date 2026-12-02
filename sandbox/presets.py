@@ -1206,6 +1206,7 @@ def missing(preset, given=None, agent=None, mcp_names=None, notes=None):
         why = bridge_agent_note(proposal, agent)
         if why:
             notes.append(why)
+    found += macos_missing(preset, values)
     # The image variant it starts (--image-variant): made once from its recipe (android-development: android-dev).
     for variant, _ in option_values(preset, values, "--image-variant"):
         found += variant_missing(variant, agent)
@@ -1371,6 +1372,25 @@ def registered_mcp():
         return set(module.definitions())
     except Exception:  # noqa: BLE001 - a damaged mcp.json: check reports every server as missing
         return set()
+
+
+def macos_missing(preset, values, platform=None):
+    """What of PRESET (with VALUES) a start on macOS refuses, said before it is tried: a catalog's container image as
+    MCP server (its bridge would run on the Mac, out of reach of podman machine's VM), and devices of a Linux host
+    (--device, --gpu dri|rocm). [] on Linux. (Integration review 2026-12-02: such presets failed on a Mac with no
+    word in the gallery or in `presets check`.)"""
+    if (platform or sys.platform) != "darwin":
+        return []
+    found = [f"not on macOS yet: the MCP server {server} is a catalog's container image (its bridge would run on the "
+             "Mac, out of reach of podman machine's VM); a server defined with a command works"
+             for server in preset.get("mcp", []) if not PLACEHOLDER.search(server)
+             and server.split(":", 1)[0] in ("mcp", "hub")]
+    for option in ("--device", "--gpu"):
+        for value, _ in option_values(preset, values, option):
+            if value and (option == "--device" or value in ("dri", "rocm")):
+                found.append(f"not on macOS: {option} {value} hands a device of a Linux host to the sandbox (it runs "
+                             "in Podman's Linux VM there, which has none of the Mac's)")
+    return found
 
 
 def missing_toolchains(values):

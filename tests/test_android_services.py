@@ -415,3 +415,12 @@ def test_the_command_line_end_to_end(config):
         assert started.returncode != 0
         assert "sandbox-ai images build-image android-emulator --builtin android-emulator" in started.stderr
         assert "License Agreement" in started.stderr
+
+
+def test_a_service_image_that_cannot_be_built_on_this_machine_is_never_offered(config, monkeypatch):
+    """Integration review 2026-12-02: the emulator's image is x86_64 only - an arm64 host was offered to build it,
+    and build-image then refused. The start says so instead, and offers nothing."""
+    monkeypatch.setattr(sv, "machine_arch", lambda value=None: "aarch64")
+    with pytest.raises(ValueError, match="built for x86_64 only, this machine is aarch64") as refused:
+        sv.check(start("--service", "android-emulator"), s)
+    assert not getattr(refused.value, "fixes", None)

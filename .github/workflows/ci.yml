@@ -255,10 +255,12 @@ jobs:
           for _ in $(seq 30); do [ -S "/run/user/$(id -u)/bus" ] && break; sleep 1; done
           echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
-      - name: The claude and browser images
+      - name: The claude, codex and browser images
         run: |
           podman --version
           ./sandbox-ai build claude
+          # (the built-in MCP server demo runs in the codex image: the live test of `mcp change` starts it)
+          ./sandbox-ai build codex
           ./sandbox-ai build browser
       - name: The sandbox's own browser
         shell: bash

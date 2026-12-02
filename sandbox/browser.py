@@ -194,7 +194,7 @@ TOR_BROWSER_NOTE = ("Tor Browser's connections go straight to Tor's SocksPort (1
                     "connection proxy: not inspected and not logged one by one (the connection log says once: Tor "
                     "Browser, not inspected), the privacy check does not see what you upload there, and approvals and "
                     "canaries do not apply - neither do the allow-list, the DNS stub with its DNS blocklists, or the "
-                    "secret guard (review 2026-12-02 r4-1): only Tor's own exit stands between it and a site. It is your "
+                    "secret guard: only Tor's own exit stands between it and a site. It is your "
                     "browser, not the agent's. The kill switch (sandbox-ai net cut) still stops it")
 
 
@@ -471,10 +471,11 @@ def released_ports(a, l=None):
 
 TOR_BROWSER_AGENT_NOTE = (
     "browser: the agent drives Tor Browser ({control}, WebDriver BiDi at {url}, its MCP server {server}) - your "
-    "choice, so it is given: what the agent sends through it speaks SOCKS5 to Tor itself and skips the connection "
-    "proxy altogether - the allow-list (it reaches any site Tor does), the DNS stub and the DNS blocklists, the secret "
-    "guard, the canaries, the privacy check and approvals - and is not logged one by one; it can change its settings (its "
-    "preferences page: the security level - each start sets it again); and sites can tell a driven Tor Browser "
+    "choice, so it is given: what the agent sends through it speaks SOCKS5 to Tor itself, not inspected by the "
+    "connection proxy either - nor do the allow-list (it reaches any site Tor does), the DNS stub and the DNS "
+    "blocklists, the secret guard, the canaries, the privacy check and approvals hold for it - and is not logged one "
+    "by one; it can change its settings (its preferences page: the security level - each start sets it again); and "
+    "sites can tell a driven Tor Browser "
     "(navigator.webdriver), which weakens what makes Tor Browser users look alike. Keep its security level (safer or "
     "safest), and let it browse there only where that is acceptable")
 

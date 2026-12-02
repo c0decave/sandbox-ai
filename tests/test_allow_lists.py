@@ -317,3 +317,17 @@ def test_a_rebirth_adds_each_item_once(tmp_path):
     assert options == ["--no-config", "--allow-host", "a.example", "--allow-host", "b.example", "--allow-tcp",
                        "192.0.2.9:22", "--allow-tcp", "192.0.2.10:22"]
     assert "kept: --allow-host a.example (saved already)" in changes and "added: --allow-host b.example" in changes
+
+
+def test_the_strict_modes_take_the_agents_own_provider_and_its_api_key_host(m):
+    """Integration review 2026-12-02: --api-key HOST=SECRET opens HOST as --allow-host does, and the strict modes
+    refused it as "--allow-host HOST widens the security mode high" - for the agent's very own API (claude's
+    api.anthropic.com), and for the agents whose model only comes with --api-key or --llm (goose, letta, nanobot,
+    openhands, pi), which could not run in high at all. The agent's provider and its --api-key host are its provider."""
+    assert s.MODES._beyond_provider(
+        s.parse_args(["claude", "--allow-host", "api.anthropic.com", "--allow-host", "x.example.org"]), s) == \
+        ["x.example.org"]
+    keyed = s.parse_args(["goose", "--api-key", "api.deepseek.com=DEEPSEEK_API_KEY", "--allow-host", "api.deepseek.com"])
+    assert s.MODES._beyond_provider(keyed, s) == []
+    m.refused("--mode", "high", "--allow-host", "x.example.org",
+              match=r"^--allow-host x\.example\.org widens the security mode high")

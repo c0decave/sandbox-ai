@@ -1195,7 +1195,16 @@ def service_record(value, service, found, damaged=None):
     f = fixes_module()
     if image in builtin_images():
         # One of sandbox-ai's own Containerfiles: offered to be built (fixes.py) - its FROM is a third party's image,
-        # pulled once and pinned by digest, UNCHECKED like your images (said in the question).
+        # pulled once and pinned by digest, UNCHECKED like your images (said in the question). Never offered where it
+        # cannot be built (its "arches": the Android emulator is x86_64 only - an arm64 host was offered a build that
+        # build-image then refused: integration review 2026-12-02).
+        info, arch = {}, machine_arch(None)
+        with contextlib.suppress(Exception):  # (a template that cannot be read: its build says why)
+            info = template_info(image)
+        if isinstance(info, dict) and info.get("arches") and arch not in info["arches"]:
+            raise ValueError(f"--service {name}: the service image {image} is built for {', '.join(info['arches'])} "
+                             f"only, this machine is {arch}" + (f" ({info['about']})" if info.get("about") else "")
+                             + "; leave the service out")
         terms = template_terms(image)
         if terms:  # built from downloads under a license: yours to accept (never done by --fix: asked on its own)
             raise f.Missing(

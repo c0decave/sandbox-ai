@@ -35,9 +35,10 @@ KIND_LINES_TOR = {"chromium": N_("You, or the agent too. Behind Tor sites see a 
                   "torbrowser": TOR_BROWSER_LINE}
 TOR_BROWSER_ONLY = N_("Only in a Tor start (a Tor profile as its VPN): Tor Browser starts no tor of its own.")
 # Tor Browser driven by the agent: the user's choice (2026-11-29: a note, no gate), said in the dialog.
-TOR_BROWSER_AGENT = N_("The agent drives Tor Browser: it skips the connection proxy altogether - the allow-list, the DNS "
-                       "blocklists, the secret guard, canaries, the privacy check and approvals do not apply - it can "
-                       "change its settings, and sites can tell it is driven - keep its security level.")
+TOR_BROWSER_AGENT = N_("The agent drives Tor Browser: it is not inspected by the connection proxy at all - the "
+                       "allow-list, the DNS blocklists, the secret guard, canaries, the privacy check and approvals do "
+                       "not apply - it can change its settings, and sites can tell it is driven - keep its security "
+                       "level.")
 
 
 def preset_of(sai, instance):

@@ -63,6 +63,7 @@ The launcher loads this module by path (launchers run with python -I) and passes
 reads the launcher at import time.
 """
 import argparse
+import contextlib
 import os
 import re
 
@@ -306,6 +307,20 @@ def mcp_has_network(definition, l):
                 or any(a == "--profile" and b == "offline" for a, b in zip(options, options[1:])))
 
 
+def _beyond_provider(a, l):
+    """The --allow-host names of A that are not its agent's provider: the agents' own model and login hosts
+    (provider_hosts) and the hosts of its --api-key, the model API it is given a key for, are its provider - the
+    strict modes refused `--api-key` for the agent's very own API, blaming an --allow-host nobody typed, and the agents
+    whose model only comes with --api-key or --llm (goose, letta, nanobot, openhands, pi) could not run there at all
+    (integration review 2026-12-02)."""
+    own = set()
+    with contextlib.suppress(Exception):  # (whatever cannot be told counts as beyond: the rule refuses as before)
+        own |= set(l.provider_hosts(a))
+    with contextlib.suppress(Exception):
+        own |= {str(host) for host, _, _ in l.api_key_values(a, check=False)}
+    return [host for host in a.allow_host if host not in own]
+
+
 def _given(values, option):
     return " ".join(f"{option} {value}" for value in values) or None
 
@@ -349,7 +364,7 @@ RULES = [
     # Before --allow-host as well: a wildcard below a shared service (expand_shared_wildcards), named as given.
     (STRICT, lambda a, l: _given(getattr(a, "allow_shared_wildcard", None) or [], "--allow-shared-wildcard"),
      "a wildcard below a shared service lets the agent open any server anyone rents there, and send data there"),
-    (STRICT, lambda a, l: _given(a.allow_host, "--allow-host"),
+    (STRICT, lambda a, l: _given(_beyond_provider(a, l), "--allow-host"),
      "it opens hosts beyond the agent's provider (so does a Git token for another server)"),
     (STRICT, lambda a, l: _given(a.allow, "--allow-net"), "it opens addresses"),
     (STRICT, lambda a, l: _given(a.allow_tcp, "--allow-tcp"), "it opens TCP ports"),

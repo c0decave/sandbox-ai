@@ -655,3 +655,7 @@ def test_a_custom_dns_server_given_for_the_run_is_carried_over_as_real_dns_is(ke
     for value in ("999.1.1.1", "dns.example", "fe80::1%eth0", "192.0.2.53/24", "1.2.3.4,5.6.7.8"):
         assert keep.released_item({**one, "value": value, "option": ["--nameserver", value]}) is None, value
     assert keep.released_item({**one, "option": ["--nameserver", "2001:db8::54"]}) is None, "its value is its option's"
+    # A value that starts with "-" would be read as an option where it is handed on (review 2026-12-02 r1-6).
+    host = {"kind": "host", "value": "-x", "option": ["--allow-host", "-x"], "source": "net allow"}
+    assert keep.released_item(host) is None
+    assert keep.released_item({**host, "value": "api.example.org", "option": ["--allow-host", "api.example.org"]})

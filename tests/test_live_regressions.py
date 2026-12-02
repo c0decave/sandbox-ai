@@ -806,7 +806,7 @@ def test_a_session_starts_with_the_project_files_home_folder(host):
         wait_for(lambda: host.stopped_at() is not None or start.poll() is not None)
         assert host.stopped_at() is not None, start.communicate()[1][-2000:]  # (its supervisor got to its pod)
         data = json.loads((host.home / ".local/state/sandbox-ai/sessions/s1/session.json").read_text())
-        assert data["keep"] is False and data["options"][-2:] == ["--state-dir", str(home)], data
+        assert data["keep"] is True and data["options"][-2:] == ["--state-dir", str(home)], data  # (kept: review r3-1)
         assert home.is_dir()  # (the supervisor's HOME: made by its start)
         assert not (host.home / ".local/state/sandbox-ai/sessions/s1/home").exists()
     finally:

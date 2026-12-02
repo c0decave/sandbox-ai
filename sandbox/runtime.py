@@ -2816,8 +2816,14 @@ class McpConnection:
 
     def forward(self, message):
         with self.forward_lock:  # the agent's lines and the relay's own questions (asked from the server's side)
-            self.process.stdin.write((json.dumps(message) + "\n").encode())
-            self.process.stdin.flush()
+            try:
+                self.process.stdin.write((json.dumps(message) + "\n").encode())
+                self.process.stdin.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                # The server ended (a crash at its start): the pump answers what waits with why it ended - the
+                # connection was ended here first, and the agent got no reason (GitHub CI 0.2.58, a race only a slow
+                # runner showed).
+                pass
 
     def client_line(self, line):
         """Check one line from the agent: pass it on, or answer it here."""

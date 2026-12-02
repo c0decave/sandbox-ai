@@ -53,7 +53,8 @@ LLM_PRESETS = {"local-api": "api", "ollama": "ollama", "lm-studio": "lmstudio", 
 # servers the samples at /work, smali and frida also a writable /out for what they make.
 CATALOG_FOLDERS = {"engram": ["/data"], "memory": ["/data"], "binwalk": ["/work"], "capa": ["/work"], "jadx": ["/work"], "cfr": ["/work"],
                    "radare2": ["/work"], "floss": ["/work"], "yara": ["/work"], "smali": ["/work", "/out"],
-                   "frida": ["/work", "/out"], "axross": ["/work", "/axross", "/ssh"], "ghidra": ["/work"]}
+                   "frida": ["/work", "/out"], "axross": ["/work", "/axross", "/ssh"], "ghidra": ["/work"],
+                   "sleuthkit": ["/work"], "exiftool": ["/work"], "tshark": ["/work"], "mcpcap": ["/work"]}
 # The entries of the two MCP catalogs (sandbox-ai-mcp: "mcp", axross-mcp-hub: "hub") a preset may name; checked against
 # the catalogs themselves where a checkout has them (test_the_mcp_servers_the_presets_name_are_in_the_catalogs).
 CATALOG_ENTRIES = {
@@ -448,15 +449,31 @@ def test_the_analysis_presets_give_their_servers_the_samples():
     /work (read-only), the first task says how the paths map, and binwalk, capa and radare2 are this project's
     reviewed entries (mcp:)."""
     for preset_id, value, servers in (("firmware-iot", "firmware", ["binwalk"]),
-                                      ("software-analysis", "samples", ["capa", "floss", "radare2", "yara", "binwalk", "jadx", "cfr"])):
+                                      ("software-analysis", "samples", ["capa", "floss", "radare2", "yara", "binwalk", "jadx", "cfr"]),
+                                      # (and the two that had the same gap: integration review 2026-12-02)
+                                      ("forensics", "evidence", ["sleuthkit", "exiftool", "yara"]),
+                                      ("network-analysis", "captures", ["tshark", "mcpcap"])):
         preset = PRESETS[preset_id]
         mounts = dict(value.split("=", 1) for value, _ in P.option_values(preset, {value: "/x"}, "--mcp-mount"))
         assert mounts == {f"{server}:/work": "/x:ro" for server in servers}, (preset_id, mounts)
         assert all(f"mcp:{name}" in preset["mcp"] for name in ("binwalk", "capa", "radare2") if name in servers)
         assert "as /work" in preset["prompt"], preset_id
-        hint = P.missing(preset, {value: str(ROOT)}, "claude", mcp_names=set())
-        assert any(f"sandbox-ai mcp add mcp:binwalk --mount /work={ROOT}:ro" in line for line in hint), hint
+        if preset_id in ("firmware-iot", "software-analysis"):
+            hint = P.missing(preset, {value: str(ROOT)}, "claude", mcp_names=set())
+            assert any(f"sandbox-ai mcp add mcp:binwalk --mount /work={ROOT}:ro" in line for line in hint), hint
     assert PRESETS["hardware-analysis"]["mcp"] == ["mcp:binwalk"]
+
+
+def test_android_debuggings_frida_device_reaches_frida_and_its_task_names_the_image_its_tools_need():
+    """Integration review 2026-12-02: the value frida_device was asked for and went nowhere, and the first task said
+    the sandbox has adb, jadx and Frida's bindings - which only the image variant android has."""
+    preset = PRESETS["android-debugging"]
+    given = list(option_pairs(P.expand(preset, {"apks": "/x", "out": "/y", "kvm": "",
+                                                "frida_device": "192.168.1.33:27042"}, extras=False)))
+    assert ("--mcp-env", "frida:FRIDA_DEVICE=192.168.1.33:27042") in given, given
+    empty = list(option_pairs(P.expand(preset, {"apks": "/x", "out": "/y", "kvm": ""}, extras=False)))
+    assert not any(option == "--mcp-env" and "FRIDA_DEVICE" in value for option, value in empty), empty
+    assert "--image-variant android" in preset["prompt"]
 
 
 def test_the_android_debugging_preset(monkeypatch):
@@ -1727,3 +1744,17 @@ def test_the_analysis_research_and_tor_presets_offer_the_new_catalog_servers_una
         assert not [o for o in without if "ghidra" in o], "nothing of ghidra unless named"
     rules = json.loads((ROOT / "sandbox" / "presets" / "research-memory.rules.json").read_text())
     assert {r["server"] for r in rules["untrusted"]} >= {"yt-dlp", "maigret"}
+
+
+def test_what_macos_refuses_of_a_preset_is_said_before_it_is_tried():
+    """Integration review 2026-12-02: forensics, firmware-iot, data-ml and others failed on a Mac (catalog image
+    servers, devices of a Linux host) with no word in the gallery or in `presets check`."""
+    forensics, firmware = PRESETS["forensics"], PRESETS["firmware-iot"]
+    assert P.macos_missing(forensics, {"evidence": "/x"}, platform="linux") == []
+    said = P.macos_missing(forensics, {"evidence": "/x"}, platform="darwin")
+    assert len(said) == 3 and all(line.startswith("not on macOS") for line in said), said
+    assert "hub:sleuthkit" in said[0]
+    device = P.macos_missing(firmware, {"firmware": "/x", "kvm": "/dev/kvm"}, platform="darwin")
+    assert any("--device /dev/kvm" in line for line in device), device
+    assert not any("--device" in line for line in P.macos_missing(firmware, {"firmware": "/x", "kvm": ""},
+                                                                  platform="darwin"))

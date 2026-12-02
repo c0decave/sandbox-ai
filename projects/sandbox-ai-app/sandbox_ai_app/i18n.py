@@ -17868,9 +17868,9 @@ TEXTS = {
     'Who drives it': {
         'en': 'Who drives it',
         'de': 'Wer ihn steuert'},
-    'The agent drives Tor Browser: it skips the connection proxy altogether - the allow-list, the DNS blocklists, the secret guard, canaries, the privacy check and approvals do not apply - it can change its settings, and sites can tell it is driven': {
-        'en': 'The agent drives Tor Browser: it skips the connection proxy altogether - the allow-list, the DNS blocklists, the secret guard, canaries, the privacy check and approvals do not apply - it can change its settings, and sites can tell it is driven',
-        'de': 'Der Agent steuert den Tor Browser: Er umgeht den Verbindungs-Proxy ganz - Freigabeliste, DNS-Sperrlisten, Geheimnis-Wächter, Canaries, Datenschutzprüfung und Rückfragen gelten nicht -, er kann seine Einstellungen ändern, und Websites können erkennen, dass er gesteuert wird'},
+    'The agent drives Tor Browser: it is not inspected by the connection proxy at all - the allow-list, the DNS blocklists, the secret guard, canaries, the privacy check and approvals do not apply - it can change its settings, and sites can tell it is driven': {
+        'en': 'The agent drives Tor Browser: it is not inspected by the connection proxy at all - the allow-list, the DNS blocklists, the secret guard, canaries, the privacy check and approvals do not apply - it can change its settings, and sites can tell it is driven',
+        'de': 'Der Agent steuert den Tor Browser: Der Verbindungs-Proxy prüft ihn gar nicht - Freigabeliste, DNS-Sperrlisten, Geheimnis-Wächter, Canaries, Datenschutzprüfung und Rückfragen gelten nicht -, er kann seine Einstellungen ändern, und Websites können erkennen, dass er gesteuert wird'},
     'You (in its tab in the app), the agent (DevTools or WebDriver BiDi in the sandbox) or both.': {
         'en': 'You (in its tab in the app), the agent (DevTools or WebDriver BiDi in the sandbox) or both.',
         'de': 'Sie (in seinem Tab in der App), der Agent (DevTools oder WebDriver BiDi in der Sandbox) oder beide.'},
@@ -26687,9 +26687,9 @@ TEXTS = {
     'Tor Browser runs only with a Tor profile as the VPN; {profile} is a {kind} profile.': {
         'en': 'Tor Browser runs only with a Tor profile as the VPN; {profile} is a {kind} profile.',
         'de': 'Der Tor Browser läuft nur mit einem Tor-Profil als VPN; {profile} ist ein {kind}-Profil.'},
-    'The agent drives Tor Browser: it skips the connection proxy altogether - the allow-list, the DNS blocklists, the secret guard, canaries, the privacy check and approvals do not apply - it can change its settings, and sites can tell it is driven - keep its security level.': {
-        'en': 'The agent drives Tor Browser: it skips the connection proxy altogether - the allow-list, the DNS blocklists, the secret guard, canaries, the privacy check and approvals do not apply - it can change its settings, and sites can tell it is driven - keep its security level.',
-        'de': 'Der Agent steuert den Tor Browser: Er umgeht den Verbindungs-Proxy ganz - Freigabeliste, DNS-Sperrlisten, Geheimnis-Wächter, Canaries, Datenschutzprüfung und Rückfragen gelten nicht -, er kann seine Einstellungen ändern, und Websites können erkennen, dass er gesteuert wird - behalten Sie seine Sicherheitsstufe.'},
+    'The agent drives Tor Browser: it is not inspected by the connection proxy at all - the allow-list, the DNS blocklists, the secret guard, canaries, the privacy check and approvals do not apply - it can change its settings, and sites can tell it is driven - keep its security level.': {
+        'en': 'The agent drives Tor Browser: it is not inspected by the connection proxy at all - the allow-list, the DNS blocklists, the secret guard, canaries, the privacy check and approvals do not apply - it can change its settings, and sites can tell it is driven - keep its security level.',
+        'de': 'Der Agent steuert den Tor Browser: Der Verbindungs-Proxy prüft ihn gar nicht - Freigabeliste, DNS-Sperrlisten, Geheimnis-Wächter, Canaries, Datenschutzprüfung und Rückfragen gelten nicht -, er kann seine Einstellungen ändern, und Websites können erkennen, dass er gesteuert wird - behalten Sie seine Sicherheitsstufe.'},
     "The security level is Tor Browser's: choose Tor Browser as the browser, or leave it empty.": {
         'en': "The security level is Tor Browser's: choose Tor Browser as the browser, or leave it empty.",
         'de': 'Die Sicherheitsstufe ist die des Tor Browsers: Wählen Sie den Tor Browser als Browser, oder lassen Sie sie leer.'},

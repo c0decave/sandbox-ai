@@ -24,7 +24,13 @@
     "--canaries",
     "all",
     "--mcp",
-    "{codec}"
+    "{codec}",
+    "--mcp-mount",
+    "sleuthkit:/work={evidence}:ro",
+    "--mcp-mount",
+    "exiftool:/work={evidence}:ro",
+    "--mcp-mount",
+    "yara:/work={evidence}:ro"
   ],
   "mcp": [
     "hub:sleuthkit",
@@ -46,5 +52,8 @@
       "hint": "once: sandbox-ai mcp add mcp:codec (files to decode: --mount /work=DIR:ro)"
     }
   },
-  "prompt": "Examine the evidence in /mnt/evidence: file systems (Sleuth Kit), metadata (ExifTool), known malware (YARA). Keep a timeline. Never modify the evidence. Write /work/case-notes.md with what you found and how."
+  "prompt": "Examine the evidence in /mnt/evidence: file systems (Sleuth Kit), metadata (ExifTool), known malware (YARA). Keep a timeline. Never modify the evidence. Write /work/case-notes.md with what you found and how. The MCP servers (sleuthkit, exiftool, yara) run in containers of their own and see the same evidence as /work: give them /work/NAME for /mnt/evidence/NAME.",
+  "notes": [
+    "The Sleuth Kit, ExifTool and YARA run in containers of their own and get the evidence folder read-only at their /work for this start (--mcp-mount NAME:/work=FOLDER:ro): the agent's /mnt/evidence/X is their /work/X."
+  ]
 }
