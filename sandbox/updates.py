@@ -7,6 +7,7 @@
   sandbox-ai update --install           download the newest signed release now, check it and install it
   sandbox-ai update --rollback          back to the version before (install.sh keeps the last 2 in versions/)
   sandbox-ai update --scheduled         what the timer runs: the daily check, the download, the install in the window
+                                        (and sandbox-ai outdated --check: MCP servers, toolchains, at most every 6 h)
 
 The modes (one per installation, update_mode in ~/.config/sandbox-ai/defaults.json):
   off       nothing is checked unless asked (sandbox-ai update --check, the app's Check for updates)
@@ -1079,6 +1080,21 @@ def scheduled_run(info, clock, runner, busy, tell, out):
     return 0
 
 
+def outdated_along(out=print):
+    """The timer's run also checks what runs here (outdated.py --check: MCP servers, toolchains - their catalogs read at
+    most every 6 hours, each mode's notice, question or update): unless mcp_update_mode and toolchain_update_mode are
+    both off. Never an error of the update run: what goes wrong is one line."""
+    try:
+        outdated = load_module("outdated")
+        chosen = outdated.settings()
+        if all(chosen[category] == "off" for category in outdated.KEYS):
+            return None
+        return outdated.scheduled(interactive=False, out=out)
+    except Exception as exc:  # noqa: BLE001 - the update is what the timer runs first
+        out(f"the check of what runs here failed: {printable(exc)}")
+        return None
+
+
 # -- the command line's hint ------------------------------------------------------------------------------------------
 
 def spawn_check():
@@ -1207,7 +1223,9 @@ def main(argv, out=print, err=None):
     words = [word for word in argv if word != "--while-running"]
     try:
         if words == ["--scheduled"]:
-            return scheduled(out=out)
+            done = scheduled(out=out)
+            outdated_along(out)
+            return done
         if words == ["--apply"]:
             old, new = apply(while_running=while_running, out=out)
             out(f"sandbox-ai update: installed {new} (was {old}); release notes: "

@@ -217,3 +217,25 @@ def test_what_it_may_reach_of_a_start_on_a_host_is_read_and_changed_there(env, q
     assert wait(lambda: ("ct1", ("net", "untaint", "web")) in ran, 20)
     allowed.copy.click()
     assert wait(lambda: ("ct1", ("net", "show", "web")) in ran, 20)
+
+
+def test_resume_writes_lifts_a_pause_of_the_runs_writes_asked_first(env, qapp, page, wait, monkeypatch):
+    """net show's privacy_pause (repeated refusals by the privacy check paused the run's writes): said in the summary,
+    Resume writes… runs sandbox-ai net resume-writes RUN after its question; without a pause it is off and says why."""
+    from sandbox_ai_app import approvals_sections
+    fake_run(env)
+    called = fake_net(page, monkeypatch, {**SHOWN, "privacy_pause": {"until": "2026-11-27T10:15:00Z", "pauses": 1}})
+    asked = []
+    monkeypatch.setattr(approvals_sections, "ask_first", lambda *args, **kw: asked.append(args[1]) or True)
+    page.poll()
+    page.show_reach("local", "opencode-1")
+    allowed = page.allowed
+    assert wait(lambda: allowed.reading is None and allowed.table.rowCount() == 2, 20)
+    assert "Writes paused by the privacy check until 2026-11-27T10:15:00Z" in allowed.summary.text()
+    assert allowed.resume_writes.isEnabled()
+    allowed.resume_writes.click()
+    assert wait(lambda: ("net", "resume-writes", "opencode-1") in called, 20) and asked == ["net-resume-writes"]
+    fake_net(page, monkeypatch, SHOWN)
+    allowed.refresh()
+    assert wait(lambda: allowed.reading is None and allowed.table.rowCount() == 2, 20)
+    assert not allowed.resume_writes.isEnabled() and "not paused" in allowed.resume_writes.toolTip()

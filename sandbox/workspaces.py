@@ -979,7 +979,7 @@ def publish_push_rules(record, entries=None):
             rules = privacy.builtin_rules().add(derived).add(privacy.user_rules(push.get("rules_dir"),
                                                                                Path(entry["host"]).name))
             workspaces.append({"path": entry["sandbox"], "rules": privacy.rules_document(rules)})
-        temporary = directory / f".{privacy.ADDED_PUSH}.{os.getpid()}"
+        temporary = directory / f".{privacy.ADDED_PUSH}.{os.getpid()}-{os.urandom(4).hex()}"
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
         with open(fd, "w") as stream:
             json.dump({"workspaces": workspaces}, stream)

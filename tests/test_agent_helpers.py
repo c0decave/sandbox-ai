@@ -188,14 +188,12 @@ def test_the_leads_read_only_workspace_mode_and_no_login_reach_the_helper(isolat
     assert cmd[cmd.index("--telemetry") + 1] == "strict"
 
 
-def test_helpers_need_their_provider(tmp_path):
+def test_helpers_need_the_network(tmp_path):
+    """--offline: no model at all for a helper. (A run with --llm: the helper uses that server, or - your choice,
+    asked - its own provider: tests/test_agents_with_llm.py.)"""
     a = s.parse_args(["claude", "--helper", "codex", "--offline"])
     a.workspaces = [str(tmp_path)]
-    with pytest.raises(ValueError, match="--offline"):
-        s.add_helpers(a)
-    a = s.parse_args(["claude", "--helper", "codex"])
-    a.workspaces, a.llm = [str(tmp_path)], "local"
-    with pytest.raises(ValueError, match="--llm"):
+    with pytest.raises(ValueError, match="--offline - no network at all"):
         s.add_helpers(a)
 
 
@@ -247,3 +245,23 @@ def test_the_lead_cannot_plant_settings_for_the_helper(m, tmp_path):  # noqa: F8
                               str(tools / name) if (tools / name).exists() else "/usr/bin/" + name)
         m.refused("--helper-of", "helper-x", "--mcp-socket-dir", str(tmp_path / "sock2"), "--binary", "python3",
                   match=f"Agent executable missing: {m.agent} \\(the helper\\)")
+
+
+def test_a_tainted_leads_task_to_its_helper_is_asked(tmp_path):
+    """The helper's run has a taint of its own, untainted: a lead that untrusted content tainted could otherwise hand
+    its helper what the rules for tainted runs hold for the lead itself (tainted-bash: ask), and the helper would do it
+    unasked. So the lead's relay asks the human about every task it gives a helper while the lead is tainted."""
+    rt = tm.load("runtime_for_helper_taint_test", "runtime.py")
+    a = s.parse_args(["claude", "--helper", "codex"])
+    a.workspaces, a.project_document, a.rulesets = [str(tmp_path)], {}, []
+    s.add_helpers(a)
+    (name,) = a.helper_definitions
+    rules = rt.Ruleset(s.mcp_relay_config(a, name)["rules"])
+    clean = rules.mcp(name, "ask", {"prompt": "x"}, taint={"tainted": False})
+    assert clean["decision"] == "allow", "an untainted lead's tasks go through as before"
+    tainted = rules.mcp(name, "ask", {"prompt": "x"},
+                        taint={"tainted": True, "since": "2026-11-25T00:00:00Z", "source": {"what": "news.example"}})
+    assert tainted["decision"] == "ask" and "news.example" in tainted["reason"]
+    # Another server of the run gets no such rule.
+    assert not any(rule.get("server") == ["files"] for source in s.mcp_relay_config(a, "files")["rules"]
+                   for rule in source.get("mcp", []))

@@ -187,25 +187,23 @@ class AgentPartsTab(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.hint = explanation(tr(
-            "What the agents on this machine have set up themselves, read only: skills, commands, prompts, subagents, "
-            "memory and instructions files, auto memory - and their hooks, plugins, marketplaces and MCP servers, "
-            "shown only. Select parts (Ctrl, Shift for several) and import them into a kit of yours or into a "
-            "project's memory; nothing is imported otherwise."))
+            "What the agents on this machine set up themselves - skills, commands, subagents, memory and instructions "
+            "files; their hooks, plugins and MCP servers are only shown. Select parts (Ctrl, Shift for several) to "
+            "import them into a kit of yours or a project's memory."))
         layout.addWidget(self.hint)
         # (what they may hold, before anything is imported: always shown)
         layout.addWidget(plain_label(tr("Memory and instructions files may hold private notes."), role="secondary"))
         self.refresh_button = QPushButton(tr("Read again"))
-        self.refresh_button.setToolTip(tr("sandbox-ai kits host-list: read the agents' folders again"))
+        self.refresh_button.setToolTip(tr("Read the agents' folders again (sandbox-ai kits host-list)"))
         self.refresh_button.clicked.connect(lambda _=False: self.refresh())
         self.import_button = QPushButton(tr("Import into a kit…"))
         self.import_button.setProperty("role", "primary")
-        self.import_button.setToolTip(tr("sandbox-ai kits host-import --kit: the parts selected into a kit of yours "
-                                         "(new or existing), converted where the agents' formats map"))
+        self.import_button.setToolTip(tr("Import the parts selected into a kit of yours, new or existing, converted "
+                                         "where the agents' formats map (sandbox-ai kits host-import --kit)"))
         self.import_button.clicked.connect(lambda _=False: self.import_into_kit())
         self.memory_button = QPushButton(tr("Add to a project's memory…"))
-        self.memory_button.setToolTip(tr("sandbox-ai kits host-import --project: the memory parts selected into the "
-                                         "memory sandbox-ai keeps for a project; every later start and resumed session "
-                                         "of it has them"))
+        self.memory_button.setToolTip(tr("Import the memory parts selected into a project's memory: every later start "
+                                         "and resumed session of it has them (sandbox-ai kits host-import --project)"))
         self.memory_button.clicked.connect(lambda _=False: self.import_into_memory())
         self.filter = QLineEdit()
         self.filter.setPlaceholderText(tr("Filter by name or description"))
@@ -363,6 +361,10 @@ class AgentPartsTab(QWidget):
         items = self.tree.selectedItems()
         part = items[-1].data(0, PART) if items else None
         if not isinstance(part, dict):
+            # Nothing selected (a filter, Read again or a deselection took the part away): its text goes with it, and a
+            # read still on its way is dropped (review r3 of 0.2.54).
+            self.preview_token += 1
+            self.preview.clear()
             return
         host = self.host()
         self.preview_token += 1
@@ -420,7 +422,10 @@ class AgentPartsTab(QWidget):
             return
         kit, new = dialog.kit_choice()
         new = new and kit not in self.page.user_kits()
-        if not self.page.valid_name(kit) or kit in ("default", "built-in"):
+        if not self.page.valid_name(kit):
+            return
+        if kit in ("default", "built-in"):  # (sandbox-ai kits names the default kit and the built-in skill so)
+            warn(self, tr("Kits & plugins"), tr("{name} is not a valid name.", name=printable(kit)))
             return
         ids, agents, allow = [p["id"] for p in parts], dialog.agents.chosen(), dialog.secrets.isChecked()
         findings = dialog.findings.isChecked()

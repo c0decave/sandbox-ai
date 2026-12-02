@@ -12,13 +12,13 @@ schedule-timer); every command runs in the background, on another host through `
 from __future__ import annotations
 
 import shlex
-import time
 
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QHBoxLayout, QLineEdit, QPlainTextEdit,
     QPushButton, QVBoxLayout,
 )
 
+from . import l10n
 from .files import printable, printable_text
 from .host_choice import on_host
 from .i18n import N_, tr
@@ -43,7 +43,7 @@ STATES = {"active": N_("active"), "paused": N_("paused"), "running": N_("running
 
 
 def when_of(seconds):
-    return time.strftime("%Y-%m-%d %H:%M", time.localtime(seconds)) if isinstance(seconds, (int, float)) else "-"
+    return (l10n.date_time(seconds) or "-") if isinstance(seconds, (int, float)) else "-"
 
 
 def words(values):
@@ -81,7 +81,7 @@ class ScheduleDialog(QDialog):
         form.addRow(tr("When"), flow(self.when, self.when_value))
         self.on_push = QLineEdit(schedule.get("on_push") or "")
         self.on_push.setPlaceholderText(EXAMPLE_PATH)
-        form.addRow(tr("Also on a push to (a repository of that host)"), self.on_push)
+        form.addRow(tr("Also run on each push to this repository (a path on that host)"), self.on_push)
         self.agent = QComboBox()
         self.agent.addItem(tr("(the board's)"), "")
         for agent in AGENTS:
@@ -130,8 +130,9 @@ class ScheduleDialog(QDialog):
         self.notify = QCheckBox(tr("Notify when a run ends"))
         self.notify.setChecked(schedule.get("notify", True) is not False)
         form.addRow(self.notify)
-        form.addRow(explanation(tr("Each run is a normal start under its rules, with the agent's one-shot mode. Nobody "
-                                   "answers questions at night: off refuses what is not allowed.")))
+        form.addRow(explanation(tr("Each run is a normal start under its rules, with the agent in its one-shot mode. "
+                                   "Nobody answers questions at night: with asking off, what is not allowed is "
+                                   "refused.")))
         self.problem = plain_label("", role="notice-error", selectable=True)
         self.problem.hide()
         layout.addWidget(self.problem)
@@ -182,20 +183,20 @@ class HistoryDialog(QDialog):
         layout = QVBoxLayout(self)
         self.list = table([tr("Run"), tr("Why"), tr("Started"), tr("Status"), tr("Duration"), tr("Changed")],
                           stretch=5, compact=(1, 3, 4))
-        self.list.setAccessibleName(tr("Runs"))
+        self.list.setAccessibleName(tr("History of {name}", name=printable(name)))
         rows, colors = [], []
         for run in self.runs:
             found = run.get("changes") if isinstance(run.get("changes"), dict) else None
             rows.append([printable(run.get("run", "")), printable(run.get("reason", "")), when_of(run.get("started")),
                          printable(run.get("status", "")), f"{round(run.get('seconds') or 0)} s",
-                         tr("{files} file(s), {commits} commit(s)", files=found.get("files", 0),
+                         tr("files: {files}, commits: {commits}", files=found.get("files", 0),
                             commits=found.get("commits", 0)) if found else printable(run.get("note") or "-")])
             colors.append({"ok": "ok", "skipped": None}.get(run.get("status"), "bad"))
         fill(self.list, rows, colors, keys=[str(run.get("run", "")) for run in self.runs])
         self.list.itemDoubleClicked.connect(lambda _item: self.report())
         layout.addWidget(self.list, 1)
         self.report_button = QPushButton(tr("Report…"))
-        self.report_button.setToolTip(tr("The run's summary and its start's report (sandbox-ai schedule report)"))
+        self.report_button.setToolTip(tr("Show the run's summary and its start's report (sandbox-ai schedule report)"))
         self.report_button.clicked.connect(lambda _=False: self.report())
         self.status = plain_label(role="secondary", selectable=True)
         row = QHBoxLayout()

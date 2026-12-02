@@ -4,23 +4,46 @@
 rebuild of the image.
 
 It runs as the pod's root without capabilities. It trusts the run's CA (the connection proxy's, when there is one:
-MOUNT/ca.pem) in Chromium's NSS database (Firefox takes it from the policies the image carries), starts the display
-with runtime.start_gui - Xvfb without TCP and without the abstract socket, x11vnc on MOUNT/vnc/vnc.sock only - and
+MOUNT/ca.pem) in Chromium's NSS database (Firefox takes it from the policies the image carries, which write it into
+the profile's own database for good: a kept profile has every run's CA taken out again before Firefox starts and once
+the run ends, forget_run_cas), starts the display
+with runtime.start_gui - Xvfb without TCP and without the abstract socket, whose name runtime.hold_display_name holds
+for as long as this runs (taken already, or no longer this runtime's before a browser starts: nothing of the display
+is used, DISPLAY_STATE says "refused" and why, and this ends), x11vnc on MOUNT/vnc/vnc.sock only - and
 then the browser, again when it is closed - and the display, with the browser, when its Xvfb or x11vnc ended (at
 most RESTARTS times in RESTART_WINDOW seconds together). SIGTERM (the run ends) stops them all. A URL the launcher
 hands over (MOUNT/vnc/OPEN_REQUEST, browser.request_open: DeepSeek Harness' web UI) is opened: Chromium's second start
-hands it to the running one (a new tab), Firefox (--no-remote) is started again on it. Before each start of the
+hands it to the running one (a new tab), Firefox (--no-remote) is started again on it. A size asked for there
+(MOUNT/vnc/SIZE_REQUEST, browser.request_size: the app's Display size, `sandbox-ai browser size`) resizes the X screen
+- Xvfb is started at the largest size its configuration allows (screen_max) and set to the configured one at once:
+Xvfb's RandR resizes only within that - and the browser's window to it (x11_size.py); the size now is in
+MOUNT/vnc/DISPLAY_STATE, where the app's viewer reads whether it can change. Before each start of the
 browser its settings are written into its profile (Chromium's Local State:
 no DNS over HTTPS; Firefox's user.js: FIREFOX_PREFS), and behind Tor (config "tor") WebRTC gathers no address and
 Firefox looks .onion names up.
 
+The agent's control (config "cdp_port", --browser-control agent or both): Chromium's DevTools, or Firefox's and Tor
+Browser's own Remote Agent (--remote-debugging-port: WebDriver BiDi at ws://127.0.0.1:PORT/session, nothing installed
+beside them) - never with --remote-allow-system-access: pages only, never a privileged context (the browser's own code,
+its files, this container). Its "recommended preferences" are off (remote.prefs.recommended): what the browser does
+stays as its settings here say.
+
+Tor Browser (config kind "torbrowser", Containerfile.torbrowser: /opt/tor-browser): started from its own folder with
+its own fonts, a profile of its own (fresh: in /tmp, emptied for a new identity) and a user.js of only what is not
+its default here (tor_browser_prefs: the Tor container's SocksPort, its launcher off, the security level), its
+environment without a tor of its own (TOR_PROVIDER=none, TOR_SKIP_LAUNCH=1, TOR_SOCKS_HOST/TOR_SOCKS_PORT as the Tor
+Project documents for a system tor). No CA of the run, no Firefox ESR preferences: what a site sees stays any Tor
+Browser's. A request of the app (MOUNT/vnc/NEW_IDENTITY) starts it again.
+
 Standard library only.
 """
+import contextlib
 import importlib.util
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -39,8 +62,19 @@ OPEN_URL = re.compile(r"https?://[!-~]{1,4000}")
 # waited for up to START_WAIT seconds at the first start (the part that serves it may start a moment later).
 START_URL = re.compile(r"http://127\.0\.0\.1:([0-9]{1,5})/")
 START_WAIT = 60
+# The display's size while it runs (browser.request_size, browser.MAX_SCREEN): a request in MOUNT/vnc (written by the
+# launcher or the app only), the size now in DISPLAY_STATE beside it (the app's viewer and `browser size` read it).
+SIZE_REQUEST = "size.req"
+DISPLAY_STATE = "display.json"
+SIZE = re.compile(r"([1-9][0-9]{2,3})x([1-9][0-9]{2,3})")
+MIN_SIZE = (640, 480)
 LOCKS = {"chromium": ("SingletonLock", "SingletonSocket", "SingletonCookie"),
-         "firefox": ("lock", ".parentlock", "parent.lock")}
+         "firefox": ("lock", ".parentlock", "parent.lock"), "torbrowser": ("lock", ".parentlock", "parent.lock")}
+NEW_IDENTITY = "new-identity"  # browser.NEW_IDENTITY: in MOUNT/vnc, written by the app only
+TOR_BROWSER_DIR = Path("/opt/tor-browser/Browser")
+TOR_BROWSER_SOCKS_PORT = 9150  # browser.TOR_BROWSER_SOCKS_PORT
+# Tor Browser's security level as its own preference says it (browser.security_level.security_slider).
+SECURITY_SLIDER = {"standard": 4, "safer": 2, "safest": 1}
 
 
 def load_runtime(path=None):
@@ -55,6 +89,70 @@ def load_runtime(path=None):
 def screen_size(screen):
     width, height, _ = str(screen).split("x")
     return int(width), int(height)
+
+
+def load_x11(path=None):
+    """x11_size.py (the display's size while it runs), loaded from beside this file; None when it is not there."""
+    path = Path(path or MOUNT / "x11_size.py")
+    if not path.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("sandbox_browser_x11_size", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def largest(cfg):
+    """(width, height) of the largest display the configuration allows (screen_max), or None: not resizable."""
+    try:
+        width, height = screen_size(cfg.get("screen_max") or "")
+    except ValueError:
+        return None
+    return (width, height) if MIN_SIZE[0] <= width <= 4096 and MIN_SIZE[1] <= height <= 4096 else None
+
+
+def take_size_request(folder, cfg):
+    """The size the launcher or the app asked for in FOLDER (SIZE_REQUEST), taken (removed): (width, height) within
+    MIN_SIZE and the largest, else (None, why) - none there is (None, None)."""
+    path = Path(folder) / SIZE_REQUEST
+    try:
+        if path.is_symlink():
+            path.unlink()
+            return None, "the size request was a link"
+        with open(path, "rb") as stream:
+            data = stream.read(64)
+        path.unlink()
+    except FileNotFoundError:
+        return None, None
+    except OSError as exc:
+        return None, f"the size request could not be read ({exc.strerror or exc})"
+    found = SIZE.fullmatch(data.decode("ascii", "replace").strip())
+    top = largest(cfg)
+    if not found or top is None:
+        return None, "not a size this display takes"
+    width, height = int(found[1]), int(found[2])
+    if not (MIN_SIZE[0] <= width <= top[0] and MIN_SIZE[1] <= height <= top[1]):
+        return None, f"{width}x{height} is outside {MIN_SIZE[0]}x{MIN_SIZE[1]} to {top[0]}x{top[1]}"
+    return (width, height), None
+
+
+def write_display_state(folder, size, cfg, resizable, why=None, refused=False):
+    """The display's size now (and whether it can change, and why not) in FOLDER (DISPLAY_STATE), replaced at once.
+    REFUSED: the display was not started, or ended, for WHY (the name of its X socket was another process's:
+    runtime.hold_display_name) - the app's view and `sandbox-ai browser status` say it."""
+    top = largest(cfg) if resizable else size
+    data = {"size": list(size), "max": list(top or size), "min": list(MIN_SIZE if resizable else size),
+            "resizable": bool(resizable), "why": why, **({"refused": True} if refused else {})}
+    temporary = Path(folder) / f".{DISPLAY_STATE}.tmp"
+    try:
+        if temporary.is_symlink():
+            temporary.unlink()
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+        with os.fdopen(fd, "w") as stream:
+            stream.write(json.dumps(data))
+        os.replace(temporary, Path(folder) / DISPLAY_STATE)
+    except OSError as exc:
+        print(f"sandbox-ai browser: its display's size could not be written ({exc})", file=sys.stderr)
 
 
 def start_page(cfg):
@@ -204,8 +302,19 @@ def chromium_settings(profile):
     write_profile_file(path, json.dumps(merged(state if isinstance(state, dict) else {}, CHROMIUM_LOCAL_STATE)))
 
 
+# With the agent's control: the Remote Agent sets no preferences of its own at its start (its "recommended" ones: the
+# pop-up blocker off, and more) - the human's Firefox and Tor Browser keep theirs.
+REMOTE_PREFS = {"remote.prefs.recommended": False}
+
+
+def control_port(cfg):
+    """The port of the agent's control (config cdp_port), or None: control human, nothing listens."""
+    port = cfg.get("cdp_port")
+    return port if isinstance(port, int) and not isinstance(port, bool) and 0 < port < 65536 else None
+
+
 def firefox_prefs(cfg):
-    return {**FIREFOX_PREFS, **FIREFOX_TOR[bool(cfg.get("tor"))]}
+    return {**FIREFOX_PREFS, **FIREFOX_TOR[bool(cfg.get("tor"))], **REMOTE_PREFS}
 
 
 def firefox_settings(cfg, profile):
@@ -216,23 +325,104 @@ def firefox_settings(cfg, profile):
 
 
 def settings(cfg, profile):
-    (chromium_settings(profile) if cfg["kind"] == "chromium" else firefox_settings(cfg, profile))
+    if cfg["kind"] == "torbrowser":
+        tor_browser_settings(cfg, profile)
+    else:
+        (chromium_settings(profile) if cfg["kind"] == "chromium" else firefox_settings(cfg, profile))
+
+
+def socks_port(cfg):
+    port = cfg.get("socks_port")
+    return port if isinstance(port, int) and not isinstance(port, bool) and 0 < port < 65536 else \
+        TOR_BROWSER_SOCKS_PORT
+
+
+def tor_browser_prefs(cfg):
+    """Tor Browser's user.js: only what differs here from how the Tor Project ships it, nothing a site can tell apart -
+    the SocksPort (Tor Browser's own default address, said anyway), its tor launcher off, the security level, no
+    update check (its policies say so too)."""
+    level = cfg.get("security") if cfg.get("security") in SECURITY_SLIDER else "safer"
+    return {"extensions.torlauncher.start_tor": False, "extensions.torlauncher.prompt_at_startup": False,
+            "network.proxy.type": 1, "network.proxy.socks": "127.0.0.1", "network.proxy.socks_port": socks_port(cfg),
+            "network.proxy.socks_version": 5, "network.proxy.socks_remote_dns": True,
+            "browser.security_level.security_slider": SECURITY_SLIDER[level],
+            "browser.security_level.security_custom": False, "app.update.auto": False,
+            **(REMOTE_PREFS if control_port(cfg) else {})}
+
+
+def tor_browser_settings(cfg, profile):
+    lines = ["// sandbox-ai: written at every start of Tor Browser; changes here are replaced"]
+    lines += [f"user_pref({json.dumps(name)}, {json.dumps(value)});" for name, value in tor_browser_prefs(cfg).items()]
+    write_profile_file(Path(profile) / "user.js", "\n".join(lines) + "\n")
+
+
+def tor_browser_environment(cfg, home):
+    """Tor Browser's environment: the Tor container's SocksPort and no tor of its own (TOR_PROVIDER=none: only the
+    proxy, no control port; TOR_SKIP_LAUNCH, TOR_SKIP_CONTROLPORTTEST for its older launcher), its fonts."""
+    return {"TOR_PROVIDER": "none", "TOR_SKIP_LAUNCH": "1", "TOR_SKIP_CONTROLPORTTEST": "1",
+            "TOR_NO_DISPLAY_NETWORK_SETTINGS": "1", "TOR_SOCKS_HOST": "127.0.0.1",
+            "TOR_SOCKS_PORT": str(socks_port(cfg)), "HOME": str(home), "XDG_CACHE_HOME": str(Path(home) / ".cache"),
+            "FONTCONFIG_PATH": str(TOR_BROWSER_DIR / "fontconfig"), "FONTCONFIG_FILE": "fonts.conf"}
+
+
+def tor_browser_command(cfg, profile, url=None):
+    width, height = screen_size(cfg["screen"])
+    return [str(TOR_BROWSER_DIR / "firefox"), "--class", "Tor Browser", "--profile", str(profile), "--no-remote",
+            "--new-instance", "-width", str(width), "-height", str(height), *remote_agent(cfg), *([url] if url else [])]
+
+
+def remote_agent(cfg):
+    """Firefox's and Tor Browser's WebDriver BiDi on the control port, for the agent - nothing without one."""
+    port = control_port(cfg)
+    return ["--remote-debugging-port", str(port)] if port else []
 
 
 def firefox_command(cfg, profile, url=None):
     width, height = screen_size(cfg["screen"])
     return ["firefox-esr", "--profile", str(profile), "--no-remote", "--new-instance", "-width", str(width),
-            "-height", str(height), url or start_page(cfg)]
+            "-height", str(height), *remote_agent(cfg), url or start_page(cfg)]
 
 
 def command(cfg, profile, url=None):
+    if cfg["kind"] == "torbrowser":
+        return tor_browser_command(cfg, profile, url)
     return chromium_command(cfg, profile, url) if cfg["kind"] == "chromium" else firefox_command(cfg, profile, url)
+
+
+def launch_options(cfg, home):
+    """popen's keywords of the browser beside its command: Tor Browser's environment and its own folder (its fonts
+    are found from there); nothing for the others."""
+    if cfg["kind"] != "torbrowser":
+        return {}
+    return {"env": {**os.environ, **tor_browser_environment(cfg, home)}, "cwd": str(TOR_BROWSER_DIR)}
+
+
+def take_new_identity(folder):
+    """Whether the app asked for a new identity (NEW_IDENTITY in FOLDER), the request taken (removed)."""
+    path = Path(folder) / NEW_IDENTITY
+    try:
+        if not (path.is_symlink() or path.exists()):
+            return False
+        path.unlink()
+    except OSError:
+        return False
+    return True
+
+
+def empty_profile(profile):
+    """The fresh profile's contents gone (a new identity): the folder itself stays."""
+    for entry in Path(profile).iterdir():
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry, ignore_errors=True)
+        else:
+            with contextlib.suppress(OSError):
+                entry.unlink()
 
 
 def trust_ca(cfg, home, ca, run=subprocess.run):
     """Chromium: the run's CA into the NSS database of HOME (~/.pki/nssdb, which Chromium reads). Firefox: its
     policies (in the image) install MOUNT/ca.pem. Returns whether a CA was trusted."""
-    if not Path(ca).is_file():
+    if cfg["kind"] == "torbrowser" or not Path(ca).is_file():  # (Tor Browser trusts no CA of the run)
         return False
     if cfg["kind"] != "chromium":
         return True
@@ -243,6 +433,42 @@ def trust_ca(cfg, home, ca, run=subprocess.run):
     run(["certutil", "-A", "-d", f"sql:{database}", "-t", "C,,", "-n", "sandbox-ai run CA", "-i", str(ca)],
         check=True, stdin=subprocess.DEVNULL)
     return True
+
+
+# The subject of every run's CA (runtime.create_ca: "/CN=sandbox-ai session CA (this run only)"), in the nickname
+# Firefox gives it in a profile's certificate database (the common name, " #2" and on for more of that subject).
+RUN_CA_NAME = "sandbox-ai session CA (this run only)"
+CERT_LINE = re.compile(r"(?P<nickname>.+?)\s+(?P<trust>[A-Za-z]*,[A-Za-z]*,[A-Za-z]*)\s*")
+FORGET_ROUNDS = 64  # listings at most (every run's CA has the same subject, so the same nickname: one -D per copy)
+
+
+def forget_run_cas(cfg, profile, run=subprocess.run):
+    """Firefox with a kept profile (session, a folder of yours): every CA of sandbox-ai's runs out of the profile's
+    certificate database (cert9.db) - Firefox's policy Certificates.Install adds the run's CA there for good, so a
+    kept profile would trust each earlier run's CA (valid 30 days) at every later start, and Firefox outside the
+    sandbox would too when the folder is one it uses. Called before Firefox starts (its policy then adds this run's)
+    and once the run ends. Nothing else of the database is touched; the number of certificates removed."""
+    if cfg.get("kind") != "firefox" or cfg.get("profile") not in ("session", "dir") or \
+            not (Path(profile) / "cert9.db").is_file():
+        return 0
+    database, removed = f"sql:{profile}", 0
+    try:
+        for _ in range(FORGET_ROUNDS):  # (certutil -D removes one certificate of a nickname at a time)
+            listed = run(["certutil", "-L", "-d", database], stdin=subprocess.DEVNULL, capture_output=True,
+                         text=True, timeout=60)
+            names = [found["nickname"].strip() for found in (CERT_LINE.fullmatch(line.strip()) for line in
+                                                               (listed.stdout or "").splitlines()) if found]
+            ours = [name for name in names if name.startswith(RUN_CA_NAME)]
+            if not ours:
+                break
+            for name in ours:
+                run(["certutil", "-D", "-d", database, "-n", name], stdin=subprocess.DEVNULL, capture_output=True,
+                    timeout=60)
+                removed += 1
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"sandbox-ai browser: the CAs of earlier runs could not be taken out of its kept profile ({exc})",
+              file=sys.stderr)
+    return removed
 
 
 def clear_locks(kind, profile):
@@ -264,7 +490,18 @@ class Restarts:
         return len(self.times) <= self.limit
 
 
-def main(mount=MOUNT, home=HOME, runtime=None, popen=subprocess.Popen, sleep=time.sleep):
+def resize_display(x11, cfg, size):
+    """The X screen and the browser's windows at SIZE (x11_size.resize); (True, None) or (False, why)."""
+    if x11 is None:
+        return False, "this runtime has no x11_size.py"
+    try:
+        x11.resize(cfg["display"], *size)
+    except Exception as exc:  # (an X server without RandR 1.2, a size it refuses, a socket gone)
+        return False, f"its X server did not take {size[0]}x{size[1]}: {exc}"
+    return True, None
+
+
+def main(mount=MOUNT, home=HOME, runtime=None, popen=subprocess.Popen, sleep=time.sleep, x11=None):
     cfg = json.loads((Path(mount) / "config.json").read_text())
     if cfg.get("kind") not in LOCKS:
         print("sandbox-ai browser: no such browser in its configuration", file=sys.stderr)
@@ -276,6 +513,8 @@ def main(mount=MOUNT, home=HOME, runtime=None, popen=subprocess.Popen, sleep=tim
     profile = Path(mount) / "profile" if cfg.get("profile") in ("session", "dir") else home / "profile"
     profile.mkdir(mode=0o700, parents=True, exist_ok=True)
     clear_locks(cfg["kind"], profile)
+    if forget_run_cas(cfg, profile):
+        print("sandbox-ai browser: the CAs of earlier runs were taken out of its kept profile", file=sys.stderr)
     if trust_ca(cfg, home, Path(mount) / "ca.pem"):
         print("sandbox-ai browser: the run's CA is trusted (the connection proxy's)", file=sys.stderr)
     runtime = runtime or load_runtime(Path(mount) / "runtime.py")
@@ -283,9 +522,44 @@ def main(mount=MOUNT, home=HOME, runtime=None, popen=subprocess.Popen, sleep=tim
     stopping = []
     signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
     signal.signal(signal.SIGINT, lambda *_: stopping.append(True))
-    gui = {"display": cfg["display"], "screen": cfg["screen"], "vnc": True, "private": True, "selection": True}
-    display = runtime.start_gui(gui)
+    # Its display at the largest size it may have (Xvfb's RandR resizes within that), set to the configured one at once.
+    x11 = x11 or load_x11(Path(mount) / "x11_size.py")
+    top = largest(cfg) if x11 is not None else None
+    size = screen_size(cfg["screen"])
+    gui = {"display": cfg["display"], "screen": f"{top[0]}x{top[1]}x24" if top else cfg["screen"], "vnc": True,
+           "private": True, "selection": True, "resizable": bool(top)}
+    vnc_folder = Path(mount) / "vnc"
+
+    def sized(display):
+        """The display just started, at SIZE: its state written (resizable or not, and why)."""
+        if not top:
+            write_display_state(vnc_folder, size, cfg, False, "its configuration names no largest size")
+            return display
+        done, why = resize_display(x11, cfg, size)
+        if not done:
+            print(f"sandbox-ai browser: {why}; its display keeps {top[0]}x{top[1]}", file=sys.stderr)
+        write_display_state(vnc_folder, size if done else top, cfg, done, why)
+        return display
+    def refused(exc):
+        """The display is not used: the name of its X socket was another process's (runtime.DisplayTaken) - said in
+        its log and in DISPLAY_STATE, and this runtime ends (with it the container: nothing of it runs on)."""
+        why = str(exc)
+        print(f"sandbox-ai browser: {why}", file=sys.stderr)
+        write_display_state(vnc_folder, size, cfg, False, why, refused=True)
+        return 1
+
+    def proven():
+        """Before every start of the browser (and of a second Chromium handing a URL over): the display's name is
+        still this runtime's and Xvfb answers (runtime.prove_display); the browser's X client tries the name first."""
+        runtime.prove_display(cfg["display"])
+    try:
+        display = sized(runtime.start_gui(gui))
+    except RuntimeError as exc:
+        if getattr(exc, "taken", False):
+            return refused(exc)
+        raise
     restarts, browser, start_url, handing, stopped = Restarts(), None, None, [], False
+    tor_browser = cfg["kind"] == "torbrowser"
     if start_page(cfg) != "about:blank" and not wait_for_start(cfg, sleep):
         print("sandbox-ai browser: its start page did not answer yet; reload it", file=sys.stderr)
     try:
@@ -305,10 +579,33 @@ def main(mount=MOUNT, home=HOME, runtime=None, popen=subprocess.Popen, sleep=tim
                               runtime.VNC_DIR / "vnc.sock"):
                     if stale.is_symlink() or stale.exists():
                         stale.unlink()
-                display = runtime.start_gui(gui)
+                display = sized(runtime.start_gui(gui))
+            wanted, refusal = take_size_request(vnc_folder, cfg)
+            if refusal:
+                print(f"sandbox-ai browser: a size was refused: {refusal}", file=sys.stderr)
+                write_display_state(vnc_folder, size, cfg, bool(top), refusal)
+            elif wanted and wanted != size and top:
+                done, why = resize_display(x11, cfg, wanted)
+                if done:
+                    size = wanted
+                    cfg["screen"] = f"{size[0]}x{size[1]}x24"  # (its next start of the browser: this size)
+                    print(f"sandbox-ai browser: its display is {size[0]}x{size[1]} now", file=sys.stderr)
+                write_display_state(vnc_folder, size, cfg, True, why)
+            if tor_browser and take_new_identity(Path(mount) / "vnc"):
+                # A new identity: Tor Browser started anew (new SOCKS credentials: new circuits for every site), a fresh
+                # profile emptied first - its cookies, cache and history gone.
+                print("sandbox-ai browser: a new identity: Tor Browser starts again" + (
+                    " with an empty profile" if cfg.get("profile") == "fresh" else " (its kept profile stays)"),
+                    file=sys.stderr)
+                if browser is not None and browser.poll() is None:
+                    runtime.stop_process(browser)
+                stopped = True
+                if cfg.get("profile") == "fresh":
+                    empty_profile(profile)
             url = take_open_request(Path(mount) / "vnc")
             if url and cfg["kind"] == "chromium" and browser is not None and browser.poll() is None:
                 # Chromium's own singleton hands the URL to the running browser (a new tab) and ends.
+                proven()
                 handing.append(popen(command(cfg, profile, url), stdin=subprocess.DEVNULL))
             elif url:
                 start_url = url  # its next start opens it: Firefox (--no-remote) is started again for it
@@ -322,13 +619,20 @@ def main(mount=MOUNT, home=HOME, runtime=None, popen=subprocess.Popen, sleep=tim
                     return 1
                 clear_locks(cfg["kind"], profile)
                 settings(cfg, profile)  # at every start of it: what it changed meanwhile does not stay
-                browser = popen(command(cfg, profile, start_url), stdin=subprocess.DEVNULL)
+                proven()
+                browser = popen(command(cfg, profile, start_url), stdin=subprocess.DEVNULL,
+                                **launch_options(cfg, home))
                 start_url, stopped = None, False
             sleep(0.5)
         return 0
+    except RuntimeError as exc:
+        if getattr(exc, "taken", False):  # (a restart of the display, or a browser's start, found the name taken)
+            return refused(exc)
+        raise
     finally:
         for process in ([browser] if browser is not None else []) + handing + list(reversed(display)):
             runtime.stop_process(process)
+        forget_run_cas(cfg, profile)  # (a kept profile holds no CA of this run either once it ended)
 
 
 if __name__ == "__main__":

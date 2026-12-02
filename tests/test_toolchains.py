@@ -161,6 +161,29 @@ def test_what_is_no_catalog(tmp_path):
         t.read_catalog("http://example.org/toolchains.json")
 
 
+def test_an_entry_this_sandbox_ai_cannot_use_is_said_as_such_not_as_missing(tmp_path, signing_key, data_home):
+    """User report 2026-11-26: an older sandbox-ai left the catalog's pyside6 out ("a toolchain may not set
+    PYTHONPATH", allowed since 0.2.0) and then said "no toolchain pyside6 in the catalog (it has: ...)" - as if it were
+    not there. It is there and this sandbox-ai cannot use it: said, with what helps (a newer sandbox-ai)."""
+    key, trusted = signing_key
+    source = catalog(tmp_path, [entry(tmp_path), {**entry(tmp_path, name="later"), "env": {"LD_PRELOAD": "x"}}], key)
+    entries, _, problems = t.read_catalog(source, keys=trusted)
+    assert [e["name"] for e in entries] == ["go"] and len(problems) == 1 and ": later: " in problems[0]
+    with pytest.raises(ValueError) as refused:
+        t.find_entry(entries, "later", problems=problems)
+    text = str(refused.value)
+    assert text.startswith("later is in the catalog, but this sandbox-ai cannot use its entry (")
+    assert "LD_PRELOAD" in text and "sandbox-ai update" in text and "it has:" not in text
+    # one that really is not there is said as before
+    with pytest.raises(ValueError, match=r"no toolchain nowhere in the catalog \(it has: go\)"):
+        t.find_entry(entries, "nowhere", problems=problems)
+    # the command says it too (add reads the catalog and looks the name up)
+    said = []
+    with pytest.raises(ValueError, match="later is in the catalog, but this sandbox-ai cannot use its entry"):
+        t.add("later", catalog=source, out=said.append, keys=trusted)
+    assert any("left out" in line for line in said), "what was left out and why is still printed first"
+
+
 def test_add_refuses_an_unsigned_catalog_and_never_takes_a_bad_signature(tmp_path, signing_key, data_home):
     key, trusted = signing_key
     said = []
@@ -543,7 +566,7 @@ def running(tmp_path, signing_key, data_home):
         return types.SimpleNamespace(returncode=runner.status, stderr=runner.error, stdout="")
     runner.status, runner.error = 0, ""
 
-    def net_main(argv, out=print, brief=False, prog="net"):
+    def net_main(argv, out=print, brief=False, prog="net", err=None):
         opened.append(argv)
         return net_main.status
     net_main.status = 0

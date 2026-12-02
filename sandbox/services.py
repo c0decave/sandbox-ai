@@ -1163,10 +1163,18 @@ def reserved_uids(l):
             int(l.load_vpn_module().runtime().TOR_UID): "tor's"}
 
 
+def reserved_gids(l):
+    """The groups the sandbox's firewall lets past its checks (Tor Browser's: vpn.tor_browser_rules): no service may
+    run with one of them."""
+    return {int(l.load_vpn_module().runtime().TOR_BROWSER_GID): "Tor Browser's"}
+
+
 def reserved_ports(l, a):
     rt = l.load_vpn_module().runtime()
     found = {int(l.PROXY_PORT): "the connection proxy", 53: "the sandbox's DNS", int(rt.TOR_TRANS_PORT): "Tor",
              int(rt.TOR_SOCKS_PORT): "Tor's SOCKS port"}
+    if (getattr(a, "vpn_profile", None) or {}).get("type") == "tor":  # (every Tor start has it: vpn.tor_browser_wanted)
+        found[int(rt.TOR_BROWSER_SOCKS_PORT)] = "Tor Browser's SOCKS port"
     for port in l.host_ports(a):
         found[port] = "a port of the host (--allow-host-port)"
     return found
@@ -1245,7 +1253,9 @@ def service_devices(a, l, service):
     name, mode = service["name"], getattr(a, "mode", None)
     if mode in ("high", "paranoid"):
         raise ValueError(f"--service {name}: device={service['devices'][0]} is not taken in the security mode {mode} "
-                         "(the device's driver runs in your host's kernel); the mode medium takes it (--mode medium)")
+                         "(the device's driver runs in your host's kernel); the mode medium takes it (--mode medium), "
+                         "or start without the service (the presets android-debugging and android-development: "
+                         "--preset-value kvm= leaves the emulator out)")
     forbidden = [str(entry) for entry in (getattr(a, "policy", None) or {}).get("forbid", [])]
     module = l.load_devices_module()
     rules = l.RUNTIME.Ruleset(l.load_rulesets(a))
@@ -1295,12 +1305,16 @@ def check(a, l=None, found=None):
     damaged = {}
     if found is None:
         found, damaged = read_registry_parts()
-    uids, ports, services, seen = reserved_uids(l), reserved_ports(l, a), [], {}
+    uids, ports, services, seen, lacking = reserved_uids(l), reserved_ports(l, a), [], {}, []
     for value in values:
         service = parse_spec(value)
         if service["name"] in {s["name"] for s in services}:
             raise ValueError(f"--service {service['name']} is given twice")
-        entry = service_record(value, service, found, damaged)
+        try:
+            entry = service_record(value, service, found, damaged)
+        except fixes_module().Missing as exc:
+            lacking.append(exc)  # (every service's missing image is asked about at once, not one per start)
+            continue
         if entry.get("builtin"):  # the keys sandbox-ai's own Containerfile brings for its service (service.json)
             service = parse_spec(with_template(value, entry["builtin"]))
         user = service["user"] or entry.get("user")
@@ -1311,6 +1325,11 @@ def check(a, l=None, found=None):
         if uid in uids:
             raise ValueError(f"--service {service['name']}: user {uid} is {uids[uid]}, which the sandbox's firewall "
                              "lets past its checks; choose another one (user=UID[:GID])")
+        gid = user.partition(":")[2]
+        if gid.isdigit() and int(gid) in reserved_gids(l):
+            raise ValueError(f"--service {service['name']}: group {int(gid)} is {reserved_gids(l)[int(gid)]}, which "
+                             "the sandbox's firewall lets reach Tor Browser's SocksPort past the connection proxy; "
+                             "choose another one (user=UID:GID)")
         for port in service["ports"]:
             if port in ports:
                 raise ValueError(f"--service {service['name']}: port {port} is {ports[port]}'s")
@@ -1319,6 +1338,8 @@ def check(a, l=None, found=None):
             seen[port] = service["name"]
         services.append({**service, "user": user, "record": entry,
                          "device_entries": service_devices(a, l, service)})
+    if lacking:  # (the first one's words, the fixes of all)
+        raise fixes_module().Missing(str(lacking[0]), [item for exc in lacking for item in exc.fixes])
     a.services = services
     return services
 
@@ -1514,6 +1535,10 @@ def again_fix(service, entry):
 OWN_INIT = {
     "showcase-web": "nginx runs as PID 1 (the image's entry point execs it): its master process reaps every child "
                     "with waitpid(-1) and ends on SIGTERM/SIGQUIT, as nginx's official image runs it",
+    "postgres": "the postmaster runs as PID 1 (the image's entry point execs it): it reaps every backend and helper "
+                "process it forked and ends on SIGTERM/SIGINT/SIGQUIT, as PostgreSQL's official image runs it",
+    "redis": "redis-server runs as PID 1 (the image's entry point execs it): it forks only its own persistence child, "
+             "which it waits for itself, and ends on SIGTERM, as Redis's official image runs it",
 }
 
 
@@ -1668,9 +1693,11 @@ def browser_module():
 
 def supervisor_config(a):
     """What the sandbox's supervisor waits for before the agent starts (runtime.await_services). The browser's and
-    ARTEX's entries ask for the run's CA ("ca": the supervisor puts it into the run's directory before the go)."""
+    ARTEX's entries ask for the run's CA ("ca": the supervisor puts it into the run's directory before the go); Tor
+    Browser's does not (it trusts no CA of the run)."""
     return [{"name": service["name"], "ready": ready_port(service), "timeout": service["ready_timeout"],
-             **({"ca": True} if service.get("browser") or service.get("artex") else {})}
+             **({"ca": True} if (service.get("browser") and not service.get("tor_browser")) or service.get("artex")
+                else {})}
             for service in members(a)]
 
 
@@ -1765,6 +1792,54 @@ def check_userns(a, pod, service, l, run, readlink=os.readlink):
                          "containers.conf?)")
 
 
+def start_member(a, pod, service, session, l, run, limits, readlink=None):
+    """SERVICE (one of members) in POD: its data volumes made, its container created, initialised (its namespaces
+    made, nothing of the image run: podman init), proven to be in the pod's user namespace (and behind the VPN's
+    kill switch), and only then started. A start's launch does this for each member; `sandbox-ai browser start`
+    (browser_live.py) for the browser added while the run goes on - the same steps, the same container. ValueError
+    when one fails (a half-made container removed)."""
+    for path, kind, volume in data_mounts(a, service):
+        if kind == "volume" and run(l.podman_command(a, "volume", "exists", volume), stdin=subprocess.DEVNULL,
+                                    capture_output=True, timeout=60).returncode != 0:
+            made = run(l.podman_command(a, "volume", "create", "--label", f"{VOLUME_LABEL}={volume_key(a)}",
+                                        volume), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                       timeout=60)
+            if made.returncode != 0:
+                raise ValueError(f"the volume {volume} for {path}: {(made.stderr or '').strip()[-300:]}")
+    # Created, initialised (its namespaces made, nothing of the image run: podman init), proven, and only then
+    # started: nothing of it ever runs outside the pod's user namespace or the VPN's network namespace.
+    argv, env = (browser_module().create_command if service.get("browser") else
+                 cairn_module().create_command if service.get("cairn") else
+                 artex_module().create_command if service.get("artex") else create_command)(
+        a, pod, service, session, l, limits)
+    done = run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300,
+               env={**os.environ, **env})
+    if done.returncode != 0:
+        remove_container(a, pod, service, l, run)  # (a half-made one)
+        raise ValueError(f"{(done.stderr or '').strip()[-400:] or 'podman create failed'}")
+    try:
+        step = "it could not be initialised"
+        done = run(l.podman_command(a, "init", container_name(pod, service)), stdin=subprocess.DEVNULL,
+                   capture_output=True, text=True, timeout=120)
+        if done.returncode != 0:
+            raise ValueError((done.stderr or "").strip()[-300:] or "podman init failed")
+        step = "it is not in the pod's user namespace"
+        check_userns(a, pod, service, l, run, readlink or os.readlink)
+        step = "before its start"
+        check_vpn(a, pod, service, l, run, started=False)
+        step = "it could not be started"
+        done = run(l.podman_command(a, "start", container_name(pod, service)), stdin=subprocess.DEVNULL,
+                   capture_output=True, text=True, timeout=300)
+        if done.returncode != 0:
+            raise ValueError((done.stderr or "").strip()[-300:] or "podman start failed")
+        step = "after its start"
+        check_vpn(a, pod, service, l, run)  # its VPN container still the one checked, with its kill switch
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        remove_container(a, pod, service, l, run)
+        raise ValueError(f"{step} ({exc}); it was removed" if step.startswith("it ") else
+                         f"{exc} ({step}); it was removed") from None
+
+
 def launch(a, pod, session, alive, l=None, run=None, sleep=time.sleep, out=None, readlink=None):
     """The launcher's half of the services' start (the supervisor's: runtime.await_services). Waits for the
     supervisor's SERVICES_GO in the run's directory (its firewall and proxy are up), then starts each service in POD
@@ -1783,46 +1858,7 @@ def launch(a, pod, session, alive, l=None, run=None, sleep=time.sleep, out=None,
     try:
         limits = enforceable(a, l)  # (in here: whatever fails, the supervisor gets its answer)
         for service in members(a):
-            for path, kind, volume in data_mounts(a, service):
-                if kind == "volume" and run(l.podman_command(a, "volume", "exists", volume), stdin=subprocess.DEVNULL,
-                                            capture_output=True, timeout=60).returncode != 0:
-                    made = run(l.podman_command(a, "volume", "create", "--label", f"{VOLUME_LABEL}={volume_key(a)}",
-                                                volume), stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                               timeout=60)
-                    if made.returncode != 0:
-                        raise ValueError(f"the volume {volume} for {path}: {(made.stderr or '').strip()[-300:]}")
-            # Created, initialised (its namespaces made, nothing of the image run: podman init), proven, and only then
-            # started: nothing of it ever runs outside the pod's user namespace or the VPN's network namespace.
-            argv, env = (browser_module().create_command if service.get("browser") else
-                         cairn_module().create_command if service.get("cairn") else
-                         artex_module().create_command if service.get("artex") else create_command)(
-                a, pod, service, session, l, limits)
-            done = run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300,
-                       env={**os.environ, **env})
-            if done.returncode != 0:
-                remove_container(a, pod, service, l, run)  # (a half-made one)
-                raise ValueError(f"{(done.stderr or '').strip()[-400:] or 'podman create failed'}")
-            try:
-                step = "it could not be initialised"
-                done = run(l.podman_command(a, "init", container_name(pod, service)), stdin=subprocess.DEVNULL,
-                           capture_output=True, text=True, timeout=120)
-                if done.returncode != 0:
-                    raise ValueError((done.stderr or "").strip()[-300:] or "podman init failed")
-                step = "it is not in the pod's user namespace"
-                check_userns(a, pod, service, l, run, readlink or os.readlink)
-                step = "before its start"
-                check_vpn(a, pod, service, l, run, started=False)
-                step = "it could not be started"
-                done = run(l.podman_command(a, "start", container_name(pod, service)), stdin=subprocess.DEVNULL,
-                           capture_output=True, text=True, timeout=300)
-                if done.returncode != 0:
-                    raise ValueError((done.stderr or "").strip()[-300:] or "podman start failed")
-                step = "after its start"
-                check_vpn(a, pod, service, l, run)  # its VPN container still the one checked, with its kill switch
-            except (OSError, ValueError, subprocess.SubprocessError) as exc:
-                remove_container(a, pod, service, l, run)
-                raise ValueError(f"{step} ({exc}); it was removed" if step.startswith("it ") else
-                                 f"{exc} ({step}); it was removed") from None
+            start_member(a, pod, service, session, l, run, limits, readlink)
             started.append(service["name"])
             out(f"service {service['name']} started ({container_name(pod, service)}; logs: podman logs "
                 f"{container_name(pod, service)})")
@@ -1837,15 +1873,39 @@ def launch(a, pod, session, alive, l=None, run=None, sleep=time.sleep, out=None,
     return answer
 
 
+def live_members(a):
+    """The containers added to the run while it runs (run.json, "live": the browser of `sandbox-ai browser start`, the
+    services of `sandbox-ai service add`), as members() names them: [{"name"}]."""
+    directory = getattr(a, "control_dir", None)
+    if not directory:
+        return []
+    try:
+        record = json.loads((Path(directory) / "run.json").read_text())
+    except (OSError, ValueError, RecursionError):
+        return []
+    found = []
+    browser = record.get("browser") if isinstance(record, dict) else None
+    if isinstance(browser, dict) and browser.get("live") is True and not getattr(a, "browser_container", None):
+        found.append({"name": "browser"})
+    own = {service["name"] for service in getattr(a, "services", None) or []}
+    for service in record.get("services") or [] if isinstance(record, dict) else []:  # (sandbox-ai service add)
+        if isinstance(service, dict) and service.get("live") is True and isinstance(service.get("name"), str) and \
+                re.fullmatch(SERVICE_NAME, service["name"]) and service["name"] not in own:
+            found.append({"name": service["name"]})
+    return found
+
+
 def collect_logs(a, pod, l=None, run=None):
-    """Before the pod goes: each service's output into the log directory (services-NAME.log), when there is one."""
+    """Before the pod goes: each service's output into the log directory (services-NAME.log), when there is one -
+    those added while it ran (live_members) too."""
     l = l or launcher()
     run = run or subprocess.run
-    if not members(a) or not a.log_dir:
+    every = members(a) + live_members(a)
+    if not every or not a.log_dir:
         return []
     folder = Path(a.log_dir).expanduser()
     written = []
-    for service in members(a):
+    for service in every:
         try:
             done = run(l.podman_command(a, "logs", "--tail", "5000", container_name(pod, service)),
                        stdin=subprocess.DEVNULL, capture_output=True, timeout=60)

@@ -1225,7 +1225,7 @@ def export(name, out, include_secrets=False, extra=None):
                          "session) has one")
     path = check_out(out, found)
     prefix = re.sub(r"[^A-Za-z0-9_.-]", "_", str(found["id"]))[:48] or "start"
-    temporary = path.with_name(f".{path.name}.partial-{os.getpid()}")
+    temporary = path.with_name(f".{path.name}.partial-{os.getpid()}-{os.urandom(4).hex()}")
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     exporter, parts = None, {}
     try:

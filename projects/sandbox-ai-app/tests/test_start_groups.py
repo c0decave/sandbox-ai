@@ -127,7 +127,7 @@ def test_the_sandboxes_page_shows_each_start_with_everything_that_belongs_to_it(
     assert children(top, 1) == ["rev-codex", "fetch", "old", "team-rev"]  # its own starts first (by kind and name)
     below = {top.child(i).data(0, start_tree.KEY_ROLE): top.child(i) for i in range(top.childCount())}
     assert all(item.data(0, start_tree.KIND_ROLE) == "start" for item in below.values())
-    assert "A member of the team rev-claude leads" in below["session:rev-codex"].toolTip(0)
+    assert "A member of the team led by rev-claude" in below["session:rev-codex"].toolTip(0)
     assert "Started for rev-claude" in below["mcp:fetch"].toolTip(0)
     assert "this is a guess" in below["mcp:old"].toolTip(0)
     # The board server both reach is in the group already: no second line for it below the member.
@@ -265,6 +265,35 @@ def test_the_terminals_sessions_list_shows_what_belongs_to_a_start_below_it(wind
     assert "Belongs to work" in page.list.item(1, 0).toolTip()
     assert "belongs to no start" in page.list.item(2, 4).text()
     assert "belongs to no start" in page.list.item(2, 0).toolTip()
+
+
+def test_the_terminals_list_has_a_row_and_a_tab_for_each_agent_beside_the_start(window, monkeypatch):
+    """The user 2026-11-29: "mehrere unterschiedliche agents z.b. codex, claude + qwen 27b in einer session/projekt
+    ... alle seperat in terminal bedienen": below a running start each agent with a terminal of its own (list --json
+    "agent_tabs"), whose button opens its tab ("work: Codex", `attach --agent codex -- work`) - one per agent, shown
+    again when it is open; its start's own tab stays its own."""
+    from sandbox_ai_app import terminal
+    page = window.terminals
+    listing = [{"name": "work", "id": "work-1", "kind": "session", "state": "running", "attachable": True,
+                "agent": "claude", "companions": ["codex", "qwen"], "agent_tabs": ["codex", "qwen", "evil", "claude"]}]
+    page.starts_read("local", listing, None)
+    assert [page.list.item(r, 0).text() for r in range(page.list.rowCount())] == [
+        "work", "    ↳ work", "    ↳ work"]
+    assert [page.list.item(r, 1).text() for r in range(3)] == ["claude", "codex", "qwen"]
+    assert page.list.item(1, 2).text() == "its own terminal"
+    assert widgets.row_key(page.list, 1) == "work\ncodex"
+    assert "sandbox-ai attach work --agent codex" in page.list.item(1, 0).toolTip()
+    assert "1 running on local" in page.summary.text()
+    opened = []
+    monkeypatch.setattr(page, "in_terminal", lambda argv, title, **kw: opened.append((argv, title)))
+    page.attach_row(1)
+    argv, title = opened[0]
+    assert argv[-5:] == ["attach", "--agent", "codex", "--", "work"] and title == "work: Codex"
+    assert terminal.agent_tab_key(argv) == ("here", "work", "codex") and terminal.attach_key(argv) is None
+    assert terminal.detaches(argv), "closing its tab only detaches it"
+    assert page.start_of(argv) == ("local", "work")
+    assert terminal.agent_tab_key(page.attach_argv("local", "work")) is None, "the start's own is attach_key's"
+    assert terminal.attached_agent(["sandbox-ai", "attach", "--agent", "rm", "--", "x"]) is None
 
 
 def test_the_new_texts_are_translated():

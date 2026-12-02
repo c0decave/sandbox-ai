@@ -3,11 +3,11 @@
   "version": 1,
   "id": "infrastructure",
   "title": "Infrastructure as code",
-  "description": "Terraform and OpenTofu: their registries and releases and GitHub open; no cloud's API and none of your cloud logins: validate, lint and plan offline.",
+  "description": "Terraform and OpenTofu: their registries and releases and GitHub open; no cloud's API and none of your cloud logins: validate, lint and plan offline. Pushes and what the agent publishes through an API are checked against your privacy rules.",
   "translations": {
     "de": {
       "title": "Infrastructure as Code",
-      "description": "Terraform und OpenTofu: ihre Registries und Releases und GitHub offen; keine Cloud-API und keines Ihrer Cloud-Logins: offline prüfen, linten und planen."
+      "description": "Terraform und OpenTofu: ihre Registries und Releases und GitHub offen; keine Cloud-API und keines Ihrer Cloud-Logins: offline prüfen, linten und planen. Pushes und was der Agent über eine API veröffentlicht, werden mit Ihren Datenschutzregeln geprüft."
     }
   },
   "category": "development",
@@ -25,12 +25,39 @@
     "--allow-host",
     "registry.opentofu.org",
     "--allow-host",
-    "get.opentofu.org"
+    "get.opentofu.org",
+    "--mcp",
+    "{terraform}",
+    "--mcp",
+    "{kubernetes}",
+    "--mcp",
+    "{grafana}"
   ],
   "prompt": "Review this infrastructure code: run fmt and validate (terraform or tofu), find what is unsafe or wasteful (open security groups, public buckets, secrets in variables, missing encryption, pinned versions missing) and fix it. No apply, no cloud credentials: say what a plan against the real cloud would need.",
   "notes": [
     "Terraform or OpenTofu from their releases into the sandbox's HOME (kept with the start); the providers come from the registries, OpenTofu's from GitHub's releases.",
     "A plan against a real cloud needs its API host and a login: --allow-host for the API and --secret-env NAME (sandbox-ai secrets) on the command line, on purpose not in this preset. Never --copy your cloud's credential files in.",
-    "Pushes: a login during the run (sandbox-ai net allow --git-token-env ...) or the push proxy."
-  ]
+    "Pushes: a login during the run (sandbox-ai net allow --git-token-env ...) or the push proxy.",
+    "Optional MCP servers from the catalog, read-only, none by default: terraform (the registry's documentation of providers, modules and policies), kubernetes (a cluster's resources, logs and events; never a Secret's values) and grafana (dashboards, PromQL and LogQL). presets show infrastructure gives each one's sandbox-ai mcp add; then --preset-value kubernetes=kubernetes."
+  ],
+  "values": {
+    "terraform": {
+      "label": "MCP server terraform for the Terraform Registry's provider and module documentation (its name; empty: none)",
+      "kind": "text",
+      "optional": true,
+      "hint": "once: sandbox-ai mcp add mcp:terraform (registry.terraform.io only, no token)"
+    },
+    "kubernetes": {
+      "label": "MCP server kubernetes to read a cluster: resources, logs, events (its name; empty: none)",
+      "kind": "text",
+      "optional": true,
+      "hint": "once: sandbox-ai mcp add mcp:kubernetes --env KUBECONFIG_DATA@SECRET (the secret: a kubeconfig with a read-only service account's token, in base64); a cluster in your own network: also --allow-tcp IP:6443"
+    },
+    "grafana": {
+      "label": "MCP server grafana to read dashboards, Prometheus and Loki (its name; empty: none)",
+      "kind": "text",
+      "optional": true,
+      "hint": "once: sandbox-ai mcp add mcp:grafana --env GRAFANA_URL=https://GRAFANA --env GRAFANA_SERVICE_ACCOUNT_TOKEN@SECRET (a service account with the Viewer role); a Grafana in your own network: also --allow-tcp IP:3000"
+    }
+  }
 }

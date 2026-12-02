@@ -123,6 +123,26 @@ def test_names_are_plain_text_in_the_file():
     assert not any(line == "all open" for line in text.splitlines())
 
 
+def test_the_file_says_a_blocklisted_name_is_the_humans_decision_only_where_lists_are_ticked(home, tmp_path, monkeypatch):
+    text = I.text({"folders": [], "dns_lists": True})
+    assert 'A refusal "on the DNS blocklist NAME" means a list the human ticked holds that name: ask the human' in text
+    assert "on the DNS blocklist" not in I.text({"folders": []})
+    assert "on the DNS blocklist" not in I.text({"folders": [], "dns_lists": True, "offline": True})
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    catalog = tmp_path / "catalog.json"
+    catalog.write_text(json.dumps({"format": 1, "lists": [
+        {"id": "fake", "name": "Fake", "category": "security", "source": "S", "url": "https://example.test/x",
+         "format": "domains", "license": "MIT"}]}))
+    monkeypatch.setenv("SANDBOX_AI_DNS_LISTS_CATALOG", str(catalog))
+    lists = s.load_dns_lists_module()
+    lists.enable(["fake"])
+    lists.install(lists.data_dir(), "fake", b"tracker.test\n", {"sha256": "0" * 64, "fetched": lists.stamp(),
+                                                              "entries": 1, "bytes": 13})
+    assert I.resources(start("claude"), s.launcher_namespace())["dns_lists"] is True
+    assert "dns_lists" not in I.resources(start("claude", "--no-dns-lists"), s.launcher_namespace())
+
+
 def test_a_starts_resources_name_sandbox_paths_only(home, tmp_path):
     work, lib, data = (tmp_path / name for name in ("project-of-mine", "lib", "private-data"))
     for folder in (work, lib, data):
@@ -532,3 +552,33 @@ def test_e2e_help_and_completion_know_the_options(host):
     done = host.run("claude", "--help")
     assert done.returncode == 0 and "--no-intro" in done.stdout and "--intro" in done.stdout
     assert "/sandbox/session/INTRO.md" in " ".join(done.stdout.split())
+
+
+def test_an_mcp_servers_folders_say_whether_the_agent_sees_them_and_where(home, tmp_path):
+    """The user, 2026-11-29: "radare2 ist da aber man kann dateien nicht öffnen lassen" - the agent gave radare2 the
+    paths it knows (/work/...), which the server reads in its own container. The file says for each folder a server
+    mounts whether it is one of the agent's own and at which of its paths - its /work is the agent's /work where the
+    server works on the start's workspace - or a folder of the host the agent does not see; no host path."""
+    work = tmp_path / "project-of-mine"
+    samples = tmp_path / "private-samples"
+    for folder in (work, samples):
+        folder.mkdir()
+    digest = "sha256:" + "1" * 64
+    config = tmp_path / "config" / "sandbox-ai" / "mcp.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({
+        "radare2": {"image": f"ghcr.io/c0decave/sandbox-ai-mcp-radare2@{digest}", "network": "none",
+                    "mounts": [{"target": "/work", "host": "@workspace", "mode": "ro"}]},
+        "binwalk": {"image": f"ghcr.io/c0decave/sandbox-ai-mcp-binwalk@{digest}", "network": "none",
+                    "mounts": [{"target": "/work", "host": str(samples), "mode": "ro"}]}}))
+    a = start("claude", "--workspace", str(work), "--mcp", "radare2", "--mcp", "binwalk", "--mcp", "fetch")
+    state = I.resources(a, s.launcher_namespace())
+    assert state["mcp"] == [{"name": "radare2", "folders": [{"target": "/work", "yours": "/work"}]},
+                            {"name": "binwalk", "folders": [{"target": "/work", "yours": None}]},
+                            {"name": "fetch"}]
+    text = I.text(state)
+    assert "- radare2 - its `/work` is your `/work`" in text, text
+    assert "- binwalk - its `/work` is a folder of the host that you do not see (not your `/work`): " in text, text
+    assert "\n- fetch\n" in text
+    assert "a path you pass to a server's tool is read in the server's own container" in text
+    assert str(tmp_path) not in json.dumps(state) + text and "private-samples" not in text

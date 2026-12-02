@@ -53,7 +53,7 @@ def none_yet(kind):
             "agent_image": tr("None yet - the Images page builds the agents' images"),
             "llm": tr("None yet - the LLM servers page adds one"),
             "secret": tr("None yet - the Credentials page keeps one"),
-            "vpn": tr("None yet - the VPN page adds one")}.get(kind, tr("None yet"))
+            "vpn": tr("None yet - Credentials › VPN adds one")}.get(kind, tr("None yet"))
 
 
 def valid(kind, names):
@@ -147,7 +147,24 @@ def _weak(sai):
 
 
 def where(host):
-    return tr("this computer") if host == LOCAL else printable(host)
+    return printable(host)
+
+
+def reading_text(host):
+    return tr("Reading what this computer has…") if host == LOCAL else tr("Reading what {host} has…", host=where(host))
+
+
+def count_text(host, count):
+    return tr("{count} on this computer", count=count) if host == LOCAL else \
+        tr("{count} on {host}", count=count, host=where(host))
+
+
+def none_text(host):
+    return tr("None on this computer") if host == LOCAL else tr("None on {host}", host=where(host))
+
+
+def add_text(host):
+    return tr("Add one that this computer has") if host == LOCAL else tr("Add one that {host} has", host=where(host))
 
 
 def alive(widget):
@@ -207,12 +224,12 @@ class _Source:
     def note(self):
         """What the tooltip says about the names offered."""
         if self.reading:
-            return tr("Reading what {host} has…", host=where(self.host))
+            return reading_text(self.host)
         if self.problem:
             return tr("Could not be read: {error}", error=self.problem)
         if self.names is None:
             return ""
-        return tr("{count} on {host}", count=len(self.names), host=where(self.host))
+        return count_text(self.host, len(self.names))
 
 
 class NameField(_Source, QComboBox):
@@ -358,8 +375,8 @@ class NameButton(_Source, QToolButton):
             menu.addAction(name, lambda n=name: self.picked.emit(n))
         if not self.names:
             text = (tr("Could not be read: {error}", error=self.problem) if self.problem else
-                    tr("Reading…") if self.names is None else tr("None on {host}", host=where(self.host)))
+                    tr("Reading…") if self.names is None else none_text(self.host))
             menu.addAction(text).setEnabled(False)
-        tip = tr("Add one that {host} has", host=where(self.host)) if self.sai is not None else tr("Add one")
+        tip = add_text(self.host) if self.sai is not None else tr("Add one")
         note = self.note()
         self.setToolTip(safe_tooltip(f"{tip}\n{note}" if note else tip))

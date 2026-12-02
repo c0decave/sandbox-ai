@@ -15,6 +15,50 @@ Where the mode comes from, the first that is set: --mode, the project file's "mo
 ~/.config/sandbox-ai/defaults.json, else medium. The administrator's policy key min_mode is a floor: a mode
 below it is refused, and without a choice the floor is the mode.
 
+Changing the mode of a running sandbox (`sandbox-ai mode RUN MODE [--restart]`, mode_cmd.py): what holds each part
+of a mode decides whether it changes while the run goes on (live) or only with a restart (SWITCH below; a test
+keeps it complete for every key of MODES):
+
+  part of the mode                           held by                              changes
+  -----------------------------------------  -----------------------------------  ---------------------------------
+  network default (lax: every destination;   firewall, proxy allow-list           live: a stricter mode closes it
+  low: the development hosts) and what the                                        at once (firewall's mode chain,
+  start's options opened that the new mode                                        the proxy ends open connections);
+  refuses (--allow-host ... in high)                                              a laxer mode opens its default as
+                                                                                  `sandbox-ai net allow` does
+  what was allowed during the run            supervisor (firewall, proxy)         live: taken back by high and
+  (net allow, approvals for the run)                                              paranoid, which ask again
+  what `net allow` may open ("refuses")      supervisor, run.json                 live
+  approval scope (high: run, paranoid: once) supervisor's broker, run.json        live
+  the mode's ruleset: HTTP rules (high asks  proxy (rules read anew)              live
+  before writes, paranoid refuses all but
+  the provider), hosts that taint the run
+  taint: questions before MCP tool calls     MCP relays, the agents' hook server  restart
+  and the agent's own tools; MCP results
+  and the agent's web tools as sources
+  devices handed over later (rule default)   launcher                             restart
+  package guard (new names, minimum age)     proxy                                live
+  secret guard (on_send, on_shape)           proxy                                live
+  canaries: on_read, on_send                 launcher's watch, proxy              live (a token in a push: restart)
+  canaries: the files planted (categories)   the HOME, planted at the start       restart
+  ask (lax: no questions)                    supervisor's broker, made at start   restart (until then: questions
+                                                                                  stay on, or what would be asked
+                                                                                  is refused)
+  privacy check of every push                proxy's push checker                 restart
+  privacy check of every write (every)       proxy's publish check                restart
+  limits (memory, CPUs, processes)           the container's cgroup               restart (`sandbox-ai limits RUN`
+                                                                                  changes them by hand)
+  workspaces read-only (--workspace-ro,      mounts                               restart
+  other_workspaces_ro)
+  flags (--log-debug), telemetry level       the start's environment and logs     restart
+  options the new mode refuses at a start    the container as it was made         restart, and only without them
+  (--device, --gpu, --gui, rw --mount, an                                         (--drop-option): they stay until
+  MCP server with network, --no-proxy ...)                                        then, and the change says so
+
+Stricter is applied at once, without a question; laxer is asked (naming what opens) and refused below a floor (the
+administrator's min_mode, a preset's mode, --mode-at-least). A run of an older sandbox-ai, one without the connection
+proxy and an MCP server's own sandbox change with a restart only.
+
 The launcher loads this module by path (launchers run with python -I) and passes itself as L; nothing here
 reads the launcher at import time.
 """
@@ -69,7 +113,8 @@ MODES = {
         "summary": "the provider only, nothing can be opened by options; approvals at most for the run; writes "
                    "to other hosts are asked; workspaces after the first read-only; no devices, nested containers, "
                    "Wayland or variants on your own base images; privacy check of every push; 4g memory, 2048 processes",
-        "privacy_check": "always", "limits": {"memory": "4g", "pids": "2048"}, "approval_scope": "run",
+        "privacy_check": "always", "privacy_writes": "every", "limits": {"memory": "4g", "pids": "2048"},
+        "approval_scope": "run",
         "other_workspaces_ro": True, "rules": "ask-writes", "taint": "ask-mcp",
         "canaries": {"categories": ["credentials", "home"], "on_read": "ask", "on_send": "stop"},
         "packages": {"new_names": "ask", "min_age_days": 14},
@@ -78,13 +123,38 @@ MODES = {
         "summary": "as high, and: every HTTP request but the provider's refused, approvals only once, all "
                    "workspaces read-only, no -D, no display, no MCP server with network, no services, --log-debug; 2g "
                    "memory, 2 CPUs, 1024 processes",
-        "privacy_check": "always", "limits": {"memory": "2g", "cpus": "2", "pids": "1024"},
+        "privacy_check": "always", "privacy_writes": "every", "limits": {"memory": "2g", "cpus": "2", "pids": "1024"},
         "approval_scope": "once", "flags": ["--workspace-ro", "--log-debug"], "rules": "deny",
         "canaries": {"categories": ["credentials", "home"], "on_read": "stop", "on_send": "stop"},
         "packages": {"new_names": "ask", "min_age_days": 14}, "secrets": {"on_send": "block", "on_shape": "block"},
         "taint": "escalate", "telemetry": "strict"},
 }
 WRITE_METHODS = ["POST", "PUT", "PATCH", "DELETE"]
+
+# How each key of a mode changes for a running sandbox (the table in this module's docstring): "live" (the running
+# supervisor, proxy and firewall take it), "restart" (only a new start), "both" (a part of each; the text says which).
+# (how, what `sandbox-ai mode` says of it; the app and the web interface have their own words per key)
+SWITCH = {
+    "network": ("live", "what it may reach by default"),
+    "refuses": ("live", "what `sandbox-ai net allow` may open during the run"),
+    "approval_scope": ("live", "how long an answer may hold (approval scope)"),
+    "rules": ("live", "the mode's HTTP rules"),
+    # (both: the text is the part that changes live; mode_cmd.parts names the part that needs the restart - the
+    # questions before MCP tool calls and the agent's own tools in a tainted run, the canary files planted)
+    "taint": ("both", "which hosts taint the run"),
+    "packages": ("live", "the package guard's decisions"),
+    "packages_base": ("live", "the package guard's decisions"),
+    "secrets": ("live", "the secret guard's decisions"),
+    "canaries": ("both", "what a read of a canary file and a canary token leaving do"),
+    "ask": ("restart", "whether questions are asked at all"),
+    "privacy_check": ("restart", "the privacy check of pushes"),
+    "privacy_writes": ("restart", "which writes the privacy check's warnings are asked about"),
+    "limits": ("restart", "memory, CPU and process limits"),
+    "other_workspaces_ro": ("restart", "workspaces after the first read-only"),
+    "flags": ("restart", "--workspace-ro, --log-debug"),
+    "telemetry": ("restart", "the telemetry level"),
+    "summary": (None, ""),
+}
 
 
 def rank(name):
@@ -185,6 +255,8 @@ def defaults(name, given):
         tokens.append(f"--ask={mode['ask']}")
     if "privacy_check" in mode and "privacy_check" not in given:
         tokens.append(f"--privacy-check={mode['privacy_check']}")
+    if "privacy_writes" in mode and "privacy_writes" not in given:
+        tokens.append(f"--privacy-writes={mode['privacy_writes']}")
     for key in ("memory", "cpus", "pids"):
         value = limit_ceiling(name, key) if key in mode.get("limits", {}) else None
         if value and key not in given:
@@ -267,6 +339,10 @@ RULES = [
      "another agent in the sandbox reaches its own provider"),
     (STRICT, lambda a, l: _given(list(dict.fromkeys(getattr(a, "helper", None) or [])), "--helper"),
      "a helper reaches its own provider and works on the same workspace"),
+    # In a run with --llm: a helper with its own provider beside the run's LLM server (the human's choice, asked).
+    (STRICT, lambda a, l: _given([value for value in getattr(a, "llm_for", None) or []
+                                  if str(value).endswith("=provider")], "--llm-for"),
+     "a helper reaches its own provider with your login, beside the run's LLM server"),
     # Before --allow-host: --allow-domain DOMAIN is --allow-host DOMAIN '*.DOMAIN' (expand_domains), named as given.
     (STRICT, lambda a, l: _given(getattr(a, "allow_domain", None) or [], "--allow-domain"),
      "it opens a domain and every name below it, beyond the agent's provider"),
@@ -289,6 +365,8 @@ RULES = [
     (STRICT, lambda a, l: "--ask=off" if a.ask == "off" else None, "nothing would be asked before a connection"),
     (STRICT, lambda a, l: f"--privacy-check={a.privacy_check}" if a.privacy_check != "always" else None,
      "pushes would not all be checked"),
+    (STRICT, lambda a, l: "--privacy-writes=publish" if getattr(a, "privacy_writes", None) == "publish" else None,
+     "the privacy check's warnings in writes that are no publishing endpoint's would pass unasked"),
     (STRICT, lambda a, l: "--no-canaries" if getattr(a, "canaries", None) == "none" else None,
      "without canary files a read of credentials or a leaking token goes unnoticed"),
     (STRICT, lambda a, l: "--no-package-guard" if getattr(a, "no_package_guard", False) else None,
@@ -312,6 +390,10 @@ RULES = [
      "proxy, approvals) would run from its programs"),
     (("paranoid",), lambda a, l: _given(list(getattr(a, "service", None) or []), "--service"),
      "an image nobody reviewed would run beside the agent, on its network"),
+    # A link between an MCP server and a service of the start: a path between two things that were separate. In high
+    # it is allowed (the user, 2026-11-27): the linked server reaches the link alone then (mcp.linked_network).
+    (("paranoid",), lambda a, l: _given(list(getattr(a, "mcp_service", None) or []), "--mcp-service"),
+     "an MCP server would reach a port of a service of the start, which the agent reaches too"),
     (STRICT, lambda a, l: _given([m for m in a.mount if m.rsplit(":", 1)[-1] == "rw"], "--mount"),
      "the agent could write a host folder"),
     # A start's own folder for an MCP server (a memory per project): what the agent has it keep there outlives the run.
@@ -334,6 +416,10 @@ RULES = [
     # without asking (its design): in paranoid nothing acts without asking.
     (("paranoid",), lambda a, l: "--artex" if getattr(a, "artex", False) else None,
      "ARTEX's own agents would run shell commands, scanners and a browser beside the agent without asking"),
+    # Tor Browser (--browser torbrowser) passes the connection proxy by on purpose (its TLS must stay its own): in
+    # high, as --no-inspect, what it sends would pass unchecked.
+    (("high",), lambda a, l: "--browser torbrowser" if getattr(a, "browser", None) == "torbrowser" else None,
+     "Tor Browser's connections pass the connection proxy by: neither inspected nor checked"),
     (STRICT, lambda a, l: f"--browser-profile {a.browser_profile}" if getattr(a, "browser", None) and
      getattr(a, "browser_control", None) in ("agent", "both") and getattr(a, "browser_profile", None) not in
      (None, "", "fresh", "session") else None,
@@ -414,10 +500,24 @@ def check(l, a, policy):
     for given, why in widening(l, a, name):
         floor = policy.get("min_mode")
         other = laxer(l, a, given, name, floor)
-        hint = (f"leave it out, or choose a laxer mode: --mode {other} (or set \"mode\" in the project file or in "
-                f"{l.defaults_file()})" if other else
-                f"the administrator's policy ({l.POLICY_FILE}) requires at least the mode {floor}, so it cannot be "
-                "used")
+        team = getattr(a, "team_member", None)
+        if team and given.startswith("--session ") and other:
+            # (every member of a team is a session: "leave it out" is no way for it)
+            raise ValueError(f"team {team}: every member of a team is a session, whose HOME is kept beyond the run, "
+                             f"and the security mode {name} keeps nothing beyond it: a team works in {other} or a "
+                             f"laxer mode - start the team, or this member, with --mode {other}")
+        way = getattr(l, "MODE_WAY_OUT", None)  # (a running start's own way: sandbox-ai agents)
+        if other and way is not None:
+            hint = way(given, other)
+        elif other and getattr(a, "mode_floor", None):
+            hint = (f"leave it out, or choose a laxer mode yourself: --mode {other} (in place of {a.mode_floor}; or "
+                    f"set \"mode\" in the project file or in {l.defaults_file()})")
+        elif other:
+            hint = (f"leave it out, or choose a laxer mode: --mode {other} (or set \"mode\" in the project file or in "
+                    f"{l.defaults_file()})")
+        else:
+            hint = (f"the administrator's policy ({l.POLICY_FILE}) requires at least the mode {floor}, so it cannot be "
+                    "used")
         raise ValueError(f"{given} widens the security mode {name} ({a.mode_origin}): {why}; {hint}")
     mode = MODES[name]
     scope = mode.get("approval_scope", "always")
@@ -468,8 +568,58 @@ def runtime_record(l, a):
         [[f"--allow-{p}"] for p in l.PRESETS]
     refuses = [option[0] for option in options
                if refusal(l, a.agent, ["--backend", a.backend, *option], name)] if name in STRICT else []
+    floor = getattr(a, "mode_floor_record", None)  # a preset's mode, --mode-at-least: `sandbox-ai mode` keeps to it
     return {"name": name, "origin": getattr(a, "mode_origin", "default"), "refuses": refuses,
-            "approval_scope": MODES[name].get("approval_scope", "always")}
+            "approval_scope": MODES[name].get("approval_scope", "always"),
+            **({"floor": dict(floor)} if isinstance(floor, dict) and floor.get("mode") in NAMES else {})}
+
+
+def switch_refusal(target, current, policy, policy_path, floor=None):
+    """Why the running sandbox whose mode is CURRENT may not be given the mode TARGET, or None: below the
+    administrator's min_mode (POLICY), or laxer than CURRENT and below the floor its start had (FLOOR: {"mode", "by"}
+    - a preset's mode, --mode-at-least). Stricter is never refused."""
+    least = policy.get("min_mode") if isinstance(policy, dict) else None
+    if least in NAMES and rank(target) < rank(least):
+        return (f"the security mode {target} is below the administrator's minimum, {least} ({policy_path}, "
+                f"min_mode); choose {' or '.join(NAMES[rank(least):])}")
+    if isinstance(floor, dict) and floor.get("mode") in NAMES and rank(target) < rank(floor["mode"]) and \
+            rank(target) < rank(current):
+        return (f"the security mode {target} is below the floor of this start, {floor['mode']} "
+                f"({floor.get('by') or 'a floor'}): choose {' or '.join(NAMES[rank(floor['mode']):])}, or start "
+                "anew without that floor")
+    return None
+
+
+def switch_argv(l, agent, options, name):
+    """(options, dropped) for a start of AGENT with OPTIONS in the mode NAME: OPTIONS without what that mode refuses
+    (widening: every value of such an option, and --mode itself), and what was left out as [(given, why)] - what a
+    change of a running sandbox's mode takes away at once, and what its restart needs dropped (--drop-option)."""
+    argv = [agent, *options]
+    try:
+        a = l.parse_args([agent, *defaults(name, explicit(l, argv)), *options])
+        found = widening(l, a, name)
+    except (SystemExit, ValueError, AttributeError):
+        return list(options), []
+    refused = {token for given, _ in found for token in given.split() if token.startswith("--")}
+    refused = {l.canonical_options([token.partition("=")[0]])[0] for token in refused}
+    kept, actions = [], l.option_actions()
+    tokens = l.canonical_options([str(token) for token in options])
+    index = 0
+    while index < len(tokens):
+        word = tokens[index]
+        name_, equals, _ = word.partition("=")
+        action = actions.get(name_) if word.startswith("-") else None
+        count = 1
+        if action is not None and not equals and action.nargs != 0:
+            if action.nargs in (None, 1):
+                count = 2
+            else:  # a list of values: up to the next option
+                while index + count < len(tokens) and not tokens[index + count].startswith("-"):
+                    count += 1
+        if name_ not in refused and name_ != "--mode":
+            kept += tokens[index:index + count]
+        index += count
+    return kept, found
 
 
 def runtime_refusal(record, options, run):
@@ -509,11 +659,13 @@ WEAKENING_OPTIONS = frozenset({
     # files, devices, displays and sound
     "--mount", "--copy", "--device", "--gpu", "--gui", "--gui-screen", "--gui-wayland", "--gui-vnc", "--audio",
     "--browser", "--browser-control", "--browser-profile",  # a browser beside the agent, which it may drive
+    "--browser-tor-security",  # Tor Browser's security level (standard: lower than its default here)
     "--cairn", "--cairn-workers",  # Cairn beside the agent, running the session's agents without their questions
     "--artex",  # ARTEX beside the agent, its own agents acting without questions
     "--state-dir", "--kit", "--kit-dir", "--mcp", "--mcp-mount",  # --mcp-mount: a host folder an MCP server writes
     "--mcp-limits",  # an MCP server's limits raised (or none), as --memory raises the agent's
     "--mcp-env",  # --mcp-env: an MCP server's variable (ALLOW_PRIVATE_TARGETS=1 widens what it reaches) or secret
+    "--mcp-service",  # --mcp-service: an MCP server reaches a port of a service of the start
     # logins, secrets and identities
     "--dangerously-skip-permissions", "--env", "--secret-env", "--api-key", "--publish", "--git-token-env",
     "--git-token-file", "--git-token-secret", "--git-credentials", "--git-identity", "--git-logins", "--identity",
@@ -521,6 +673,7 @@ WEAKENING_OPTIONS = frozenset({
     # what is noticed, checked and kept
     "--privacy-check", "--privacy-rules", "--canaries", "--no-canaries", "--keep", "--log-debug", "--log-dir",
     "--no-package-guard", "--allow-package",  # the package guard off, or a package past its questions
+    "--no-dns-lists", "--dns-lists",  # the DNS blocklists off, or other ones than those you ticked
     "--telemetry", "--llm-param",  # --llm-param loop_guard=off: the loop guard off
     "--llm-traffic", "--llm-traffic-limit",  # what the LLM traffic log keeps of the conversations
     # what runs the sandbox, and its limits
@@ -573,9 +726,10 @@ def option_items(l, tokens):
 
 
 def weakening_options(l, tokens):
-    """[(long name, value or None)] of the options in TOKENS that weaken the sandbox (WEAKENING_OPTIONS), however
-    they are written (option_items)."""
-    return [(name, value) for name, value in option_items(l, tokens) if name in WEAKENING_OPTIONS]
+    """[(long name, value or None)] of the options in TOKENS that weaken the sandbox (WEAKENING_OPTIONS; --decide only
+    where it allows: ...=allow), however they are written (option_items)."""
+    return [(name, value) for name, value in option_items(l, tokens)
+            if name in WEAKENING_OPTIONS or (name == "--decide" and str(value).strip().lower().endswith("=allow"))]
 
 
 CANARY_DEFAULT = ("credentials",)  # the canaries a project file is measured against without the human's own choice

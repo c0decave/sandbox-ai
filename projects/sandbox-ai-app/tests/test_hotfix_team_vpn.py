@@ -133,7 +133,7 @@ def test_openvpn_for_several_members_only_after_the_box_is_ticked(env):
 
 def test_tailscale_once_an_ephemeral_profile_for_each(env):
     dialog = dialog_for(["codex"], vpn="ts")
-    assert "a Tailscale node runs once at a time" in dialog.problem.text()
+    assert "a Tailscale node can run in only one place at a time" in dialog.problem.text()
     dialog.vpn.setCurrentIndex(dialog.vpn.findData("tse"))
     assert dialog.problem.text() == "" and "ephemeral Tailscale node" in dialog.vpn_notes.text()
     dialog.deleteLater()

@@ -1,4 +1,4 @@
-"""board.sensitive() called every folder under /root "a system directory" (a warning that lowers a board's score):
+"""board.sensitive() called every folder under /root "a system folder" (a warning that lowers a board's score):
 also root's own projects, whose HOME /root is - tests/test_preset_gallery.py failed whenever the temporary folder
 was under /root ("score 92") and passed under /tmp. The same for a HOME under /var (/var/home/USER: Fedora's
 Silverblue and Kinoite), and a prefix matched names it does not name (/rootfs, /etcetera, /variants). Now a
@@ -12,7 +12,7 @@ import pytest
 pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not installed")
 from sandbox_ai_app import board as B  # noqa: E402
 
-SYSTEM = ("warn", "a system directory")
+SYSTEM = ("warn", "a system folder")
 
 
 def test_a_project_in_roots_own_home_is_no_system_directory(monkeypatch):

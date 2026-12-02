@@ -160,3 +160,4 @@ def test_a_skill_file_opened_from_the_files_page(setup, wait):
     assert "name: deploy" in plain and "✖ Caution" in plain and "O(n log n)" in plain
     assert [view.outline.item(i).text() for i in range(view.outline.count())] == ["Deploy", "    Steps"]
     window.close()
+

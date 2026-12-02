@@ -254,7 +254,7 @@ def test_a_check_boxs_row_names_it_once(qapp, window):
     inspect(qapp, board, "toolchains")
     rows = form_rows(board)
     boxes = [(label, field) for label, field in rows if isinstance(field, QtWidgets.QCheckBox)]
-    assert [field.text() for _, field in boxes] == ["Keep their registries closed"]
+    assert [field.text() for _, field in boxes] == ["Keep the package registries closed"]
     assert all(label == "" for label, _ in boxes), "not the same words twice side by side"
     from sandbox_ai_app import labels
     labels.set_flags_shown(True)

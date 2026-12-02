@@ -96,6 +96,10 @@ KINDS = {
     # The package guard (the proxy, runtime.PackageGuard): a download held or refused (a known malicious version: an
     # error), a name the registry does not know or that is brand new (possibly hallucinated or slopsquatted).
     "package": ("warning", "package guard", "{count} package guard findings ({target}) in the last minute"),
+    # The DNS blocklists you ticked (runtime.DnsBlocklists; sandbox-ai dns-lists): a name or an address on one that a
+    # sandbox asked for - refused, whatever allowed it. One record per name, list and asker, told at its 1st, 10th,
+    # 100th ... time and once more at the run's end with the final count.
+    "dns-list": ("warning", "name on a DNS blocklist", "{count} refusals by the DNS blocklist {target} in the last minute"),
     # The secret guard (the proxy, runtime.SecretGuard): a secret the run was given, or what looks like a credential,
     # on its way to a host it was not given for (recorded, held for a question or refused); and one that entered the
     # model's context (a request to the provider: recorded, never held). No record holds a value.
@@ -103,6 +107,17 @@ KINDS = {
                     "{count} requests carried a secret to {target} in the last minute"),
     "secret-context": ("warning", "a secret entered the model's context",
                        "secrets entered the model's context {count} times in the last minute ({target})"),
+    # The publish check (the proxy, runtime.publish_request): a text the agent publishes through an API (an issue, a
+    # comment, a release, a package's README) that the privacy rules stopped, that passed with warnings, or that
+    # could not be checked; and the agent's own pre-check (sandbox-ai-privacy-check) used often or past its limit.
+    "privacy-publish": ("warning", "publishing stopped by the privacy check",
+                        "{count} texts to {target} stopped or flagged by the privacy check in the last minute"),
+    "privacy-probe": ("warning", "the agent probed the privacy rules",
+                      "the agent asked the privacy pre-check {count} times in the last minute"),
+    # The throttle (runtime.PrivacyThrottle): writes refused for blocking findings, one after another, paused every
+    # write the check covers - one record per pause, an error, so that the human hears of it at once.
+    "privacy-pause": ("error", "the agent's writes are paused by the privacy check",
+                      "the agent's writes were paused {count} times by the privacy check in the last minute"),
     # The system monitor (monitor.py): memory near the limit, the CPU limit holding back, IO pressure, an idle run
     # holding memory, processes near the limit, the host low on memory or swapping; {target} is which.
     "resources": ("warning", "resource warning", "{count} resource warnings ({target}) in the last minute"),
@@ -341,8 +356,38 @@ def rule_fix(kind, run, rule, ruleset, reason, approval=None):
 
 # -- the run's logs, as records -------------------------------------------------------------------------
 
+def hit_due(count):
+    """The hit counts told one by one: the 1st, 10th, 100th ... (runtime.dns_hit_due)."""
+    return isinstance(count, int) and count > 0 and count == 10 ** (len(str(count)) - 1)
+
+
+def from_dns_list(entry, run, redact):
+    """A refusal by a DNS blocklist (the "dns_list" of a connection record or of egress-denied.jsonl): which name, which
+    list and category, who asked and how often so far; the fix is the human's own exception."""
+    hit = entry["dns_list"]
+    host = printable(hit.get("host") or entry.get("host") or "?", 200)
+    name = printable(hit.get("list_name") or hit.get("list") or "a list", 80)
+    asker = printable(hit.get("asker") or "agent", 80)
+    hits = hit.get("hits") if isinstance(hit.get("hits"), int) and hit["hits"] > 0 else 1
+    via = {"dns": "its lookup", "sni": "its TLS connection", "host": "its HTTP request",
+           "address": "a connection to its address"}.get(hit.get("via"), "a request")
+    option = f"{shlex.quote(host)}" if HOST.fullmatch(host.lower()) else None
+    fix = (f"a list you ticked refuses it: if you trust it, sandbox-ai dns-lists allow {option} (every run of the "
+           f"project), or start with --no-dns-lists / --dns-lists without {hit.get('list')}; untick the list: "
+           f"sandbox-ai dns-lists disable {hit.get('list')}") if option else \
+        f"a list you ticked refuses it: sandbox-ai dns-lists disable {hit.get('list')}, or start with --no-dns-lists"
+    return record("dns-list", f"{host} ({asker} asked)",
+                  f"on the DNS blocklist {name} ({printable(hit.get('category') or '?', 40)}): {via} was refused"
+                  + (f", {hits} times so far" if hits > 1 else ""),
+                  fix, run, entry.get("process"), name, source="dns-list", when=entry.get("time"), redact=redact,
+                  details={"list": hit.get("list"), "list_name": name, "category": hit.get("category"), "host": host,
+                           "matched": hit.get("matched"), "asker": asker, "via": hit.get("via"), "hits": hits})
+
+
 def from_egress(entry, run, redact):
     """egress-denied.jsonl: the firewall dropped a destination, or a name lookup was refused."""
+    if isinstance(entry.get("dns_list"), dict):
+        return from_dns_list(entry, run, redact)
     if isinstance(entry.get("host"), str) and entry.get("reserved") is True:
         # A reserved name (runtime.RESERVED_NAMES): the DNS stub refused it without a question - nothing to allow.
         host = entry["host"]
@@ -553,6 +598,80 @@ def from_secret(entry, run, redact):
                   details=details)
 
 
+def from_publish(entry, run, redact):
+    """A write the publish check marked (its "privacy"): refused, passed with warnings (reported: --ask off, or a write
+    that is no publishing endpoint), or passed unchecked; None for one the human allowed or refused in a question."""
+    privacy = entry["privacy"]
+    host = str(privacy.get("host") or connection_target(entry) or "?")
+    kind = printable(privacy.get("kind") or "text", 40)
+    found = [f for f in privacy.get("findings") or [] if isinstance(f, dict)]
+    rules = ",".join(dict.fromkeys(str(f.get("id")) for f in found))[:120] or None
+    details = {"host": host, "kind": kind, "decision": privacy.get("decision"),
+               **({"rules": rules} if rules else {})}
+    approval = entry.get("approval") if isinstance(entry.get("approval"), dict) else {}
+    what = f"{kind} to {host} ({entry.get('method')} {entry.get('url')})"
+    if privacy.get("decision") == "paused" or privacy.get("binary"):
+        return None  # refused while the writes are paused (the pause is its record), a binary body (the log line)
+    if entry.get("event") == "denied":
+        if approval.get("reason") == "answered":
+            return None  # the human said no
+        return record("privacy-publish", what, entry.get("reason") or "refused by the privacy check",
+                      "the text must change (sandbox-ai privacy-check --text FILE shows what each rule finds, with the "
+                      "line); a finding that is no secret: an [[allow]] in your rules", run, entry.get("process"),
+                      host, rules, source="proxy", when=entry.get("time"), redact=redact, details=details)
+    if approval:
+        return None  # asked, and the human allowed it
+    if privacy.get("unchecked"):
+        return record("privacy-publish", what, f"passed unchecked: {privacy['unchecked']}",
+                      "it was no publishing endpoint the proxy knows, so it went on (recorded); to hold such writes: "
+                      "a ruleset that asks", run, entry.get("process"), host, None, source="proxy",
+                      when=entry.get("time"), redact=redact, details=details)
+    if not found:
+        return None
+    where = "; ".join(f"{f.get('where')} [{f.get('id')}]" for f in found[:4])
+    return record("privacy-publish", what, f"passed with privacy warnings: {where}",
+                  "nothing was asked (--ask off, or a write the proxy knows as no publishing endpoint): look at what "
+                  "was published there", run, entry.get("process"), host, rules, source="proxy",
+                  when=entry.get("time"), redact=redact, details=details)
+
+
+def from_pause(entry, run, redact):
+    """The run's checked writes paused by the privacy check (runtime.PrivacyThrottle): said once per pause."""
+    until = printable(entry.get("until") or "?", 40)
+    refused = entry.get("refused") if isinstance(entry.get("refused"), int) else 3
+    window = entry.get("window") if isinstance(entry.get("window"), int) else 300
+    last = f"{printable(entry.get('kind') or 'write', 40)} to {printable(entry.get('host') or '?', 200)}"
+    return record("privacy-pause", f"the agent's writes and pushes are paused until {until}",
+                  f"{refused} writes or pushes were refused by the privacy check within {max(1, window // 60)} minutes "
+                  f"(the last: {last}): an agent trying variants of a text would learn what your rules look for; "
+                  "every write and push the check covers is refused until then, unread",
+                  f"look at what it tried (sandbox-ai activity {run_word(run)}); to let it write again before then: "
+                  f"sandbox-ai net resume-writes {run_word(run)}", run, entry.get("process"), "privacy rules", None,
+                  source="proxy", when=entry.get("time"), redact=redact,
+                  details={"until": until, "refused": refused, "pauses": entry.get("pauses", 1),
+                           "last": printable(entry.get("kind") or "write", 40)})
+
+
+PROBE_SAID = 20  # pre-check calls of a run said one by one; past that every 50th (and each refusal)
+
+
+def from_precheck(entry, run, redact):
+    """The agent's pre-check (sandbox-ai-privacy-check): an oracle for the rules, so its use is said - the first
+    PROBE_SAID calls, then every 50th, and every call refused (too large, over the rate limit)."""
+    calls = entry.get("calls") if isinstance(entry.get("calls"), int) else 0
+    refused = entry.get("refused")
+    if not refused and calls > PROBE_SAID and calls % 50:
+        return None
+    what = (f"the agent asked the privacy pre-check ({calls} time(s) in this run; {entry.get('bytes', 0)} bytes, "
+            f"{entry.get('found', 0)} finding(s))")
+    return record("privacy-probe", what, f"refused: {refused}" if refused else
+                  "each call tells the agent which rules a text meets (ids and reasons, never a pattern): many calls "
+                  "can map out what your rules look for",
+                  "if it probes more than it writes, stop the run (sandbox-ai stop) and look at its activity", run,
+                  entry.get("process"), "privacy rules", None, source="proxy", when=entry.get("time"), redact=redact,
+                  details={"calls": calls, "bytes": entry.get("bytes", 0), "found": entry.get("found", 0)})
+
+
 def from_connection(entry, run, redact):
     """A line of the proxy's connection log: refusals, refused pushes, the run becoming tainted, the loop guard,
     what the package guard held or noted, what the secret guard found."""
@@ -564,6 +683,8 @@ def from_connection(entry, run, redact):
         return from_loop(entry, run, redact)
     if isinstance(entry.get("package"), dict) and (event == "http" or entry.get("ruleset") == PACKAGE_RULESET):
         return from_package(entry, run, redact)
+    if isinstance(entry.get("dns_list"), dict) and event == "denied":
+        return from_dns_list(entry, run, redact)
     if event == "taint":
         state = entry.get("taint") if isinstance(entry.get("taint"), dict) else {}
         source = state.get("source") if isinstance(state.get("source"), dict) else {}
@@ -573,8 +694,16 @@ def from_connection(entry, run, redact):
                       f"{rule or 'a rule'} marks it untrusted: the rules for tainted runs apply from now on",
                       f"sandbox-ai net untaint {run_word(run)} (only if you trust what entered)", run, None, str(what),
                       rule, source="proxy", when=when, redact=redact)
+    if isinstance(entry.get("privacy"), dict) and event in ("http", "denied"):
+        return from_publish(entry, run, redact)
+    if event == "privacy-precheck":
+        return from_precheck(entry, run, redact)
+    if event == "privacy-pause":
+        return from_pause(entry, run, redact)
     push = entry.get("push")
     target = connection_target(entry)
+    if isinstance(push, dict) and push.get("paused"):
+        return None  # refused while the writes are paused: the pause is its record (privacy-pause)
     if isinstance(push, dict) and not push.get("ok"):
         url = entry.get("url") or target
         if push.get("canary"):
@@ -786,8 +915,9 @@ class Notifier:
     warnings per WINDOW (errors always), the rest summed up once the rate allows. MUTED: kinds never told
     (a set, or a callable giving one); records marked "announced" were told where they happened."""
 
-    def __init__(self, send, muted=(), window=WINDOW, rate=RATE, clock=time.monotonic, where=None):
+    def __init__(self, send, muted=(), window=WINDOW, rate=RATE, clock=time.monotonic, where=None, lists=None):
         self.send, self.window, self.rate, self.clock = send, window, rate, clock
+        self.muted_lists = lists or (lambda: frozenset())  # DNS blocklists whose hits are recorded, never told
         self.muted = muted if callable(muted) else (lambda kinds=frozenset(muted): kinds)
         self.where = where  # how to see them all, e.g. "sandbox-ai safeguards RUN"
         self.groups, self.sent, self.held, self.lock = {}, collections.deque(), {}, threading.RLock()
@@ -798,6 +928,9 @@ class Notifier:
             return
         with self.lock:
             if kind in self.muted():
+                return
+            details = entry.get("details") if isinstance(entry.get("details"), dict) else {}
+            if kind == "dns-list" and details.get("list") in self.muted_lists():
                 return
             now = self.clock()
             key = (entry.get("run"), kind, entry.get("target") or entry.get("what"))
@@ -939,9 +1072,57 @@ class Watch:
         self.questions = Questions(control_dir / "approvals") if control_dir else None
         mute = muted_kinds if muted_kinds is not None else (lambda: muted())
         self.notifier = Notifier(notify or (lambda notification: None), mute, clock=clock,
-                                 where=where or f"sandbox-ai safeguards {run_word(run)}")
+                                 where=where or f"sandbox-ai safeguards {run_word(run)}", lists=self.muted_lists)
+        self.dns_hits = {}  # (name, list, asker, way) -> [the latest record, its count, the count told]
         self.counts, self.lock, self.full = collections.Counter(), threading.Lock(), False
         self.stopping, self.thread, self.errors = threading.Event(), None, 0
+
+    @staticmethod
+    def muted_lists():
+        """The DNS blocklists muted in your choices (sandbox-ai dns-lists mute), read at most every few seconds."""
+        try:
+            return module("dns_lists").muted_lists()
+        except Exception:  # noqa: BLE001 - a damaged file mutes nothing
+            return frozenset()
+
+    def coalesce(self, found, final=False):
+        """FOUND (records) with the DNS blocklist hits thinned: one record per name, list, asker and way, told at its
+        1st, 10th, 100th ... refusal and, at the end of the run, once more with the count it reached."""
+        kept = []
+        for entry in found:
+            details = entry.get("details") if isinstance(entry, dict) and isinstance(entry.get("details"), dict) else {}
+            if not entry or entry.get("kind") != "dns-list":
+                kept.append(entry)
+                continue
+            key = (details.get("host"), details.get("list"), details.get("asker"), details.get("via"))
+            state = self.dns_hits.setdefault(key, [entry, 0, 0])
+            hits = details.get("hits") if isinstance(details.get("hits"), int) else 1
+            if len(self.dns_hits) > 4096 and key not in self.dns_hits:
+                continue
+            state[0], state[1] = entry, max(state[1], hits)
+            if hit_due(hits) and hits > state[2]:
+                state[2] = hits
+                kept.append(entry)
+        if final:
+            for state in self.dns_hits.values():
+                if state[1] > state[2]:
+                    entry = dict(state[0])
+                    entry["details"] = {**entry.get("details", {}), "hits": state[1]}
+                    entry["why"] = re.sub(r", \d+ times so far", "", entry.get("why", "")) + f", {state[1]} times in all"
+                    entry["id"] = hashlib.sha256(json.dumps(entry, sort_keys=True).encode() + os.urandom(8)).hexdigest()[:16]
+                    state[2] = state[1]
+                    kept.append(entry)
+        return kept
+
+    def dns_summary(self):
+        """{"total", "names", "lists", "top"} of the DNS blocklist refusals so far (dns_lists.hit_summary)."""
+        totals = {}
+        for (host, ident, asker, way), state in self.dns_hits.items():
+            details = state[0].get("details", {})
+            row = totals.setdefault((host, ident, asker), {"host": host, "list": ident, "name": details.get("list_name"),
+                                                           "category": details.get("category"), "count": 0})
+            row["count"] += state[1]
+        return module("dns_lists").hit_summary(list(totals.values()))
 
     def add_source(self, directory, name, convert, from_start):
         with contextlib.suppress(Exception):
@@ -982,6 +1163,7 @@ class Watch:
                 with contextlib.suppress(Exception):
                     found.append(from_question(question, done, self.run, self.redact))
         found = [entry for entry in found if entry]
+        found = [entry for entry in self.coalesce(found, final) if entry]
         found.sort(key=lambda entry: entry["time"])
         self.emit(found)
         self.notifier.flush(final)
@@ -1008,10 +1190,19 @@ class Watch:
             self.thread.join(self.interval + 5)
         with contextlib.suppress(Exception):
             self.poll(final=True)
+        lines = []
+        if self.dns_hits:
+            with contextlib.suppress(Exception):
+                line = module("dns_lists").end_line(self.dns_summary(), run_word(self.run))
+                if line:
+                    lines.append(line)
         if not self.counts:
-            return []
-        parts = ", ".join(f"{count} {kind}" for kind, count in self.counts.most_common())
-        return [f"safeguards: {sum(self.counts.values())} refused or ended ({parts}): "
+            return lines
+        others = collections.Counter({kind: count for kind, count in self.counts.items() if kind != "dns-list"})
+        if not others:
+            return lines
+        parts = ", ".join(f"{count} {kind}" for kind, count in others.most_common())
+        return [*lines, f"safeguards: {sum(others.values())} refused or ended ({parts}): "
                 f"sandbox-ai safeguards {run_word(self.run)}"]
 
 

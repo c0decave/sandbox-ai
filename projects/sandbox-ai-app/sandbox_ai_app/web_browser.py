@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QLineEdit, QMenu, QPushButton, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
+from . import l10n
 from .widgets import safe_tooltip
 from . import chromium, login_browser as L, terminal_text as T
 from .i18n import N_, tr
@@ -137,8 +138,8 @@ def size_text(count):
     if count < 1000:
         return tr("{count} bytes", count=count)
     if count < 1_000_000:
-        return tr("{size} kB", size=f"{count / 1000:.0f}")
-    return tr("{size} MB", size=f"{count / 1e6:.1f}")
+        return tr("{size} kB", size=l10n.decimal(count / 1000, 0))
+    return tr("{size} MB", size=l10n.decimal(count / 1e6, 1))
 
 
 def choose_folder(parent, title):
@@ -271,19 +272,19 @@ if not L.MISSING:
             self.tls.setTextFormat(Qt.TextFormat.PlainText)
             self.history_button = QToolButton()
             self.history_button.setText(tr("History"))
-            self.history_button.setToolTip(tr("The pages visited in this run (not kept)"))
+            self.history_button.setToolTip(tr("List the pages visited in this run, to go back to one (not kept)"))
             self.history_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
             self.history_menu = QMenu(self)
             self.history_menu.aboutToShow.connect(self.fill_history)
             self.history_button.setMenu(self.history_menu)
             self.sign_in_button = QToolButton()
             self.sign_in_button.setText(tr("Sign in…"))
-            self.sign_in_button.setToolTip(tr("The sign-in pages of the agents' providers"))
+            self.sign_in_button.setToolTip(tr("Open the sign-in page of an agent's provider"))
             self.sign_in_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
             self.sign_in_menu = quick_menu(QMenu(self), self.open_url)
             self.sign_in_button.setMenu(self.sign_in_menu)
             self.external = QPushButton(tr("Open in the system browser"))
-            self.external.setToolTip(tr("This page in your usual browser"))
+            self.external.setToolTip(tr("Open this page in your usual browser"))
             self.external.clicked.connect(lambda _=False: self.open_externally())
             for widget in (self.back, self.forward, self.reload):
                 top.addWidget(widget)

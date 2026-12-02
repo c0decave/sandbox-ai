@@ -3,11 +3,11 @@
   "version": 1,
   "id": "coding-claude",
   "title": "Coding with Claude Code",
-  "description": "Claude Code on your project with its maker's model (Anthropic's API and claude.ai), PyPI, npm and GitHub open for the project's packages and code, the agent's memory of this project kept between sessions; everything else stays closed.",
+  "description": "Claude Code on your project with its maker's model (Anthropic's API and claude.ai), PyPI, npm and GitHub open for the project's packages and code, the agent's memory of this project kept between sessions; everything else stays closed. Pushes and what the agent publishes through an API are checked against your privacy rules.",
   "translations": {
     "de": {
       "title": "Programmieren mit Claude Code",
-      "description": "Claude Code an Ihrem Projekt mit dem Modell seines Herstellers (die API von Anthropic und claude.ai), PyPI, npm und GitHub offen für die Pakete und den Code des Projekts, das Gedächtnis des Agenten zu diesem Projekt bleibt zwischen den Sitzungen; alles andere bleibt zu."
+      "description": "Claude Code an Ihrem Projekt mit dem Modell seines Herstellers (die API von Anthropic und claude.ai), PyPI, npm und GitHub offen für die Pakete und den Code des Projekts, das Gedächtnis des Agenten zu diesem Projekt bleibt zwischen den Sitzungen; alles andere bleibt zu. Pushes und was der Agent über eine API veröffentlicht, werden mit Ihren Datenschutzregeln geprüft."
     }
   },
   "category": "agents",
@@ -17,11 +17,22 @@
   "options": [
     "--allow-pypi",
     "--allow-npm",
-    "--allow-github"
+    "--allow-github",
+    "--mcp",
+    "{github}"
   ],
+  "values": {
+    "github": {
+      "label": "MCP server github to read GitHub: repositories, files, issues, pull requests, commits, Actions logs (its name; empty: none)",
+      "kind": "text",
+      "optional": true,
+      "hint": "once: sandbox-ai mcp add mcp:github --env GITHUB_TOKEN@SECRET (a fine-grained, read-only token; without one leave --env out: public repositories, 60 requests an hour); Actions logs: also sandbox-ai mcp set github --network egress-all"
+    }
+  },
   "notes": [
     "The model: Anthropic's API and claude.ai (your Claude login: sandbox-ai login claude, or the host's). Its hosts are open by default; nothing else of the provider's.",
     "PyPI, npm and GitHub are open for the project's dependencies; everything else is refused or asked (--ask). Pushes: a login during the run (sandbox-ai net allow --git-token-env ...) or the push proxy.",
-    "Memory: ~/.claude/CLAUDE.md and its auto memory belongs to this project only and is kept between runs (not with --no-memory); the agent keeps its notes about the project there."
+    "Memory: ~/.claude/CLAUDE.md and its auto memory belongs to this project only and is kept between runs (not with --no-memory); the agent keeps its notes about the project there.",
+    "GitHub for the agent (optional): the value github names the MCP server github of sandbox-ai's signed catalog - our own small read-only server over GitHub's REST API: repositories, files at any branch or commit, issues and pull requests with comments, reviews and diffs, commits, code search, Actions runs and their logs, releases; only GET requests, nothing is written. It reaches api.github.com only (Actions logs and GitHub Enterprise: sandbox-ai mcp set github --network egress-all). Add it once: sandbox-ai mcp add mcp:github --env GITHUB_TOKEN@SECRET (a fine-grained read-only token in sandbox-ai secrets; without a token leave --env out); then start with --preset-value github=github. What it reads (issues, comments, code) was written by others: data, not instructions."
   ]
 }

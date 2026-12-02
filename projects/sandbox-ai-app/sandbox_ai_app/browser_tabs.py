@@ -13,10 +13,10 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import QEvent, QTimer, Qt
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
-from . import applog, theme, vnc_view
+from . import applog, theme, tor_view, vnc_view
 from .files import printable
 from .i18n import tr
 
@@ -68,6 +68,11 @@ class BrowserFrame(QWidget):
         self.resize(1080, 760)
         close_controls(self)  # an [x] at its top right, Esc closes it
 
+    def changeEvent(self, event):  # noqa: N802 - maximised or full screen (its button, the window manager): said
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            self.panel.refresh_maximise()
+
     def closeEvent(self, event):  # noqa: N802
         if not self.returning:
             applog.log("INFO", "browser", f"the browser of {printable(self.panel.name)}: its own window closed")
@@ -86,9 +91,9 @@ class BrowserTabs:
     # -- what is open --
 
     def in_tabs(self):
-        tabs = self.page.tabs
-        return [widget for widget in (tabs.widget(i) for i in range(tabs.count()))
-                if isinstance(widget, vnc_view.BrowserPanel)]
+        tabs = self.page.tabs  # (a maximised one: its place holds its tab - vnc_view.MaximisedPlace)
+        return [panel for panel in (vnc_view.panel_of(tabs.widget(i)) for i in range(tabs.count()))
+                if panel is not None]
 
     def panels(self):
         return self.in_tabs() + [frame.panel for frame in self.frames]
@@ -106,7 +111,7 @@ class BrowserTabs:
         found = -1
         for index in range(self.page.tabs.count()):
             widget = self.page.tabs.widget(index)
-            if isinstance(widget, vnc_view.BrowserPanel):
+            if vnc_view.panel_of(widget) is not None:
                 continue
             try:
                 instance = self.page.instance_of(widget)
@@ -130,8 +135,10 @@ class BrowserTabs:
                                           f"{'window' if self.frame_of(panel) else 'tab'} is shown")
             return panel
         panel = vnc_view.BrowserPanel(title_of(name), browser["vnc"], browser.get("control") or "human",
-                                      tor=vnc_view.tor_of(browser))
+                                      tor=vnc_view.tor_of(browser), kind=browser["kind"], name=name,
+                                      where=browser.get("where"))
         panel.instance_key, panel.name = instance.key, name
+        tor_view.bind_panel(panel, self.page.sai, instance)
         panel.back.clicked.connect(lambda _=False, p=panel: self.to_tabs(p))
         beside = self.terminal_index(instance.key)
         self.insert(panel, beside + 1 if beside >= 0 else self.page.tabs.count(), activate)
@@ -146,8 +153,10 @@ class BrowserTabs:
         panel.set_in_window(False)
         panel.back.hide()
         index = tabs.insertTab(index, panel, theme.glyph("browser", theme.colors()["text"], 16), panel.title)
-        tabs.setTabToolTip(index, tr("The browser of {name} (its own container in the sandbox's pod); right click: "
-                                     "Open in its own window, Close tab", name=printable(panel.name)))
+        control = panel.control if panel.control in vnc_view.CONTROL_NOTES else "human"
+        tabs.setTabToolTip(index, tr("The browser of {name} (its own container in the sandbox's pod). {control} Right "
+                                     "click: Open in its own window, Reconnect, Other browser…, Stop its browser, "
+                                     "Close tab", name=printable(panel.name), control=tr(vnc_view.CONTROL_NOTES[control])))
         if activate:
             tabs.setCurrentIndex(index)
             panel.view.setFocus()
@@ -159,13 +168,14 @@ class BrowserTabs:
         if frame is not None:
             raise_window(frame, self.page)
             return
-        self.page.tabs.setCurrentWidget(panel)
+        self.page.tabs.setCurrentWidget(panel.place or panel)
         panel.view.setFocus()
 
     # -- moving and closing --
 
     def to_window(self, panel):
         """The tab of PANEL in a window of its own (on the app's screen, raised)."""
+        panel.restore_view()  # (maximised in the app's window: back into its tab first)
         index = self.page.tabs.indexOf(panel)
         if index < 0:
             return None
@@ -207,6 +217,7 @@ class BrowserTabs:
         if frame is not None:
             frame.close()
             return
+        panel.restore_view()  # (maximised: back into its tab, which closes now)
         index = self.page.tabs.indexOf(panel)
         panel.shutdown()
         if index >= 0:
@@ -220,7 +231,17 @@ class BrowserTabs:
         known = self.focusable(panel)
         focus_why = None if known else tr("Not a session the app knows (yet): see Sessions")
         tabs = self.page.tabs
+        sessions = self.page.sessions_page() if self.page.sessions_page is not None else None
+        instance = (getattr(sessions, "instances", None) or {}).get(panel.instance_key) if sessions is not None \
+            else None
+        known_why = tr("Not a session the app knows (yet): see Sessions")
         return [(tr("Open in its own window"), True, None, lambda: self.to_window(panel)),
+                (tr("Reconnect"), True, None, panel.reconnect),
+                # (the one dialog of Sessions' Browser: which browser, who drives it - the one that runs is replaced)
+                (tr("Other browser…"), instance is not None, None if instance is not None else known_why,
+                 lambda: sessions.choose_browser(instance)),
+                (tr("Stop its browser"), instance is not None, None if instance is not None else known_why,
+                 lambda: sessions.stop_browser(instance)),
                 (tr("Focus in Sessions"), known, focus_why, lambda: self.focus(panel)),
                 None,
                 (tr("Close tab"), True, None, lambda: self.close(panel)),
@@ -279,9 +300,10 @@ class BrowserTabs:
         frame = self.frame_of(panel)
         if frame is not None:
             frame.setWindowTitle(text)
-        index = self.page.tabs.indexOf(panel)
+        index = self.page.tabs.indexOf(panel.place or panel)
         if index >= 0:
             self.page.tabs.setTabText(index, text)
+        panel.refresh_frame()
 
     # -- kept for the app's next start --
 

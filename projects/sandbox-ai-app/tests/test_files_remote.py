@@ -140,7 +140,7 @@ def test_folders_files_the_editor_markdown_properties_and_delete(served, wait):
     assert page.properties(left) is True, "read in the background first"
     assert wait(lambda: len(page.dialogs) > count, 10)
     dialog = page.dialogs[-1]
-    assert wait(lambda: not dialog.counting) and "in 1 file(s) and 1 folder(s)" in dialog.size.text()
+    assert wait(lambda: not dialog.counting) and "; files: 1, folders: 1" in dialog.size.text()
     assert not any(b.text() == "Owner…" for b in dialog.findChildren(QtWidgets.QPushButton)), "no owner change"
     dialog.close()
     select(left, "a.txt")

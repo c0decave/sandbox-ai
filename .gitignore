@@ -21,3 +21,8 @@ evidence/
 # The desktop app's board layout beside it: node positions keyed by host paths.
 .sandbox-ai.board.json
 .claude/settings.local.json
+# scripts/i18n_coverage.py's chunks of what each added language still misses: written again by every run.
+/scripts/i18n_chunks/
+
+# the temporary file of a remote upload (sandbox_ai_app.remote), never project content
+.sandbox-ai-app-*.part

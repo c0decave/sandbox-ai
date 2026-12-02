@@ -104,7 +104,7 @@ def test_the_start_form_picks_by_use_case_and_starts_with_it(tmp_path):
     assert result["agent"] == "opencode" and result["model"] == f"studio:{MID}"
     hint = result["hint"]
     assert hint.startswith(f"Choice: studio:{MID} in OpenCode (rank 1) · solved it 2 of 2 in OpenCode")
-    assert "Measured: round 4: debug 2/2, 2026-11-17" in hint and "Settings over the model profile: temperature 0.5" in hint
+    assert "Measured: round 4: debug 2/2, 2026-11-17" in hint and "Settings overriding the model profile: temperature 0.5" in hint
     assert "fits: about 46 GB of 48 GB" in hint
     assert result["known"] == ["✗ Qwen Code: changed the tests", "? servers other than LM Studio: not measured"]
     options = json.loads(result["started"]["options"])

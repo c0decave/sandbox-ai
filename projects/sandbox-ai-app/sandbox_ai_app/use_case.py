@@ -133,7 +133,7 @@ def choice_text(found):
         lines.append(tr("Measured: {evidence}", evidence=printable(", ".join(
             filter(None, [str(choice["evidence"]), str(choice.get("date") or "")])))))
     if choice.get("settings_text"):
-        lines.append(tr("Settings over the model profile: {settings}", settings=printable(choice["settings_text"])))
+        lines.append(tr("Settings overriding the model profile: {settings}", settings=printable(choice["settings_text"])))
     for key in ("fit_text", "note"):
         if choice.get(key):
             lines.append(printable(str(choice[key])))
@@ -244,7 +244,7 @@ def pair_text(pair):
             filter(None, [str(pair["evidence"]), str(pair.get("date") or "")])))))
     lines += ["✗ " + printable(str(text)) for text in pair.get("fails") or []]
     if pair.get("settings_text"):
-        lines.append(tr("Settings over the model profile: {settings}", settings=printable(pair["settings_text"])))
+        lines.append(tr("Settings overriding the model profile: {settings}", settings=printable(pair["settings_text"])))
     if pair.get("fit_text"):
         lines.append(printable(str(pair["fit_text"])))
     note = agent_note(pair)

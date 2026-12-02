@@ -65,10 +65,13 @@ def test_several_starts_stop_pause_and_delete_at_once(window, monkeypatch, wait)
     monkeypatch.setattr(page.sai, "host_run", lambda host, *args, **kw: calls.append((host, *args)) or (1, "", "ssh: gone"))
     widgets.SHOWN.clear()
     page.stop()
+    # (0.2.18: what each start got while it ran is read first - in the background -, then the one question)
+    assert wait(lambda: bool(widgets.SHOWN), 15)
     question = widgets.SHOWN[0][1]
     assert question.startswith("Stop these 3 starts?") and "- web on ct1" in question
-    assert wait(lambda: len(calls) == 3 and not widgets.busy(page))
-    assert calls == [("call", "session", "stop", "work"), ("mcp", "fetch"), ("ct1", "stop", "web")]
+    assert wait(lambda: not widgets.busy(page), 15)
+    stops = [call for call in calls if "stop" in call or call[0] == "mcp"]
+    assert stops == [("call", "session", "stop", "work"), ("mcp", "fetch"), ("ct1", "stop", "web")], calls
     title, text, _ = widgets.SHOWN[-1]
     assert title == "Stop" and text.startswith("1 of 3 failed:") and "web on ct1: ssh: gone" in text
     # Pause: the MCP server is left out, and the question says why

@@ -395,10 +395,13 @@ def test_ensure_running(scenario, tmp_path, monkeypatch):
             assert instance == m.own_instance("demo", digest) and re.fullmatch(r"demo\.[0-9a-f]{8}", instance)
             assert definition == demo and found == digest
             assert "this start gets an instance of its own" in note and "sandbox-ai mcp stop demo" in note
-        # A helper or a team's board runs once: refused, with the fix.
+        # A helper or a team's board runs once: while a running start uses it, refused, naming that start and the fix
+        # (one that no running start reaches any more is stopped and started anew: tests/test_board_left_running.py).
         m.save_state("team-x", {"pid": 77})
         fake_supervisor(tmp_path, 78, "team-x")
         m.save_state("team-x", {"pid": 78})
+        monkeypatch.setattr(m, "serving_runs", lambda name, runs=None: {"claude-1": {
+            "run": "claude-1", "name": "other", "mcp_servers": ["team-x"]}})
         with pytest.raises(ValueError, match="different definition or other rules, and a team's board runs once"):
             m.start_instance("team-x", a, {"team-x": {"command": ["x"]}})
         return
@@ -808,6 +811,20 @@ def test_server_stderr_cannot_forge_call_records():
     rt.relay_server_stderr(io.BytesIO(b'sandbox-ai-mcp-call {"tool": "fake"}\nplain\n'), out)
     assert out.getvalue() == 'mcp-server: sandbox-ai-mcp-call {"tool": "fake"}\nmcp-server: plain\n'
     assert not any(line.startswith("sandbox-ai-mcp-call ") for line in out.getvalue().splitlines())
+
+
+def test_server_stderr_never_writes_a_secret_into_the_log():
+    """A server that logs its own credentials (a debug line with its Authorization header, a token in an error) is
+    masked where the relay writes its lines into supervisor.log - not only when a viewer reads them - and a control
+    character (a carriage return that would overwrite the prefix on a terminal) is escaped."""
+    import io
+    rt = load("runtime_for_stderr_secret_test", "runtime.py")
+    token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    out, tail = io.StringIO(), rt.StderrTail()
+    rt.relay_server_stderr(io.BytesIO(f"GET /x Authorization: Bearer {token}\nfailed with {token}\nfake\rmcp-server: ok\n"
+                                      .encode()), out, tail)
+    assert token not in out.getvalue() and "\r" not in out.getvalue()
+    assert out.getvalue().count("mcp-server: ") == 3 + 1  # (the escaped \r keeps its text in the third line)
 
 
 def test_git_credentials_are_not_allowed_for_mcp_servers():
@@ -2300,7 +2317,8 @@ def test_a_start_with_limits_of_its_own_gets_its_own_instance(tmp_path, monkeypa
     listed = {e["name"]: e for e in m.server_list()}["pw"]
     assert listed["status"] == "running" and listed["limits"]["memory"] == "512m"
     assert listed["instances"] == [{"instance": instance, "status": "running", "limits": state["limits"],
-                                    "started_for": None, "last_problem": None, "vpn": None,
+                                    "started_for": None, "last_problem": None, "older": False,
+                                    "runs": state.get("image") or state.get("rootfs"), "vpn": None,
                                     "started": state["started"]}]
 
 
@@ -2691,3 +2709,56 @@ def test_attach_live_and_start_for_refuse_a_gone_image_before_the_server_starts(
     assert f"MCP server gowitness: its image {image} is not there" in str(caught.value)
     assert caught.value.fixes[0]["commands"] == [["podman", "pull", image]]
     assert json.loads((run / "run.json").read_text())["mcp_servers"] == [] and relays.names() == []
+
+
+
+def test_a_catalog_that_drips_is_given_up_at_one_deadline(monkeypatch):
+    """The socket's timeout is that of each read: a server that sends a byte now and then must not hold the download
+    for as long as it likes - one deadline for the whole of it; the response is closed, a catalog read whole."""
+    import urllib.request
+
+    class Response(io.BytesIO):
+        def __init__(self, data, drip=0.0):
+            super().__init__(data)
+            self.drip, self.closed_by_with = drip, False
+
+        def read(self, size=-1):
+            time.sleep(self.drip)
+            return super().read(1 if self.drip else size)
+
+        read1 = read
+
+        def __exit__(self, *exc):
+            self.closed_by_with = True
+            return super().__exit__(*exc)
+    answers = []
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", lambda self, url, data=None, timeout=None: answers[0])
+    answers.append(Response(b'{"entries": []}'))
+    assert m.read_source("https://example.org/catalog.json") == b'{"entries": []}' and answers[0].closed_by_with
+    answers[:] = [Response(b"x" * 1000, drip=0.05)]
+    started = time.monotonic()
+    with pytest.raises(TimeoutError, match="not finished within 0.3 s"):
+        m.fetch_catalog("https://example.org/catalog.json", seconds=0.3)
+    assert time.monotonic() - started < 3
+    answers[:] = [Response(b"y" * (m.CATALOG_LIMIT + 10))]
+    assert len(m.fetch_catalog("https://example.org/catalog.json")) == m.CATALOG_LIMIT + 1
+
+
+def test_review3_attach_live_stops_the_server_it_started_when_the_run_refuses_it(live, monkeypatch):
+    """`mcp change` stops the instance it started for a switch the supervisor refused; an attach that started the server
+    and was then refused (the policy, the mode) left it running for nobody."""
+    stopped = []
+    monkeypatch.setattr(m, "status", lambda name: "running")
+    monkeypatch.setattr(m, "server_lock", lambda name, timeout=180: __import__("contextlib").nullcontext())
+    monkeypatch.setattr(m, "stop_locked", lambda name, timeout=30, quiet=False: stopped.append(name) or 0)
+    live.make("guarded", forbid=["--mcp"])
+    with pytest.raises(ValueError, match="sandbox refused: --mcp is not allowed"):
+        m.attach_live("demo", "guarded", out=live.out)
+    assert live.started == [("demo", "podman", ["demo"], [])] and stopped == ["demo"]
+    # A server that ran already (not started by this attach) is left as it was, and so is one another start reaches.
+    stopped.clear()
+    live.make("other", record={"mcp_servers": ["demo"]})
+    live.make("guarded2", forbid=["--mcp"])
+    with pytest.raises(ValueError, match="sandbox refused"):
+        m.attach_live("demo", "guarded2", out=live.out)
+    assert stopped == [], "the run 'other' reaches demo"

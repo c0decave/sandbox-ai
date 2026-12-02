@@ -313,7 +313,7 @@ def test_properties_read_on_their_own_wait_for_a_slow_file_system(tmp_path, qapp
         return real(root, items)
     monkeypatch.setattr(files, "entry_infos", slow)
     dialog = PropertiesDialog(None, files.Root(tmp_path), [("f.txt", "f.txt")], str(tmp_path), False)
-    assert not dialog.infos and "Read in the background first" in dialog.note.text()
+    assert not dialog.infos and "Not read yet" in dialog.note.text()
     dialog.close()
 
 

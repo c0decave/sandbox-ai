@@ -447,11 +447,11 @@ class KitsPage(QWidget):
             "running sandbox; what it writes goes to the log window."))
         self.install_button.clicked.connect(lambda _=False: self.install(False))
         self.update_button = QPushButton(tr("Update installed plugins"))
-        self.update_button.setToolTip(tr("sandbox-ai plugins claude --update, in the background: the marketplaces "
-                                         "and the installed plugins fetched again"))
+        self.update_button.setToolTip(tr("Fetch the marketplaces and the installed plugins again, in the background "
+                                         "(sandbox-ai plugins claude --update)"))
         self.update_button.clicked.connect(lambda _=False: self.install(True))
         self.status_button = QPushButton(tr("Show what is installed"))
-        self.status_button.setToolTip(tr("sandbox-ai plugins --status: the plugins declared and installed"))
+        self.status_button.setToolTip(tr("Show the plugins declared and installed (sandbox-ai plugins --status)"))
         self.status_button.clicked.connect(lambda _=False: self.plugin_status())
         store_layout.addWidget(flow(self.install_button, self.update_button, self.status_button))
         self.store_hint = explanation(tr(
@@ -489,7 +489,8 @@ class KitsPage(QWidget):
         holder_layout = QVBoxLayout(holder)
         holder_layout.setContentsMargins(0, 0, 0, 0)
         self.new_button = QPushButton(tr("New kit…"))
-        self.new_button.setToolTip(tr("sandbox-ai kits new: a kit of your own in ~/.local/share/sandbox-ai/kits"))
+        self.new_button.setToolTip(tr("Create a kit of your own in ~/.local/share/sandbox-ai/kits (sandbox-ai kits "
+                                      "new)"))
         self.new_button.clicked.connect(lambda _=False: self.new_kit())
         self.use_button = QPushButton(tr("Use in the current project…"))
         self.use_button.setProperty("role", "primary")
@@ -501,10 +502,12 @@ class KitsPage(QWidget):
         self.add_menu = QMenu(tr("Add to the kit"), self.add_menu_button)
         self.add_menu.setToolTipsVisible(True)
         self.skill_button = self.add_menu.addAction(tr("Skill from a folder…"))
-        self.skill_button.setToolTip(tr("sandbox-ai kits add-skill: a copy of a skill folder (with its SKILL.md)"))
+        self.skill_button.setToolTip(tr("Copy a skill folder (with its SKILL.md) into the kit (sandbox-ai kits "
+                                        "add-skill)"))
         self.skill_button.triggered.connect(lambda _=False: self.add_skill())
         self.new_skill_button = self.add_menu.addAction(tr("New skill…"))
-        self.new_skill_button.setToolTip(tr("sandbox-ai kits new-skill: a skill from sandbox-ai's template, to edit"))
+        self.new_skill_button.setToolTip(tr("Make a skill from sandbox-ai's template, to edit (sandbox-ai kits "
+                                            "new-skill)"))
         self.new_skill_button.triggered.connect(lambda _=False: self.new_skill())
         self.plugin_button = self.add_menu.addAction(tr("Plugin by its name…"))
         self.plugin_button.setToolTip(tr(
@@ -513,12 +516,12 @@ class KitsPage(QWidget):
             "tab."))
         self.plugin_button.triggered.connect(lambda _=False: self.add_plugin())
         self.marketplace_button = self.add_menu.addAction(tr("Marketplace…"))
-        self.marketplace_button.setToolTip(tr("sandbox-ai kits add-marketplace: where the kit's plugins come from "
-                                              "(GitHub OWNER/REPO or a Git URL)"))
+        self.marketplace_button.setToolTip(tr("Add where the kit's plugins come from: GitHub OWNER/REPO or a Git URL "
+                                              "(sandbox-ai kits add-marketplace)"))
         self.marketplace_button.triggered.connect(lambda _=False: self.add_marketplace())
         self.hook_button = self.add_menu.addAction(tr("Hook…"))
-        self.hook_button.setToolTip(tr("sandbox-ai kits add-hook: a hook script, a hooks.json or a plugin module "
-                                       "(OpenCode, OpenCode 2, Pi); it runs once approved"))
+        self.hook_button.setToolTip(tr("Add a hook script, a hooks.json or a plugin module (OpenCode, OpenCode 2, Pi) "
+                                       "to the kit; it runs once approved (sandbox-ai kits add-hook)"))
         self.hook_button.triggered.connect(lambda _=False: self.add_hook())
         self.add_menu_button.setMenu(self.add_menu)
         self.remove_button = QPushButton(tr("Remove from the kit…"))
@@ -526,14 +529,14 @@ class KitsPage(QWidget):
         self.trust_button = QPushButton(tr("Review and approve hooks…"))
         self.trust_button.clicked.connect(lambda _=False: self.trust_hooks())
         self.revoke_button = QPushButton(tr("Take the hooks' approval back"))
-        self.revoke_button.setToolTip(tr("sandbox-ai kits trust-hooks --revoke: the kit's hooks no longer run"))
+        self.revoke_button.setToolTip(tr("Stop the kit's hooks from running (sandbox-ai kits trust-hooks --revoke)"))
         self.revoke_button.clicked.connect(lambda _=False: self.revoke_hooks())
         # A kit, or the skill or plugin chosen in "What it brings", to a sandbox that runs now (kits|plugins attach):
         # the running start chosen in the dialog, of this machine or a host.
         self.give_button = QPushButton(tr("Give to a running sandbox…"))
-        self.give_button.setToolTip(tr("sandbox-ai kits attach / plugins attach: the selected kit (or the skill or "
-                                       "plugin selected in What it brings) given to a sandbox while it runs, "
-                                       "read-only; the agent sees it at once, after a command or once started again"))
+        self.give_button.setToolTip(tr("Give the selected kit (or the skill or plugin selected in What it brings) to "
+                                       "a running sandbox, read-only; the agent sees it at once, after a command or "
+                                       "once started again (sandbox-ai kits attach, plugins attach)"))
         self.give_button.clicked.connect(lambda _=False: self.give())
         self.delete_button = QPushButton(tr("Delete kit…"))
         self.delete_button.setProperty("role", "danger")
@@ -618,8 +621,8 @@ class KitsPage(QWidget):
         self.fetch_button.clicked.connect(lambda _=False: self.fetch_lists())
         self.market_new_button = QPushButton(tr("Add a marketplace by its source…"))
         self.market_new_button.setAccessibleName(tr("Add a marketplace to the kit by its source"))
-        self.market_new_button.setToolTip(tr("sandbox-ai kits add-marketplace: a marketplace not listed here, from "
-                                             "GitHub (OWNER/REPO) or a Git server (https://…)"))
+        self.market_new_button.setToolTip(tr("Add a marketplace not listed here, from GitHub (OWNER/REPO) or a Git "
+                                             "server (https://…) (sandbox-ai kits add-marketplace)"))
         self.market_new_button.clicked.connect(lambda _=False: self.new_marketplace())
         holder_layout.addWidget(flow(self.fetch_button, self.market_new_button))
         self.market_hint = plain_label(role="secondary")
@@ -864,7 +867,11 @@ class KitsPage(QWidget):
                         # what Give to a running sandbox… gives of it: the entry's own file or folder
                         given = {"skills": "skill", "commands": "command", "prompts": "command",
                                  "agents": "agent_file"}[key]
-                        item.setData(0, Qt.ItemDataRole.UserRole, (given, f"{info.get('path')}/{key}/{value}"))
+                        # (a built-in kit's skills are one folder beside its agents', which kitctl names: kits.shared_skills)
+                        shared = info.get("shared_skills") if key == "skills" else None
+                        where = shared.get(value) if isinstance(shared, dict) else None
+                        item.setData(0, Qt.ItemDataRole.UserRole,
+                                     (given, where if isinstance(where, str) else f"{info.get('path')}/{key}/{value}"))
                         child.addChild(item)
                     top.addChild(child)
             if info.get("memory"):
@@ -981,13 +988,13 @@ class KitsPage(QWidget):
                      tr("The kit has no hooks.") if not with_hooks else
                      tr("sandbox-ai's own skill has no hooks to approve.") if kind == "always" else None)
         set_enabled(self.trust_button, trust_why is None, trust_why,
-                    tooltip=tr("sandbox-ai kits trust-hooks, in a terminal: shows every hook and the full text of "
-                               "every file; you approve there"))
+                    tooltip=tr("Approve the kit's hooks in a terminal, which shows every hook and the full text of "
+                               "every file (sandbox-ai kits trust-hooks)"))
         approved = kit is not None and any(hooks_of(info) and hooks_of(info).get("trusted")
                                            for info in kit_agents(kit).values())
         set_enabled(self.revoke_button, trust_why is None and approved,
                     trust_why or tr("No hook of this kit is approved."),
-                    tooltip=tr("sandbox-ai kits trust-hooks --revoke: the kit's hooks no longer run"))
+                    tooltip=tr("Stop the kit's hooks from running (sandbox-ai kits trust-hooks --revoke)"))
         kits = self.chosen_kits()
         if len(kits) > 1:  # several: Delete kit… takes your own of them; what acts on one kit waits
             why = tr("Acts on one row: {count} are selected.", count=len(kits))
@@ -1037,7 +1044,7 @@ class KitsPage(QWidget):
         if isinstance(error, backend.HostTooOld):
             self.market_old = True
             self.clear_markets(tr("The sandbox-ai on {host} has no marketplace browser yet (it came with 0.1.78): "
-                                  "update the host (Hosts › Update). Its kits on the tab Kits work as before.",
+                                  "update the host (Hosts › Update sandbox-ai). Its kits on the tab Kits work as before.",
                                   host=self.hosts.label(host)))
         elif error is not None:
             self.clear_markets(tr("Cannot list the marketplaces: {error}", error=printable_text(error)))

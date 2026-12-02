@@ -289,6 +289,17 @@ def test_an_empty_form_label_goes_with_its_explanation(qapp):
 # English text (its beginning) -> why it stays shown with the setting off. A secondary-role label with a fixed text,
 # or a longer label without a role, is an explanation (widgets.explanation) or listed here.
 KEPT = {
+    # a resume's question about what the last run released for the run (stop_keep.ask_again): what is asked, and why
+    # an item is not offered - the question itself, not an explanation
+    "What their last run released for the run, not saved at the stop.": "what the resume's question asks about, and "
+                                                                          "that an address may have moved on (a warning)",
+    "Not offered: {what}: {why}": "why an item is not offered again (a fact of the question)",
+    # the Board beside a running start (board_live_parts.py): what the sandbox has now, and the command that adds it
+    "● {what}: in {start} now, not on the Board": "a part's state in the running sandbox (a fact, not an explanation)",
+    "Now: sandbox-ai {command} {start}": "the command that adds it now (what to type, selectable)",
+    # the operator window's pane that cannot show what it is for (operator_window.py): why it is empty
+    "Only while it runs.": "why a pane is empty (its shell needs a running sandbox)",
+    "The sandbox-ai on {host} is {version}: sandbox-ai shell needs": "why a pane is empty (a host to update)",
     # empty lists and placeholders: what is (not) there
     "Nothing is waiting for an answer.": "empty list",
     "No devices given to it.": "empty list",
@@ -304,14 +315,14 @@ KEPT = {
     # status lines: what is going on now
     "Reading your images (sandbox-ai images list)…": "progress",
     "Reading the kits (sandbox-ai kits list)…": "progress",
-    "Reading the model servers (sandbox-ai llm list)…": "progress",
-    "Asking the model servers for their models": "progress",
+    "Reading the LLM servers (sandbox-ai llm list)…": "progress",
+    "Asking the LLM servers for their models": "progress",
     "Reading the session's folders…": "progress",
     "This sandbox-ai cannot list its kits": "status: an older sandbox-ai, what to do instead",
     "This sandbox-ai records no safeguards yet; update it.": "status: an older sandbox-ai",
     "This sandbox-ai has no loop guard layers yet: update it.": "status: an older sandbox-ai",
-    "Load the catalogs to set the folders": "status: what to do to see more",
-    "Load the catalogs to see the variables": "status: what to do to see more",
+    "Reload catalogs offers the folders": "status: what to do to see more",
+    "Reload catalogs shows the variables": "status: what to do to see more",
     "{count} question(s); each can be changed later": "result",
     "gets the copy when it is shared": "status of a host (Share with hosts)",
     "not copied yet": "status of a host (Share with hosts)",
@@ -330,7 +341,7 @@ KEPT = {
     "Last connections of this run to it, from its log": "whose words the log lines are (inside Details)",
     "Which topic? A tour shows it": "the question of the dialog",
     # consequences and risks: what must be read to act safely
-    "Terminal tabs show what sandboxes and agents print": "a dangerous choice (Chromium's sandbox off)",
+    "Terminal tabs draw with Chromium, whose own sandbox": "a dangerous choice (Chromium's sandbox off)",
     "Devices weaken the isolation": "a risk",
     "The report holds no secret, but it names hosts": "pass on with care",
     "What a session's login file says about its account": "the agent wrote it: not checked",
@@ -343,6 +354,10 @@ KEPT = {
     "This is a Git server: give the secret": "the choice below depends on it",
     "The file holds this machine's folder paths": "pass the file on knowingly",
     "The app cannot play videos here": "the question of the dialog",
+    "Which browser opens now in {start}? It runs beside": "the question of the dialog",
+    "Which browser replaces the {kind} of {start}? That one ends": "the question of the dialog, and what the replacing ends",
+    "tor's warnings and errors (newest last)": "the heading of the list below it (what the list is), not an explanation",
+    "Only in a Tor start (a Tor profile as its VPN)": "why a choice is greyed out (in place of its line)",
     "The videos about the app's pages are not on this computer": "status and where to put them",
 }
 
@@ -538,3 +553,101 @@ def test_the_approvals_page_says_each_thing_once(window, qapp):
                                                                                  widgets.Explanation), \
         "how the sandbox runs is its state: shown"
     assert isinstance(page.details_box.layout(), QLayout)
+
+
+# -- short and precise (user 2026-11-24: "Immer KURZ und PRÄGNANT erklären. Merken.") --
+
+# The most characters an explanation may have, English and German (German words are longer). Chosen from the texts
+# as they were on 2026-11-26 (docs/reviews/explanations-2026-11-26.md): the clear ones fit, every longer one was a
+# list of nouns that said too little or too much at once. A longer one is listed below with its reason. Polish and
+# Finnish (lang/, their words as long as German's) have the German limits.
+LIMITS = {"explanation": (300, 360), "tooltip": (300, 370), "part": (280, 320), "question": (240, 290)}
+LIMIT_COLUMN = {"en": 0, "de": 1, "pl": 1, "fi": 1}
+LONGER = {  # English beginning -> why it may be longer than its kind's limit
+    "Off (the default): files that look like logins or keys": "what is shown of secret files and what an export does "
+                                                              "with them: security facts, none to leave out",
+    "Copy: select with the mouse": "the terminal's keys for copy, paste and links on Linux and macOS: a reference",
+}
+
+
+def explanation_texts():
+    """[(where, kind of text, English text)] of the explanations the app writes as fixed texts: every
+    widgets.explanation(...), every button's tooltip (button(text, tip), setToolTip(...)), the Board's parts (their
+    help: the palette's tooltip and the first page of the first setup) and the first setup's questions."""
+    found = []
+    for path in sorted(APP.glob("*.py")):
+        if path.name == "i18n.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        names = constants(tree)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            name = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", "")
+            where = f"{path.name}:{node.lineno}"
+            if name == "explanation" and node.args:
+                found += [(where, "explanation", text) for text in literal(node.args[0], names)]
+            elif name == "setToolTip" and node.args:
+                arg = node.args[0]
+                if isinstance(arg, ast.Call) and getattr(arg.func, "id", "") == "safe_tooltip" and arg.args:
+                    arg = arg.args[0]
+                found += [(where, "tooltip", text) for text in literal(arg, names)]
+            elif name == "button" and len(node.args) >= 2:
+                found += [(where, "tooltip", text) for text in literal(node.args[1], names)]
+            elif name == "Kind":
+                found += [(where, "part", text) for kw in node.keywords if kw.arg == "help"
+                          for text in literal(kw.value, names)]
+            elif name == "Question" and len(node.args) >= 3:
+                found += [(where, "question", text) for text in literal(node.args[2], names)]
+    return found
+
+
+def too_long(text, kind, language):
+    limit = LIMITS[kind][LIMIT_COLUMN[language]]
+    return len(i18n.tr(text)) > limit and not any(text.startswith(key) for key in LONGER)
+
+
+@pytest.mark.parametrize("language", i18n.LANGUAGES)
+def test_an_explanation_is_short(language):
+    """Each fixed explanation within its kind's limit, in every language (Polish and Finnish: German's limits): what
+    the thing is for and what happens, without the list of everything around it."""
+    found = explanation_texts()
+    assert len(found) >= 800, len(found)
+    assert {kind for _, kind, _ in found} == set(LIMITS)
+    i18n.set_language(language)
+    try:
+        limit = {kind: LIMITS[kind][LIMIT_COLUMN[language]] for kind in LIMITS}
+        long = [f"{where} ({kind}, {len(i18n.tr(text))} > {limit[kind]}): {i18n.tr(text)[:70]}"
+                for where, kind, text in found if too_long(text, kind, language)]
+    finally:
+        i18n.set_language("en")
+    assert long == [], "shorten it (or list it in LONGER with the reason)"
+    unused = [key for key in LONGER if not any(text.startswith(key) for _, _, text in found)]
+    assert unused == [], "LONGER names no text that is not there any more"
+
+
+def words(text):
+    return {word.strip(".,:;()…*").lower() for word in text.split()} - {""}
+
+
+def says_more(heading, text):
+    """TEXT explains HEADING: not the same words again (nor a few of them)."""
+    return bool(words(text) - words(heading))
+
+
+def test_an_explanation_says_more_than_its_heading():
+    """A part's help, a question's explanation and a button's tooltip never only repeat its own name."""
+    from sandbox_ai_app import board as B, guide
+    same = [f"part {key}: {kind.help}" for key, kind in B.KINDS.items() if not says_more(kind.title, kind.help)]
+    same += [f"question {question.key}: {question.help}" for kind in B.KINDS for question in guide.questions(kind)
+             if not says_more(question.label, question.help)]
+    for path in sorted(APP.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        names = constants(tree)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "button" and len(node.args) >= 2:
+                for text in literal(node.args[0], names):
+                    for tip in literal(node.args[1], names):
+                        if tip and not says_more(text, tip):  # ("": no tooltip)
+                            same.append(f"{path.name}:{node.lineno}: {text} / {tip}")
+    assert same == []

@@ -69,6 +69,7 @@ import os
 from pathlib import Path
 import re
 import select
+import shlex
 import shutil
 import signal
 import socket
@@ -80,6 +81,24 @@ import tempfile
 import time
 import types
 import unicodedata
+
+
+def _lazy_regex():
+    """LazyRegex (lazyre.py: a pattern compiled at its first use, not at import), the one copy of this process."""
+    import sys
+    loaded = sys.modules.get("sandbox_ai_lazyre")
+    if loaded is None:
+        import importlib.util
+        import os
+        spec = importlib.util.spec_from_file_location(
+            "sandbox_ai_lazyre", os.path.join(os.path.dirname(os.path.realpath(__file__)), "lazyre.py"))
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_lazyre", loaded)
+    return loaded.LazyRegex
+
+
+LazyRegex = _lazy_regex()
 
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 LIMIT = 8192
@@ -131,8 +150,8 @@ UNLOCK = "sandbox-ai secrets unlock"
 # else a random key kept in the system's keyring or Keychain as the secret FILES_KEY ("system:" + its name).
 FILE_MAGIC = b"sandbox-ai-sealed-file-v1 "
 FILE_MAX = 1 << 20
-FILE_NAME = re.compile(r"[a-z]{1,16}/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
-FILE_KEYREF = re.compile(r"primary:[0-9a-f]{32}|system:[A-Za-z_][A-Za-z0-9_]{0,63}")
+FILE_NAME = LazyRegex(r"[a-z]{1,16}/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+FILE_KEYREF = LazyRegex(r"primary:[0-9a-f]{32}|system:[A-Za-z_][A-Za-z0-9_]{0,63}")
 FILES_KEY = "SANDBOX_AI_FILE_KEY"
 WIRE_LIMIT = 4 * FILE_MAX  # one request to the agent or its answer: a file's base64 in JSON
 # The wizard's push tokens (~/.config/sandbox-ai/tokens/LABEL) moved into the store: the file holds this line and the
@@ -1453,8 +1472,9 @@ class Agent:
                 if peer_uid(connection) != os.getuid():
                     return
                 connection.settimeout(2.0)
-                data = b""
-                while not data.endswith(b"\n") and len(data) < WIRE_LIMIT:
+                data, deadline = b"", time.monotonic() + 2.0  # (one deadline for the request: a client that sends a
+                # byte every second would hold this one agent, which serves one connection at a time, for hours)
+                while not data.endswith(b"\n") and len(data) < WIRE_LIMIT and time.monotonic() < deadline:
                     chunk = connection.recv(65536)
                     if not chunk:
                         break
@@ -1658,8 +1678,14 @@ class KeyringStore:
         self.run = run
 
     def tool(self, *args, data=None):
-        return self.run(["secret-tool", *args], input=data, capture_output=True, text=True, timeout=30,
-                        stdin=None if data is not None else subprocess.DEVNULL)
+        try:
+            return self.run(["secret-tool", *args], input=data, capture_output=True, text=True, timeout=30,
+                            stdin=None if data is not None else subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:  # (a locked keyring waits for its owner to unlock it)
+            raise ValueError("the keyring did not answer within 30 seconds (locked? unlock it, then repeat the command)"
+                             ) from None
+        except OSError as exc:
+            raise ValueError(f"secret-tool could not be run: {exc.strerror or exc}") from None
 
     def names(self):
         result = self.tool("search", "--all", "service", "sandbox-ai")
@@ -1696,8 +1722,14 @@ class KeychainStore:
         self.run = run
 
     def tool(self, *args, data=None):
-        return self.run(["/usr/bin/security", *args], input=data, capture_output=True, text=True, timeout=30,
-                        stdin=None if data is not None else subprocess.DEVNULL)
+        try:
+            return self.run(["/usr/bin/security", *args], input=data, capture_output=True, text=True, timeout=30,
+                            stdin=None if data is not None else subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:  # (a locked Keychain waits for its owner to unlock it)
+            raise ValueError("the Keychain did not answer within 30 seconds (locked? unlock it, then repeat the "
+                             "command)") from None
+        except OSError as exc:
+            raise ValueError(f"security could not be run: {exc.strerror or exc}") from None
 
     def names(self):
         """The accounts of this service, from `security dump-keychain` (attributes only, never the values)."""
@@ -1799,6 +1831,15 @@ def given_main(args, out):
         return net.list_given(args.run, "api_keys", out, as_json=args.json, prog="secrets")
     try:
         check_name(args.name)
+        if args.command == "give" and args.env:
+            return env_given(args, out)
+        if args.command == "revoke":
+            record = net.choose(net.running(), args.run, command="secrets revoke")
+            given_ = net.given_credentials(record)["api_keys"]
+            if not any(args.name in (e["name"], e.get("secret")) for e in given_) and \
+                    any(args.name in (e["name"], e.get("secret")) and not e["revoked"]
+                        for e in net.secret_env_module().shown(record)):
+                return env_given(args, out)
         if args.command == "give":
             variable = args.variable or args.name
             check_name(variable)
@@ -1818,6 +1859,27 @@ def given_main(args, out):
         print(f"sandbox-ai secrets: {exc}", file=sys.stderr)
         return 1
     return net.main(argv, out=out, brief=True, prog="secrets", command=f"secrets {args.command}")
+
+
+def env_given(args, out):
+    """give --env and its revoke (secret_env_live.py): the value of the secret NAME as a variable for the running
+    sandbox's new shells, never printed or logged; what it said, or why not."""
+    live = net_module().secret_env_module()
+    try:
+        if args.command == "give":
+            result = live.give(args.run, args.name, args.variable, keep=args.keep)
+        else:
+            result = live.revoke(args.run, args.name)
+    except ValueError as exc:
+        print(f"sandbox-ai secrets: {exc}", file=sys.stderr)
+        restart = getattr(exc, "restart", None)
+        if restart:
+            print(f"sandbox-ai secrets: restart with it: sandbox-ai {shlex.join(restart)}", file=sys.stderr)
+        return 1
+    out(result["message"])
+    for note in result.get("notes") or []:
+        out(f"note: {note}")
+    return 0
 
 
 def help_style(prog):
@@ -2011,8 +2073,11 @@ def rename(backend, old, new, out):
     if holder.get(new) != value:  # never delete the only copy of a value that did not arrive
         raise ValueError(f"{new} was not kept as {old} is ({holder.name}): {old} stays as it is")
     value = None  # noqa: F841 - held no longer than the move
-    holder.delete(old)
+    removed = holder.delete(old)
     out(f"{old} is now {new} ({holder.name})")
+    if not removed and holder.get(old) is not None:  # (the keyring refused: both names hold the value now)
+        out(f"note: {old} could not be removed from the {holder.name}: it still holds the value; remove it with "
+            f"sandbox-ai secrets delete {old}")
     changed, left = refs.rename_secret_references(old, new)
     for text in changed:
         out(f"now names {new}: {refs.printable(text)}")
@@ -2158,23 +2223,31 @@ def main(argv, stdin=sys.stdin, out=print, err=None):
     listing.add_argument("--run", metavar="RUN",
                          help="the API keys the running sandbox RUN was given during the run (secrets give)")
     listing.add_argument("--json", action="store_true", help="with --run: as JSON, for scripts")
-    given = commands.add_parser("give", help="give a running sandbox the secret NAME as an API key, now",
+    given = commands.add_parser("give", help="give a running sandbox the secret NAME as an API key or a variable, now",
                                 description="Give the running sandbox RUN the secret NAME as an API key for HTTPS "
                                             "requests to HOST: its connection proxy puts the key in on the wire where "
                                             "the agent sends the placeholder (export VARIABLE=..., said here); the "
                                             "agent never sees it. The older form is sandbox-ai net allow RUN "
-                                            "--api-key HOST=VARIABLE=NAME.")
+                                            "--api-key HOST=VARIABLE=NAME. With --env instead: its real value as the "
+                                            "variable VARIABLE for the sandbox's new shells, as --secret-env gives it "
+                                            "at a start (the same checks; the value is never shown, and the logs "
+                                            "redact it); the running agent's own environment cannot change.")
     given.add_argument("run")
     given.add_argument("name", help="the secret")
-    given.add_argument("--api-key", required=True, metavar="HOST", dest="host",
-                       help="the HTTPS server the key is for (a host name); the sandbox may reach it from now on")
+    how = given.add_mutually_exclusive_group(required=True)
+    how.add_argument("--api-key", metavar="HOST", dest="host",
+                     help="the HTTPS server the key is for (a host name); the sandbox may reach it from now on")
+    how.add_argument("--env", action="store_true",
+                     help="the real value as a variable for new shells (bash -c, login shells), as --secret-env")
     given.add_argument("--as", metavar="VARIABLE", dest="variable",
-                       help="the variable whose placeholder the agent sends (default: NAME)")
+                       help="the variable whose placeholder the agent sends, or (--env) that new shells get "
+                            "(default: NAME)")
     given.add_argument("--keep", action="store_true",
                        help="also for the next starts: into the project's trusted .sandbox-ai.json, as a reference")
-    taken = commands.add_parser("revoke", help="take back an API key given during the run")
+    taken = commands.add_parser("revoke", help="take back an API key or a variable given during the run")
     taken.add_argument("run")
-    taken.add_argument("name", help="the secret, or the variable it was given as")
+    taken.add_argument("name", help="the secret, or the variable it was given as (a variable: new shells go without "
+                                    "it)")
     args = parser.parse_args(argv)
     if args.command in ("give", "revoke") or (args.command == "list" and args.run):
         return given_main(args, out)

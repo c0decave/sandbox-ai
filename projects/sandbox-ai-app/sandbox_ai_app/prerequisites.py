@@ -16,7 +16,7 @@ import weakref
 from . import applog, board as B, preparing as P
 from .files import printable, printable_text
 from .i18n import tr
-from .widgets import accept_license, ask_first, background, confirm, warn
+from .widgets import accept_license, accept_terms, ask_first, background, confirm, warn
 
 LOCAL = "local"  # this machine, as `sandbox-ai hosts` names it
 
@@ -122,6 +122,25 @@ print(f"agent-sandbox: prepared in {took(begun)}; {end}", flush=True)
 # The same check of what a start needs, more often than this within LOOP_SECONDS, is a loop (a bug: in 0.1.95 the
 # check remembered the wrong thing as done and ran again every 0.15 s, and Start did nothing): it is stopped, said.
 LOOP_LIMIT, LOOP_SECONDS = 8, 5.0
+
+# A start promised to go on - the tab Preparing the start ended with "the start goes on in a tab of its own", a login's
+# terminal with "the start goes on when it ends with a login" - goes on, or the human is told at once where they look
+# (the page's notes and panel, a notification, the line above that tab) why it did not and what to press; never only
+# in the log (user report 2026-11-27: "aber leider ging er nicht weiter" - the board had changed meanwhile, and only
+# app.log said "made, but the page shows another start now - not started"). Kept: its terminal opens
+# (start_continued). Each way it stops says so itself (start_not_continued); one that says nothing is found by a
+# look twice a second: PROMISE_QUIET seconds with nothing under way for it and no question open - said then, with
+# what the page last warned of, if anything. Something under way longer than PROMISE_WAIT seconds is said too.
+PROMISE_QUIET, PROMISE_WAIT = 3.0, 900.0
+
+
+class StartPromise:
+    """A start that was promised to go on (see PROMISE_QUIET): CONTEXT, what was MADE for it (words), the terminal
+    tab VIEW whose last line promised it (None: none known), RAW: the page's start itself (Start it now)."""
+
+    def __init__(self, context, made, view, raw, why="start"):
+        self.context, self.made, self.view, self.raw, self.why = context, made, view, raw, why
+        self.since, self.quiet_since = time.monotonic(), None
 
 
 def done_said():
@@ -273,7 +292,51 @@ def build_args(plan, entry):
     """What `mcp add` gets after the human's yes to PLAN (`mcp add --build-plan`'s): that commit and source archive,
     nothing else (--commit, --source-sha256), and --yes - the question was asked here."""
     return ("--build", "--commit", str(plan["commit"]), "--source-sha256", str(plan["archive_sha256"]), "--yes",
+            *(["--accept-terms"] if plan_terms(plan) else []),  # (the license terms were accepted in the question)
             *(["--unsigned"] if entry_signature(entry) != "good" else []))
+
+
+def built_from_source(plan, host, tab=False):
+    """What building PLAN on HOST makes, in a whole text of its own for this computer (test_host_texts): the source
+    (repository, commit, path, archive SHA-256), UNSIGNED, minutes; TAB: its output is in a terminal tab."""
+    fill = {"repository": plan["repository"], "commit": plan["commit"], "path": plan["path"],
+            "sha256": plan["archive_sha256"]}
+    if host == LOCAL and tab:
+        return tr("Built on this computer from {repository}, commit {commit}, {path} (source archive SHA-256 "
+                  "{sha256}); UNSIGNED: nobody signed the image built here. The build takes minutes (the software is "
+                  "downloaded from its publisher); its output is in a terminal tab.", **fill)
+    if tab:
+        return tr("Built on {host} from {repository}, commit {commit}, {path} (source archive SHA-256 {sha256}); "
+                  "UNSIGNED: nobody signed the image built here. The build takes minutes (the software is downloaded "
+                  "from its publisher); its output is in a terminal tab.", host=printable(host), **fill)
+    if host == LOCAL:
+        return tr("Built on this computer from {repository}, commit {commit}, {path} (source archive SHA-256 "
+                  "{sha256}); UNSIGNED: nobody signed the image built here. The build takes minutes and downloads the "
+                  "software from its publisher.", **fill)
+    return tr("Built on {host} from {repository}, commit {commit}, {path} (source archive SHA-256 {sha256}); "
+              "UNSIGNED: nobody signed the image built here. The build takes minutes and downloads the software "
+              "from its publisher.", host=printable(host), **fill)
+
+
+def plan_terms(plan):
+    """The license terms of the build PLAN (checked_plan's) that are not accepted yet - its server is built only once
+    the human accepts them (widgets.accept_terms; `mcp add --accept-terms`) - else None."""
+    terms = plan.get("terms") if isinstance(plan, dict) else None
+    return terms if isinstance(terms, dict) and terms.get("accepted") is not True else None
+
+
+def checked_terms(terms):
+    """The terms a host's `mcp add --build-plan` or `mcp catalog --json` says (an entry of an unsigned catalog is
+    anyone's text), every value one printable line and bounded; None for none, or for terms that are not these."""
+    if not isinstance(terms, dict) or not all(isinstance(terms.get(key), str) and terms[key].strip()
+                                              for key in ("name", "url", "summary")):
+        return None
+    if not str(terms["url"]).startswith("https://"):
+        return None
+    found = {key: printable(" ".join(str(terms.get(key) or "").split()))[:limit]
+             for key, limit in (("name", 120), ("url", 300), ("file", 300), ("summary", 1500), ("accept_env", 64),
+                                ("accept_value", 32), ("kept_in", 300), ("accepted_at", 40))}
+    return {**found, "accepted": terms.get("accepted") is True, "build_only": terms.get("build_only") is True}
 
 
 def checked_plan(text):
@@ -286,8 +349,12 @@ def checked_plan(text):
     if not isinstance(plan, dict) or not re.fullmatch(r"[0-9a-f]{40}", str(plan.get("commit") or "")) or \
             not re.fullmatch(r"[0-9a-f]{64}", str(plan.get("archive_sha256") or "")):
         raise ValueError("not a build plan (no commit, no source archive's SHA-256)")
-    return {key: printable(str(plan.get(key) or ""))[:500] for key in
-            ("entry", "title", "repository", "commit", "path", "archive_sha256", "catalog_label", "signature")}
+    found = {key: printable(str(plan.get(key) or ""))[:500] for key in
+             ("entry", "title", "repository", "commit", "path", "archive_sha256", "catalog_label", "signature")}
+    terms = checked_terms(plan.get("terms"))
+    if plan.get("terms") is not None and terms is None:
+        raise ValueError("not a build plan (its license terms are not terms)")  # (never taken for none)
+    return {**found, **({"terms": terms} if terms else {})}
 
 
 def start_workspace(argv):
@@ -338,16 +405,30 @@ PLAN_OWN = frozenset({"identity", "variant", "mcp", "vpn", "service", "login", "
 PLAN_OPTIONS = frozenset({"--toolchain", "--kit", "--llm", "--cairn"})
 
 
-def plan_extras(plan, needs, attempted=()):
+# The kinds of the launcher's plan this check provides itself, each with the option whose names it looks for: where
+# the launcher refused the start (everything it lacks is asked about at once), a fix of such a kind that this check
+# did not find missing itself is the launcher's to offer - an MCP server a preset did not name, a service's image
+# this installation knows no Containerfile of.
+PLAN_OWN_OPTIONS = {"identity": "--identity", "variant": "--image-variant", "mcp": "--mcp", "vpn": "--vpn",
+                    "service": "--service"}
+
+
+def plan_extras(plan, needs, attempted=(), found=None):
     """(the fixes of PLAN (backend.checked_fix_plan) that this check does not provide itself and the start needs,
     those of them that ran before in this preparation and are missing still). An image that is a variant's (built
     with `build --variant`) is the check's own where the start names a variant; the agent's own image where the
-    check looked at it (IMAGE)."""
+    check looked at it (IMAGE). FOUND ({option: [names]}: what this check found missing itself, given where the
+    launcher refused the start): a fix of a kind this check provides is then left out only when the check found
+    that very thing - everything else the launcher's plan lists is asked about with it, in the one question."""
     extras, again = [], []
     own_builds = [["sandbox-ai", "build", agent] for agent in needs.get(IMAGE, [])] if isinstance(needs, dict) else []
     for item in (plan or {}).get("fixes") or []:
-        if item.get("kind") in PLAN_OWN or not item.get("needed"):
+        if not item.get("needed"):
             continue
+        if item.get("kind") in PLAN_OWN:
+            option = PLAN_OWN_OPTIONS.get(item["kind"])
+            if found is None or option is None or item.get("name") in (found.get(option) or ()):
+                continue
         commands = item.get("commands") or []
         if "--image-variant" in needs and any(command[1:3] == ["build", "--variant"] for command in commands):
             continue
@@ -367,19 +448,29 @@ def mcp_row(name, host, page, entry_name):
     if isinstance(plan, dict):
         signed = tr("signed: the entry was reviewed, its image is not published yet") \
             if entry_signature(entry or {}) == "good" else tr("NOT signed: nobody vouched for the entry")
-        return (("mcp", name), tr("the MCP server {name} has no signed image in its catalog yet → built on {host} "
-                                  "from its reviewed source and added UNSIGNED (minutes): {repository}, commit "
-                                  "{commit}, {path}; source archive SHA-256 {sha256}; catalog {catalog} ({signed})",
-                                  name=name, host=host, repository=plan["repository"], commit=plan["commit"],
-                                  path=plan["path"], sha256=plan["archive_sha256"], catalog=plan["catalog_label"],
-                                  signed=signed), True)
+        values = dict(name=name, repository=plan["repository"], commit=plan["commit"], path=plan["path"],
+                      sha256=plan["archive_sha256"], catalog=plan["catalog_label"], signed=signed)
+        return (("mcp", name), tr("the MCP server {name} has no signed image in its catalog yet → built on this "
+                                  "computer from its reviewed source and added UNSIGNED (minutes): {repository}, "
+                                  "commit {commit}, {path}; source archive SHA-256 {sha256}; catalog {catalog} "
+                                  "({signed})", **values) if host == LOCAL else
+                tr("the MCP server {name} has no signed image in its catalog yet → built on {host} from its reviewed "
+                   "source and added UNSIGNED (minutes): {repository}, commit {commit}, {path}; source archive SHA-256 "
+                   "{sha256}; catalog {catalog} ({signed})", host=printable(host), **values), True)
     if plan is not None:  # (what would be built could not be read: said, its own question follows)
-        return (("mcp", name), tr("the MCP server {name} has no signed image in its catalog yet → built on {host} "
-                                  "from its source after its own question (what would be built could not be read "
-                                  "yet: {error})", name=name, host=host, error=printable_text(str(plan))[:300]), True)
-    return (("mcp", name), tr("the MCP server {name} is not added on {host} → added from its catalog (its image is "
-                              "pulled; one without a signed image is asked about on its own, named unsigned)",
-                              name=name, host=host), False)
+        error = printable_text(str(plan))[:300]
+        return (("mcp", name), tr("the MCP server {name} has no signed image in its catalog yet → built on this "
+                                  "computer from its source after its own question (what would be built could not "
+                                  "be read yet: {error})", name=name, error=error) if host == LOCAL else
+                tr("the MCP server {name} has no signed image in its catalog yet → built on {host} from its source "
+                   "after its own question (what would be built could not be read yet: {error})", name=name,
+                   host=printable(host), error=error), True)
+    return (("mcp", name), tr("the MCP server {name} is not added on this computer → added from its catalog (its "
+                              "image is pulled; one without a signed image is asked about on its own, named "
+                              "unsigned)", name=name) if host == LOCAL else
+            tr("the MCP server {name} is not added on {host} → added from its catalog (its image is pulled; one "
+               "without a signed image is asked about on its own, named unsigned)", name=name, host=printable(host)),
+            False)
 
 
 def host_update_fix(host, error):
@@ -413,18 +504,28 @@ def fix_text(item):
 
 
 
-def changed_options(argv, add, remove):
+def changed_options(argv, add, remove, flags=()):
     """The start's options ARGV as a chosen way to start changes them (sandbox/fixes.py start_options): each option
-    of REMOVE taken out with its value (--name VALUE and --name=VALUE), the words ADD put at the end."""
+    of REMOVE taken out with its value (--name VALUE and --name=VALUE), each of FLAGS alone (it takes no value), the
+    words ADD put at the end."""
     kept, skip = [], False
     for word in [str(word) for word in argv]:
         if skip:
             skip = False
+        elif word in flags:
+            continue
         elif word in remove:
             skip = True
         elif not any(word.startswith(name + "=") for name in remove):
             kept.append(word)
     return [*kept, *[str(word) for word in add]]
+
+
+def apply_way(page, options):
+    """PAGE's start changed as a fix's OPTIONS ({"add", "remove", "flags"?}) say (prerequisite_apply_options): True
+    when the page did it."""
+    add, remove, flags = list(options["add"]), list(options["remove"]), list(options.get("flags") or [])
+    return page.prerequisite_apply_options(add, remove, flags) if flags else page.prerequisite_apply_options(add, remove)
 
 
 def start_agents(agent, argv):
@@ -650,6 +751,17 @@ class Prerequisites:
             applog.swallowed("prerequisites", "Prerequisites.prerequisite_templates: none known here", _exc)
         return found
 
+    def prerequisite_plan_argv(self):
+        """The options the launcher's plan of the start is asked for (`AGENT ... --fix-plan`): the start's own; a
+        page whose start takes part of them from elsewhere says which (the Board: its project's own MCP servers
+        come from its project file)."""
+        return self.prerequisite_argv()
+
+    def prerequisite_refused(self):
+        """Whether the launcher's last check refused this very start (a page that asks it first says: the Board):
+        everything the start lacks is then read from its host (`--fix-plan`) and asked about at once."""
+        return False
+
     def prerequisite_own_servers(self):
         """The MCP servers the start's project defines itself (none known: a page may say)."""
         return set()
@@ -662,6 +774,73 @@ class Prerequisites:
     def prerequisite_context(self):
         """What the start is about (a board, a project, a host): a continuation made for another is dropped."""
         return self.host()
+
+    def prerequisite_identity(self):
+        """Which start the page shows (identity_of its context)."""
+        return self.identity_of(self.prerequisite_context())
+
+    def identity_of(self, context):
+        """Which start CONTEXT is, kept across an edit of it: a continuation for the same start whose options are the
+        same (prerequisite_start_key) still goes on when only the context changed (a part moved). The context itself
+        here; the Board maps its board's number to the board it was made from by an edit (identity_of there) - only
+        what the page itself recorded so, never a context that merely differs (another board: another start)."""
+        return context
+
+    def prerequisite_start_key(self):
+        """What would start (the agent and its options), as a comparable value: changed meanwhile, a continuation does
+        not start it by itself (start_verdict)."""
+        try:
+            return json.dumps([str(self.prerequisite_agent()), [str(t) for t in self.prerequisite_argv()]])
+        except Exception as exc:  # noqa: BLE001 - a page that cannot say: taken as changed
+            return f"? ({type(exc).__name__})"
+
+    def prerequisite_label(self):
+        """The start the page shows, in words for a sentence ("the board of ~/proj on lab")."""
+        host = self.host()
+        return tr("the start on this computer") if host == LOCAL else tr("the start on {host}", host=printable(host))
+
+    def remember_start(self, context):
+        """CONTEXT's start as it is now (identity, start key, label): what a continuation for it compares with."""
+        self.__dict__.setdefault("prerequisite_starts", {})[context] = (
+            self.identity_of(context), self.prerequisite_start_key(), self.prerequisite_label())
+
+    def start_verdict(self, context):
+        """"same" (the page shows CONTEXT's start, at most moved about), "changed" (that start, its options edited
+        meanwhile) or "other" (another start: another board, project, host or agent)."""
+        now = self.prerequisite_context()
+        if now == context:
+            return "same"
+        remembered = self.__dict__.get("prerequisite_starts", {}).get(context)
+        if remembered is None or self.identity_of(now) != remembered[0]:
+            return "other"
+        return "same" if self.prerequisite_start_key() == remembered[1] else "changed"
+
+    def still_ours(self, context):
+        """True while the page shows CONTEXT's start (start_verdict "same")."""
+        return self.start_verdict(context) == "same"
+
+    def why_not_ours(self, context):
+        """Why a continuation for CONTEXT does not start by itself, in words, and the buttons that help."""
+        remembered = self.__dict__.get("prerequisite_starts", {}).get(context)
+        label = remembered[2] if remembered else tr("the start")
+        if self.start_verdict(context) == "changed":
+            return tr("its options were changed meanwhile, so it does not start by itself."), [
+                (tr("Start it now"), self.raw_start_of(context))]
+        return tr("the page shows another start now. Show this one again and press Start: {start}.", start=label), []
+
+    def raw_start_of(self, context):
+        """Start it now: the page's start (Start pressed), for the promise of CONTEXT (or the page's own)."""
+        promise = (self.__dict__.get("start_promises") or {}).get(context)
+        raw = getattr(promise, "raw", None)
+        page = weakref.ref(self)
+
+        def start():
+            me = page()
+            if me is not None and callable(raw):
+                raw()
+            elif me is not None and callable(getattr(me, "start", None)):
+                me.start()
+        return start
 
     def prerequisites_made(self, host):
         """Something was made on HOST for the start (a page that keeps lists of that host reads them again)."""
@@ -707,14 +886,23 @@ class Prerequisites:
                 logins = [name for name in logins if name not in there]
             if logins:
                 needs = {**needs, LOGIN: logins}
-        if why == "start" and then is not None and self.fix_questions_mode() is not None:
+        # ("fix": the Board's Fix… - what a start lacks is read, asked about and made; nothing starts, THEN is None)
+        wanted = (why == "start" and then is not None) or why == "fix"
+        if wanted and self.fix_questions_mode() is not None:
             own = self.agent_image_need(host)
             if own:
                 needs = {**needs, IMAGE: own}
-        if why == "start" and then is not None and self.fix_questions_mode() is not None and \
+        # The launcher's last check refused this very start (a --mount whose folder is not there, an MCP server
+        # nobody added ...): everything it lacks is read from its host now and asked about at once - never one
+        # refusal after the other (user, 2026-11-29). "fix": the same without a start (the Board's Fix…).
+        self.fixing_only = why == "fix"  # (what the one question says comes next: ask_fix_plan)
+        refused = wanted and bool(self.prerequisite_refused())
+        everything = refused or why == "fix"  # (the whole plan is asked about: plan_extras, FOUND)
+        if wanted and self.fix_questions_mode() is not None and \
                 callable(getattr(self.sai, "host_fix_plan", None)) and \
                 not any(B.PLACEHOLDER.search(str(token)) for token in self.prerequisite_argv()) and \
-                (needs or any(str(token).partition("=")[0] in PLAN_OPTIONS for token in self.prerequisite_argv())):
+                (needs or refused or why == "fix" or
+                 any(str(token).partition("=")[0] in PLAN_OPTIONS for token in self.prerequisite_argv())):
             # What else the start lacks, as its host's sandbox-ai says it (its image, a toolchain, a kit ...): read
             # with the rest, asked about with it, made before the start - not left for the start's terminal. Where
             # the start names nothing that can be missing, its host is not asked first (a start is not held up for
@@ -724,6 +912,7 @@ class Prerequisites:
             applog.log("DEBUG", "prerequisites", f"{why}: nothing to check first (needs {needs or 'none'})")
             return False
         context = self.prerequisite_context()
+        self.promise_follows(context)
         busy = self.__dict__.setdefault("preparing_contexts", set())
         stages = self.__dict__.setdefault("preparing_stages", {})  # {context: (since, what is under way)}
         if context in busy:  # (this start's needs are read or made already; another board or host is not held up)
@@ -747,22 +936,31 @@ class Prerequisites:
         if self.prerequisite_loop(key, needs):
             return True
         busy.add(context)  # from the read on: a second Start meanwhile starts nothing twice
+        self.remember_start(context)  # (what a continuation compares with: an edit meanwhile, another board)
         self.prerequisite_reading = (host, needs)
         stages[context] = (time.monotonic(), f"reading on {host} whether it has {needs_text(needs)}")
         applog.log("INFO", "prerequisites", f"{why} on {printable(host)} needs {needs_text(needs)}: read there first "
                                             f"(agent {agent_name(self)})")
         agent = self.prerequisite_agent()  # (the start's, also when the page shows another one by the answer)
         session = self.prerequisite_session()  # (its session's name: one that has a login of its own needs no other)
-        plan_argv = list(self.prerequisite_argv())  # (the start's options, as they are now)
+        plan_argv = list(self.prerequisite_plan_argv())  # (the start's options, as they are now)
 
         def same():
-            return self.prerequisite_context() == context
+            # (the page shows this start: also when it was made anew by an edit that left its options as they were -
+            # a part moved, an Undo and Redo)
+            return self.still_ours(context)
 
         def go_on():
-            """THEN, unless the page now shows another start (another board, project or host): never one the human
-            did not start."""
-            if then is not None and same():
+            """THEN, unless the page now shows another start (another board, project or host) or this one with other
+            options: never one the human did not start - said, when the start was promised (start_not_continued)."""
+            if then is None:
+                return
+            if same():
                 then()
+                return
+            why_text, actions = self.why_not_ours(context)
+            self.start_not_continued(context, why_text, actions)
+        go_on.raw = getattr(then, "raw", then)  # (Start it now: the page's start itself)
 
         def read():
             """{option: {names there}} on HOST for the options of NEEDS ("--image-variant": {name: built}; None: not
@@ -829,6 +1027,9 @@ class Prerequisites:
                 busy.discard(context)
                 self.drop_waiter(context, why)
                 stages.pop(context, None)
+                if then is not None:  # (a start promised before - its preparation's end -: said, not only logged)
+                    why_text, actions = self.why_not_ours(context)
+                    self.start_not_continued(context, why_text, actions)
                 return
             if error is not None:
                 applog.log("WARNING", "prerequisites", f"{why}: what {printable(host)} has could not be read: "
@@ -848,7 +1049,10 @@ class Prerequisites:
                 if there is None:
                     continue
                 if option == PLAN:  # the launcher's own plan: what this check does not look for itself
-                    extras, again = plan_extras(there, needs, self.__dict__.get("plan_attempted", {}).get(context, ()))
+                    extras, again = plan_extras(there, needs, self.__dict__.get("plan_attempted", {}).get(context, ()),
+                                                found={**missing, "--image-variant": [
+                                                    *missing.get("--image-variant", []), *unbuilt]}
+                                                if everything else None)
                     if extras or again:
                         missing.setdefault(PLAN, []).extend(extras + [{**item, "verdict": "manual", "commands": [],
                                                                        "why": tr("still so after its fix ran: see "
@@ -926,6 +1130,144 @@ class Prerequisites:
             applog.log("INFO", "prerequisites", f"{why}: the start that waited for this preparation is not started "
                                                 "(nothing was made for it)")
 
+    # -- a start promised to go on: it does, or the human is told why not (PROMISE_QUIET) --
+
+    def promise_start(self, context, made, view, then, why="start"):
+        """The start of CONTEXT was promised to go on (MADE: what was made for it, in words; VIEW: the tab whose last
+        line said so; THEN: the continuation). Looked at twice a second until it is kept or said."""
+        promise = StartPromise(context, made, view, getattr(then, "raw", then), why)
+        self.__dict__.setdefault("start_promises", {})[context] = promise
+        timer = self.__dict__.get("promise_timer")
+        if timer is None:
+            from PySide6.QtCore import QTimer
+            timer = self.promise_timer = QTimer(self)
+            timer.setInterval(500)
+            timer.timeout.connect(self.promise_tick)
+        timer.start()
+        return promise
+
+    def promise_follows(self, context):
+        """A check of CONTEXT: a promise of the same start under another context (its board made anew by an edit
+        that left its options as they were) follows it there."""
+        promises = self.__dict__.get("start_promises") or {}
+        for old, promise in list(promises.items()):
+            if old != context and context not in promises and self.still_ours(old):
+                promises.pop(old)
+                promise.context = context
+                promises[context] = promise
+                remembered = self.__dict__.get("prerequisite_starts", {}).get(old)
+                if remembered is not None:
+                    self.__dict__.setdefault("prerequisite_starts", {})[context] = remembered
+
+    def promised(self, context=None):
+        """The promise of CONTEXT's start (None: of the start the page shows), or None."""
+        promises = self.__dict__.get("start_promises") or {}
+        if context is not None:
+            return promises.get(context)
+        return next((p for c, p in promises.items() if self.still_ours(c)), None)
+
+    def made_lead(self):
+        """"Made for the start: …. One more is needed:" and a blank line, when the start shown was promised to go on
+        and something more is asked or missing now (the continuation of its preparation), else ""."""
+        promise = self.promised()
+        if promise is None or not promise.made:
+            return ""
+        return tr("Made for the start: {made}. One more is needed:", made=printable(promise.made)) + "\n\n"
+
+    def start_continued(self, title=""):
+        """The start the page shows went to its terminal (TITLE): its promise is kept - the log and the line above
+        the tab that promised it say so."""
+        promises = self.__dict__.get("start_promises") or {}
+        for context, promise in list(promises.items()):
+            if not self.still_ours(context):
+                continue
+            promises.pop(context, None)
+            applog.log("INFO", "prerequisites", f"{promise.why}: made, started: {printable(promise.made) or '-'}"
+                       + (f" - its terminal: {printable(title)}" if title else ""))
+            self.say_in_tab(promise.view, tr("The start went on in a tab of its own: {title}.",
+                                             title=printable(title) or tr("the start")), [], level="info")
+
+    def start_not_continued(self, context, why_text, actions=()):
+        """The start of CONTEXT does not go on (WHY_TEXT, ACTIONS [(button, function)]): when it was promised, said at
+        once - the page's notes and panel, a notification, the line above the tab that promised it - and logged in
+        one line; else only logged, as before. True when it was promised."""
+        promise = (self.__dict__.get("start_promises") or {}).pop(context, None)
+        if promise is None:
+            applog.log("INFO", "prerequisites", f"not started: {why_text}")
+            return False
+        applog.log("WARNING", "prerequisites", f"{promise.why}: made, not started: {why_text} (made: "
+                   f"{printable(promise.made) or '-'})")
+        text = tr("Made for the start: {made}. Not started: {why}", made=printable(promise.made) or "-",
+                  why=why_text) if promise.made else tr("Not started: {why}", why=why_text)
+        self.prerequisite_notice(text, "notice-warn", toast=True)
+        self.show_missing(tr("Not started, although its preparation ended well."), [(text, list(actions))])
+        self.say_in_tab(promise.view, text, list(actions))
+        return True
+
+    def say_in_tab(self, view, text, actions, level="warn"):
+        """TEXT in the line above the terminal tab VIEW (Preparing the start), with ACTIONS as its buttons."""
+        bar = getattr(view, "bar", None) if view is not None else None
+        if bar is None:
+            return
+        try:
+            if actions:
+                bar.ask(text, [*actions, (tr("Close"), lambda: None)], level=level)
+            else:
+                bar.say(text, seconds=0, level=level)
+        except RuntimeError:  # the tab was closed meanwhile: the page and the notification say it
+            pass
+
+    def start_under_way(self, context):
+        """What the start of CONTEXT still waits for, in words (None: nothing): its needs read or made, a question
+        open, a read in the background, what the page itself waits for (start_waits)."""
+        from . import widgets as W
+        if context in self.__dict__.get("preparing_contexts", set()) or busy_now(self):
+            return self.still_preparing()
+        if W.QUESTIONS_OPEN:
+            return tr("a question is open")
+        if getattr(self, "_background", 0):
+            return tr("a read in the background")
+        waits = getattr(self, "start_waits", None)
+        return waits() if callable(waits) else None
+
+    def promise_tick(self):
+        """Twice a second while a start is promised: one that neither went on nor was said, with nothing under way
+        for PROMISE_QUIET seconds (or under way for longer than PROMISE_WAIT), is said now."""
+        from . import widgets as W
+        promises = self.__dict__.get("start_promises") or {}
+        if not promises:
+            timer = self.__dict__.get("promise_timer")
+            if timer is not None:
+                timer.stop()
+            return
+        now = time.monotonic()
+        for context, promise in list(promises.items()):
+            waiting = self.start_under_way(context)
+            if waiting and now - promise.since < PROMISE_WAIT:
+                promise.quiet_since = None
+                continue
+            if waiting:
+                self.start_not_continued(context, tr("it still waits after {minutes} minutes: {what}",
+                                                     minutes=int(PROMISE_WAIT // 60), what=waiting),
+                                         [(tr("Start it now"), self.raw_start_of(context))])
+                continue
+            promise.quiet_since = promise.quiet_since or now
+            if now - promise.quiet_since < PROMISE_QUIET:
+                continue
+            told = W.LAST_WARNING if W.LAST_WARNING and W.LAST_WARNING[0] >= promise.since else None
+            if told is not None:
+                # (the page said why already - a message, its panel: that is the outcome, in the tab's line too)
+                promises.pop(context, None)
+                said = " ".join(printable_text(told[2]).split())[:400]
+                applog.log("WARNING", "prerequisites", f"{promise.why}: made, not started: {printable(told[1])}: "
+                                                       f"{said}")
+                self.say_in_tab(promise.view, tr("Not started: {why}", why=said),
+                                [(tr("Start it now"), promise.raw)] if callable(promise.raw) else [])
+                continue
+            self.start_not_continued(context, tr("it stopped before its terminal opened, and nothing said why (a "
+                                                 "fault of the app: the log window has each step)."),
+                                     [(tr("Start it now"), self.raw_start_of(context))])
+
     def provide(self, missing, unbuilt, host, key, then, why, context=None, agent=None, yes=()):
         """Make what MISSING ({option: [names]}) lacks on HOST: identities at once (empty: no logins, none of yours);
         image variants of a recipe made, and built with those only defined (UNBUILT) - after one question, in the
@@ -937,6 +1279,8 @@ class Prerequisites:
         self.mcp_entries_chosen = {}  # (the catalog chosen for a server in several: for this preparation only)
         self.mcp_builds = {}  # (the servers built from their source, asked: ask_mcp_builds)
         context = context if context is not None else self.prerequisite_context()
+        if context not in self.__dict__.get("prerequisite_starts", {}) and self.prerequisite_context() == context:
+            self.remember_start(context)  # (provided without a check first: a button, a preset)
         busy = self.__dict__.setdefault("preparing_contexts", set())
         logins = list(missing.get(LOGIN, []))
         if logins:
@@ -973,10 +1317,11 @@ class Prerequisites:
                                  if pending else {})
 
             def first_read(result, error):
-                if self.prerequisite_context() != context:
+                if not self.still_ours(context):
                     pages.pop(context, None)
                     busy.discard(context)
                     self.drop_waiter(context, why)
+                    self.start_not_continued(context, *self.why_not_ours(context))
                     return
                 if error is not None:
                     applog.log("WARNING", "prerequisites", f"{why}: the MCP catalogs of {printable(host)} could not "
@@ -1024,10 +1369,10 @@ class Prerequisites:
             choice = "tor" if "vpn" in yes else self.ask_vpn_kind(name, host)
             (tor_profiles if choice == "tor" else vpn_page).append(name)
         if vpn_page:
-            problems.append((tr("VPN profile {names}: make it on the VPN page (it needs its keys or login), then "
-                                "start again.", names=", ".join(vpn_page)),
+            problems.append((tr("VPN profile {names}: make it under Credentials › VPN (it needs its keys or "
+                                "login), then start again.", names=", ".join(vpn_page)),
                              [(tr("Make a Tor profile"), again("--vpn", vpn_page)),
-                              (tr("Open the VPN page"), lambda: self.open_page("credentials", "vpn"))]))
+                              (tr("Open Credentials › VPN"), lambda: self.open_page("credentials", "vpn"))]))
         to_build = list(dict.fromkeys(unbuilt + variants))
         # What the launcher's own plan lists beyond this check (PLAN): offered with the rest; what sandbox-ai cannot
         # do itself (it needs root, or the security mode does not take it) is said with its command, never run.
@@ -1065,14 +1410,19 @@ class Prerequisites:
         if questions is not None:
             # One question for everything that is missing (Fix all / Choose… / Cancel), or one per item - as the
             # setting says (Settings > Polling: What a start lacks; sandbox-ai's default fix_questions).
-            where = tr("this machine") if host == LOCAL else printable(host)
-            rows = [(("agent-image", name), tr("the image of {name} is not built on {host} → built (about 5 minutes, "
-                                               "room on the disk)", name=name, host=where), False)
+            here, where = host == LOCAL, printable(host)
+            rows = [(("agent-image", name), tr("the image of {name} is not built on this machine → built (about 5 "
+                                               "minutes, room on the disk)", name=name) if here else
+                     tr("the image of {name} is not built on {host} → built (about 5 minutes, room on the disk)",
+                        name=name, host=where), False)
                     for name in agent_builds[context] if "build" not in yes]
-            rows += [(("tor", name), tr("the VPN profile {name} is not on {host} → made a Tor profile (nothing to "
-                                        "fill in; security: the sandbox's connections go through Tor, whose exits "
-                                        "see them) - or one of yours, made on the VPN page", name=name, host=where),
-                      True)
+            rows += [(("tor", name), tr("the VPN profile {name} is not on this machine → made a Tor profile (nothing "
+                                        "to fill in; security: the sandbox's connections go through Tor, whose exits "
+                                        "see them) - or one of yours, made under Credentials › VPN", name=name)
+                      if here else
+                      tr("the VPN profile {name} is not on {host} → made a Tor profile (nothing to fill in; security: "
+                         "the sandbox's connections go through Tor, whose exits see them) - or one of yours, made "
+                         "under Credentials › VPN", name=name, host=where), True)
                      for name in tor_asked]
             rows += [(("build", name), tr("the image variant {name} of {agent} is not built → built{made} (some "
                                          "minutes, room on the disk)", name=name, agent=agent,
@@ -1083,11 +1433,19 @@ class Prerequisites:
             # and never accepted by "Fix all" (license_rows, below).
             licensed_images = self.licensed_images(host, images)
             licensed_fixes = [item for item in fixes if item.get("terms")]
-            rows += [(("service", name), tr("the service image {name} is not built on {host} → built from "
+            rows += [(("service", name), tr("the service image {name} is not built on this computer → built from "
                                             "sandbox-ai's own Containerfile (a minute or two; like your images it "
-                                            "is UNCHECKED)", name=name, host=host), False)
+                                            "is UNCHECKED)", name=name) if here else
+                      tr("the service image {name} is not built on {host} → built from sandbox-ai's own "
+                         "Containerfile (a minute or two; like your images it is UNCHECKED)", name=name, host=where),
+                      False)
                      for name in images if "build" not in yes and name not in licensed_images]
-            rows += [mcp_row(name, host, page, self.mcp_entry_of(name)) for name in servers if "mcp" not in yes]
+            # A server whose build asks for license terms (CodeQL's) is no row either: its terms are asked on their
+            # own, Cancel the default, never accepted by "Fix all" (below, with the other licenses).
+            terms_asked = {name: plan_terms(page["plans"].get(name)) for name in servers if "mcp" not in yes}
+            terms_asked = {name: terms for name, terms in terms_asked.items() if terms}
+            rows += [mcp_row(name, host, page, self.mcp_entry_of(name)) for name in servers
+                     if "mcp" not in yes and name not in terms_asked]
             rows += [(("fix", item["id"]), fix_text(item), bool(item.get("unsigned") or item.get("security")))
                      for item in fixes if item not in licensed_fixes]
             chosen = self.ask_fix_plan(host, rows, questions) if rows else set()
@@ -1095,10 +1453,19 @@ class Prerequisites:
             asked = [(("service", name), tr("The service image {name}", name=printable(name)), terms, None)
                      for name, terms in licensed_images.items()] + \
                 [(("fix", item["id"]), printable(item["missing"]), None, printable(item.get("security") or ""))
-                 for item in licensed_fixes]
+                 for item in licensed_fixes] + \
+                [(("mcp", name), tr("The MCP server {name}", name=printable(name)), terms, None)
+                 for name, terms in terms_asked.items()]
             for key, what, terms, text in asked:
                 rows.append((key, what, True))
-                if answered and accept_license(self, what, terms, text):
+                if key[0] == "mcp":  # (its license terms, in one question with what is built)
+                    plan = page["plans"][key[1]]
+                    accepted = answered and accept_terms(self, printable(key[1]), terms, building=built_from_source(plan, host))
+                elif answered:
+                    accepted = accept_license(self, what, terms, text)
+                else:
+                    accepted = False
+                if accepted:
                     chosen.add(key)
                 applog.log("INFO", "prerequisites", f"a license for {printable(str(key[1]))} on {printable(host)}: "
                                                     f"{'accepted' if key in chosen else 'not accepted'}")
@@ -1108,10 +1475,10 @@ class Prerequisites:
             tor_profiles += [name for name in tor_asked if ("tor", name) in chosen]
             no_tor = [name for kind, name in declined if kind == "tor"]
             if no_tor:
-                problems.append((tr("VPN profile {names}: make it on the VPN page (it needs its keys or login), then "
-                                    "start again.", names=", ".join(no_tor)),
+                problems.append((tr("VPN profile {names}: make it under Credentials › VPN (it needs its keys or "
+                                    "login), then start again.", names=", ".join(no_tor)),
                                  [(tr("Make a Tor profile"), again("--vpn", no_tor)),
-                                  (tr("Open the VPN page"), lambda: self.open_page("credentials", "vpn"))]))
+                                  (tr("Open Credentials › VPN"), lambda: self.open_page("credentials", "vpn"))]))
             no_agent_image = [name for kind, name in declined if kind == "agent-image"]
             if no_agent_image:
                 problems.append((tr("The image of {names}: not built (sandbox-ai build NAME).",
@@ -1128,7 +1495,7 @@ class Prerequisites:
             no_image = [name for kind, name in declined if kind == "service"]
             no_license = [name for name in no_image if name in licensed_images and answered]
             if no_license:
-                problems.append((tr("Service image {names}: not built - its license was not accepted (sandbox-ai "
+                problems.append((tr("Service image {names}: not built - its licence was not accepted (sandbox-ai "
                                     "images build-image NAME --builtin NAME asks for it).",
                                     names=", ".join(no_license)), [(tr("Build now"), again("--service", no_license))]))
             if [name for name in no_image if name not in no_license]:
@@ -1158,7 +1525,7 @@ class Prerequisites:
                     # the app ends; the launcher there says what it does not know)
                     self.__dict__.setdefault("updates_declined", set()).add(item["name"])
                     self.prerequisite_notice(tr("{host} keeps its sandbox-ai for now: the start goes on, and the "
-                                                "launcher there says what it does not know (Hosts › Update).",
+                                                "launcher there says what it does not know (Hosts › Update sandbox-ai).",
                                                 host=printable(item["name"])), "secondary")
                 elif ("fix", item["id"]) not in chosen:
                     problems.append((tr("{missing}: not done ({command}).", missing=item["missing"],
@@ -1176,10 +1543,14 @@ class Prerequisites:
                                                       built=[n for n in to_build if n not in variants]))]))
             to_build = []
         if images and "build" not in yes and not confirm(self, tr("Service image"), tr(
+                "This start needs the service image {names}: sandbox-ai's own Containerfile, not built on this "
+                "computer yet. Build it now? Its FROM is pulled once and pinned by digest, its RUN steps get no "
+                "network; the output goes to the tab Preparing the start, and the start goes on when it is built. "
+                "Like your images it is UNCHECKED.", names=", ".join(images)) if host == LOCAL else tr(
                 "This start needs the service image {names}: sandbox-ai's own Containerfile, not built on {host} yet. "
                 "Build it now? Its FROM is pulled once and pinned by digest, its RUN steps get no network; the output "
                 "goes to the tab Preparing the start, and the start goes on when it is built. Like your images it is "
-                "UNCHECKED.", names=", ".join(images), host=host), tr("Build")):
+                "UNCHECKED.", names=", ".join(images), host=printable(host)), tr("Build")):
             problems.append((tr("Service image {names}: not built (sandbox-ai images build-image NAME --builtin "
                                 "NAME).", names=", ".join(images)),
                              [(tr("Build now"), again("--service", images))]))
@@ -1194,13 +1565,15 @@ class Prerequisites:
                 accepted_before[name] = terms["option"]
             else:
                 images = [other for other in images if other != name]
-                problems.append((tr("Service image {names}: not built - its license was not accepted (sandbox-ai "
+                problems.append((tr("Service image {names}: not built - its licence was not accepted (sandbox-ai "
                                     "images build-image NAME --builtin NAME asks for it).", names=name),
                                  [(tr("Build now"), again("--service", [name]))]))
         self.accepted_licenses = accepted_before
         if servers and "mcp" not in yes and not confirm(self, tr("MCP servers"), tr(
+                "This start uses the MCP servers {names}, which are not added on this computer. Add them from their "
+                "catalogs now (their images are pulled)?", names=", ".join(servers)) if host == LOCAL else tr(
                 "This start uses the MCP servers {names}, which are not added on {host}. Add them from their catalogs "
-                "now (their images are pulled)?", names=", ".join(servers), host=host), tr("Add")):
+                "now (their images are pulled)?", names=", ".join(servers), host=printable(host)), tr("Add")):
             problems.append((tr("MCP servers {names}: not added (the MCP page adds them from a catalog).",
                                 names=", ".join(servers)), [(tr("Add MCP server"), again("--mcp", servers))]))
             servers = []
@@ -1212,12 +1585,13 @@ class Prerequisites:
             busy.add(context)
 
             def catalog_read(entries, error):
-                if self.prerequisite_context() != context:
+                if not self.still_ours(context):
                     applog.log("INFO", "prerequisites", f"{why}: the page shows another start now - the MCP servers "
                                                         f"{', '.join(servers)} are not added for {printable(context)}")
                     busy.discard(context)
                     self.drop_waiter(context, why)
                     self.__dict__.setdefault("preparing_stages", {}).pop(context, None)
+                    self.start_not_continued(context, *self.why_not_ours(context))
                     return
                 if error is not None:
                     applog.log("WARN", "board", f"the MCP catalogs could not be read for the folders of "
@@ -1283,9 +1657,9 @@ class Prerequisites:
             value = "all"
         return value if value in ("all", "each") else "all"
 
-    def prerequisite_apply_options(self, add, remove):
+    def prerequisite_apply_options(self, add, remove, flags=()):
         """The start's options changed as a chosen way to start says: the options REMOVE taken out (with their
-        values), the words ADD added. True when the page did it (its next start has them); False where a page cannot
+        values), FLAGS (without one), the words ADD added. True when the page did it (its next start has them); False where a page cannot
         change its start from here (the ways are then said, for the human to make the change)."""
         return False
 
@@ -1315,8 +1689,7 @@ class Prerequisites:
             chosen = next((item for item in answers if item["id"] == answer), None)
             applog.log("INFO", "prerequisites", f"a way to start on {printable(host)} ({printable(choice)}): "
                                                 f"{chosen['id'] if chosen else 'none chosen'}")
-            if chosen is None or not self.prerequisite_apply_options(list(chosen["options"]["add"]),
-                                                                     list(chosen["options"]["remove"])):
+            if chosen is None or not apply_way(self, chosen["options"]):
                 return None
             applied.append(" ".join(chosen["options"]["add"]) or "-" + " ".join(chosen["options"]["remove"]))
         return ", ".join(applied)
@@ -1329,12 +1702,18 @@ class Prerequisites:
         from .widgets import choose
         place = tr("on this machine") if host == LOCAL else tr("on {host}", host=printable(host))
         each = questions == "each"
+        lead = self.made_lead()  # (asked as the continuation of a preparation that ended well: what it made)
         if not each:
             listed = "\n".join(f"{number}. {printable(text)}" for number, (_key, text, _marked) in enumerate(rows, 1))
-            answer = choose(self, tr("What the start lacks"), tr(
+            # (asked by Fix…, where no start waits: said so - it promised a start that never came otherwise)
+            answer = choose(self, tr("What the start lacks"), lead + (tr(
+                "This start needs what is not there yet {place}:\n\n{list}\n\nDo it now? Its progress shows in the "
+                "notes here and in the tab Preparing the start; the board is checked again when everything is "
+                "there. Nothing starts by itself: Start starts it.", place=place, list=listed)
+                if self.__dict__.get("fixing_only") else tr(
                 "This start needs what is not there yet {place}:\n\n{list}\n\nDo it now? Its progress shows in the "
                 "notes here and in the tab Preparing the start; the start goes on when everything is there.",
-                place=place, list=listed), [("all", tr("Fix all")), ("choose", tr("Choose…"))])
+                place=place, list=listed)), [("all", tr("Fix all")), ("choose", tr("Choose…"))])
             applog.log("INFO", "prerequisites", f"what the start lacks on {printable(host)} ({len(rows)} items): "
                                                 f"{answer or 'cancelled'}")
             if answer == "all":
@@ -1344,7 +1723,7 @@ class Prerequisites:
         chosen = set()
         for number, (key, text, marked) in enumerate(rows, 1):
             title = tr("What the start lacks ({number} of {total})", number=number, total=len(rows))
-            asked = printable(text) + "\n\n" + tr("Do it now {place}?", place=place)
+            asked = (lead if number == 1 else "") + printable(text) + "\n\n" + tr("Do it now {place}?", place=place)
             # What is unsigned or security-relevant: a question whose default is No (choose: Cancel), never Enter.
             if (choose(self, title, asked, [("do", tr("Do it"))], cancel=tr("Not this one")) == "do") if marked else \
                     confirm(self, title, asked, tr("Do it"), reject=tr("Not this one")):
@@ -1399,12 +1778,18 @@ class Prerequisites:
             busy.discard(context)
             stages.pop(context, None)
 
-        def again():
-            """The needs read once more (without the logins that are there now, or left out), then THEN."""
+        def again(promised=False):
+            """The needs read once more (without the logins that are there now, or left out), then THEN. PROMISED:
+            after the login's terminal, whose notice said that the start goes on (start_promise)."""
             over()
             self.prerequisites_done = None
-            if self.prerequisite_context() != context:
+            if promised and then is not None:
+                self.promise_start(context, tr("the login of {agents}", agents=printable(", ".join(agents))), None,
+                                   then, why)
+            if not self.still_ours(context):
                 self.drop_waiter(context, why)
+                if promised and then is not None:
+                    self.start_not_continued(context, *self.why_not_ours(context))
                 return
             if then is not None and not self.check_prerequisites(then=then, why=why):
                 then()
@@ -1470,7 +1855,7 @@ class Prerequisites:
                     next_login()
                     return
                 self.prerequisites_made(host)
-                again()
+                again(promised=True)
             if not run(argv, title, ended):
                 ended(-1)
         busy.add(context)
@@ -1603,7 +1988,14 @@ class Prerequisites:
                     continue
                 signed = tr("signed: the entry was reviewed, its image is not published yet") \
                     if entry_signature(entry) == "good" else tr("NOT signed: nobody vouched for the entry")
-                yes = page["decided"][server] if server in page["decided"] else ask_first(
+                terms = plan_terms(plan)
+                if server not in page["decided"] and terms:
+                    # A license's terms first (CodeQL's): Accept builds it, Cancel nothing - in one question with what
+                    # is built; the acceptance is kept once for the user (mcp_terms.py), not asked for each start.
+                    yes = accept_terms(self, printable(server), terms, building=built_from_source(plan, host))
+                else:
+                    yes = None
+                yes = yes if yes is not None else page["decided"][server] if server in page["decided"] else ask_first(
                     self, "mcp-build", tr("Build MCP server {name}?", name=printable(server)), tr(
                     "{entry} has no signed image in its catalog yet. Build it {place} from its reviewed source and "
                     "add it UNSIGNED?\n\nSource: {repository}, commit {commit}, {path}\nSource archive SHA-256: "
@@ -1689,7 +2081,7 @@ class Prerequisites:
         problems = [p if isinstance(p, tuple) else (p, []) for p in problems]
         stages = self.__dict__.setdefault("preparing_stages", {})
         if problems and why == "start":
-            warn(self, tr("Not started"), "\n".join(text for text, _ in problems))
+            warn(self, tr("Not started"), self.made_lead() + "\n".join(text for text, _ in problems))
             self.show_missing(tr("Not started: the start needs what is not there yet."), problems)
             if not (identities or variants or to_build or tor_profiles or servers or images or fixes or agent_images):
                 applog.log("INFO", "prerequisites", f"{why}: not started, nothing can be made for it here")
@@ -1859,12 +2251,16 @@ class Prerequisites:
                       for _, _, title, args in slow]
             # Its last line says what comes next: the start in a tab of its own, or - prepared for a preset or a
             # button, no start waiting - that nothing starts by itself (it said "the start goes on" either way).
-            argv = self.chain_argv(preparation, steps_, end=tr("the start goes on in a tab of its own")
+            # (what it promises holds: the start goes on, or the line above this tab says why not - start_promise)
+            argv = self.chain_argv(preparation, steps_, end=tr("the start goes on in a tab of its own; if it cannot, "
+                                                               "the line above says why")
                                    if then is not None else
                                    tr("nothing starts by itself: Start starts it (a Start pressed meanwhile goes on "
                                       "now, in a tab of its own)"))
+            tab = {"view": None}  # (the tab, once the window opened it: its line says how the start went on)
 
-            def ended(status):
+            def ended(status, view=None):
+                tab["view"] = view
                 applog.log("INFO" if status == 0 else "ERROR", "prerequisites", f"{why}: the terminal tab Preparing "
                            f"the start ended with exit status {status}: " + ", ".join(t for _, _, t, _ in slow))
                 text = "" if status == 0 else tr("see the terminal tab Preparing the start (exit status {status})",
@@ -1883,16 +2279,17 @@ class Prerequisites:
                         results.append((kind, name, -1, tr("not tried: an earlier step failed")))
                     else:
                         results.append((kind, name, status, text))
-                made(said + results, None)
+                made(said + results, None, view)
             stages[context] = (time.monotonic(), "in the terminal tab Preparing the start: "
                                + ", ".join(t for _, _, t, _ in slow))
             applog.log("INFO", "prerequisites", f"{why}: the slow part runs in the terminal tab Preparing the start: "
                        + ", ".join(t for _, _, t, _ in slow))
-            if not in_tab(argv, tr("Preparing the start"), ended=ended):
+            from .session_start import StartTab  # (the window notes its tab: the line above it says the outcome)
+            if not in_tab(argv, tr("Preparing the start"), ended=StartTab(ended)):
                 applog.log("WARNING", "prerequisites", f"{why}: the terminal tab Preparing the start did not open")
                 ended(-1)
 
-        def made(said, error):
+        def made(said, error, view=None):
             busy.discard(context)
             # A Start pressed meanwhile (check_prerequisites kept it): it goes on with this preparation's end.
             waiter = self.__dict__.get("preparing_waiters", {}).pop(context, None)
@@ -1928,11 +2325,24 @@ class Prerequisites:
                      "\n" + "\n".join(failed))
                 return
             self.prerequisites_done = None  # read again: what was made is there now
+            if then is None:  # (prepared for a preset or a button: nothing starts by itself - the tab said so)
+                applog.log("INFO", "prerequisites", f"{why}: made; no start waits for it (Start starts it)")
+                return
+            # The tab said that the start goes on: it does, or the human is told why not (start_promise).
+            # (what was made, short: a fix of the launcher's plan by its command - "sandbox-ai toolchain add go")
+            made_words = [(name.rpartition(": ")[2] or name) if kind == "fix" else f"{words[kind]} {name}"
+                          for kind, name, status, _ in said if status == 0]
+            self.promise_start(context, ", ".join(made_words), view, then, why)
+            if not self.still_ours(context):
+                # Another board, project or host shown now, or this board's options edited meanwhile: not started by
+                # itself - that would start what was not asked for. Said, with what helps.
+                self.start_not_continued(context, *self.why_not_ours(context))
+                return
             if self.prerequisite_context() != context:
-                applog.log("INFO", "prerequisites", f"{why}: made, but the page shows another start now - not started")
-                return  # another start is shown now: nothing more is made or started for this one
+                applog.log("INFO", "prerequisites", f"{why}: made; the page made its board anew meanwhile (a part "
+                                                    "moved, an Undo), its start is the same: it goes on")
             # (a board edited meanwhile to need nothing any more starts at once)
-            if then is not None and not self.check_prerequisites(then=then, why=why):
+            if not self.check_prerequisites(then=then, why=why):
                 then()
         background(work, owner=self, work=True, timeout=4 * 3600, done=quick_done,
                    what=f"preparing the start on {host}: " + ", ".join(steps))
@@ -1961,16 +2371,20 @@ class Prerequisites:
                     lacking.append(tr("{thing} (not built)", thing=word))
                 else:
                     there.append(word)
-        text = tr("The start needs on {host}: {list}.", host=host, list=", ".join(wanted)) if wanted else \
-            tr("The start was checked on {host}.", host=host)
+        here = host == LOCAL
+        text = (tr("The start needs on this computer: {list}.", list=", ".join(wanted)) if here else
+                tr("The start needs on {host}: {list}.", host=printable(host), list=", ".join(wanted))) if wanted else \
+            tr("The start was checked on this computer.") if here else \
+            tr("The start was checked on {host}.", host=printable(host))
         if there:
-            text += " " + tr("There: {list}.", list=", ".join(there))
+            text += " " + tr("Present: {list}.", list=", ".join(there))
         if lacking:
             text += " " + tr("Missing: {list}.", list=", ".join(lacking))
         if unknown:
             text += " " + tr("Not answered (read again at the next start): {list}.", list=", ".join(unknown))
         if also:
-            text += " " + tr("sandbox-ai there also says: {list}.", list="; ".join(also))
+            text += " " + (tr("sandbox-ai also says: {list}.", list="; ".join(also)) if here else
+                           tr("sandbox-ai there also says: {list}.", list="; ".join(also)))
         self.__dict__.setdefault("prerequisite_lacking", {})[key] = lacking + also or unknown
         text = printable(text)
         if text != self.__dict__.get("prerequisite_said"):
@@ -2168,18 +2582,12 @@ class Prerequisites:
         from . import widgets as W
         if W.AUTO_ANSWER is not None:
             return "tor" if W.AUTO_ANSWER else None
-        from PySide6.QtWidgets import QMessageBox
-        box = QMessageBox(QMessageBox.Icon.Question, tr("VPN profile {name}", name=printable(name)), tr(
+        # (the name comes from the board, a preset or a project's .sandbox-ai.json: choose() never draws it as markup)
+        chosen = W.choose(self, tr("VPN profile {name}", name=printable(name)), tr(
             "This start goes through the VPN profile {name}, which is not on {host}. A Tor profile needs nothing "
-            "filled in and is made now; another kind (WireGuard, OpenVPN, Mullvad, Tailscale) needs its keys or login "
-            "on the VPN page.", name=printable(name), host=printable(host)), parent=self)
-        # The name comes from the board, a preset or a project's .sandbox-ai.json: never drawn as markup.
-        from PySide6.QtCore import Qt
-        box.setTextFormat(Qt.TextFormat.PlainText)
-        tor = box.addButton(tr("Make a Tor profile"), QMessageBox.ButtonRole.AcceptRole)
-        box.addButton(tr("I make it on the VPN page"), QMessageBox.ButtonRole.RejectRole)
-        W.exec_dropped(box)
-        chosen = "tor" if box.clickedButton() is tor else None
+            "filled in and is made now; another kind (WireGuard, OpenVPN, Mullvad, Tailscale) needs its keys or "
+            "login, under Credentials › VPN.", name=printable(name), host=printable(host)),
+            [("tor", tr("Make a Tor profile"))], cancel=tr("I make it under Credentials › VPN"))
         applog.log("INFO", "prerequisites", f"VPN profile {printable(name)} missing on {printable(host)}: "
                                             f"{'a Tor profile is made' if chosen else 'left for the VPN page'}")
         return chosen

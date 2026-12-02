@@ -271,7 +271,7 @@ def test_run_one_gives_the_status_and_the_last_lines_of_a_real_command(capfd):
     assert status == 4 and tail[-1] == "line 39" and len(tail) == f.TAIL_LINES
     assert "line 0" in capfd.readouterr().err  # (all of it was shown as it came, on standard error)
     assert f.run_one(["/nonexistent/program"])[0] == 127
-    assert f.runnable(["sandbox-ai", "build", "claude"])[-3:] == [str(ROOT / "sandbox/main.py"), "build", "claude"]
+    assert f.runnable(["sandbox-ai", "build", "claude"])[-3:] == [str(ROOT / "sandbox/launcher/main.py"), "build", "claude"]  # (the stub: main.py from its cached bytecode)
 
 
 # --- the plan as JSON, the options a session does not keep, the host's packages ---------------------------------

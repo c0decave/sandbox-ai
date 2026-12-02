@@ -29,8 +29,10 @@ def test_a_preset_with_a_bridge_puts_a_bridge_part_on_the_board(tmp_path):
     assert preset.bridge == {"direction": "out", "allow": ["ask", "files:ro:<text:code>"], "both": False,
                              "ask": "first", "observer_actions": None, "limits": {}, "until": None}
     # The session is chosen on the Bridge part, not asked as a placeholder; the folder to read is one.
-    assert [p.marker for p in preset.placeholders] == ["<text:code>"]
-    assert [name for _, name in preset.value_names] == ["code"]
+    # (and the optional MCP server github of the catalog, empty: none)
+    assert [p.marker for p in preset.placeholders] == ["<text:code>", "<text:github>"]
+    assert [p.optional for p in preset.placeholders] == [False, True]
+    assert [name for _, name in preset.value_names] == ["code", "github"]
     board = PR.build(sai, preset, tmp_path, values={"<text:code>": "src"})
     nodes = B.bridge_nodes(board)
     assert len(nodes) == 1 and (board.first("agent").id, nodes[0].id) in board.edges

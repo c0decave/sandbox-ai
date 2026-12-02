@@ -521,7 +521,7 @@ class RemoteChooser(QDialog):
         walks with LSTAT; never a path: one name); then listed again with it selected. A name that may not be made,
         an error of the host or no answer: said in the status line, nothing waits."""
         if self.root is None or not self.folder:
-            self.say(tr("Not connected to {host}: a folder is made once one of its folders is listed.",
+            self.say(tr("Not connected to {host}: list one of its folders first, then make the new folder.",
                         host=printable(self.host)), "notice-warn")
             return False
         if self.busy:

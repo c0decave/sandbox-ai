@@ -11,7 +11,7 @@ it was until it is connected) and the remote systems connected with SSH… (besi
 sandbox-ai's hosts (HOST_FOLDER: read with one call per host in a thread, FilesPage.read_host_folders - a host that does
 not answer in time is marked, never waited for), opened over that host's connection in that folder; a heading divides
 each section (this machine's sandboxes, the hosts, each host's sandboxes, the remote systems) once there is more than
-this machine, and "Sandboxes of" (FilesPage.host_box) offers one host's alone - the Sessions page's host, followed
+this machine, and "Sandboxes from:" (FilesPage.host_box) offers one host's alone - the Sessions page's host, followed
 as the other pages follow it (ui.FOLLOWERS); the hosts file is followed too (follow_hosts). Both panes may show
 remote systems at once - one connection shared when they
 show the same - so copies and moves go every way through the same transfer_items: this machine -> host, host -> this
@@ -126,6 +126,7 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from . import applog
+from . import l10n
 from . import files, state as app_state, widgets
 from .file_editor import key_text
 from .files import printable
@@ -135,7 +136,7 @@ from .state import choose_files, choose_folder
 from .widgets import (
     ModelTable, RowModel, Task, ask_first, background, button, confirm, exec_dropped, explanation, fill, find_row, flow,
     nav_button, plain_label, repaint_glyphs, row_key, safe_tooltip, select_keys, selected_rows, set_enabled, table, warn,
-    shown_as_text,
+    shown_as_text, ROW_FLAGS,
 )
 
 ROOT_KINDS = {
@@ -149,6 +150,8 @@ COLUMNS = (N_("Name"), N_("Type"), N_("Size"), N_("Modified"), N_("Points to (no
            N_("Mode"))
 LINK_COLUMN = 4
 PROGRESS_INTERVAL = 250  # ms
+ROOTS_TIMEOUT = 60  # s: the folders of the sandboxes are waited for no longer (refresh_roots: then said, and the folders chosen alone)
+SANDBOX_PATHS_FRESH = 2.0  # s: the running sandboxes' paths read this lately are not read again for Copy path in the sandbox
 # A folder is listed in a thread (a slow or hung file system never holds up the window), its rows made there too; it
 # shows when it comes (a fast folder at once). Still on its way after LIST_WAIT ms: the pane says so.
 LIST_WAIT = 1500
@@ -601,7 +604,7 @@ def name_collator():
     from PySide6.QtCore import QCollator, QLocale
     locale = QLocale.system()
     if locale.language() == QLocale.Language.C:
-        locale = QLocale("de_DE" if language() == "de" else "en_US")
+        locale = QLocale({"de": "de_DE", "pl": "pl_PL", "fi": "fi_FI"}.get(language(), "en_US"))
     collator = QCollator(locale)
     collator.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
     return collator
@@ -895,12 +898,15 @@ class FileRows(RowModel):
         return first + [row for row in found if not self.pinned(row)] if first else found
 
     def flags(self, index):
-        row = self.rows[index.row()] if index.isValid() and 0 <= index.row() < len(self.rows) else None
-        if row is not None and self.pinned(row):
-            if row.values[0] == UP and not self.up_enabled:
-                return Qt.ItemFlag.NoItemFlags
-            return Qt.ItemFlag.ItemIsEnabled
-        return super().flags(index)
+        # (an invalid index has the row -1; Qt asks for the flags of every cell of a selection or a sort: ~6 a row)
+        at, rows = index.row(), self.rows
+        if 0 <= at < len(rows):
+            row = rows[at]
+            if row.index < 2 and row.values and row.values[0] in (HERE, UP):  # (pinned)
+                if row.values[0] == UP and not self.up_enabled:
+                    return Qt.ItemFlag.NoItemFlags
+                return Qt.ItemFlag.ItemIsEnabled
+        return ROW_FLAGS
 
 
 class FileTable(ModelTable):
@@ -1147,6 +1153,9 @@ class Pane(QWidget):
         self.listing = None  # the token of the listing on its way, or None
         # A drop onto the chooser waiting for the place chosen after it to be shown (FilesPage.drop_at_place), or None.
         self.pending_drop = None
+        # Counts what the human chose here (chosen_by_hand): a connection made for this pane shows itself in it only while
+        # the count is what it was when the connection was asked for (FilesPage.connected).
+        self.wanted = 0
         self.on_way = {}  # the listings on their way, by what they list: {key: {root, waiters, began}} (Pane.list)
         # What the chooser shows now (its data: a sandbox's folder, LOCAL, a host, a remote system) - a host chosen that
         # is not connected yet leaves it showing this until it is (choose_root); this machine's folder shown last.
@@ -1158,7 +1167,7 @@ class Pane(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         top = QHBoxLayout()
-        self.title = QLabel(tr("Sandbox") if side == "sandbox" else tr("Files on"))
+        self.title = QLabel(tr("Sandbox") if side == "sandbox" else tr("Files on:"))
         top.addWidget(self.title)
         # Where the pane lists: the left one a sandbox's folder (or a project's, one chosen), the right one this
         # machine - and either of them this machine, one of sandbox-ai's hosts by name or a remote system (SSH…).
@@ -1166,11 +1175,13 @@ class Pane(QWidget):
         self.roots.setAccessibleName(tr("Folder of a sandbox") if side == "sandbox" else tr("Where this pane lists"))
         self.title.setBuddy(self.roots)
         # (its entries' length never widens the page: a host's long address made it wider than a small screen - both
-        # panes' rows fit 900 px in German)
+        # panes' rows fit 900 px in German and Finnish; its least width is characters of its font, never pixels: 190 px
+        # beside Finnish "Hiekkalaatikko" made the page 910 px)
         self.roots.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.roots.setMinimumContentsLength(6)
-        self.roots.setMinimumWidth(190 if side == "sandbox" else 100)
-        self.roots.currentIndexChanged.connect(lambda _=0: self.choose_root())
+        self.roots.setMinimumContentsLength(12 if side == "sandbox" else 5)
+        self.roots.currentIndexChanged.connect(lambda _=0: self.chosen_by_hand())
+        self.roots.setToolTip(safe_tooltip(tr("Choose what this pane lists ({shortcut}; Alt+Down opens the list)",
+                                              shortcut=key_text("Alt+F1" if side == "sandbox" else "Alt+F2"))))
         # Files dropped onto it go to a place chosen after the drop (FilesPage.chooser_drop: its places and recent
         # folders).
         self.roots.setAcceptDrops(True)
@@ -1178,9 +1189,12 @@ class Pane(QWidget):
         if side == "sandbox":
             top.addWidget(nav_button(tr("Refresh"), tr("Look for sandboxes and sessions again"), self.refresh_roots,
                                      "refresh"))
-            top.addWidget(nav_button(tr("Other folder…"), tr("Browse another folder as an agent's"), self.add_other))
-        top.addWidget(nav_button(tr("SSH…"), tr("Browse a remote system over SSH and SFTP in this pane (keys and your "
-                                                 "ssh-agent only)"), lambda: self.page.remote_dialog(self)))
+            self.other_button = nav_button(tr("Other folder…"), tr("Browse another folder as an agent's"),
+                                           self.add_other)
+            top.addWidget(self.other_button)
+        self.ssh_button = nav_button(tr("SSH…"), tr("Browse a remote system over SSH and SFTP in this pane (keys and "
+                                                    "your ssh-agent only)"), lambda: self.page.remote_dialog(self))
+        top.addWidget(self.ssh_button)
         if side == "host":
             self.root, self.relative, self.place = page.local, self.local_relative, LOCAL
             self.roots.blockSignals(True)
@@ -1195,7 +1209,8 @@ class Pane(QWidget):
                                        "(Alt+Home)"), self.home, "home"))
         self.path = QLineEdit()
         self.path.setAccessibleName(tr("Folder"))
-        self.path.setToolTip(tr("Type a folder and press Enter; files dropped here go into the folder shown"))
+        self.path.setToolTip(safe_tooltip(tr("Type a folder and press Enter; files dropped here go into the folder "
+                                             "shown. {shortcut} gets here.", shortcut=key_text("Ctrl+L"))))
         self.path.returnPressed.connect(self.go_path)
         # The folders visited lately, most recent first: SANDBOX [(root path, relative)], kept while that root is in
         # the chooser; HOST [absolute path], kept in the app's state across restarts. Their menu opens from the arrow
@@ -1217,8 +1232,8 @@ class Pane(QWidget):
         where.addWidget(nav_button(tr("Refresh"), tr("List the folder again ({shortcut})", shortcut=key_text("Ctrl+R")),
                                    self.list, "refresh"))
         # The search below the folder shown (file_search_view.py): names with wildcards, content (Ctrl+Shift+F).
-        where.addWidget(nav_button(tr("Search…"), tr("Search below this folder: names with wildcards, optionally the "
-                                                     "content ({shortcut})", shortcut=key_text("Ctrl+Shift+F")),
+        where.addWidget(nav_button(tr("Search…"), tr("Search this folder and its subfolders: names with wildcards, "
+                                                     "optionally the content ({shortcut})", shortcut=key_text("Ctrl+Shift+F")),
                                    lambda: self.page.search_dialog(self), "search"))
         layout.addLayout(where)
         # The Name takes the room. A ModelTable: a folder of 20,000 entries is shown in one step.
@@ -1357,12 +1372,41 @@ class Pane(QWidget):
         holder = self.page.sandbox_holding(self.path_at(relative), unknown=UNKNOWN)
         return unknown if holder is UNKNOWN else holder is not None
 
+    def scope_top(self):
+        """The folder (relative, as this pane has it) the sandbox side of a page with a scope (set_scope: an operator
+        window's file manager) never leaves: a sandbox's folder of another host, opened on that host's connection,
+        whose top is the host's "/" (a folder of this machine is a root of its own: nothing above it is reached).
+        None: no such bound."""
+        scope = self.page.scope if self.side == "sandbox" else None
+        if scope is None or self.root is None or not self.remote():
+            return None
+        folder = host_folder_parts(self.roots.currentData())
+        if folder is None or folder[0] != scope[0] or folder[1] not in scope[1]:
+            return "\0"  # (no folder of the scope chosen: nothing of that host is listed)
+        return "/".join(files.parts(folder[1].lstrip("/")))
+
+    def in_scope_top(self, relative):
+        top = self.scope_top()
+        return top is None or relative == top or (top != "\0" and relative.startswith(top + "/"))
+
     def can_go_up(self, relative=None):
         """Whether the folder RELATIVE (default: the one shown) has one above it in this pane."""
-        return self.root is not None and bool(files.parts(self.relative if relative is None else relative))
+        relative = self.relative if relative is None else relative
+        if self.root is None or not files.parts(relative):
+            return False
+        top = self.scope_top()
+        return top is None or "/".join(files.parts(relative)) != top
 
     def go(self, relative, then=None):
         relative = "/".join(files.parts(relative))
+        if not self.in_scope_top(relative):
+            # (the operator window's file manager: this sandbox's folder on its host and below it, nothing else of
+            # that host - typed, gone up to, HOME)
+            self.page.message.setText(tr("Not a folder of this sandbox: {path}", path=printable("/" + relative)))
+            self.path.setText(printable(self.path_text()))
+            if then is not None:
+                then(False)
+            return False
         if relative != self.relative:
             self.table.clearSelection()  # names selected in another folder mean other files here
         self.relative = relative
@@ -1389,6 +1433,9 @@ class Pane(QWidget):
         mode = self.mode()
         if self.root is None:
             return False
+        top = self.scope_top()
+        if top is not None:  # (a scope's folder of another host: its top, not that host's HOME)
+            return self.go(top) if top != "\0" else False
         if mode == "remote":
             return self.go("/".join(files.parts(self.root.home.lstrip("/"))))
         return self.go(host_relative(os.path.realpath(os.path.expanduser("~"))) if mode == "host" else "")
@@ -1474,11 +1521,12 @@ class Pane(QWidget):
             # read their paths itself, and one on a file system that hangs left the list without any sandbox for a
             # minute, then with the projects alone. (One that does not answer is listed as given: it opens in the
             # background when chosen.)
+            problem = None
             try:
                 roots = list(sai.file_roots(extra=()))
             except Exception as _exc:  # noqa: BLE001 - an older sandbox-ai, Podman not answering: the folders chosen
                 applog.swallowed("files_page", "refresh_roots.read: an older sandbox-ai, Podman not answering: …", _exc)
-                roots = []
+                roots, problem = [], _exc
             seen = {path for _kind, _label, path in roots}
             for kind, label, path in extra:
                 real = looked_up(("real", str(path)), lambda path=path: read_real(path), RESOLVE_WAIT) or \
@@ -1488,12 +1536,18 @@ class Pane(QWidget):
                     seen.add(real)
                     roots.append((kind, label, real))
             return roots, resolve_folders([path for _kind, _label, path in roots if str(path).startswith("/")],
-                                          known)[1]
+                                          known)[1], problem
 
         def read_done(found, error):
             if token != self.roots_token:
                 return None
-            roots, identities = found if error is None else (list(extra), {})
+            roots, identities, problem = found if error is None else (list(extra), {}, error)
+            if problem is not None:
+                # (the sandboxes' folders are not in the list: said, not left to look like "no sandbox is running" - a
+                # read that took longer than ROOTS_TIMEOUT or failed dropped them without a word)
+                self.page.message.setText(tr("The sandboxes' folders could not be read ({error}): only the projects and "
+                                             "folders chosen are listed. Refresh tries again.", error=printable(
+                                                 str(problem) or type(problem).__name__)))
             before = (self.page.folder_sources()[0], set(self.page.identities))
             self.page.keep_identities(identities)
             shown = self.show_roots(roots, keep, then)
@@ -1504,7 +1558,7 @@ class Pane(QWidget):
                     if pane.mode() == "host":
                         pane.list()
             return shown
-        background(read, owner=self.page, timeout=60, work=False, done=read_done)
+        background(read, owner=self.page, timeout=ROOTS_TIMEOUT, work=False, done=read_done)
         self.page.read_sandbox_paths()
         if hosts:
             self.page.read_host_folders()
@@ -1520,6 +1574,12 @@ class Pane(QWidget):
         self.roots.setCurrentIndex(index if index >= 0 else self.first_choice())
         self.roots.blockSignals(False)
         self.forget_roots()
+        # The same folder chosen again (Refresh, a sandbox started or stopped): its folder shown stays - it was listed
+        # from the top of the sandbox's folder after every Refresh. One gone since is listed from the top (list).
+        chosen = self.roots.currentData()
+        if self.root is not None and self.relative and chosen is not None and chosen == self.place:
+            self.after_connect = (chosen, self.relative)
+            self.after_open = (getattr(self, "open_token", 0) + 1, self.relative)
         self.choose_root()
         if then is not None:
             then()
@@ -1537,13 +1597,22 @@ class Pane(QWidget):
         hosts = None if only is None else {only, host_of(self.place) if self.root is not None else only}
         places = [(text, data, tip, True) for text, data, tip in page.places()]
         sections = []
+        scope = page.scope if self.side == "sandbox" else None
+        if scope is not None:  # (one sandbox's folders alone: an operator window's file manager)
+            hosts = {scope[0]}
+            places = []
         if self.side == "sandbox" and (hosts is None or LOCAL_HOST in hosts):
             sections.append((tr("Sandboxes on this machine"), [(root_title(kind, label, path), path, None, True)
-                                                              for kind, label, path in self.sandbox_roots]))
-        sections.append((tr("Hosts"), [place for place in places if not place[1].startswith("ssh://")]))
+                                                              for kind, label, path in self.sandbox_roots
+                                                              if page.in_scope(LOCAL_HOST, path)]))
+        if scope is None:
+            sections.append((tr("Hosts"), [place for place in places if not place[1].startswith("ssh://")]))
         if self.side == "sandbox":
-            sections += page.host_sections(hosts)
-        sections.append((tr("Remote systems"), [place for place in places if place[1].startswith("ssh://")]))
+            sections += [(heading, [item for item in items if scope is None or item[1] is None or
+                                    page.in_scope(scope[0], (host_folder_parts(item[1]) or (None, None))[1])])
+                         for heading, items in page.host_sections(hosts)]
+        if scope is None:
+            sections.append((tr("Remote systems"), [place for place in places if place[1].startswith("ssh://")]))
         headed = any(place[1].startswith((HOST_PREFIX, "ssh://")) for place in places)
         self.roots.clear()
         for heading, items in sections:
@@ -1621,7 +1690,14 @@ class Pane(QWidget):
         path = choose_folder(self, tr("Folder to browse"), "browse")
         if path:
             self.page.others.append(("other", "", path))
-            self.refresh_roots(select=os.path.realpath(path))
+            self.refresh_roots(select=real_folder(path))  # (not realpath here: a folder on a file system that hangs held up the window)
+
+    def chosen_by_hand(self):
+        """The chooser changed by the human (or a Recent folder of another place): what a connection still on its way
+        was to show here is no longer wanted - it is made and offered, but this pane stays where it was put (it was
+        switched to the host after the human had picked another place)."""
+        self.wanted += 1
+        return self.choose_root()
 
     def choose_root(self):
         path = self.roots.currentData()
@@ -1761,7 +1837,9 @@ class Pane(QWidget):
         fallback = "" if side == "sandbox" else host_relative(os.path.realpath(os.path.expanduser("~")))
         remote = self.remote()
         if remote:
-            fallback = "/".join(files.parts(root.home.lstrip("/")))
+            top = self.scope_top()  # (a scope's folder of another host: a folder that cannot be listed falls back to
+            # its top, never to that host's HOME)
+            fallback = top if top not in (None, "\0") else "/".join(files.parts(root.home.lstrip("/")))
         ranges = self.page.ranges
         # (widgets read here, not in the thread; the folders' paths and identities are read there - on the GUI thread a
         # sandbox's folder on a file system that hangs held up the window with every listing)
@@ -1769,14 +1847,26 @@ class Pane(QWidget):
         kept = {} if side != "host" else dict(self.page.identities)
         agents = remote and bool(getattr(root, "agents", False))
 
+        # A folder that cannot be listed (typed and not there, gone, refused) leaves the pane in the folder it showed
+        # before - HOME or the top only when that one cannot be listed either (it fell to HOME at once, with a bare
+        # "[Errno 2] No such file or directory: 'name'" that did not say which path) - and the message names the path.
+        came = self.shown if self.shown is not None and self.shown != relative else None
+        tried = self.path_at(relative)
+
         def work():
             try:
                 entries, shown, problem = root.list(relative), relative, None
             except (OSError, ValueError) as exc:
-                try:
-                    entries, shown, problem = root.list(fallback), fallback, exc
-                except (OSError, ValueError):
-                    entries, shown, problem = [], fallback, exc
+                reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else exc
+                problem = files.Refused(tr("Cannot open {path}: {error}", path=printable(tried), error=printable(reason)))
+                for other in dict.fromkeys(name for name in (came, fallback) if name is not None):
+                    try:
+                        entries, shown = root.list(other), other
+                        break
+                    except (OSError, ValueError):
+                        continue
+                else:
+                    entries, shown = [], fallback
             entries = name_order(entries)
             # Whether an agent may have written there (Pane.untrusted), for the folder actually listed (also a
             # sandbox's folder reached under another path: holding_folder; or moved here: those kept).
@@ -1946,11 +2036,11 @@ class Pane(QWidget):
 
     def quick_matches(self, name):
         """Whether NAME is shown under the quick filter's text (none: all; * and ?: wildcards; else held in it;
-        letters' case aside)."""
-        text = self.quick.text().strip().casefold()
+        letters' case and marks aside: l10n.fold - "zrodlo" shows "Źródło.txt")."""
+        text = l10n.fold(self.quick.text().strip())
         if not text:
             return True
-        name = name.casefold()
+        name = l10n.fold(name)
         if "*" in text or "?" in text:
             return fnmatch.fnmatchcase(name, text) or fnmatch.fnmatchcase(name, f"*{text}*")
         return text in name
@@ -2202,6 +2292,13 @@ class Pane(QWidget):
             self.quick.clear()
             self.table.setFocus(Qt.FocusReason.ShortcutFocusReason)
             return True
+        if watched is getattr(self, "path", None) and event.type() == QEvent.Type.KeyPress and \
+                event.key() == Qt.Key.Key_Escape and not event.modifiers() and self.root is not None:
+            # (Ctrl+L got here from the list: Escape gives up what was typed and goes back to it)
+            self.path.setText(printable(self.path_text()))
+            self.path.setModified(False)
+            self.table.setFocus(Qt.FocusReason.ShortcutFocusReason)
+            return True
         if event.type() in DRAG_EVENTS and watched in (getattr(self, "path", None), getattr(self, "roots", None)):
             return self.page.bar_drag(self, watched, event)  # (onto the path bar or the chooser)
         if event.type() == QEvent.Type.FocusIn and watched in (getattr(self, "path", None), getattr(self, "roots", None)) \
@@ -2302,6 +2399,7 @@ class FilesPage(QWidget):
         # {host folder: its path in the sandbox} of the running sandboxes and sessions (backend.sandbox_paths, read in
         # the background with the list of folders): Copy relative path and Copy path in the sandbox.
         self.sandbox_paths = {}
+        self.sandbox_paths_at = None  # when they were read (monotonic; None: never - copy_path's "sandbox" form)
         # {(st_dev, st_ino): folder} of the sandboxes' folders (keep_identities): read in threads - with the list of
         # folders and every listing -, never on the GUI thread (a folder on a file system that hangs held up the window);
         # those of the runs before kept in the app's state (kept_identities), with the day each was seen last
@@ -2316,6 +2414,9 @@ class FilesPage(QWidget):
         # "failed" (no answer in time: its section says so and why); a host whose sandbox-ai is older is left out (its
         # own entry still works). STALE: to be read once the page is shown (no SSH for a page nobody looks at).
         self.host_folders, self.host_tokens, self.hosts_stale = {}, {}, True
+        # The question about an unknown host's keys open now (its target) and the keys that came while it was open
+        # (trust_host: one question at a time).
+        self.trusting, self.trust_waiting = None, []
         self.pending_start = None  # (host, folder) a terminal tab's "File manager" waits for (show_start)
         # The left pane's host shown once its sandboxes' folders come ((host, the place shown then), or None): its host
         # filter set to a host whose folders were still on their way (follow_target) - unless another was chosen since.
@@ -2324,7 +2425,7 @@ class FilesPage(QWidget):
         # page's host, followed as the other pages follow it (ui.FOLLOWERS, host_choice.HostFollow); shown once there is
         # a host of sandbox-ai's.
         self.host_box = QComboBox()
-        self.host_box.setAccessibleName(tr("Sandboxes of"))
+        self.host_box.setAccessibleName(tr("Sandboxes from:"))
         self.host_box.setToolTip(tr("Whose sandboxes the left pane offers: of all hosts, of this machine or of one of "
                                     "sandbox-ai's hosts (their folders over SSH)"))
         self.host_box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
@@ -2332,6 +2433,8 @@ class FilesPage(QWidget):
         self.host_box.addItem(tr("This machine"), LOCAL_HOST)
         self.host_box.currentIndexChanged.connect(lambda _=0: self.host_filter_changed())
         self.follow_note = follow_note()
+        # (host, [folders]) of the one sandbox an operator window's file manager shows (set_scope), or None: all.
+        self.scope = None
         # This machine (the human's own): what the right pane shows first, and either pane when "This machine" is chosen.
         self.local = files.Root("/", label=tr("This machine"), sandbox=False)
         self.ranges = files.subordinate_ranges()
@@ -2345,15 +2448,21 @@ class FilesPage(QWidget):
         self.right = Pane(self, "host")
         self.active = self.left
         layout = QVBoxLayout(self)
+        # "Sandboxes from:" stands above the pane it is for, the left one, inside its width (it stretched across the
+        # page and stood above the right pane, beside that pane's own chooser: two host choosers on the right - user
+        # report 2026-11-26). The right pane gets a gap of the same height, so the panes' rows stay level.
         self.host_row = QWidget()
         row = QHBoxLayout(self.host_row)
         row.setContentsMargins(0, 0, 0, 0)
-        label = QLabel(tr("Sandboxes of"))
+        label = QLabel(tr("Sandboxes from:"))
         label.setBuddy(self.host_box)
         row.addWidget(label)
-        row.addWidget(self.host_box)
-        row.addWidget(self.follow_note, 1)
-        layout.addWidget(self.host_row)
+        row.addWidget(self.host_box, 1)
+        row.addWidget(self.follow_note)
+        self.host_gap = QWidget()
+        self.left.layout().insertWidget(0, self.host_row)
+        self.right.layout().insertWidget(0, self.host_gap)
+        self.show_host_row(False)
         self.fill_host_box()
         # The two panes half and half (a width the human dragged, or the one the app kept from before, stays).
         splitter = self.split = QSplitter(Qt.Orientation.Horizontal)
@@ -2372,8 +2481,10 @@ class FilesPage(QWidget):
             "move": button(tr("Move (F6)"), tr("Move the selected items into the other pane's folder: copied, the "
                                                "source removed only when the copy is complete"),
                            lambda: self.copy_selected(move=True)),
-            "mkdir": button(tr("New folder (F7)"), tr("A new folder in the active pane"), lambda: self.mkdir_dialog()),
-            "touch": button(tr("New file (Shift+F4)"), tr("A new empty file in the active pane, opened in the editor"),
+            "mkdir": button(tr("New folder (F7)"), tr("Create a new folder in the "
+                                                      "active pane"), lambda: self.mkdir_dialog()),
+            "touch": button(tr("New file (Shift+F4)"), tr("Create a new empty file in the active pane and open it in "
+                                                          "the editor"),
                             lambda: self.new_file_dialog()),
             "delete": button(tr("Delete (F8)"), tr("Delete the selected items (asks first)"),
                              lambda: self.delete_selected(), role="danger"),
@@ -2399,6 +2510,12 @@ class FilesPage(QWidget):
         self.searches = {}
         QShortcut(QKeySequence("Ctrl+Shift+F"), self, context=Qt.ShortcutContext.WidgetWithChildrenShortcut,
                   activated=lambda: self.search_dialog())
+        # The keyboard's way to what a click reaches (Tab in a list swaps the panes, so neither the path bar nor the
+        # chooser was on its chain): Ctrl+L the active pane's path bar, as in file managers (from there Tab and Shift+Tab
+        # walk its buttons and the filter), Alt+F1 and Alt+F2 the left and the right pane's chooser.
+        for keys, slot in (("Ctrl+L", lambda: self.focus_path()), ("Alt+F1", lambda: self.focus_chooser(self.left)),
+                           ("Alt+F2", lambda: self.focus_chooser(self.right))):
+            QShortcut(QKeySequence(keys), self, context=Qt.ShortcutContext.WidgetWithChildrenShortcut, activated=slot)
         self.task.cancel_button.clicked.connect(lambda *_: self.cancelling())
         self.job_roots = []  # the roots of the job running (Cancel interrupts a remote one's stalled request)
         layout.addWidget(self.task)
@@ -2480,6 +2597,22 @@ class FilesPage(QWidget):
     def refresh_roots(self, select=None, then=None):
         self.left.refresh_roots(select, then)
 
+    def set_scope(self, host, folders):
+        """The sandbox side of ONE sandbox (the operator window's file manager): FOLDERS of HOST listed alone - no
+        other sandbox's, no host or remote system to choose there; the other side is this machine as always. What
+        counts as an agent's files stays as everywhere (every sandbox's folders are still read for it)."""
+        local = host in (None, LOCAL_HOST)
+        self.scope = (LOCAL_HOST if local else host, [real_folder(f) if local else f for f in folders])
+        self.show_host_row(False)
+        self.left.other_button.hide()  # (its side shows this sandbox's folders, nothing else)
+        self.left.ssh_button.hide()
+
+    def in_scope(self, host, path):
+        """PATH (a folder of HOST's sandboxes) is one the scope shows (always, without a scope)."""
+        if self.scope is None:
+            return True
+        return host == self.scope[0] and (real_folder(str(path)) if host == LOCAL_HOST else path) in self.scope[1]
+
     @property
     def roots_reading(self):
         """The sandbox side's folders are being read (in the background)."""
@@ -2501,7 +2634,12 @@ class FilesPage(QWidget):
                 # It is added to the list as a folder chosen (Other folder… does the same: the sandbox side, every file
                 # in it an agent's) and shown.
                 shown = self.left.root is not None and real_folder(str(self.left.root.path)) == wanted
-                if not shown and os.path.isdir(wanted):
+                # (looked at in a thread, as refresh_roots does for the folders chosen: isdir of a folder on a file system
+                # that hangs held up the window; one that does not answer is opened as it is, in the background)
+                there = looked_up(("folder", wanted), lambda: os.path.isdir(wanted), RESOLVE_WAIT)
+                if not shown and there is False:  # (said: the page was shown, and nothing else changed)
+                    self.message.setText(tr("{path} is not there (any more): nothing to show.", path=printable(wanted)))
+                if not shown and there is not False:
                     if not any(real_folder(str(entry[2])) == wanted for entry in self.others):
                         self.others.append(("other", "", wanted))
                     self.refresh_roots(select=wanted)
@@ -2511,6 +2649,11 @@ class FilesPage(QWidget):
         if any(root[2] == folder for root in roots):
             self.pending_start = None
             self.left.show_places(select=host_folder(host, folder))
+            return True
+        if host not in self.sandbox_hosts():  # (removed from the hosts since the start: nothing would ever answer)
+            self.pending_start = None
+            self.message.setText(tr("{host} does not list {folder} among its sandboxes' folders.", host=printable(host),
+                                    folder=printable(folder)))
             return True
         self.pending_start = (host, folder)
         self.message.setText(tr("Asking {host} for its sandboxes' folders…", host=printable(host)))
@@ -2657,7 +2800,13 @@ class FilesPage(QWidget):
             box.blockSignals(False)
             if box.currentData() != chosen:
                 self.host_filter_changed()
-        self.host_row.setVisible(bool(names))
+        self.show_host_row(bool(names))
+
+    def show_host_row(self, on):
+        """"Sandboxes from:" above the left pane, shown or not - with the right pane's gap of its height."""
+        self.host_row.setVisible(on)
+        self.host_gap.setFixedHeight(self.host_row.sizeHint().height())
+        self.host_gap.setVisible(on)
 
     def host_filter_changed(self):
         """The left pane offers the sandboxes of the host chosen (by the human here, or as the Sessions page's host:
@@ -2791,6 +2940,20 @@ class FilesPage(QWidget):
     def activate(self, pane):
         self.active = pane
         self.mark_active()
+
+    def focus_path(self, pane=None):
+        """The path bar of PANE (default: the active one) has the keyboard, its text selected."""
+        pane = pane or self.active
+        self.activate(pane)
+        pane.path.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        pane.path.selectAll()
+        return pane.path
+
+    def focus_chooser(self, pane):
+        """The chooser of PANE has the keyboard (Alt+Down or the arrows choose in it)."""
+        self.activate(pane)
+        pane.roots.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        return pane.roots
 
     def eventFilter(self, watched, event):  # noqa: N802
         # Events reach the filter while the panes are still being built: the panes are looked up, not assumed.
@@ -2927,8 +3090,15 @@ class FilesPage(QWidget):
 
     def refresh_panes(self, pane=None, select=()):
         """List both panes again; SELECT (names) in PANE once its listing is shown."""
+        def shown(side):
+            # (a name the quick filter leaves out is not in the rows: a folder made, a file made or a name given that the
+            # filter's text does not match was "selected" among rows without it - the filter is emptied then, as
+            # Show in folder of the search does)
+            if side.quick.text() and not all(side.quick_matches(name) for name in select):
+                side.quick.clear()
+            side.select(select)
         for side in (self.left, self.right):
-            side.list(then=(lambda _listed, side=side: side.select(select)) if side is pane and select else None)
+            side.list(then=(lambda _listed, side=side: shown(side)) if side is pane and select else None)
 
     # -- background work --
 
@@ -3038,6 +3208,15 @@ class FilesPage(QWidget):
             self.message.setText(tr("Wait until the copy, move or delete running now has finished (or cancel it)."))
             return False
         src_root, dst_root, untrusted, items = clip.root, target.root, clip.untrusted, list(clip.items)
+        # (items of different folders - a search's results, files dropped from several folders - may share a name: with
+        # Replace on, the question named what existed there before, and the second of them replaced the first within the
+        # same copy, both reported as copied)
+        wanted = [new or name for name, _path, new in items]
+        twice = sorted({name for name in wanted if wanted.count(name) > 1})
+        if twice:
+            self.message.setText(tr("Several items would be copied under the same name: {names}. Nothing was copied; "
+                                    "copy them one at a time.", names=", ".join(printable(name) for name in twice[:5])))
+            return False
         refused = list(clip.problems)  # (paths refused before: named in the report too)
         target_text = target.path_at(target_dir)
         target_untrusted = target.untrusted_at(target_dir, unknown=None)  # (before the question, as the rest)
@@ -3149,11 +3328,12 @@ class FilesPage(QWidget):
             if not existing:
                 return then(False)
             if ask_first(self, "files-replace", tr("Replace existing files?"),
-                         tr("{count} of the {total} item(s) from {source} already exist in {target}. Replace them? "
-                            "Files are replaced, folders are filled with what is copied.", count=len(existing),
+                         tr("Already in {target}: {count} of {total} (from {source}). Replace them? Files are "
+                            "replaced, folders are filled with what is copied.", count=len(existing),
                             total=len(names), source=printable(source_text), target=printable(target_text)),
                          tr("Replace"), details="\n".join(printable(name) for name in existing)):
                 return then(True)
+            self.message.setText(tr("Nothing was copied."))  # (not the report of what came before, left standing)
             return False
         return self.root_job(target_root, lambda _cancelled: files.exists_in(target_root, target_dir, names), checked,
                              tr("Looking for what already exists in {target}…", target=printable(target_text)))
@@ -3169,9 +3349,9 @@ class FilesPage(QWidget):
         # was copied only: it was counted as moved, "... moved", beside "The source was kept")
         whole = [r for r in done if not moved or r.moved or r.left]
         kept = [r for r in done if moved and not (r.moved or r.left)]
-        for part, text in ((whole, N_("{files} file(s) in {folders} folder(s), {size} moved") if moved else
-                            N_("{files} file(s) in {folders} folder(s), {size} copied")),
-                           (kept, N_("{files} file(s) in {folders} folder(s), {size} copied (the source was kept)"))):
+        for part, text in ((whole, N_("{size} moved (files: {files}, folders: {folders})") if moved else
+                            N_("{size} copied (files: {files}, folders: {folders})")),
+                           (kept, N_("{size} copied, the source kept (files: {files}, folders: {folders})"))):
             if part:
                 lines.append(tr(text, files=sum(r.files for r in part), folders=sum(r.directories for r in part),
                                 size=files.size_text(sum(r.bytes for r in part))))
@@ -3589,10 +3769,14 @@ class FilesPage(QWidget):
             return False
         return self.connect_remote(dict(choices).get(text) or text.strip(), pane)
 
-    def connect_remote(self, target, pane=None, name=None, select=None):
+    def connect_remote(self, target, pane=None, name=None, select=None, want=None):
         """Connect to TARGET (a remote.Target or its text) in the background; PANE (default: the left one) shows it once
-        it is - as sandbox-ai's host NAME where it was chosen by name (SELECT: that entry of its chooser then)."""
+        it is - as sandbox-ai's host NAME where it was chosen by name (SELECT: that entry of its chooser then) - unless
+        another place was chosen in it meanwhile (WANT: the pane's count when this was asked for, kept through the
+        question about an unknown host's keys; None: now)."""
         from . import remote
+        if want is None:
+            want = (pane or self.left).wanted
         try:
             target = target if isinstance(target, remote.Target) else remote.Target.parse(target)
         except files.Refused as exc:
@@ -3613,14 +3797,14 @@ class FilesPage(QWidget):
         # each `ssh -G`; 120 s for all of them said "No answer" to a connection that was still being made, which nobody
         # took once it was: its ssh ran on unused)
         background(connect, owner=self, work=False,
-                   done=lambda root, error: self.connected(target, root, error, pane, name, select))
+                   done=lambda root, error: self.connected(target, root, error, pane, name, select, want))
         return True
 
-    def connected(self, target, root, error, pane=None, name=None, select=None):
+    def connected(self, target, root, error, pane=None, name=None, select=None, want=None):
         from . import remote
         if isinstance(error, remote.HostKeyUnknown):
             background(self.scan_keys, target, self.known_hosts, self.ssh_config, owner=self, timeout=60, work=False,
-                       done=lambda found, problem: self.trust_host(target, found, problem, pane, name, select))
+                       done=lambda found, problem: self.trust_host(target, found, problem, pane, name, select, want))
             return False
         if isinstance(error, remote.AuthenticationNeeded):
             self.message.setText(printable(error))
@@ -3654,6 +3838,9 @@ class FilesPage(QWidget):
             for clip in (self.clipboard, self.drag):
                 if clip is not None and clip.root is old:
                     clip.root = root
+            for window in self.searches.values():  # (a search window of that system: its results are acted on through it)
+                if isValid(window) and window.root is old:
+                    window.root = root
             for each in (self.left, self.right):  # (a pane that shows it: the same folder, through the new one)
                 if each.root is old:
                     each.root = root
@@ -3663,6 +3850,9 @@ class FilesPage(QWidget):
         self.message.setText(tr("Connected to {host}.", host=printable(root.label)))
         pane = pane or self.left
         self.other(pane).show_places()  # (offered there too; what it shows stays)
+        if want is not None and want != pane.wanted:
+            pane.show_places()  # (another place was chosen here meanwhile: the connection is offered, not shown)
+            return True
         pane.refresh_roots(select=select or (HOST_PREFIX + name if name else root.key), hosts=False)
         return True
 
@@ -3674,27 +3864,47 @@ class FilesPage(QWidget):
         lines = remote.scan_host(target)
         return lines, remote.fingerprints(lines), known or remote.known_hosts_file(target, config)
 
-    def trust_host(self, target, found, problem, pane=None, name=None, select=None):
+    def trust_host(self, target, found, problem, pane=None, name=None, select=None, want=None):
         """The host's keys, shown; added to known_hosts (FOUND: (lines, fingerprints, the known_hosts file), read in a
-        thread) and connected again only after a yes (for PANE, as NAME: connect_remote)."""
+        thread) and connected again only after a yes (for PANE, as NAME: connect_remote). One question at a time: the
+        keys of another host that come while one is open wait for it (asked one after the other, never stacked over
+        each other), and those of the same host are not asked again after its answer - a yes connects them as well."""
         from . import remote
         if problem is not None:
             self.message.setText(printable(problem))
             return False
+        if self.trusting is not None:
+            self.trust_waiting.append((target, found, problem, pane, name, select, want))
+            return False
         lines, prints, known = found
-        if not confirm(self, tr("Trust this host?"), tr(
+        self.trusting = target
+        try:
+            trusted = confirm(self, tr("Trust this host?"), tr(
                 "{host} is not among your known hosts. It shows these keys:\n\n{keys}\n\nCompare them with what "
                 "whoever runs it tells you (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub there). Trust them and "
                 "connect?", host=printable(target.text()), keys="\n".join(printable(k) for k in prints)),
-                tr("Trust and connect")):
+                tr("Trust and connect"))
+            added = None
+            if trusted:
+                try:
+                    remote.add_known_host(lines, known, target)
+                except (OSError, ValueError) as exc:
+                    added = exc
+        finally:
+            self.trusting = None
+            waiting, self.trust_waiting = self.trust_waiting, []
+        if not trusted:
             self.message.setText(tr("Not connected: {host}'s keys were not trusted.", host=printable(target.text())))
-            return False
-        try:
-            remote.add_known_host(lines, known, target)
-        except (OSError, ValueError) as exc:
-            self.message.setText(printable(exc))
-            return False
-        return self.connect_remote(target, pane, name, select)
+        elif added is not None:
+            self.message.setText(printable(added))
+        done = trusted and added is None and self.connect_remote(target, pane, name, select, want)
+        for later in waiting:
+            if later[0].text() == target.text():  # (the same host: its answer stands for it - and its connection, for
+                if done and later[3] is not pane:  # the same pane; another pane gets its own)
+                    self.connect_remote(later[0], *later[3:6], want=later[6])
+            else:
+                self.trust_host(*later)
+        return bool(done)
 
     def open_terminal(self, argv, title):
         """ARGV (ssh, interactive) in a terminal window of its own; without a terminal, the command to run."""
@@ -3706,14 +3916,21 @@ class FilesPage(QWidget):
             return False
         return True
 
-    def read_sandbox_paths(self):
-        """backend.sandbox_paths in the background (it reads sandbox-ai's registry, which may ask Podman)."""
+    def read_sandbox_paths(self, then=None):
+        """backend.sandbox_paths in the background (it reads sandbox-ai's registry, which may ask Podman); THEN() once
+        it is read (or could not be)."""
         reader = getattr(self.sai, "sandbox_paths", None)
         if reader is None:
+            if then is not None:
+                then()
             return
-        background(reader, owner=self, timeout=60, work=False,
-                   done=lambda found, error: setattr(self, "sandbox_paths", dict(found or {}) if error is None
-                                                     else self.sandbox_paths))
+
+        def read(found, error):
+            if error is None:
+                self.sandbox_paths, self.sandbox_paths_at = dict(found or {}), time.monotonic()
+            if then is not None:
+                then()
+        background(reader, owner=self, timeout=60, work=False, done=read)
 
     def sandbox_base(self, path):
         """(host folder, its path in the sandbox) of the innermost folder of a running sandbox or session that holds
@@ -3752,6 +3969,16 @@ class FilesPage(QWidget):
             return None
         entries = pane.chosen() if entries is None else entries
         paths = [pane.path_of_entry(entry) for entry in entries] or [pane.path_text()]
+        if form == "sandbox" and not pane.remote() and self.sandbox_paths_at is not None and \
+                time.monotonic() - self.sandbox_paths_at > SANDBOX_PATHS_FRESH:
+            # The sandboxes read at the last Refresh may have stopped since (their folder's path in the sandbox is no
+            # path any more): read again - in the background - and copy once they are known.
+            self.read_sandbox_paths(then=lambda: self.copy_path_text(pane, paths, form, quoted))
+            return None
+        return self.copy_path_text(pane, paths, form, quoted)
+
+    def copy_path_text(self, pane, paths, form, quoted):
+        """The text of PATHS in FORM to the clipboard (copy_path)."""
         chosen = [self.path_forms(pane, path)[form] for path in paths]
         if any(path is None for path in chosen):
             self.message.setText(tr("Not in a running sandbox or session: there is no path in the sandbox for it."))
@@ -3862,11 +4089,14 @@ class FilesPage(QWidget):
             source is not None and getattr(self, "workspace_request", None) is not None,
             tr("Mount it into a session that runs: as a workspace, until the session ends (asked first)")
             if source is not None else tr("Choose one folder or file (or none: the folder shown)"))
-        if not entries:
-            add(tr("Refresh"), lambda: pane.list(), "Ctrl+R", has_root)
+        # The pane's own buttons - Up, Home, Refresh - are here too, whatever is selected (Refresh was offered on an empty
+        # place only, Up and Home not at all).
+        add(tr("Refresh"), lambda: pane.list(), "Ctrl+R", has_root)
+        add(tr("Up"), lambda: pane.up(), "Alt+Up", has_root and pane.can_go_up(), tr("The folder above (Backspace, Alt+Up)"))
+        add(tr("Home"), lambda: pane.home(), "Alt+Home", has_root)
         add(tr("Properties…"), lambda: self.properties(pane, entries), "Alt+Return", has_root,
             None if entries else tr("Of the folder shown"))
-        add(tr("Search below this folder…"), lambda: self.search_dialog(pane), "Ctrl+Shift+F", has_root)
+        add(tr("Search this folder and its subfolders…"), lambda: self.search_dialog(pane), "Ctrl+Shift+F", has_root)
         self.places_menu(menu, pane)
         return menu
 
@@ -3921,6 +4151,8 @@ class FilesPage(QWidget):
             if tip:
                 action.setToolTip(tip)
             action.triggered.connect(lambda *_, data=data: self.show_in(pane, data))
+        if pane.side == "sandbox" and self.scope is not None:
+            return where  # (one sandbox's folders alone: as its buttons Other folder… and SSH…, these are hidden)
         where.addSeparator()
         if pane.side == "sandbox":
             where.addAction(tr("Other folder…")).triggered.connect(lambda *_: pane.add_other())
@@ -4186,7 +4418,7 @@ class FilesPage(QWidget):
             return tr("Other programs get nothing of a remote system's files: copy them to this machine first (F5 into "
                       "a folder of this machine), then drag them from there.")
         if len(urls) < len(entries):
-            return tr("Other programs get {count} of the {total} item(s) dragged: never a link, a special file or a "
+            return tr("Dragged items other programs get: {count} of {total}. Never a link, a special file or a "
                       "folder that holds a sandbox's folder; out of an agent's folder only plain files that are not "
                       "executable (as copies).", count=len(urls), total=len(entries))
         return None
@@ -4708,9 +4940,11 @@ class FilesPage(QWidget):
                     done.append(root.chown_entry(path, uid, gid, recursive=recursive, cancelled=cancelled,
                                                  progress=progress))
                 except files.Cancelled as exc:
+                    done.append(getattr(exc, "partial", None) or files.Result())
                     problems.append(str(exc))
                     break
                 except (OSError, ValueError) as exc:
+                    done.append(getattr(exc, "partial", None) or files.Result())
                     problems.append(f"{printable(name)}: {printable(exc)}")
             return done, problems
         text = tr("Changing the owner of {count} item(s)…", count=len(items))

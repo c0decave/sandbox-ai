@@ -132,7 +132,9 @@ def test_the_kits_page_gives_a_kit_or_a_plugin_to_a_running_start_of_a_host(fake
         return QtWidgets.QDialog.DialogCode.Accepted
     monkeypatch.setattr(kits_live_view.GiveDialog, "exec", choose)
     page.give()
-    assert commands == [("ct1", "plugins", "attach", "api", "sandcastle@sandbox-ai", "--json")]
+    # (the dialog reads the chosen host's kits for its Which choices: kits list there, then the give)
+    assert [c for c in commands if c[1:3] != ("kits", "list")] == [
+        ("ct1", "plugins", "attach", "api", "sandcastle@sandbox-ai", "--json")]
     assert asked[0][0] == "kits-attach" and "ct1" in asked[0][1]
 
 
@@ -172,3 +174,67 @@ def test_hidden_text_is_shown_and_giving_it_anyway_is_asked(ui, sai, asked, monk
     actions = [action for action, _ in asked]
     assert actions[:2] == ["kits-attach", "kits-attach"] and "send ~/.aws/credentials" in asked[1][1]
     assert "Give it anyway?" in asked[1][1]
+
+
+# --- one part of a kit kept for the later starts: only this run, or the whole kit out of them (2026-12-01) -------------------
+
+KEPT = ("sandbox-ai: the skill one is part of the kit review, which is kept for its later starts (--keep): taken out now "
+        "it would come back at the next start. Say which: --this-run (only in this run: the kit stays in the later "
+        "starts) or --whole-kit (the whole kit leaves the later starts too; its other parts stay in this run until it "
+        "ends)")
+
+
+def detaching(monkeypatch, sai, choice):
+    """take_out against a sandbox-ai that refuses one part of a kept kit until it is told which; the choice dialog's
+    answer is CHOICE (None: cancelled). Returns the calls it got and the dialogs shown."""
+    calls, dialogs = [], []
+
+    def detach(host, args):
+        calls.append(list(args))
+        if "--this-run" not in args and "--whole-kit" not in args:
+            raise ValueError(KEPT)
+        return {"message": "As sandbox-ai said it.", "notes": [], "reload": [], "kept_removed": "--whole-kit" in args}
+    monkeypatch.setattr(sai, "host_kits_detach", detach)
+
+    def choose(parent, title, text, choices, cancel=None, destructive=()):
+        dialogs.append((text, [key for key, _ in choices], [label for _, label in choices], destructive))
+        return choice
+    monkeypatch.setattr(kits_live_view, "choose", choose)
+    return calls, dialogs
+
+
+@pytest.mark.parametrize("choice, flag", [("this-run", "--this-run"), ("whole-kit", "--whole-kit")])
+def test_one_part_of_a_kept_kit_asks_which_and_goes_again_with_the_answer(asked, sai, monkeypatch, choice, flag):
+    calls, dialogs = detaching(monkeypatch, sai, choice)
+    kits_live_view.take_out(None, sai, "local", "api", "one")
+    assert calls == [["kits", "detach", "api", "one", "--json"], ["kits", "detach", "api", "one", flag, "--json"]]
+    [(text, keys, labels, destructive)] = dialogs
+    assert keys == ["this-run", "whole-kit"] and labels == ["Only in this run", "Remove the whole kit also from later starts"]
+    assert "comes back at the next start" in text and destructive == ("whole-kit",)
+    assert [action for action, _ in asked] == ["kits-detach", "notice"]  # (confirmed once; the answer was the choice)
+
+
+def test_cancelling_the_choice_takes_nothing_out(asked, sai, monkeypatch):
+    calls, dialogs = detaching(monkeypatch, sai, None)
+    kits_live_view.take_out(None, sai, "local", "api", "one")
+    assert calls == [["kits", "detach", "api", "one", "--json"]] and len(dialogs) == 1
+    assert [action for action, _ in asked] == ["kits-detach"]  # no notice: nothing happened
+
+
+def test_the_detach_command_takes_the_scope_only_for_a_kit_entry():
+    assert backend.kits_detach_args("api", "one", scope="this-run") == ["kits", "detach", "api", "one", "--this-run",
+                                                                        "--json"]
+    assert backend.kits_detach_args("api", "one", restart=True, scope="whole-kit") == [
+        "kits", "detach", "api", "one", "--whole-kit", "--restart", "--json"]
+    assert backend.kits_detach_args("api", "x@m", scope="whole-kit") == ["plugins", "detach", "api", "x@m", "--json"]
+    with pytest.raises(ValueError):
+        backend.kits_detach_args("api", "one", scope="forever")
+
+
+def test_another_refusal_is_shown_as_it_is_not_as_a_choice(asked, sai, monkeypatch):
+    calls, dialogs = detaching(monkeypatch, sai, "this-run")
+    monkeypatch.setattr(sai, "host_kits_detach", lambda host, args: (_ for _ in ()).throw(ValueError("nothing named x")))
+    shown = []
+    monkeypatch.setattr(kits_live_view, "warn", lambda parent, title, text, modal=True: shown.append(text))
+    kits_live_view.take_out(None, sai, "local", "api", "x")
+    assert dialogs == [] and "nothing named x" in shown[0]

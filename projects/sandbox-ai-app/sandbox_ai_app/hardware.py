@@ -9,6 +9,7 @@ import glob
 import os
 from pathlib import Path
 
+from . import l10n
 from .i18n import N_
 
 DEV, SYS = Path("/dev"), Path("/sys")
@@ -46,7 +47,7 @@ def cpu_count():
 def human_bytes(value):
     """8589934592 -> "8 GiB" (whole GiB above 10, one decimal below)."""
     gib = value / (1 << 30)
-    return f"{gib:.0f} GiB" if gib >= 10 else f"{gib:.1f} GiB"
+    return f"{l10n.decimal(gib, 0 if gib >= 10 else 1)} GiB"
 
 
 def limits_hint(memory=None, cpus=None):

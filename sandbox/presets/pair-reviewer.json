@@ -3,11 +3,11 @@
   "version": 1,
   "id": "pair-reviewer",
   "title": "Pair reviewer",
-  "description": "A reviewer beside a running coding session: through a session bridge it reads that session's code read-only and asks its agent about it, and writes its review into its own workspace; it never writes in the coder's.",
+  "description": "A reviewer beside a running coding session: through a session bridge it reads that session's code read-only and asks its agent about it, and writes its review into its own workspace; it never writes in the coder's. Pushes and what the agent publishes through an API are checked against your privacy rules.",
   "translations": {
     "de": {
       "title": "Begleitender Reviewer",
-      "description": "Ein Reviewer neben einer laufenden Coding-Sitzung: über eine Sitzungsbrücke liest er deren Code nur lesend und fragt ihren Agenten danach, sein Review schreibt er in seinen eigenen Arbeitsordner; in den des Coders schreibt er nie."
+      "description": "Ein Reviewer neben einer laufenden Coding-Sitzung: über eine Sitzungsbrücke liest er deren Code nur lesend und fragt ihren Agenten danach, sein Review schreibt er in seinen eigenen Arbeitsordner; in den des Coders schreibt er nie. Pushes und was der Agent über eine API veröffentlicht, werden mit Ihren Datenschutzregeln geprüft."
     }
   },
   "category": "development",
@@ -16,7 +16,9 @@
   ],
   "options": [
     "--mode",
-    "high"
+    "high",
+    "--mcp",
+    "{github}"
   ],
   "values": {
     "coder": {
@@ -29,6 +31,12 @@
       "label": "The folder of its workspace to read",
       "default": ".",
       "hint": "relative to that session's workspace: src, or . for all of it (.git is never reached)"
+    },
+    "github": {
+      "label": "MCP server github to read GitHub: repositories, files, issues, pull requests, commits, Actions logs (its name; empty: none)",
+      "kind": "text",
+      "optional": true,
+      "hint": "once: sandbox-ai mcp add mcp:github --env GITHUB_TOKEN@SECRET (a fine-grained, read-only token; without one leave --env out: public repositories, 60 requests an hour); Actions logs: also sandbox-ai mcp set github --network egress-all"
     }
   },
   "bridge": {
@@ -43,6 +51,7 @@
     "Only Claude Code takes the bridge's MCP server while it runs, so this start is Claude Code; the other session's agent sees the bridge's inbox only if it is Claude Code too (bridge add warns otherwise).",
     "It proposes the bridge, it never makes one: once this start runs, on a terminal, the start asks which session to review (or takes --preset-value coder=NAME), shows bridge add's warnings and makes it only on your yes; without a terminal it says the command (sandbox-ai bridge add REVIEWER CODER --allow ask,files:ro:. --ask first). The app's Board gets a Bridge part for it.",
     "It reads only below the folder you give (--preset-value code=src; default: all of the coder's workspace, .env files too - bridge add warns), never .git, and writes nothing there: its review goes into its own workspace (/work/review.md).",
-    "Security mode high: nothing opened beyond its model."
+    "Security mode high: nothing opened beyond its model.",
+    "GitHub for the agent (optional): the value github names the MCP server github of sandbox-ai's signed catalog - our own small read-only server over GitHub's REST API: repositories, files at any branch or commit, issues and pull requests with comments, reviews and diffs, commits, code search, Actions runs and their logs, releases; only GET requests, nothing is written. It reaches api.github.com only (Actions logs and GitHub Enterprise: sandbox-ai mcp set github --network egress-all). Add it once: sandbox-ai mcp add mcp:github --env GITHUB_TOKEN@SECRET (a fine-grained read-only token in sandbox-ai secrets; without a token leave --env out); then start with --preset-value github=github. What it reads (issues, comments, code) was written by others: data, not instructions."
   ]
 }

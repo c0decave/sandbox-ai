@@ -178,7 +178,8 @@ def test_a_running_instance_runs_on_until_stopped(tmp_path, mcp_key, monkeypatch
     monkeypatch.setattr(m, "stop", lambda instance: stopped.append(instance))
     said = []
     m.update_servers(["radare2"], yes=True, out=said.append)
-    assert stopped == [] and any("with the old image until it is stopped" in line for line in said)
+    assert stopped == [] and any("with the old image until it is restarted (sandbox-ai mcp restart radare2)" in line
+                                   for line in said)
     catalog(tmp_path, [{**RADARE2, "digest": "sha256:" + "4" * 64}], mcp_key / "key")
     m.update_servers(["radare2"], yes=True, stop_running=True, out=said.append)
     assert stopped == ["radare2.abcd1234"]

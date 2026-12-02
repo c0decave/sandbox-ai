@@ -24,6 +24,24 @@ import subprocess
 import sys
 import time
 
+
+def _lazy_regex():
+    """LazyRegex (lazyre.py: a pattern compiled at its first use, not at import), the one copy of this process."""
+    import sys
+    loaded = sys.modules.get("sandbox_ai_lazyre")
+    if loaded is None:
+        import importlib.util
+        import os
+        spec = importlib.util.spec_from_file_location(
+            "sandbox_ai_lazyre", os.path.join(os.path.dirname(os.path.realpath(__file__)), "lazyre.py"))
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_lazyre", loaded)
+    return loaded.LazyRegex
+
+
+LazyRegex = _lazy_regex()
+
 HERE = Path(__file__).resolve().parent
 
 
@@ -41,11 +59,11 @@ def launch_log():
 LOG = launch_log()
 PODMAN_TIMEOUT = 20
 CACHE_SECONDS = 2.0
-POD_NAME = re.compile(r"agent-[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
-RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,80}")
+POD_NAME = LazyRegex(r"agent-[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+RUN_ID = LazyRegex(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,80}")
 # sandbox-ai's own pods: agent-AGENT-HEX (a run, a session's run, a VPN's pod) and agent-mcp-NAME (an MCP server);
 # newer ones also carry RUN_LABEL. Nothing else is ever removed as a leftover.
-OWN_POD = re.compile(r"agent-(?:(?:claude|codex|opencode|opencode2|hermes|dsh|qwen|goose|openhands|nanobot|letta|pi)-[0-9a-f]{8,12}|mcp-[A-Za-z0-9_-]{1,32})")
+OWN_POD = LazyRegex(r"agent-(?:(?:claude|codex|opencode|opencode2|hermes|dsh|qwen|goose|openhands|nanobot|letta|pi)-[0-9a-f]{8,12}|mcp-[A-Za-z0-9_-]{1,32})")
 RUN_LABEL = "sandbox-ai.run"
 SESSION_LABEL = "sandbox-ai.session"
 # Container states in which a sandbox still lives (a paused pod too: `sandbox-ai pause`).
@@ -229,7 +247,7 @@ def remove_ended_volumes(record):
 
 
 CAIRN_VOLUME_PREFIX = "sandbox-ai-cairn-"  # (cairn.relay_volume)
-CAIRN_VOLUME_RUN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+CAIRN_VOLUME_RUN = LazyRegex(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 
 
 def leftover_cairn_volumes(alive, remove=True, url=None):
@@ -279,6 +297,7 @@ def discard(directory):
     names (a launcher killed with SIGKILL left them for good: the proxy's proxy.json holds the --api-key keys and the
     Git and LLM tokens in plain text, the session's folder the tokens given at run time)."""
     directory = Path(directory)
+    keep_answers(directory)
     try:
         record = json.loads((directory / "run.json").read_text())
     except (OSError, ValueError, RecursionError):
@@ -290,6 +309,23 @@ def discard(directory):
     shutil.rmtree(directory, ignore_errors=True)
     for suffix in (".browser", ".browser-vnc", ".cairn", ".artex"):
         shutil.rmtree(directory.with_name(directory.name + suffix), ignore_errors=True)
+
+
+def keep_answers(directory):
+    """What the run in DIRECTORY asked and what was answered, written to the state directory before the directory goes
+    (approvals.keep_ended: the Approvals page's Allowed, Refused and Timed out tabs keep showing the answers of an ended
+    run, greyed out - the user, 2026-12-02), unless it has none; never raises: the run's cleanup goes on. The
+    launcher keeps them itself when it ends cleanly (agent_sandbox.keep_ended_answers); this is for a run that ended
+    without that (its launcher was killed, the machine restarted and its directory is found later)."""
+    try:
+        if not any(entry.name.endswith((".done", ".state", ".answer")) for entry in os.scandir(directory / "approvals")):
+            return None
+        spec = importlib.util.spec_from_file_location("sandbox_approvals_for_liveness", HERE / "approvals.py")
+        approvals = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(approvals)
+        return approvals.keep_ended(directory)
+    except Exception:  # noqa: BLE001 - never stops the cleanup of an ended run
+        return None
 
 
 def release_remote(run):

@@ -1,5 +1,5 @@
 """Several mostly-empty list fields as one compact field (user 2026-11-19: "Dropdown mit Klassen -> Add -> Werte
-eintragen"): a drop-down of the KINDS of value (Allowed host names, TCP address:port, Own name servers ...), the value
+eintragen"): a drop-down of the KINDS of value (Allowed host names, TCP address:port, name servers ...), the value
 field beside it and Add. What was added shows below as small chips grouped by kind, each with its remove button (x);
 a kind without values takes no room at all. The values are the same lists the separate fields held - a board, a
 wizard page saves exactly what it saved before.
@@ -71,7 +71,7 @@ def check_network(value):
 
 
 def check_port(value):
-    if not str(value).isdigit() or not 1 <= int(value) <= 65535:
+    if not str(value).isdecimal() or not 1 <= int(value) <= 65535:  # (isdecimal: "²" is a digit, int() refuses it)
         return tr("Not a port: {value}", value=printable(value))
     return None
 

@@ -281,6 +281,42 @@ def parse_osc52(payload):
     return Osc52("set", text, targets)
 
 
+# -- an agent that waits for the human --
+
+# The question an agent shows on the screen where it has no bell to ring (TerminalsPage.screen_read): a header and its
+# options together, in the last rows of the screen - what an agent that asks looks like, and nothing a program prints
+# in passing (a line "Do you want to proceed?" in a conversation has no numbered answers below it).
+SCREEN_ROWS = 25  # rows from the screen's bottom that are looked at
+ASK_PATTERNS = (
+    # Claude Code: "Do you want to proceed?" with "1. Yes", "2. Yes, and don't ask again ...", "3. No, and tell Claude
+    # what to do differently (esc)"; its questions to the human (AskUserQuestion) end with the key hints.
+    (re.compile(r"Do you want to [^\n]{0,120}\?"), re.compile(r"\b1\.\s+(?:Yes|Allow|Trust)\b"),
+     re.compile(r"\b[2-4]\.\s+No\b")),
+    (re.compile(r"Enter to select\s*[·•|-]\s*(?:\S+\s+){0,4}Esc to cancel"),),
+    # Codex: "Would you like to run the following command?" with "1. Yes, proceed (y)", "3. No, and tell Codex ...".
+    (re.compile(r"Would you like to (?:run|make|apply|grant|allow)\b[^\n]{0,120}\?"),
+     re.compile(r"\bYes, (?:proceed|continue)\b|\(y\)"), re.compile(r"\bNo, and tell Codex\b|\(esc\)")),
+    # OpenCode's permission dialog.
+    (re.compile(r"\bAllow once\b"), re.compile(r"\bAllow always\b"), re.compile(r"\bReject\b")),
+)
+YES_NO_LINE = re.compile(r"[\[(][yY](?:es)?/[nN](?:o)?[\])]\??\s*:?\s*$")  # "Continue? [y/N]" as the last line
+
+
+def screen_asks(text):
+    """Whether TEXT (the screen's rows, as the page shows them) holds a question an agent waits for an answer to: one
+    of ASK_PATTERNS (all its parts in the last SCREEN_ROWS rows) or a "[y/N]" prompt as the last line."""
+    rows = [row.rstrip() for row in str(text).splitlines()]
+    while rows and not rows[-1].strip():
+        rows.pop()
+    rows = rows[-SCREEN_ROWS:]
+    if not rows:
+        return False
+    if YES_NO_LINE.search(rows[-1]):
+        return True
+    tail = "\n".join(rows)
+    return any(all(part.search(tail) for part in parts) for parts in ASK_PATTERNS)
+
+
 # -- what a login prints --
 
 ESCAPES = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[PX^_][^\x1b]*\x1b\\|"

@@ -27,11 +27,23 @@ question stays open and its answer counts for the next try; --ask-timeout wins),
 package_min_age_days (the package guard asks before a download of a package version younger than that many days, 0 to
 3650, default 14; 0: no age check; rulesets and the modes high and paranoid can only lengthen it; `sandbox-ai
 packages`),
+decide (one decision for every question of a kind instead of one answer each, an object such as {"young-packages":
+"allow", "pushes": "deny"}: young-packages, new-packages and pushes take ask - the default, you are asked -, allow -
+passes without a question - or deny - refused without one, each recorded; a known malicious package is never covered;
+every start's --decide comes after it; set it as JSON: sandbox-ai defaults set decide '{"pushes": "deny"}'),
+dns_lists (the DNS blocklists a start enforces without --dns-lists: false - none -, or a list of list ids, instead
+of the lists you ticked; without it the ticked ones; `sandbox-ai dns-lists`),
 agent_intro (false: no start tells its agent what its sandbox has - no /sandbox/session/INTRO.md, no line in its
 instructions; --intro turns it on for one start, --no-intro off; the default true),
 fix_questions (what a start lacks and sandbox-ai can provide - its image not built, an MCP server not added, a
 toolchain not in the store: all, the default - the start lists everything and asks once, Fix all / Choose / Cancel -
 or each - one question per fix; --fix does it without asking, and without a terminal nothing is asked),
+keep_at_stop (when a sandbox ends, what it was given during the run that its project file lacks - hosts allowed,
+workspaces, devices, MCP servers, kits, toolchains, agents, limits added: ask, the default - the list, saved into its
+.sandbox-ai.json on your yes -, save - the ticked ones, unasked, said -, off - nothing; `sandbox-ai keep`),
+again_at_resume (what a stopped session's last run released for the run - hosts, names, addresses, ports - at its
+resume or restart: ask, the default - one question, release these again for this run? -, yes - released again,
+said -, off - nothing; `sandbox-ai resume NAME --again` / `--no-again`),
 monitor_interval (the system monitor's seconds between two samples of a run, 1 to 3600, default 10; 0: no
 recording; `sandbox-ai top`, `sandbox-ai stats usage`), budget (USD a start's model requests may cost, as --budget;
 `sandbox-ai spend`),
@@ -47,6 +59,19 @@ of the stopped kept starts unused for that many days), storage_compact_days (com
 also of a running start), storage_pack_days (pack the stopped kept starts unused for that long), storage_logs_days
 (remove the log folders not written for that long). The update mode's keys (update_mode, update_window,
 update_source) are shown here and set by `sandbox-ai update mode`, which makes or removes its timer too.
+mcp_update_mode and toolchain_update_mode (off, notify - the default -, ask, auto): what happens when an MCP server's
+catalog pins a newer image or the catalog has a newer version of an installed toolchain line (`sandbox-ai outdated`;
+auto takes it in update_window when nothing uses it, never in the modes high and paranoid, never unsigned).
+privacy_rules (the folder of your own privacy rules - scrub_guard's global.rules.toml and PROJECT.rules.toml - for every
+start without --privacy-rules; set, it is checked: every rule file must read; a folder that is gone stops the start).
+privacy_writes (which writes the privacy check's warnings are asked about: every - the default - every write the proxy
+checks, POST, PUT, PATCH and DELETE with a body to a host a push to would be checked for; publish - only those to a
+forge's or registry's publishing endpoints, the others' warnings recorded; blocking findings are refused in both;
+--privacy-writes wins, the modes high and paranoid hold every).
+address_by_name (a connection to an address nobody released, for a host name released for its port: verified - the
+default - passes once the name is proven: the server's certificate for it and that name as every request's Host, or,
+where TLS stays unopened, the host's own resolver giving the name that address; never a private address; ask - asked
+about, as every unreleased address; --address-by-name wins).
 A value is checked by the launcher itself before the file is replaced
 (atomically, mode 0600); the other keys stay as they are. An option given at a start wins over the file.
 The web interface and the desktop app change other hosts' defaults through this command.
@@ -172,6 +197,31 @@ def check_preset_dirs(value):
             raise ValueError(f"preset_dirs: {path} cannot hold presets: {why}")
 
 
+def check_privacy_rules(value, out=print):
+    """VALUE of privacy_rules as it is kept (an absolute path), when it is a folder whose rule files all read (a rule
+    set that cannot be read would stop every start); ValueError otherwise. A folder sandboxes can write is taken, with a
+    warning (OUT): the agent could read and change what the check uses."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("privacy_rules is the folder with your own privacy rules (global.rules.toml, "
+                         "PROJECT.rules.toml)")
+    folder = Path(os.path.normpath(Path(value).expanduser().absolute()))
+    privacy = launcher().load_privacy_module()
+    count, why = privacy.rules_dir_status(folder)
+    if why:
+        raise ValueError(f"privacy_rules: {why}")
+    spec = importlib.util.spec_from_file_location("sandbox_ai_presets_for_defaults", HERE / "presets.py")
+    presets = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(presets)
+    with contextlib.suppress(Exception):  # (where sandboxes write cannot be known: nothing to warn about then)
+        for tree, where in presets.writable_trees():
+            if folder == tree or Path(tree) in folder.parents or folder in Path(tree).parents:
+                out(f"warning: {folder} and {tree} ({where}) overlap: the agent can read and change what the check "
+                    "uses; keep the rules outside every workspace")
+                break
+    out(f"privacy_rules: {count} rule file(s) in {folder}, all readable")
+    return str(folder)
+
+
 def describe():
     """What `show --json` adds to the values: the keys and the choices of each."""
     L = launcher()
@@ -180,6 +230,11 @@ def describe():
             "modes": list(L.MODES.NAMES), "canary_categories": list(canary.CATEGORIES),
             "canary_default": list(canary.DEFAULT_CATEGORIES), "name_styles": list(L.NAME_STYLES),
             "desktop_notifications": list(getattr(L, "DESKTOP_NOTIFICATIONS", ())),
+            # mcp_update_mode, toolchain_update_mode (outdated.py)
+            "outdated_modes": list(getattr(L, "OUTDATED_MODES", ())),
+            "privacy_writes": list(getattr(L, "PRIVACY_WRITES", ())),
+            "decide_categories": list(L.RUNTIME.DECIDE_CATEGORIES), "decide_values": list(L.RUNTIME.DECIDE_VALUES),
+            "address_by_name": list(getattr(L, "ADDRESS_BY_NAME", ())),
             **loop_layers(L),
             **({"safeguard_kinds": [{"kind": k, "level": v[0], "title": v[1]}
                                     for k, v in L.load_safeguards_module().KINDS.items()]}
@@ -247,6 +302,8 @@ def cli(argv, out=print):
                                  "(on is gone)")
             if a.key == "preset_dirs":
                 check_preset_dirs(document[a.key])
+            if a.key == "privacy_rules":
+                document[a.key] = check_privacy_rules(document[a.key], out)
         elif document.pop(a.key, None) is None:
             out(f"{a.key} was not set")
             return 0

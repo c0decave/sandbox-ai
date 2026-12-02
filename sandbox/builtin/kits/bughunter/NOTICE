@@ -1,0 +1,17 @@
+This kit of sandbox-ai contains files of https://github.com/elementalsouls/Claude-BugHunter
+at commit 64410edb7f445e1837665e2fd713d47958a51094 (2026-11-16T23:40:07Z, plugin version 2.1.0), unchanged,
+except four files that are the upstream files of the later security-fix commits
+18670ab9dc9c171e2b198a2b7d3dadbc5e1d4af5 (2026-11-29T23:46:25Z: GHSA-7r2g-4cwq-g66g) and
+396cf485af6d26986b349d891a9190e87f4147b2 (2026-11-29T23:44:58Z: GHSA-4wf7-g5hc-fwv5, GHSA-vf2h-gj32-wqpj),
+also unchanged; kit.json names the commit of each of them.
+Licences of the upstream repository (copyright Sachin Sharma, https://github.com/elementalsouls):
+- the code (LICENSE): MIT;
+- the documentation and skill content (LICENSE-CONTENT): Creative Commons Attribution 4.0 International (CC BY 4.0).
+Attribution under CC BY 4.0: the skills and slash commands are the work of Sachin Sharma (elementalsouls) and the
+contributors named in UPSTREAM-credits.md (upstream docs/credits.md; part of the skills and commands derive from
+shuvonsec/claude-bug-bounty, MIT), taken from https://github.com/elementalsouls/Claude-BugHunter, licence CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/); the files are unchanged, sandbox-ai only chose which to include.
+The upstream NOTICE is kept as UPSTREAM-NOTICE (it says the repository does not redistribute upstream community
+skills; sandbox-ai does not either).
+sandbox-ai chose which files to include (kit.json: "files", "left_out") and added README.md, NOTICE,
+kit.json and the agent folders' markers. Security review: docs/skills-review.md.

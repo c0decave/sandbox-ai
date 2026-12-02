@@ -429,6 +429,8 @@ def worker_arguments(a, worker, l=None):
     if worker["model"]:
         return [*telemetry, "--model", worker["model"]]
     if worker["agent"] != a.agent:
+        if getattr(a, "llm", None):  # an agent --with on the run's LLM server: what its model there needs
+            return [*telemetry, *l.live_companion_arguments(a, worker["agent"])]
         return telemetry  # an agent --with: its own login and default model, as from the shell
     found = list(l.model_effort_args(a))
     if getattr(a, "llm", None):

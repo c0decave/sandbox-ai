@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "research-memory: every result of the web servers is untrusted; the case memory's deletions are asked.",
+  "description": "research-memory: every result of the web servers, every document markitdown converts and every result of yt-dlp, maigret, reddit and the mailbox (imap) (when the start names them) is untrusted; the case memory's deletions are asked.",
   "untrusted": [
     {
       "id": "web-search",
@@ -10,6 +10,31 @@
     {
       "id": "web-pages",
       "server": "web-fetch",
+      "tool": "*"
+    },
+    {
+      "id": "documents",
+      "server": "markitdown",
+      "tool": "*"
+    },
+    {
+      "id": "video-metadata",
+      "server": "yt-dlp",
+      "tool": "*"
+    },
+    {
+      "id": "username-accounts",
+      "server": "maigret",
+      "tool": "*"
+    },
+    {
+      "id": "reddit",
+      "server": "reddit",
+      "tool": "*"
+    },
+    {
+      "id": "mail",
+      "server": "imap",
       "tool": "*"
     }
   ],

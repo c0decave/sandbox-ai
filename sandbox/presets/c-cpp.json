@@ -3,11 +3,11 @@
   "version": 1,
   "id": "c-cpp",
   "title": "C and C++",
-  "description": "C and C++ projects with CMake: the C toolchain (Clang as zig cc, CMake, Ninja) mounted in; GitHub open, everything else closed.",
+  "description": "C and C++ projects with CMake: the C toolchain (Clang as zig cc, CMake, Ninja) mounted in; GitHub open, everything else closed. Pushes and what the agent publishes through an API are checked against your privacy rules.",
   "translations": {
     "de": {
       "title": "C und C++",
-      "description": "C- und C++-Projekte mit CMake: die C-Toolchain (Clang als zig cc, CMake, Ninja) eingehängt; GitHub offen, alles andere zu."
+      "description": "C- und C++-Projekte mit CMake: die C-Toolchain (Clang als zig cc, CMake, Ninja) eingehängt; GitHub offen, alles andere zu. Pushes und was der Agent über eine API veröffentlicht, werden mit Ihren Datenschutzregeln geprüft."
     }
   },
   "category": "development",

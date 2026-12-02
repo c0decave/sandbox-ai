@@ -171,6 +171,7 @@ def test_every_text_of_the_page_has_its_german_entry_with_the_same_placeholders(
     for key, entry in texts.items():
         assert set(entry) == {"de"} and entry["de"].strip(), key
         assert sorted(PLACEHOLDER.findall(key)) == sorted(PLACEHOLDER.findall(entry["de"])), (key, entry["de"])
+        assert not re.match(r"[a-z]+\|", entry["de"]), f"a \"context|\" left in the German of {key!r}"
     themes = {theme.get("label") for theme in json.loads((WEB / "themes.json").read_text())["themes"].values()}
     unused = sorted(set(texts) - set(keys) - themes)
     assert not unused, f"entries of i18n.js no text of the page uses: {unused}"
@@ -205,7 +206,7 @@ NOT_WORDS = {
     # examples in the placeholders of the CLI's other commands, and names of programs
     "files", "Podman", "Bubblewrap", "sandbox-ai-home", "TOR_BRIDGES", "de,nl", "proton", "X-Gateway-Key=GW_KEY",
     "PreToolUse", "Bash|Write", "hub:binwalk", "egm", "x-access-token", "work", "Ann Example",
-    "GH_WORK",
+    "GH_WORK", "phone",
     # the reading fonts' family names (CSS font-family values; their labels are translated)
     "Atkinson Hyperlegible Next", "Lexend",
     # examples of the start form, the teams, the kits' marketplaces and the images (names, a Containerfile line)
@@ -366,7 +367,7 @@ const button = (text) => body.all().find(n => n.tagName === "button" && n.textCo
   await vm.runInContext("render()", context); await settle();
   result.frame = texts();
   result.labels = body.all().filter(n => n.attributes["aria-label"]).map(n => n.attributes["aria-label"]);
-  button("Stoppen").fire("click");
+  button("Stoppen").fire("click"); await settle();  // (the Stop question reads what the start got first: keep)
   result.asked = body.all().find(n => n.className === "confirm").parent.textContent;
   result.placeholders = body.all().filter(n => n.attributes.placeholder).map(n => n.attributes.placeholder);
   result.toast = vm.runInContext('toast("warning", t("Done"), "<b>x</b>").textContent', context);
@@ -399,7 +400,7 @@ def test_the_page_in_german_and_back_to_english(tmp_path):
     result = json.loads(run.stdout)
     assert result["lang"] == ["de", "de"], "German from the browser's language, set on the document"
     frame = result["frame"]
-    for text in ("Starts und Sitzungen", "Freigaben", "Standards", "Abmelden", "Verbinden", "Pausieren", "Stoppen",
+    for text in ("Sitzungen", "Freigaben", "Standards", "Abmelden", "Verbinden", "Pausieren", "Stoppen",
                  "Netzwerk…", "Ressourcen…", "Neuer Start auf local", "In einem Terminal starten", "Arbeitsordner", "Zustand",
                  "local (dieser Rechner)", "ct1 (root@ct1)", "wie das System", "Deutsch", "English"):
         assert text in frame, (text, frame)
@@ -414,15 +415,16 @@ def test_the_page_in_german_and_back_to_english(tmp_path):
     assert result["filled"] == "<img src=x> auf {host}", "values are put in as text, once"
     approvals = result["approvals"]
     for text in ("Freigaben", "Host", "Frage", "Zustand", "Einmal erlauben", "Immer erlauben",
-                 "Immer, auch für Folgesitzungen", "Für diesen Lauf ablehnen", "Einmal ablehnen", "Immer sperren",
+                 "Für diesen Lauf erlauben", "Für diesen Lauf ablehnen", "Einmal ablehnen", "Immer sperren",
                  "Offen (1)", "Zeit abgelaufen (0)", "Abgelehnt (0)", "Alle (1)"):
         assert text in approvals, (text, " | ".join(x for x in approvals if len(x) < 60))
     assert result["closed"] == "die Verbindung wurde abgelehnt oder ging verloren (Code 1006): gone", \
         "the service's reason stays as it came"
-    assert result["choices"] == [["en", "English", False, "en"], ["de", "Deutsch", True, "de"]], "each in its own language"
+    assert result["choices"] == [["en", "English", False, "en"], ["de", "Deutsch", True, "de"],
+                                 ["pl", "Polski", False, "pl"], ["fi", "Suomi", False, "fi"]], "each in its own language"
     lang, stored, after = result["after"]
     assert lang == "en" and stored == "en"
-    for text in ("Starts and sessions", "Approvals", "Log out", "Stop", "Attach", "New start on local", "local (this machine)"):
+    for text in ("Sessions", "Approvals", "Log out", "Stop", "Attach", "New start on local", "local (this machine)"):
         assert text in after, (text, after)
     assert "Abmelden" not in after
     assert result["refusing"] == ["de", "en", "Cancel", "en"], "a storage that refuses changes nothing else"
@@ -437,7 +439,7 @@ def test_an_english_browser_gets_english(tmp_path):
                          timeout=60)
     assert run.returncode == 0, run.stderr
     result = json.loads(run.stdout)
-    assert result["lang"] == ["en", "en"] and "Starts and sessions" in result["frame"]
+    assert result["lang"] == ["en", "en"] and "Sessions" in result["frame"]
     assert result["asked"].startswith("Stop web on local? What runs in it ends; its HOME is kept")
 
 
@@ -561,3 +563,72 @@ def test_the_start_forms_presets_by_the_hosts_categories(tmp_path):
     assert result["titles"] == ["Ä", "B", "C", "D"]
     assert result["old"][:3] == ["simple", "development", "llm"] and result["old"][-1] == "cooking"
     assert result["oldOf"] == ["development", "analysis", "cooking", "simple"]
+
+
+# --- the languages added (Polish, Finnish): a file each, loaded when chosen; English for what it lacks ----------------
+
+ADDED_DRIVER = r"""
+const fs = require("fs"), vm = require("vm"), path = require("path");
+const dir = process.argv[2], scripts = [], stored = {};
+const node = (tag) => ({ tagName: tag, listeners: {}, children: [], addEventListener(type, f) { this.listeners[type] = f; },
+  append(n) { this.children.push(n); scripts.push(n); } });
+const head = node("head");
+const document = { head, createElement: node, documentElement: {}, querySelectorAll: () => [] };
+let rendered = 0;
+const context = vm.createContext({ document, console, navigator: { languages: process.argv[3].split(","), language: "en-US" },
+  localStorage: { getItem: k => (k in stored ? stored[k] : null), setItem: (k, v) => { stored[k] = v; }, removeItem: k => { delete stored[k]; } },
+  render: () => { rendered += 1; } });
+vm.runInContext(fs.readFileSync(path.join(dir, "i18n.js"), "utf8"), context);
+const result = { language: vm.runInContext("LANGUAGE", context), asked: scripts.map(s => s.src),
+  before: vm.runInContext('t("Approvals")', context) };
+for (const s of scripts) {  // the browser loads the file the page asked for, then fires load
+  vm.runInContext(fs.readFileSync(path.join(dir, s.src.replace("/static/", "")), "utf8"), context); s.listeners.load(); }
+result.rendered = rendered;
+result.lang = document.documentElement.lang;
+result.after = vm.runInContext('[t("Approvals"), t("Sessions"), t("A text no file has: {names}.", { names: "a" }), t("state|a state no file has"), t("Language")]', context);
+result.plural = vm.runInContext('[1, 2, 5, 22, 1.5].map(n => pluralCategory("pl", n)).concat([1, 2].map(n => pluralCategory("fi", n)))', context);
+if (result.language === "pl") {
+  vm.runInContext('ADDED_TEXTS.pl["{count} things"] = { one: "{count} rzecz", few: "{count} rzeczy", many: "{count} rzeczy", other: "{count} rzeczy" }', context);
+  result.counted = vm.runInContext('[t("{count} things", { count: 1 }), t("{count} things", { count: 3 })]', context);
+}
+result.german = vm.runInContext('setLanguage("de"); t("Approvals")', context);
+result.again = vm.runInContext('setLanguage("fi"); [t("Approvals"), document.head.children.length]', context);
+console.log(JSON.stringify(result));
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+@pytest.mark.parametrize("languages, expected", [("pl-PL,en", "pl"), ("sv-SE,fi-FI,de", "fi"), ("sv-SE,en", "en"),
+                                                ("de-AT,pl", "de")])
+def test_an_added_language_is_loaded_when_chosen_and_english_fills_in(tmp_path, languages, expected):
+    driver = tmp_path / "added.js"
+    driver.write_text(ADDED_DRIVER)
+    run = subprocess.run(["node", str(driver), str(WEB), languages], capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+    result = json.loads(run.stdout)
+    assert result["language"] == expected, "the first of the browser's languages (Accept-Language) the page has"
+    if expected not in ("pl", "fi"):
+        assert result["asked"] == [], "English and German are in i18n.js: no file is loaded"
+        return
+    assert result["asked"] == [f"/static/lang/{expected}.js"] and result["before"] == "Approvals"
+    assert result["rendered"] == 1 and result["lang"] == expected, "drawn anew when its file is there"
+    approvals, sessions, untranslated, context, language = result["after"]
+    assert (approvals, sessions) == (("Zatwierdzenia", "Sesje") if expected == "pl" else ("Hyväksynnät", "Istunnot"))
+    assert untranslated == "A text no file has: a." and context == "a state no file has", \
+        "English for a text the file lacks, without its context"
+    assert language == ("Język" if expected == "pl" else "Kieli")
+    assert result["plural"] == ["one", "few", "many", "few", "other", "one", "other"]
+    if expected == "pl":
+        assert result["counted"] == ["1 rzecz", "3 rzeczy"]
+    assert result["german"] == "Freigaben"
+    # Finnish chosen after: from Polish its file is asked for (English until it is there), from Finnish it is there
+    assert result["again"] == (["Approvals", 2] if expected == "pl" else ["Hyväksynnät", 1])
+
+
+def test_the_language_files_pass_the_guards():
+    """scripts/i18n_coverage.py --check: no orphan key, the same placeholders, nothing empty, no HTML the English has
+    not, the plural forms of the language (the web interface's files and the app's)."""
+    run = subprocess.run(["python3", str(ROOT / "scripts" / "i18n_coverage.py"), "--check"], capture_output=True,
+                         text=True, timeout=300)
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert "web" in run.stdout and "sandbox/web/lang/pl.js" in run.stdout and "sandbox/web/lang/fi.js" in run.stdout

@@ -584,6 +584,8 @@ def argv(name, args, tty=False, path=None, sudo=None, control=None, executable=N
     EXECUTABLE: see remote_command."""
     if any(not isinstance(arg, str) or "\0" in arg for arg in args):
         raise ValueError("an argument is not a string without NUL")
+    if args and not args[0].strip():  # (never sent: there it is only "unknown command ''")
+        raise ValueError("no agent or command given (the first word is empty): name the agent to start or a command")
     if sudo not in (None, *SUDO):
         raise ValueError(f"sudo is one of {', '.join(SUDO)}")
     if name == LOCAL:
@@ -938,6 +940,8 @@ def installation(text):
             info["self_update"] = line[len("self-update: "):].strip() == "yes"
         elif line.startswith("update mode: ") and line[len("update mode: "):].strip() in UPDATE_MODES:
             info["update_mode"] = line[len("update mode: "):].strip()  # (0.1.122 on: sandbox-ai update mode)
+        elif re.match(r"outdated: [0-9]{1,5}\b", line):  # (0.2.2 on: what its last `outdated` found)
+            info["outdated"] = int(line.split()[1])
     if info["kind"] == "unknown" and info["path"]:
         found = re.fullmatch(r"(/.*)/versions/[^/]+", info["path"])
         if found is None:
@@ -1159,7 +1163,8 @@ def host_status(name, path=None, runner=subprocess.run, check=True):
     whether a newer release is there (its own `update --check`: the release it would install, checked as it would
     check it). "missing": the host answers but has no sandbox-ai where its commands look."""
     result = {"name": name, "version": None, "kind": None, "path": None, "prefix": None, "available": None,
-              "update": None, "update_mode": None, "error": None, "fixed": [], "checked": int(time.time()),
+              "update": None, "update_mode": None, "outdated": None, "error": None, "fixed": [],
+              "checked": int(time.time()),
               "installations": None, "differ": False, "missing": False}
     status, out, err, result["fixed"], _ = run_fixing(name, ["version", "--verbose"], path=path, runner=runner)
     if status != 255:
@@ -1176,7 +1181,7 @@ def host_status(name, path=None, runner=subprocess.run, check=True):
                            else failure(status, out, err))
         return result
     info = installation(out)
-    result.update({key: info.get(key) for key in ("version", "kind", "path", "prefix", "update_mode")})
+    result.update({key: info.get(key) for key in ("version", "kind", "path", "prefix", "update_mode", "outdated")})
     if not check or info["kind"] == "checkout" or (info["kind"] == "pip" and not info.get("self_update")):
         return result
     # As your user `update --check` of a system installation reads none (it would install for you): only the
@@ -1300,6 +1305,8 @@ def status_text(info):
             return "not installed" + others
         return "unreachable" if info.get("error") else "?"
     mode = f"; updates: {info['update_mode']}" if info.get("update_mode") in UPDATE_MODES else ""
+    if isinstance(info.get("outdated"), int) and info["outdated"] > 0:  # (sandbox-ai hosts run NAME -- outdated)
+        mode += f"; outdated: {info['outdated']}"
     # (the kind of installation is named when there are several: which one this is)
     kind = f" ({info['kind']})" if info.get("kind") in ("user", "system") and others else ""
     if info.get("kind") in ("checkout", "pip", "package"):

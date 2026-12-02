@@ -99,7 +99,7 @@ def test_the_slow_part_runs_in_a_terminal_tab_and_the_start_goes_on_at_its_end(p
     assert lines[2].startswith("agent-sandbox: building the image variant tor: done in ")
     assert lines[3] == "agent-sandbox: preparing the start (2/2): adding the MCP server fetch (its image is pulled)…"
     assert lines[-1].startswith("agent-sandbox: prepared in ") and \
-        lines[-1].endswith("; the start goes on in a tab of its own")
+        lines[-1].endswith("; the start goes on in a tab of its own; if it cannot, the line above says why")
     ended(0)
     assert started == [True], "the start goes on once the tab says it is prepared"
     assert ("notice-ok", "Made for the start: identity work, built tor, MCP server fetch.") in page.notes
@@ -182,14 +182,18 @@ def test_closing_the_tab_before_its_end_tells_the_end_and_frees_the_start(qapp, 
 def test_the_vpn_question_shows_a_profile_name_as_it_is(qapp, monkeypatch):
     """Code review 0.1.95 (trust boundary): the name of a missing VPN profile comes from the board, a preset or a
     project's .sandbox-ai.json - text from outside the app; the question about it was a QMessageBox in Qt's AutoText,
-    so a name such as "<b>home</b>" was drawn as markup. It is plain text now."""
+    so a name such as "<b>home</b>" was drawn as markup. It is plain text now: the app's question (widgets.choose),
+    whose long text is a MessageDialog's plain-text field (review 2026-11-28, finding 12: never Qt's own box)."""
     monkeypatch.setattr(widgets, "AUTO_ANSWER", None)
     asked = []
 
     def answer(box, *args):
-        asked.append((box.textFormat(), box.text()))
+        if isinstance(box, widgets.MessageDialog):
+            asked.append((QtCore.Qt.TextFormat.PlainText, box.text.toPlainText()))
+        else:
+            asked.append((box.textFormat(), box.text()))
         return 0
-    monkeypatch.setattr(QtWidgets.QMessageBox, "exec", answer)
+    monkeypatch.setattr(widgets, "exec_dropped", answer)
     page = Page(FakeSai("x"))
     assert page.ask_vpn_kind("<b>home</b>", "ct1") is None
     assert asked and asked[0][0] == QtCore.Qt.TextFormat.PlainText and "<b>home</b>" in asked[0][1]
@@ -378,7 +382,7 @@ def test_every_check_says_what_the_start_needs_what_is_there_and_what_is_missing
     said = [text for level, text in logged if text.startswith("The start needs")]
     assert len(said) == 1, logged
     assert all(level == "INFO" for level, text in logged if text.startswith("The start needs"))
-    assert said[0] == ("The start needs on local: identity work, VPN profile home, MCP server fetch. There: identity "
+    assert said[0] == ("The start needs on this computer: identity work, VPN profile home, MCP server fetch. Present: identity "
                        "work, MCP server fetch. Missing: VPN profile home."), said[0]
 
 

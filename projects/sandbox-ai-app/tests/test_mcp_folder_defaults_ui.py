@@ -160,7 +160,7 @@ def test_the_board_says_the_start_s_workspace_never_a_folder_named_at_workspace(
     definition = {"image": f"ghcr.io/x/r2@{DIGEST}", "network": "none",
                   "mounts": [{"target": "/work", "host": "@workspace", "mode": "ro"}]}
     rows = dict(B.mcp_summary(definition))
-    assert "the start’s workspace → /work (ro)" in rows["Folders"]
+    assert "the start's workspace → /work (ro)" in rows["Folders"]
     sai = backend.SandboxAI()
     board = B.from_argv(sai, "claude", ["--mcp", "r2"])
     texts = [c.text for c in B.capabilities(board, definitions={"r2": definition})]

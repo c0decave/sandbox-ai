@@ -3,11 +3,11 @@
   "version": 1,
   "id": "zig",
   "title": "Zig",
-  "description": "Zig projects: the Zig compiler mounted in; GitHub open, everything else closed.",
+  "description": "Zig projects: the Zig compiler mounted in; GitHub open, everything else closed. Pushes and what the agent publishes through an API are checked against your privacy rules.",
   "translations": {
     "de": {
       "title": "Zig",
-      "description": "Zig-Projekte: der Zig-Compiler eingehängt; GitHub offen, alles andere zu."
+      "description": "Zig-Projekte: der Zig-Compiler eingehängt; GitHub offen, alles andere zu. Pushes und was der Agent über eine API veröffentlicht, werden mit Ihren Datenschutzregeln geprüft."
     }
   },
   "category": "development",

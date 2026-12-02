@@ -55,7 +55,8 @@ def test_a_project_file_and_a_preset_take_it(m):
     m.project_file({"options": ["--browser", "--browser-control", "agent"]})
     assert m.plan()["browser"]["control"] == "agent"
     m.project_file({"options": ["--browser", "firefox", "--browser-control", "agent"]})
-    m.refused(match="needs Chromium")
+    plan = m.plan()["browser"]  # (the agent drives Firefox through its WebDriver BiDi: browser_mcp.py)
+    assert plan["control"] == "agent" and plan["bidi"] == "ws://127.0.0.1:9222/session" and plan["cdp"] is None
     m.project_file({"options": ["--browser", "--gui"]})  # its optional KIND never swallows the next option
     plan = m.plan()
     assert plan["browser"]["kind"] == "chromium"

@@ -22,7 +22,8 @@ def sai():
 # A value each option's parser takes (what kind of text an option wants: the launcher's dry run decides whether it is
 # right - here only that it survives the board).
 SAMPLES = {"--workspace": "/tmp/proj", "--mount": "/tmp/data:/mnt/data:rw", "--mcp": "files",
-           "--mcp-limits": "files:memory=1g", "--mcp-env": "files:DEBUG=1", "--mcp-mount": "files:/tmp/a:/mnt/a:ro",
+           "--mcp-limits": "files:memory=1g", "--mcp-env": "files:DEBUG=1",
+           "--mcp-service": "files:DB=db:5432", "--mcp-mount": "files:/tmp/a:/mnt/a:ro",
            "--service": "db:image=localhost/sandbox-ai-service-db:latest,port=5432",
            "--llm": "local:qwen", "--llm-param": "temperature=0.2", "--allow-http": "api.example.org GET /**",
            "--memory": "4g", "--cpus": "2", "--pids": "512", "--tmp-size": "2g", "--env": "FOO",
@@ -76,7 +77,7 @@ def test_every_option_of_the_parser_survives_the_board_alone(sai):
 
 # Options that say something about another part: on that part when it is there, else kept on Other options.
 ABOUT = {"--workspace-ro": ["--workspace", "/tmp/proj"], "--mcp-limits": ["--mcp", "files"],
-         "--mcp-env": ["--mcp", "files"], "--llm-param": ["--llm", "local:qwen"]}
+         "--mcp-env": ["--mcp", "files"], "--mcp-service": ["--mcp", "files"], "--llm-param": ["--llm", "local:qwen"]}
 
 
 def test_every_option_lands_on_a_part_or_on_other_options(sai):

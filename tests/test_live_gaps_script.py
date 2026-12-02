@@ -55,7 +55,15 @@ def test_the_brief_s_gaps_each_have_a_check():
     assert {check.name for check in LG.CHECKS if check.optional} == {"remote-mcp", "local-llm", "harnesses-live",
                                                                        "presets-live", "cairn-workers-live",
                                                                        "live-suites", "mcp-live", "artex-live",
-                                                                       "android-emulator-live", "burp-live"}
+                                                                       "android-emulator-live", "burp-live",
+                                                                       "frida-emulator-live", "x64dbg-live",
+                                                                       "mcp-targets-live", "browser-runtime-live", "browser-resize-live", "browser-x-socket-live",
+                                                                       "service-runtime-live", "mcp-change-live",
+                                                                       "releases-live", "address-by-name-live",
+                                                                       "secret-env-runtime-live", "why-ended-live",
+                                                                       "derived-starts-live",
+                                                                       "several-agents-live",
+                                                                       "active-board-live"}
     assert LG.LLM_MODELS == ("qwen3.8-flash-next", "ornith-1.5-35b-a3b-mlx", "ornith-1.5-122b-mlx")
 
 
@@ -141,7 +149,8 @@ def load(name, path):
 
 def test_every_test_a_check_names_exists():
     defined = {}
-    for path in ("tests/test_live_gaps.py", "tests/test_agent_sandbox_live.py", "tests/test_live_macos.py"):
+    for path in ("tests/test_live_gaps.py", "tests/test_agent_sandbox_live.py", "tests/test_live_macos.py",
+                 "tests/test_browser_live.py"):
         tree = ast.parse((ROOT / path).read_text())
         defined[path] = {node.name for node in tree.body if isinstance(node, ast.FunctionDef)}
     for check in LG.CHECKS:

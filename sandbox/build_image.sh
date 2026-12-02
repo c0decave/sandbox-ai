@@ -5,7 +5,7 @@ script_dir=$(dirname -- "$script_path")
 synopsis='Usage:  sandbox-ai build [OPTIONS] TARGET... [PODMAN BUILD OPTIONS]
 
 Targets: codex|claude|opencode|opencode2|hermes|dsh|qwen|goose|openhands|nanobot|letta|pi,
-         all, team, cairn, artex, browser, vpn|tor, or one of your variants'
+         all, team, cairn, artex, browser, torbrowser, vpn|tor, or one of your variants'
 usage='Usage:  sandbox-ai build [OPTIONS] TARGET... [PODMAN BUILD OPTIONS]
 
 Build the images of sandbox-ai: an agent'"'"'s, a variant of yours, or a part beside the
@@ -16,12 +16,13 @@ Targets:
   VARIANT     One of your variants (sandbox-ai images): its agent'"'"'s base, then the
               variant; NAME@AGENT where several agents have one of that name
   all         Every image: the twelve agents, team, cairn, artex, browser, vpn|tor and your
-              variants
+              variants (not torbrowser: build it when you use it)
   team        Claude Code, Codex and OpenCode in one image (a start with --with AGENT);
               team --with AGENT[,AGENT...]: that image with the other agents as layers
   cairn       The container of --cairn
   artex       The container of --artex (ARTEX, built from its reviewed source)
   browser     The sandbox'"'"'s own browser (--browser)
+  torbrowser  The sandbox'"'"'s own browser as Tor Browser (--browser torbrowser, with Tor)
   vpn|tor     The container of --vpn: a WireGuard, OpenVPN, Mullvad or Tailscale
               profile (vpn), or a Tor profile (tor)
 
@@ -49,7 +50,8 @@ hash-pinned in Containerfile.hermes.lock); --pin and HERMES_VERSION take no othe
 release; "all" builds it too.
 
 "all" builds every image sandbox-ai has: the twelve agents, team, cairn, artex,
-browser, vpn, tor and each of your variants (sandbox-ai images), one build each, so one
+browser, vpn, tor and each of your variants (sandbox-ai images; torbrowser only when
+named: it downloads from archive.torproject.org), one build each, so one
 that fails stops none of the others; the end says what was built and what
 failed. Several targets in a row (sandbox-ai build claude codex team) are built
 the same way, one after the other.
@@ -147,7 +149,16 @@ browser builds localhost/sandbox-ai-browser:latest, the sandbox'"'"'s own browse
 (--browser): Debian'"'"'s chromium and firefox-esr, Xvfb, x11vnc and certutil. Its
 Debian base is pulled once and pinned by its digest (the image is labelled
 sandbox-ai.base=docker.io/library/debian@sha256:...); pin another one with
---build-arg DEBIAN_IMAGE=REPOSITORY@sha256:DIGEST.'
+--build-arg DEBIAN_IMAGE=REPOSITORY@sha256:DIGEST.
+
+torbrowser builds localhost/sandbox-ai-torbrowser:latest, the sandbox'"'"'s browser as
+Tor Browser (--browser torbrowser, only with a Tor profile as --vpn): the Tor
+Project'"'"'s own build for Linux (x86_64 or aarch64) at the version sandbox-ai pins,
+installed only when its SHA-256 is the pinned one and its signature verifies with
+the Tor Browser Developers'"'"' key (fingerprint EF6E 286D DA85 EA2A 4BA7  DE68 4E2C
+6E87 9329 8290, committed with sandbox-ai); its own tor is removed. Its Debian base
+is pinned by digest as the browser'"'"'s. It needs archive.torproject.org (or
+dist.torproject.org) while it builds.'
 # A help page: on a terminal coloured as every help of sandbox-ai (textout.help_page), else as it is. Colour as
 # textout.colour_enabled decides it: never with NO_COLOR (sandbox-ai --no-color sets it), always with FORCE_COLOR.
 show_help() {
@@ -199,6 +210,7 @@ while [[ $# -gt 0 ]]; do
     vpn) vpn=vpn; shift; break ;;
     tor) vpn=tor; shift; break ;;
     browser) vpn=browser; shift; break ;;
+    torbrowser) vpn=torbrowser; shift; break ;;
     team) team=1; shift; break ;;
     cairn) team=cairn; shift; break ;;
     artex) team=artex; shift; break ;;
@@ -217,7 +229,7 @@ while [[ $# -gt 0 ]]; do
       # images.py's own refusal (no such variant, a damaged one) is said once, in this command's name
       plan=$("${images[@]}" build-plan "$1" 2>/dev/null) || {
         why=$("${images[@]}" build-plan "$1" 2>&1 >/dev/null | tail -n 1) || true
-        echo "sandbox-ai build: $1 is neither codex, claude, opencode, opencode2, hermes, dsh, qwen, goose, openhands, nanobot, letta, pi, all, team, cairn, artex, vpn, tor, browser nor a usable variant${why:+ (${why#sandbox-ai images: })}" >&2
+        echo "sandbox-ai build: $1 is neither codex, claude, opencode, opencode2, hermes, dsh, qwen, goose, openhands, nanobot, letta, pi, all, team, cairn, artex, vpn, tor, browser, torbrowser nor a usable variant${why:+ (${why#sandbox-ai images: })}" >&2
         exit 2; }
       agents=("${plan%% *}") variant=$1; read -r _ variant_kind _ <<<"$plan"; shift; break ;;
     *) die_usage ;;
@@ -287,12 +299,12 @@ fi
 # end of a failure); every other podman command runs as it is. SANDBOX_AI_PODMAN_OUTPUT=full: podman's own output.
 raw_podman=("${podman_cmd[@]}")
 podman_cmd=("$python" -I "$script_dir/progress.py" podman "${podman_cmd[@]}")
-if [[ "$vpn" == browser ]]; then
+if [[ "$vpn" == browser || "$vpn" == torbrowser ]]; then
   [[ -z "$pin$uv$node$extension_only" ]] || {
-    echo "sandbox-ai build: --pin, --uv, --node and --extension-only apply to the agent images, not browser" >&2; exit 2; }
+    echo "sandbox-ai build: --pin, --uv, --node and --extension-only apply to the agent images, not $vpn" >&2; exit 2; }
   [[ -z "$podman_url" ]] || {
     echo "sandbox-ai build: the browser runs on this machine's Podman (its display socket is the app's): build it without --podman-url" >&2; exit 2; }
-  image=localhost/sandbox-ai-browser:latest
+  image=localhost/sandbox-ai-$vpn:latest
   # The Debian base pinned by its digest: pulled once here, built with --pull=never from exactly that one (a
   # --build-arg DEBIAN_IMAGE=... given is used as given).
   pinned=()
@@ -304,10 +316,10 @@ if [[ "$vpn" == browser ]]; then
     digest=$("${raw_podman[@]}" image inspect --format '{{.Digest}}' "$base") || digest=""
     [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "sandbox-ai build: Podman names no digest for $base" >&2; exit 1; }
     pinned=(--build-arg "DEBIAN_IMAGE=docker.io/library/debian@$digest")
-    echo "sandbox-ai build: the browser's base: docker.io/library/debian@$digest ($base)" >&2
+    echo "sandbox-ai build: the $vpn's base: docker.io/library/debian@$digest ($base)" >&2
   fi
   last_step "${podman_cmd[@]}" build ${build_net[@]+"${build_net[@]}"} --pull=never ${pinned[@]+"${pinned[@]}"} \
-    --tag "$image" --label "sandbox-ai.role=browser" --file "$script_dir/Containerfile.browser" "$@" "$script_dir"
+    --tag "$image" --label "sandbox-ai.role=$vpn" --file "$script_dir/Containerfile.$vpn" "$@" "$script_dir"
 fi
 if [[ -n "$vpn" ]]; then
   [[ -z "$pin$uv$node$extension_only" ]] || {
@@ -577,6 +589,8 @@ for agent in "${agents[@]}"; do
     [[ "${pinned[$agent]:-}" == given ]] || extra+=(--build-arg "${agent^^}_VERSION=${versions[$agent]}")
     [[ -z "$uv" ]] || extra+=(--build-arg "UV_VERSION=$uv")
     extra+=(--label "sandbox-ai.agent-version=${versions[$agent]}")
+    # What it is built from (images.py build_hash): sandbox-ai outdated advises a rebuild once that changes.
+    extra+=(--label "sandbox-ai.build-hash=$("${images[@]}" build-hash "$agent")")
     "${podman_cmd[@]}" build ${build_net[@]+"${build_net[@]}"} --tag "localhost/${agent}-sandbox-${variant%%@*}:base" \
       --file "$script_dir/Containerfile.$agent" "${extra[@]}" "$@" "$script_dir"
   elif [[ -z "$extension_only" ]]; then
@@ -586,6 +600,7 @@ for agent in "${agents[@]}"; do
     [[ -z "$uv" ]] || extra+=(--build-arg "UV_VERSION=$uv")
     [[ -z "$node" ]] || extra+=(--build-arg "NODE_IMAGE=$node")
     extra+=(--label "sandbox-ai.agent-version=${versions[$agent]}")
+    extra+=(--label "sandbox-ai.build-hash=$("${images[@]}" build-hash "$agent")")
     # Without an extension the base is the agent's image; with one, the layer below it.
     tags=(--tag "localhost/${agent}-sandbox:base")
     [[ "${kinds[$agent]}" != plain ]] || tags=(--tag "localhost/${agent}-sandbox:latest" "${tags[@]}")

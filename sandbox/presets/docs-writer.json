@@ -18,7 +18,17 @@
   ],
   "options": [
     "--allow-pypi",
-    "--allow-github"
+    "--allow-github",
+    "--mcp",
+    "{markitdown}"
   ],
+  "values": {
+    "markitdown": {
+      "label": "MCP server markitdown for documents (PDF, DOCX, XLSX, PPTX, EPUB) as Markdown (its name; empty: none)",
+      "kind": "text",
+      "optional": true,
+      "hint": "once: sandbox-ai mcp add mcp:markitdown --mount /work=DOCUMENTS:ro"
+    }
+  },
   "prompt": "Read the code and the existing documentation, then improve the documentation where it is missing, wrong or unclear. Build it to check it (mkdocs build or sphinx-build) and list what you changed."
 }

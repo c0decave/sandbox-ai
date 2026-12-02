@@ -394,6 +394,8 @@ def test_build_plan_then_build_adds_it_unsigned(host):
         assert (flag in smoke) == (key not in missing), flag
     said = result.stdout + result.stderr
     assert "smoke: list_files: ok" in said and "smoke: refuse: ok" in said
+    # The smoke offers the newest handshake revision and says which one the server answered (an older one here).
+    assert "smoke: the server speaks MCP 2025-06-18 (offered 2025-11-25)" in said
     definition = host.definitions()["jadx"]
     assert definition["signed_by"] is None and definition["built"]["commit"] == host.commit
     assert definition["built"]["archive_sha256"] == plan["archive_sha256"]

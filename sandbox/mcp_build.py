@@ -61,7 +61,9 @@ FIXTURE_LIMIT = 4 << 20
 FIXTURE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 LOG_LINES = 40  # of a failed build, said with the failure (the whole log is in its file)
 VARIABLE = re.compile(r"\$\{([A-Z0-9_]+)\}")
-PROTOCOL_VERSION = "2025-06-18"
+# What the smoke offers: the newest revision of the handshake era (docs/design/mcp-protocol-2026.md); a server answers
+# the one it speaks (python-sdk 1.30 and 2.x: this one; older servers 2025-06-18), and the smoke says which.
+PROTOCOL_VERSION = "2025-11-25"
 
 m = None  # mcp.py's names (bind)
 
@@ -96,10 +98,7 @@ def http_get(url, limit, accept=None, fetch=None):
     headers = {"User-Agent": "sandbox-ai", **({"Accept": accept} if accept else {})}
     if fetch is not None:
         return fetch(url, headers)
-    import urllib.request
-    request = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return response.read(limit + 1)
+    return m.rootfs_module().read_https(url, limit, headers=headers)  # (one deadline; no step down to plain http)
 
 
 # Git in a local catalog's checkout runs on the host, and such a checkout may lie in a workspace, the agent's to write:
@@ -659,6 +658,7 @@ class Session:
         self.selector.register(self.proc.stdout, selectors.EVENT_READ)
         self.buffer = b""
         self.next_id = 1
+        self.modern = None  # the revision of 2026-07-28 or later a server without a handshake speaks (open_modern)
 
     def send(self, message):
         self.proc.stdin.write(json.dumps(message).encode() + b"\n")
@@ -667,6 +667,8 @@ class Session:
     def request(self, method, params, timeout):
         ident = self.next_id
         self.next_id += 1
+        if self.modern:  # (stateless: the version and the client's capabilities in each request's _meta)
+            params = {**params, "_meta": m.endpoints_module().modern_message(0, method, self.modern)["params"]["_meta"]}
         self.send({"jsonrpc": "2.0", "id": ident, "method": method, "params": params})
         deadline = time.monotonic() + timeout
         while True:
@@ -701,6 +703,27 @@ class Session:
             self.proc.wait()
         with contextlib.suppress(OSError):
             self.proc.stdout.close()
+
+
+def open_modern(session, refused, timeout):
+    """The answer to server/discover (SESSION now speaks that revision: each request carries it in _meta) when the
+    server's refusal of initialize REFUSED says it is of 2026-07-28 or later (-32022 names the versions it supports; a
+    server that has no initialize may also answer -32601 or -32602), else None."""
+    endpoints = m.endpoints_module()
+    error = refused.get("error") if isinstance(refused.get("error"), dict) else {}
+    if error.get("code") not in (-32022, -32601, -32602, -32600):
+        return None
+    tried = []
+    for version in endpoints.modern_versions(refused):
+        if version in tried or len(tried) >= 3:
+            continue
+        tried.append(version)
+        session.modern = version
+        found = session.request("server/discover", {}, timeout)
+        if isinstance(found.get("result"), dict):
+            return found
+    session.modern = None
+    return None
 
 
 def result_text(message):
@@ -781,6 +804,22 @@ def smoke(found, server, fixtures, image, log, out=print):
                           + "; ".join(failures), log)
 
 
+def listed_tools(session, timeout=60):
+    """The tools a server lists, every page of them (tools/list answers with nextCursor while there are more; a cursor
+    seen twice or more than endpoints.TOOL_PAGES pages end it). An error or an answer without tools gives what came
+    before."""
+    tools, cursor, seen = [], None, set()
+    for _ in range(m.endpoints_module().TOOL_PAGES):
+        listed = session.request("tools/list", {"cursor": cursor} if cursor else {}, timeout)
+        result = listed.get("result") if isinstance(listed.get("result"), dict) else {}
+        tools += result.get("tools") if isinstance(result.get("tools"), list) else []
+        cursor = result.get("nextCursor")
+        if not isinstance(cursor, str) or not cursor or cursor in seen:
+            break
+        seen.add(cursor)
+    return tools
+
+
 def run_checks(spec, recorded, argv, environment, variables, list_only, log, out):
     """[failure] of the smoke checks of SPEC against the server ARGV starts (initialize, tools/list against RECORDED and
     spec's expect_tools, then its calls unless LIST_ONLY)."""
@@ -797,12 +836,17 @@ def run_checks(spec, recorded, argv, environment, variables, list_only, log, out
         init = session.request("initialize", {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
                                               "clientInfo": {"name": "sandbox-ai-mcp-build", "version": "1"}},
                                float(spec.get("start_timeout", 60)))
+        if "result" not in init:  # a server of 2026-07-28 only has no initialize: server/discover, as a dual-era client
+            init = open_modern(session, init, float(spec.get("start_timeout", 60))) or init
         if "result" not in init:
             failures.append(f"initialize: {result_text(init)[:300]}")
             return failures
-        session.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
-        listed = session.request("tools/list", {}, 60)
-        tools = (listed.get("result") or {}).get("tools") or [] if isinstance(listed.get("result"), dict) else []
+        answered = session.modern or (init["result"].get("protocolVersion") if isinstance(init["result"], dict) else None)
+        out(f"sandbox-ai mcp: smoke: the server speaks MCP {m.launcher().printable(str(answered))[:40]} "
+            f"(offered {PROTOCOL_VERSION})")
+        if not session.modern:
+            session.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        tools = listed_tools(session)
         names = [t.get("name") for t in tools if isinstance(t, dict)]
         missing = [t for t in spec.get("expect_tools", []) if t not in names]
         added = sorted(set(map(str, names)) - set(map(str, recorded)))
@@ -859,15 +903,28 @@ def question(found):
 
 
 def build_and_add(name, add_options, catalogs=None, fetch=None, unsigned=False, commit=None, source_sha256=None,
-                  confirm=None, out=print, run=subprocess.run, popen=subprocess.Popen, http=None, plan_only=False):
+                  confirm=None, out=print, run=subprocess.run, popen=subprocess.Popen, http=None, plan_only=False,
+                  accept_terms=False, confirm_terms=None):
     """`mcp add NAME --build` (module docstring): the definition added, or (PLAN_ONLY, --build-plan) the plan with
     the archive's hash, nothing built. ADD_OPTIONS: mcp.add's keyword arguments (mounts, env, network, limits, vpn,
-    local, ...). CONFIRM(question) -> bool: the human's answer (False, or None without one: nothing is built)."""
+    local, ...). CONFIRM(question) -> bool: the human's answer (False, or None without one: nothing is built). An
+    entry with license terms (mcp_terms.py) is built only once they are accepted - ACCEPT_TERMS (--accept-terms),
+    its variable in --env, an acceptance kept from before, or CONFIRM_TERMS(text) -> bool (a terminal's question) -
+    and is then added with the variable its terms name."""
     if add_options.get("backend") not in (None, "podman"):
         raise ValueError("--build builds an image for Podman: --backend bwrap needs the published rootfs of a signed "
                          "entry")
     found = plan(name, catalogs, fetch, unsigned, commit, run=run, http=http)
     entry = found.pop("_entry")
+    terms = m.terms_module().checked(entry)
+    if terms is not None:
+        found["terms"] = m.terms_module().public(terms)
+        if not plan_only:
+            # Before anything is downloaded, asked or built: the terms are yours to accept (kept once per user).
+            m.terms_module().gate(terms, found["name"], add_options.get("env", ()), accept_terms, confirm_terms, out)
+            found["terms"] = m.terms_module().public(terms)  # (accepted now)
+        # (the variable its terms name is what accepting gives the server: what add checks, a plan too, has it)
+        add_options = {**add_options, "env": m.terms_module().with_accept(add_options.get("env", ()), terms)}
     m.LOG.info("mcp", f"build asked: {found['entry']} at {found['commit']} ({found['repository']})")
     # What add would refuse (a folder it needs, a variable, the name) is refused before anything is downloaded.
     local = add_options.get("local") or found["name"]
@@ -878,7 +935,7 @@ def build_and_add(name, add_options, catalogs=None, fetch=None, unsigned=False, 
                             add_options.get("memory"), add_options.get("pids"), add_options.get("vpn"),
                             cpus=add_options.get("cpus"), tmp=add_options.get("tmp"),
                             allow_private=add_options.get("allow_private", ()),
-                            allow_tcp=add_options.get("allow_tcp", ()))
+                            allow_tcp=add_options.get("allow_tcp", ()), allow_hosts=add_options.get("allow_hosts", ()))
     if not plan_only and not shutil.which("podman"):
         raise ValueError(f"{found['name']}: Podman is not there to build it (sandbox-ai doctor)")
     data = archive_of(found, run=run, http=http, out=out)

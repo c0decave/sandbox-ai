@@ -98,12 +98,12 @@ def test_a_service_part_with_no_image_or_an_unknown_one_is_refused(board, home, 
     assert "Choose the image of the service db" in said("Not started")[-1] and not board.started
     widgets.SHOWN.clear()
     node = board.board.first("service")
-    board.set_prop(node.id, "image", "postgres")
+    board.set_prop(node.id, "image", "mariadb")
     board.start()
     assert wait(lambda: said("Not started"), 30)
     text = said("Not started")[-1]
-    assert "The service db: postgres is none of your images (your images: redis)" in text and not board.started
-    assert [p.text for p in board.errors() if "postgres" in p.text], "an error of the board, not only a finding"
+    assert "The service db: mariadb is none of your images (your images: redis)" in text and not board.started
+    assert [p.text for p in board.errors() if "mariadb" in p.text], "an error of the board, not only a finding"
 
 
 @needs_sai
@@ -155,10 +155,11 @@ def test_the_start_page_refuses_a_service_of_no_image_of_yours(home, wait):
     assert page.services_unchecked("Not started", lambda: None) is False, "checked just now: on at once"
     widgets.SHOWN.clear()
     page.set_option("--service", [])
-    page.preset_images = lambda: [("Your PostgreSQL image (sandbox-ai images list)", "postgres")]
+    # (postgres and redis are sandbox-ai's own templates since 0.2.53: a foreign image is mariadb)
+    page.preset_images = lambda: [("Your MariaDB image (sandbox-ai images list)", "mariadb")]
     page.services_unchecked("Not started", lambda: went_on.append(True))
     assert wait(lambda: said("Not started"), 30), "a sandbox-ai preset's image value is checked too"
-    assert "postgres, none of your images" in said("Not started")[-1] and went_on == [True]
+    assert "mariadb, none of your images" in said("Not started")[-1] and went_on == [True]
     page.deleteLater()
 
 
@@ -345,10 +346,11 @@ def test_the_start_pages_service_chooser_adds_a_service_of_your_image(qapp):
     field = ui.ListField(choices=True, option="--service")
     opened = []
     field.opening.connect(lambda: opened.append(True))
-    field.set_choices([], "this computer")
+    field.set_choices([], "local")  # (the host as sandbox-ai names it: this computer has texts of its own)
     texts = [a.text() for a in field.pick.menu().actions()]
     assert texts == ["None on this computer - the Images page, Your images, adds one"]
-    field.set_choices(["redis", "Pg_17"], "this computer")
+    assert "Add a service of one of your images on this computer" in field.pick.toolTip()
+    field.set_choices(["redis", "Pg_17"], "local")
     field.pick.menu().aboutToShow.emit()
     assert opened == [True], "opened: the host's lists are read again"
     field.pick.menu().actions()[0].trigger()

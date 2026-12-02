@@ -16,7 +16,7 @@ from .files import printable, printable_text
 from .host_choice import LOCAL, HostChooser, on_host
 from .i18n import N_, tr
 from .short_notices import short_notice
-from .widgets import ask_first, background, explanation, plain_label, warn
+from .widgets import ask_first, background, choose, explanation, plain_label, warn
 
 KINDS = (("kit", N_("A kit")), ("skill", N_("A skill folder")), ("command", N_("A command file")),
          ("agent_file", N_("A subagent file")), ("plugin", N_("A plugin (NAME@MARKETPLACE)")))
@@ -44,7 +44,7 @@ class GiveDialog(QDialog):
             form.addRow(self.starts_note)
         else:
             self.fixed_host = host
-            form.addRow(tr("Start"), plain_label(on_host(host, printable(start)), selectable=True))
+            form.addRow(tr("row|Start"), plain_label(on_host(host, printable(start)), selectable=True))
         self.kind = QComboBox()
         self.kind.setAccessibleName(tr("What"))
         for key, text in KINDS:
@@ -54,22 +54,33 @@ class GiveDialog(QDialog):
         row = QWidget()
         line = QHBoxLayout(row)
         line.setContentsMargins(0, 0, 0, 0)
-        self.value = QLineEdit(value)
-        self.value.setAccessibleName(tr("Which"))
+        # Which (user report 2026-12-01: nothing could be chosen): what the host's kits bring, of the kind chosen
+        # (kits list --json there, read in the background), each with the name or path `kits attach` takes; or typed.
+        self.inventory, self.inventory_token = None, 0
+        self.which = QComboBox()
+        self.which.setEditable(True)
+        self.which.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.which.setAccessibleName(tr("Which"))
+        self.value = self.which.lineEdit()
+        self.value.setText(value)
         self.value.setPlaceholderText(tr("a kit's name, a path on that host, or NAME@MARKETPLACE"))
-        line.addWidget(self.value, 1)
+        self.which.activated.connect(lambda index: self.chosen(index))
+        self.which.currentIndexChanged.connect(lambda index: self.chosen(index))
+        line.addWidget(self.which, 1)
         self.browse = QPushButton(tr("Choose…"))
         self.browse.setToolTip(tr("A folder or file of this machine"))
         self.browse.clicked.connect(lambda _=False: self.choose())
         line.addWidget(self.browse)
         form.addRow(tr("Which"), row)
+        self.which_note = plain_label(role="secondary")
+        form.addRow(self.which_note)
         self.keep = QCheckBox(tr("Also for its later starts"))
         self.keep.setToolTip(tr("A kit: --kit KIT in the start's options; a skill, command, subagent or plugin: into "
                                 "the kit start-NAME of yours, which the start then names (--keep)"))
         form.addRow(self.keep)
-        form.addRow(explanation(tr("Given to its agent now, read-only, with the checks of a start; a kit's hooks are "
-                                   "not given while it runs. Whether the agent sees it by itself, after a command or "
-                                   "after it started again is said afterwards.")))
+        form.addRow(explanation(tr("Given to its agent now, read-only, with the checks of a start (a kit's hooks are "
+                                   "not given while it runs). The answer says whether the agent sees it by itself, "
+                                   "after a command or after a restart.")))
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
@@ -79,6 +90,46 @@ class GiveDialog(QDialog):
         self.resize(560, 0)
         if start is None:
             self.load_starts()
+        else:
+            self.load_inventory()
+
+    def load_inventory(self):
+        """What the host's kits bring (sandbox-ai kits list --json there), in the background; the choices follow."""
+        self.inventory_token += 1
+        token, host = self.inventory_token, self.host() or LOCAL
+        self.inventory = None
+        self.which_note.setText(tr("Reading the kits of that host…"))
+        self.fill_choices()
+        background(lambda: self.sai.host_kits_inventory(host), owner=self, timeout=90,
+                   done=lambda document, error: self.inventory_loaded(token, document, error))
+
+    def inventory_loaded(self, token, document, error):
+        if token != self.inventory_token:
+            return
+        if error is not None:
+            self.which_note.setText(tr("The kits there could not be read ({error}): type the name or path.",
+                                       error=printable_text(error)[:300]))
+            return
+        self.inventory = document if isinstance(document, dict) else {}
+        self.which_note.setText("")
+        self.fill_choices()
+
+    def fill_choices(self):
+        """The choices of Which for the kind chosen (offered_parts), the text typed or given kept."""
+        typed = self.value.text()
+        self.which.blockSignals(True)
+        self.which.clear()
+        for text, value in offered_parts(self.inventory, self.kind.currentData()):
+            self.which.addItem(printable(text), value)
+        self.which.setCurrentIndex(-1)
+        self.value.setText(typed)
+        self.which.blockSignals(False)
+
+    def chosen(self, index):
+        """A choice of Which: its value (the kit's name, the entry's path, the plugin) into the field."""
+        value = self.which.itemData(index) if index >= 0 else None
+        if isinstance(value, str):
+            self.value.setText(value)
 
     def host(self):
         return self.hosts.host() if self.hosts is not None else self.fixed_host
@@ -86,6 +137,8 @@ class GiveDialog(QDialog):
     def kind_changed(self):
         local = self.host() in (None, LOCAL)
         self.browse.setEnabled(local and self.kind.currentData() in ("skill", "command", "agent_file"))
+        if hasattr(self, "which"):
+            self.fill_choices()
 
     def choose(self):
         kind = self.kind.currentData()
@@ -117,12 +170,55 @@ class GiveDialog(QDialog):
             if backend.valid_run(name):
                 self.starts.addItem(printable(f"{name} ({row.get('agent') or '?'})"), name)
         self.starts_note.setText("" if self.starts.count() else tr("No kept start runs there now."))
+        self.load_inventory()
         self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(bool(self.starts.count()))
 
     def values(self):
         """(host, start, kind, value, keep)."""
         start = self.fixed_start if self.fixed_start is not None else self.starts.currentData()
         return self.host(), start, self.kind.currentData(), self.value.text().strip(), self.keep.isChecked()
+
+
+# What each kind of Which takes from a kit's agent entry (kits list --json): the list's key, the folder it is in
+KIND_KEYS = {"skill": ("skills",), "command": ("commands", "prompts"), "agent_file": ("agents",)}
+
+
+def offered_parts(inventory, kind):
+    """[(text, value)] Which offers for KIND from INVENTORY (`kits list --json`; None: nothing yet): a kit - every kit
+    but sandbox-ai's own by its name ("default" for the default kit); a skill, command or subagent - each entry of
+    every kit's agents with the path `kits attach` takes (a built-in kit's shared skill folder as kitctl names it,
+    else AGENT_PATH/KEY/NAME), each path once, named with its kit; a plugin - each plugin a kit names."""
+    kits = [kit for kit in ((inventory or {}).get("kits") or []) if isinstance(kit, dict)]
+    found, seen = [], set()
+
+    def add(text, value):
+        if isinstance(value, str) and value and value not in seen:
+            seen.add(value)
+            found.append((text, value))
+    for kit in kits:
+        name = str(kit.get("name") or "")
+        if kit.get("kind") == "always":  # (sandbox-ai's own: part of every sandbox already)
+            continue
+        if kind == "kit":
+            if name:
+                described = str(kit.get("description") or "").split("\n")[0][:80]
+                add(f"{name} - {described}" if described else name, "default" if kit.get("kind") == "default" else name)
+            continue
+        agents = kit.get("agents") if isinstance(kit.get("agents"), dict) else {}
+        for agent, info in sorted(agents.items()):
+            if not isinstance(info, dict):
+                continue
+            if kind == "plugin":
+                for plugin in info.get("plugins") or []:
+                    add(f"{plugin}  ({name})", str(plugin))
+                continue
+            for key in KIND_KEYS.get(kind, ()):
+                shared = info.get("shared_skills") if key == "skills" and isinstance(info.get("shared_skills"),
+                                                                                     dict) else {}
+                for entry in info.get(key) or []:
+                    where = shared.get(entry) if isinstance(shared.get(entry), str) else f"{info.get('path')}/{key}/{entry}"
+                    add(f"{entry}  ({name}, {agent})", where)
+    return sorted(found, key=lambda pair: pair[1]) if kind == "kit" else found
 
 
 def give(parent, sai, host, start, kind, value, keep, source=None, after=None, allow_findings=False):
@@ -149,20 +245,41 @@ def give(parent, sai, host, start, kind, value, keep, source=None, after=None, a
                                                 retry=retry))
 
 
-def take_out(parent, sai, host, start, value, source=None, after=None):
-    """What was given (its name, a kit's name, or a plugin) out of START again, asked first (kits-detach)."""
+def take_out(parent, sai, host, start, value, source=None, after=None, scope=None):
+    """What was given (its name, a kit's name, or a plugin) out of START again, asked first (kits-detach). One part of a
+    kit that is kept for the later starts is asked about next (the user, 2026-12-01): sandbox-ai refuses it naming
+    --this-run and --whole-kit, the human chooses (only in this run, or the whole kit also out of the later starts) and
+    it is done again with SCOPE (backend.DETACH_SCOPES)."""
     title = tr("Take out of a running sandbox")
     try:
-        args = backend.kits_detach_args(start, value)
+        args = backend.kits_detach_args(start, value, scope=scope)
     except ValueError as exc:
         warn(parent, title, printable_text(exc))
         return
-    if not ask_first(parent, "kits-detach", title, on_host(host, tr(
-            "Take {what} out of {start} now (and out of its later starts where it was kept)?", what=printable(value),
-            start=printable(start))), tr("Take it out")):
+    if scope is None and not ask_first(parent, "kits-detach", title, on_host(host, tr(
+            "Take {what} out of {start} now? A part of a kit that is kept for its later starts asks you next "
+            "whether that is for this run only.", what=printable(value), start=printable(start))), tr("Take it out")):
         return
     background(lambda: sai.host_kits_detach(host, args), owner=parent, work=True, source=source, timeout=150,
-               done=lambda result, error: given(parent, sai, host, start, title, result, error, source, after))
+               done=lambda result, error: taken_out(parent, sai, host, start, value, title, result, error, source, after))
+
+
+def taken_out(parent, sai, host, start, value, title, result, error, source=None, after=None):
+    """The answer of `kits detach`: where it refused one part of a kept kit (its text names --this-run and --whole-kit),
+    the human's choice and it again; else what sandbox-ai said (given)."""
+    if error is not None and "--this-run" in str(error) and "--whole-kit" in str(error):
+        if after is not None:
+            after()
+        answer = choose(parent, title, tr(
+            "{what} is one part of a kit that is kept for the later starts of {start}: taken out of this run only, it "
+            "comes back at the next start.\n\nTake it out only in this run, or remove the whole kit also from the later "
+            "starts?", what=printable(value), start=printable(start)),
+            [("this-run", tr("Only in this run")), ("whole-kit", tr("Remove the whole kit also from later starts"))],
+            destructive=("whole-kit",))
+        if answer in backend.DETACH_SCOPES:
+            take_out(parent, sai, host, start, value, source, after, scope=answer)
+        return
+    given(parent, sai, host, start, title, result, error, source, after)
 
 
 def given(parent, sai, host, start, title, result, error, source=None, after=None, retry=None):

@@ -24,24 +24,33 @@ folder (sandbox-ai refuses a browser for you there).
 """
 from __future__ import annotations
 
+import contextlib
+import json
 import os
 from pathlib import Path
+import re
 import stat
 import struct
+import tempfile
 
-from PySide6.QtCore import QObject, QRect, QRectF, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter
+from PySide6.QtCore import QEvent, QObject, QRect, QRectF, QTimer, Qt, Signal
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPen
 from PySide6.QtNetwork import QLocalSocket
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QMenu, QPushButton, QSizePolicy, QToolButton,
+                               QVBoxLayout, QWidget)
 
-from . import applog
+from . import applog, button_icons, tor_view
+from .files import printable, printable_text
 from .i18n import N_, tr
+from .widgets import ElidedLabel, safe_tooltip, shown_as_text
 
 MAX_SIZE = 8192
 CUT_LIMIT = 1 << 20
 NAME_LIMIT = 4096
 RETRY_MS = 1000  # the socket is not there yet (the browser starts): looked for again this often
 RETRIES = 120
+HANDSHAKE_MS = 8000  # a display that accepts and then says nothing (a hung x11vnc): given up after this long
+NOTICE_MS = 6000  # a message that only tells what just happened (a new identity, a size) stays this long
 ENCODING_RAW, ENCODING_COPYRECT, ENCODING_DESKTOP_SIZE = 0, 1, -223
 ENCODINGS = (ENCODING_RAW, ENCODING_COPYRECT, ENCODING_DESKTOP_SIZE)
 # 32 bits per pixel, depth 24, little endian, true colour, 255 per channel, red at bit 16: QImage.Format_RGB32.
@@ -239,7 +248,10 @@ class RfbClient(QObject):
         return tr("the server refused: {reason}", reason=text.decode("utf-8", "replace") or "?")
 
     def resize(self, width, height):
-        if not (0 < width <= MAX_SIZE and 0 < height <= MAX_SIZE):
+        # Never larger than the browser's display can be (MAX_DISPLAY: its Xvfb is started at that size): a server that
+        # names more - a browser's container taken over by a page - made this window hold 256 MiB per DesktopSize, again
+        # and again (review 2026-11-28).
+        if not (0 < width <= min(MAX_SIZE, MAX_DISPLAY[0]) and 0 < height <= min(MAX_SIZE, MAX_DISPLAY[1])):
             raise RfbError(tr("the server names a display of {width}x{height}", width=width, height=height))
         image = QImage(width, height, QImage.Format.Format_RGB32)
         image.fill(QColor(0, 0, 0))
@@ -316,9 +328,11 @@ class VncView(QWidget):
         super().__init__(parent)
         self.client, self.buttons, self.pressed = client, 0, {}
         self.esc_closes = True  # in a window of its own: plain Esc closes it; in a tab every Esc is the browser's
+        self.maximise = None  # Shift+F11 (MAXIMISE_KEY): its panel's Maximise / Restore, never the browser's
+        self.resized = None  # its panel's: the display may follow the view's size
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
-        self.setMinimumSize(320, 200)
+        self.setMinimumSize(240, 150)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setAccessibleName(tr("The browser's display"))
         client.updated.connect(lambda _rect: self.update())
@@ -373,7 +387,19 @@ class VncView(QWidget):
             self.send_pointer(event, bit)  # pressed and released: one step of the wheel
             self.send_pointer(event)
 
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        if self.resized is not None:
+            self.resized()
+
+    def contextMenuEvent(self, event):  # noqa: N802 - the right button is the browser's (mousePressEvent sent it)
+        event.accept()
+
     def keyPressEvent(self, event):  # noqa: N802
+        if (event.key(), event.modifiers()) == MAXIMISE_KEY and self.maximise is not None:
+            self.maximise()  # (the app's: Maximise / Restore - the browser never gets Shift+F11)
+            event.accept()
+            return
         if event.key() == Qt.Key.Key_Escape and event.modifiers() == Qt.KeyboardModifier.NoModifier and \
                 self.esc_closes:
             event.ignore()  # plain Esc closes the window (as every extra window's); Shift+Esc goes to the browser
@@ -409,93 +435,819 @@ CONTROL_NOTES = {
     "both": N_("You and the agent drive this browser: whatever you sign in to here, the agent can use."),
     "agent": N_("The agent drives this browser; you watch (and may take over)."),
 }
+# Who controls it, in the frame's title strip (short).
+CONTROL_SHORT = {"human": N_("for you only"), "both": N_("for you and the agent"), "agent": N_("driven by the agent")}
+# Its icon (button_icons "control-KEY"): what says it on hover, instead of a line of words.
+CONTROL_ICONS = {"human": "control-human", "both": "control-both", "agent": "control-agent"}
+# The link to the display: connected (no line of words: the icon says it on hover), waiting, lost.
+LINK_OK, LINK_WAIT, LINK_LOST, LINK_INFO = "ok", "wait", "lost", "info"
+LINK_ICONS = {LINK_OK: ("link-ok", "ok"), LINK_WAIT: ("link-wait", "warn"), LINK_LOST: ("link-lost", "bad"),
+              LINK_INFO: ("link-ok", "ok")}
+ESC_NOTE = N_("Esc closes this window; Shift+Esc sends Esc to the browser.")
 # A browser of a start through Tor (run.json "browser": {"tor": true}): said in its tab and window, where you browse.
 TOR_NOTE = N_("Behind Tor this is {name}, not Tor Browser: sites can fingerprint it and link its visits to each other "
               "(and to you, if you sign in). Use Tor Browser for anonymity.")
-KIND_NAMES = {"chromium": "Chromium", "firefox": "Firefox ESR"}
+KIND_NAMES = {"chromium": "Chromium", "firefox": "Firefox ESR", "torbrowser": "Tor Browser"}
+# Tor Browser (run.json "browser": {"kind": "torbrowser"}): what passes it, said where you browse.
+TOR_BROWSER_NOTE = N_("This is Tor Browser, yours alone: it goes straight to Tor's SocksPort, past the connection "
+                      "proxy - what passes it is not inspected and not seen by the privacy check of uploads; approvals and "
+                      "canaries do not apply. sandbox-ai net cut still stops it.")
+# The request the browser's container takes (browser.NEW_IDENTITY, in the folder of its VNC socket): Tor Browser started
+# anew on new circuits, a fresh profile emptied first.
+NEW_IDENTITY = "new-identity"
+
+# The display's size (browser.py MIN_SCREEN, MAX_SCREEN, SIZES, SIZE_REQUEST, DISPLAY_STATE: the launcher's names, the
+# runtime takes them): asked for through the VNC socket's folder - yours alone, never the agent's.
+MIN_DISPLAY, MAX_DISPLAY = (640, 480), (2560, 1600)
+DISPLAY_SIZES = ((1024, 768), (1280, 800), (1366, 768), (1600, 1000), (1920, 1080), (2560, 1440))
+SIZE_REQUEST, DISPLAY_STATE = "size.req", "display.json"
+SIZES_SAVED = "browser-display-sizes"  # the app's state: {session: "fit" or "WxH"} - kept per session
+FIT_DELAY_MS = 400  # the view's size settles (a window dragged larger) before the display follows
+SIZE_CHECK_MS = 6000  # a size asked for and not shown by then: said
+_sizes = {}  # (without the app's state: the tests)
+# The key that maximises and restores it: Shift+F11 - F11 alone is the page's (its full screen), Esc the browser's;
+# neither Chromium nor Firefox ESR binds Shift+F11. The view takes it before the browser sees it.
+MAXIMISE_KEY = (Qt.Key.Key_F11, Qt.KeyboardModifier.ShiftModifier)
+FRAME = 4  # px: the coloured frame around the view, at every size
+TOR_MARK = "#7d4698"  # Tor's own purple: behind Tor, a second line inside the frame and the badge
+
+
+def display_state(folder):
+    """The browser's runtime's word on its display (DISPLAY_STATE in FOLDER: {"size", "max", "min", "resizable", "why"}),
+    or None (a runtime of an older sandbox-ai, not started yet, a file that is not yours)."""
+    path = Path(folder) / DISPLAY_STATE
+    try:
+        # One descriptor that cannot wait (O_NONBLOCK), itself checked (fstat): the browser's container writes this
+        # folder too and may swap a FIFO in between a check and the read - this window would wait on it for ever.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        own = os.fstat(fd)
+        if not stat.S_ISREG(own.st_mode) or own.st_uid != os.getuid() or own.st_size > 4096:
+            return None
+        data = json.loads(os.read(fd, 4097).decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    finally:
+        os.close(fd)
+
+    def pair(value):
+        return tuple(value) if isinstance(value, list) and len(value) == 2 and all(
+            isinstance(v, int) and not isinstance(v, bool) and 0 < v <= MAX_SIZE for v in value) else None
+    if not isinstance(data, dict) or pair(data.get("size")) is None:
+        return None
+    return {"size": pair(data["size"]), "max": pair(data.get("max")) or MAX_DISPLAY,
+            "min": pair(data.get("min")) or MIN_DISPLAY, "resizable": data.get("resizable") is True,
+            "why": str(data["why"])[:600] if isinstance(data.get("why"), str) else None,
+            # (not started, or ended, for WHY: the name of its X socket was another process's - the agent's can be)
+            "refused": data.get("refused") is True}
+
+
+SIZE_TEXT = re.compile(r"\s*([0-9]{3,4})\s*[x×X*]\s*([0-9]{3,4})\s*")
+
+
+def parse_size(text, low=MIN_DISPLAY, high=MAX_DISPLAY):
+    """(width, height) of TEXT ("1600x1000", "1600 × 1000") when it lies within LOW and HIGH, else None."""
+    found = SIZE_TEXT.fullmatch(str(text or ""))
+    if found is None:
+        return None
+    width, height = int(found[1]), int(found[2])
+    return (width, height) if low[0] <= width <= high[0] and low[1] <= height <= high[1] else None
+
+
+def bounded(width, height, state=None):
+    """(width, height) within the display's bounds (STATE's, else MIN_DISPLAY to MAX_DISPLAY), even numbers."""
+    low, high = (state or {}).get("min") or MIN_DISPLAY, (state or {}).get("max") or MAX_DISPLAY
+    return (max(low[0], min(high[0], int(width))) // 2 * 2, max(low[1], min(high[1], int(height))) // 2 * 2)
+
+
+def request_size(folder, width, height):
+    """The display of the browser whose VNC socket is in FOLDER at WIDTH x HEIGHT (browser.request_size: replaced at
+    once, 0600, never through a link); its runtime takes it within a second. ValueError outside the bounds."""
+    if not (MIN_DISPLAY[0] <= width <= MAX_DISPLAY[0] and MIN_DISPLAY[1] <= height <= MAX_DISPLAY[1]):
+        raise ValueError(f"{width}x{height} is outside the display's bounds")
+    write_request(folder, SIZE_REQUEST, f"{int(width)}x{int(height)}\n")
+
+
+def write_request(folder, name, text):
+    """TEXT as NAME in the browser's VNC folder FOLDER, replaced at once (0600; browser.write_request): its temporary
+    file a new one of a name nobody knows (O_EXCL) - never through a link, never a FIFO the browser's container put
+    there to hold this window."""
+    folder = Path(folder)
+    fd, temporary = tempfile.mkstemp(prefix=f".{name}.", dir=folder)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            stream.write(text)
+        os.replace(temporary, folder / name)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        raise
+
+
+def saved_sizes():
+    from . import state
+    store = state.current()
+    found = store.get(SIZES_SAVED, {}) if store is not None else _sizes
+    return dict(found) if isinstance(found, dict) else {}
+
+
+def save_size(key, value):
+    from . import state
+    found = saved_sizes()
+    if value is None:
+        found.pop(key, None)
+    else:
+        found[key] = value
+    found = dict(list(found.items())[-50:])
+    store = state.current()
+    if store is not None:
+        store.set(SIZES_SAVED, found)
+    else:
+        _sizes.clear()
+        _sizes.update(found)
+
+
+def frame_colours():
+    """(frame, strip background, strip text) of the theme in use: its accent, unless that is too faint beside the
+    window (under 3:1) - then its text colour; the strip's text has 4.5:1 at the least on it."""
+    from . import theme
+    c = theme.colors()
+    window = c.get("window", "#f5f6f8")
+    frame = c.get("accent", "#2563eb")
+    if theme.contrast(frame, window) < 3:
+        frame = c.get("text", "#1d1f23")
+    text = c.get("accent_text", "#ffffff") if frame == c.get("accent") else c.get("window", "#ffffff")
+    if theme.contrast(text, frame) < 4.5:
+        text = "#ffffff" if theme.contrast("#ffffff", frame) >= theme.contrast("#000000", frame) else "#000000"
+    return frame, frame, text
+
+
+class GlyphLabel(QLabel):
+    """A small drawing of the app's own icon set (button_icons.SVGS) that says what it means on hover: drawn in the
+    colour given, again when the theme or the screen's scale changes."""
+
+    SIZE = 18
+
+    def __init__(self, key=None, color=None, tip="", parent=None):
+        super().__init__(parent)
+        self.key, self.tint = None, None
+        self.setFixedSize(self.SIZE + 4, self.SIZE + 4)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.set_glyph(key, color, tip)
+
+    def set_glyph(self, key, color=None, tip=""):
+        self.key, self.tint = key, color
+        self.setToolTip(safe_tooltip(tip) if tip else "")
+        self.setAccessibleName(tip)
+        self.draw()
+
+    def draw(self):
+        ratio = self.devicePixelRatioF() or 1.0
+        if self.key:
+            self.setPixmap(button_icons.pixmap(self.key, self.SIZE, self.tint, ratio))
+        else:
+            self.clear()
+
+    def changeEvent(self, event):  # noqa: N802 - another scale (a screen with another ratio): drawn again
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.DevicePixelRatioChange:
+            self.draw()
+
+
+class FrameRing(QWidget):
+    """The frame itself: a ring of the theme's accent around the whole panel (behind Tor a second line in Tor's purple
+    inside it), a child of the panel's above every other one - also above the display, should a small size squeeze
+    it into the edge - that takes no mouse and no keys. Drawn by the app, never by the page."""
+
+    def __init__(self, panel):
+        super().__init__(panel)
+        self.panel = panel
+        self.setObjectName("browserFrameRing")
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    def paintEvent(self, _event):  # noqa: N802
+        frame, _background, _text = frame_colours()
+        painter = QPainter(self)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(frame))
+        area = self.rect()
+        inner = area.adjusted(FRAME, FRAME, -FRAME, -FRAME)
+        for part in (QRect(area.left(), area.top(), area.width(), FRAME),
+                     QRect(area.left(), inner.bottom() + 1, area.width(), FRAME),
+                     QRect(area.left(), area.top(), FRAME, area.height()),
+                     QRect(inner.right() + 1, area.top(), FRAME, area.height())):
+            painter.drawRect(part)
+        if self.panel.tor:  # behind Tor: a second line, Tor's purple, inside the frame
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(TOR_MARK), 2))
+            painter.drawRect(inner.adjusted(0, 0, -1, -1))
+        painter.end()
+
+    def setGeometry(self, *args):  # noqa: N802 - (a ring: only its edge is drawn, the rest is see-through)
+        super().setGeometry(*args)
+        area = self.rect()
+        inner = area.adjusted(FRAME, FRAME, -FRAME, -FRAME)
+        from PySide6.QtGui import QRegion
+        self.setMask(QRegion(area).subtracted(QRegion(inner.adjusted(2, 2, -2, -2) if self.panel.tor else inner)))
+
+
+class MaximisedPlace(QWidget):
+    """Where a maximised browser's view was (its tab, its pane): it holds the place until Restore; PANEL is the view."""
+
+    def __init__(self, panel):
+        super().__init__()
+        self.panel = panel
+        self.setObjectName("browserMaximisedPlace")
+
+
+def panel_of(widget):
+    """The BrowserPanel WIDGET is or holds the place of (maximised), else None."""
+    if isinstance(widget, BrowserPanel):
+        return widget
+    if isinstance(widget, MaximisedPlace):
+        return widget.panel
+    return None
 
 
 class BrowserPanel(QWidget):
-    """The live browser of one run: its display, a status line, Share the clipboard, Reconnect. A tab of the
-    Terminals page beside its start's terminal (browser_tabs.py), or the whole of a window of its own (BrowserWindow,
-    or a tab opened in its own window). INSTANCE_KEY and NAME: the start it shows (Sessions)."""
+    """The live browser of one run, always in a coloured frame of the app's with a title strip that says what it is
+    ("AI sandbox NAME: its browser (KIND)", behind Tor, who controls it, Restore when maximised): its display, a
+    status line, Share the clipboard, Display size, Maximise, Reconnect. A tab of the Terminals page beside its start's
+    terminal (browser_tabs.py), the Operator's pane, or the whole of a window of its own (BrowserWindow, or a tab
+    opened in its own window). INSTANCE_KEY and NAME: the start it shows (Sessions).
+
+    The frame and the strip are the app's, outside the area the display is painted in (VncView paints only inside its
+    own rectangle): a page cannot draw over them or imitate them away. Maximise (Shift+F11 too) fills the app's window
+    with it (in the Operator: the Operator's window; its other panes come back on Restore, its saved layout is not
+    touched), in a window of its own the screen (maximised, or full screen). The display follows its size when asked
+    (Display size: fit to the view, or a fixed size; kept per session), not only scaled."""
 
     def __init__(self, title, path, control="human", parent=None, flags=Qt.WindowType.Widget, in_window=False,
-                 tor=None):
+                 tor=None, kind=None, name="", where=None):
         super().__init__(parent, flags)
         self.path, self.control, self.retries, self.title = str(path), control, 0, title
-        self.tor = tor  # behind Tor: the browser's kind (chromium, firefox), else None
-        self.instance_key, self.name, self.ended_at, self.down = None, "", None, False
+        self.where = where  # where_of: the page it opens on, the host ports released (its note says where 127.0.0.1 is)
+        self.tor = tor  # behind Tor: the browser's kind (chromium, firefox, torbrowser), else None
+        self.kind = kind or tor or "chromium"
+        self._name, self.in_window, self.place, self.overlay, self.host = str(name or ""), False, None, None, None
+        self.instance_key, self.ended_at, self.down = None, None, False
         self.address = None  # a URL to type into its address bar once connected (type_address)
+        self.size_asked, self.state = None, None  # the size asked for last, the runtime's word on its display
         self.setObjectName("browserPanel")
         self.client = RfbClient(self)
         self.view = VncView(self.client, self)
+        self.view.maximise = self.toggle_maximised
+        self.view.resized = self.view_resized
         self.setFocusProxy(self.view)
-        self.status = QLabel(tr("Connecting to the browser's display…"))
+        # the frame's title strip: what this is, behind Tor, who controls it, Restore
+        self.strip = QWidget()
+        self.strip.setObjectName("browserFrameStrip")
+        self.strip.setAutoFillBackground(True)
+        self.heading = ElidedLabel(about=70)
+        self.heading.setObjectName("browserFrameTitle")
+        self.tor_badge = QLabel(tr("behind Tor"))
+        self.tor_badge.setObjectName("browserTorBadge")
+        self.tor_indicator = tor_view.TorIndicator(self.strip)  # (hidden until tor_view.bind_panel gives it its start)
+        self.who = GlyphLabel()  # who controls it: an icon, its words on hover (CONTROL_ICONS)
+        self.who.setObjectName("browserFrameWho")
+        self.restore = QPushButton(tr("Restore"))
+        self.restore.setToolTip(tr("Back to its place (Shift+F11)"))
+        self.restore.clicked.connect(lambda _=False: self.toggle_maximised())
+        strip = QHBoxLayout(self.strip)
+        strip.setContentsMargins(8, 3, 4, 3)
+        strip.addWidget(self.heading, 1)
+        strip.addWidget(self.tor_badge)
+        strip.addWidget(self.tor_indicator)
+        strip.addWidget(self.who)
+        strip.addWidget(self.restore)
+        # The link to the display: an icon (its words on hover); a line of words only while there is something to say
+        # - connecting, waiting, a failure -, never "Connected" beside a display that shows it.
+        self.link = GlyphLabel()
+        self.link.setObjectName("browserLink")
+        self.status = QLabel()
         self.status.setWordWrap(True)
+        self.status.setObjectName("browserStatus")
+        self.link_state, self.reconnecting = LINK_WAIT, False
+        self.notice_timer = QTimer(self)
+        self.notice_timer.setSingleShot(True)
+        self.notice_timer.setInterval(NOTICE_MS)
+        self.notice_timer.timeout.connect(self.settle)
         self.share = QCheckBox(tr("Share the clipboard"))
         self.share.setToolTip(tr("Off: nothing you copy reaches the browser, nothing copied there reaches your "
                                  "clipboard. On: both ways, while this window is open"))
         self.share.toggled.connect(self.share_toggled)
+        self.sizes = QToolButton()
+        self.sizes.setText(tr("Display size"))
+        self.sizes.setToolTip(tr("The browser's display itself at another size, not only scaled: fit to this view, or "
+                                 "a fixed size (kept for this session)"))
+        self.sizes.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.size_menu = QMenu(self.sizes)
+        self.size_menu.aboutToShow.connect(self.fill_size_menu)
+        self.sizes.setMenu(self.size_menu)
+        self.maximise = QPushButton(tr("Maximize"))
+        self.maximise.setCheckable(True)
+        self.maximise.clicked.connect(lambda _=False: self.toggle_maximised())
         self.again = QPushButton(tr("Reconnect"))
         self.again.setToolTip(tr("Connect to the browser's display again"))
-        self.again.clicked.connect(lambda _=False: self.connect_now())
+        self.again.clicked.connect(lambda _=False: self.reconnect())
         # In a window of its own that was a tab: back into the Terminals' tabs (set by browser_tabs.py).
         self.back = QPushButton(tr("Back into the tabs"))
         self.back.setToolTip(tr("Show this browser as a tab of Terminals again, beside its session's terminal"))
         self.back.hide()
+        # Tor Browser: a new identity (its container starts it again on new circuits, a fresh profile emptied first).
+        self.identity = QPushButton(tr("New identity"))
+        self.identity.setToolTip(tr("Starts Tor Browser again on new Tor circuits for every site; a fresh profile is "
+                                    "emptied first (its cookies, cache and history go), a kept one stays"))
+        self.identity.clicked.connect(lambda _=False: self.new_identity())
         self.note = QLabel()
         self.note.setWordWrap(True)
-        bar = QHBoxLayout()
-        bar.addWidget(self.status, 1)
+        self.bar = QWidget()
+        self.bar.setObjectName("browserBar")
+        bar = QHBoxLayout(self.bar)
+        bar.setContentsMargins(0, 0, 0, 0)
+        self.bar_layout = bar
+        bar.addWidget(self.link)
+        bar.addWidget(self.status)  # (index 1: takes the room while it has words)
+        bar.addStretch(1)  # (index 2: and this while it has none)
         bar.addWidget(self.share)
+        bar.addWidget(self.sizes)
+        bar.addWidget(self.maximise)
+        bar.addWidget(self.identity)
         bar.addWidget(self.again)
         bar.addWidget(self.back)
+        self.identity.setVisible(self.kind == "torbrowser")  # (once in the bar: shown before it, it flashed as a window)
         layout = QVBoxLayout(self)
-        layout.addLayout(bar)
+        layout.setContentsMargins(FRAME + 2, FRAME + 2, FRAME + 2, FRAME + 2)
+        layout.setSpacing(4)
+        layout.addWidget(self.strip)
+        layout.addWidget(self.bar)
         layout.addWidget(self.note)
         layout.addWidget(self.view, 1)
+        self.ring = FrameRing(self)
+        self.fit_timer = QTimer(self)
+        self.fit_timer.setSingleShot(True)
+        self.fit_timer.setInterval(FIT_DELAY_MS)
+        self.fit_timer.timeout.connect(self.apply_size)
+        self.size_timer = QTimer(self)
+        self.size_timer.setSingleShot(True)
+        self.size_timer.setInterval(SIZE_CHECK_MS)
+        self.size_timer.timeout.connect(self.size_not_shown)
         self.set_in_window(in_window)
         self.client.connected.connect(self.on_connected)
+        self.client.resized.connect(lambda _w, _h: self.size_shown())
         self.client.failed.connect(self.lost)
         self.client.closed.connect(lambda: self.lost(tr("The browser's display was closed (the run ended?)")))
         self.client.cut_text.connect(self.on_cut_text)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self.connect_now)
+        self.handshake = QTimer(self)
+        self.handshake.setSingleShot(True)
+        self.handshake.setInterval(HANDSHAKE_MS)
+        self.handshake.timeout.connect(self.no_answer)
         QGuiApplication.clipboard().dataChanged.connect(self.clipboard_changed)
+        self.say(tr("Connecting to the browser's display…"), LINK_WAIT)
         self.connect_now()
+
+    @property
+    def name(self):
+        return self._name
+
+    @name.setter
+    def name(self, value):
+        self._name = str(value or "")
+        if hasattr(self, "heading"):
+            self.refresh_frame()
 
     @property
     def running(self):
         """Its start runs (as far as the app knows): False once it ended (browser_tabs.py: the tab closes then)."""
         return self.ended_at is None
 
+    # -- the frame --
+
+    def frame_title(self):
+        return tr("AI sandbox {name}: its browser ({kind})", name=self.name or "?",
+                  kind=KIND_NAMES.get(self.kind, self.kind))
+
+    def refresh_frame(self):
+        """The strip's words and colours (the theme's accent; behind Tor its badge in Tor's purple)."""
+        self.heading.setText(self.frame_title())
+        self.tor_badge.setVisible(bool(self.tor))
+        control = self.control if self.control in CONTROL_ICONS else "human"
+        self.who.set_glyph(CONTROL_ICONS[control], frame_colours()[2], tr(CONTROL_NOTES[control]))
+        self.strip.setToolTip(safe_tooltip(tr(CONTROL_NOTES[control]) + ("\n" + tr(ESC_NOTE) if self.in_window else "")))
+        self.draw_link()
+        self.restore.setVisible(self.maximised())
+        frame, background, text = frame_colours()
+        self.strip.setStyleSheet(f"QWidget#browserFrameStrip {{ background: {background}; }} "
+                                 f"QLabel#browserFrameTitle, QLabel#browserFrameWho {{ color: {text}; "
+                                 "font-weight: 600; } "
+                                 f"QLabel#browserTorBadge {{ background: {TOR_MARK}; color: #ffffff; "
+                                 "border-radius: 3px; padding: 1px 6px; font-weight: 600; }")
+        self.setAccessibleName(self.frame_title())
+        self.ring.update()
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        self.ring.setGeometry(self.rect())
+        self.ring.raise_()
+
+    def frame_text(self):
+        """What the frame says, in one line (tests, the log)."""
+        return " · ".join(part for part in (self.heading.whole_text(), self.tor_badge.text() if self.tor else "",
+                                            tr(CONTROL_SHORT.get(self.control, CONTROL_SHORT["human"]))) if part)
+
     def set_in_window(self, in_window):
         """In a window of its own plain Esc closes the window (Shift+Esc goes to the browser); in a tab every key is
         the browser's."""
+        self.in_window = bool(in_window)
         self.view.esc_closes = bool(in_window)
-        self.note.setText(tr(CONTROL_NOTES.get(self.control, CONTROL_NOTES["human"])) + (
-            " " + tr("Esc closes this window; Shift+Esc sends Esc to the browser.") if in_window else "") + (
-            " " + tr(TOR_NOTE, name=KIND_NAMES.get(self.tor, "Chromium")) if self.tor else ""))
+        # (who controls it and how Esc works are on the strip, as an icon and a tooltip: not a line that only says it)
+        self.note.setText((tr(TOR_BROWSER_NOTE) if self.kind == "torbrowser" else
+                           tr(TOR_NOTE, name=KIND_NAMES.get(self.tor, "Chromium")) if self.tor else "")
+                          + (" " if self.kind == "torbrowser" or self.tor else "") + self.where_text())
+        self.refresh_maximise()
+        self.refresh_frame()
+
+    def where_text(self):
+        """Where 127.0.0.1 is (the user, 2026-11-28: the browser reached Cairn at 127.0.0.1:8000): the page it opens
+        on, the sandbox's own loopback, the ports of your machine released to it."""
+        where = self.where or {}
+        found = []
+        if where.get("opens") and where.get("address"):
+            found.append(tr("It opens on {page} ({address} is this sandbox, not your machine).",
+                            page=tr(OPENS[where["opens"]]), address=where["address"]))
+        found.append(tr("127.0.0.1 in this browser is the sandbox's own loopback - what the agent, Cairn or a service "
+                        "serves there -, never your machine's."))
+        if where.get("host_ports"):
+            found.append(tr("Except the ports released to your machine's loopback: {ports} (--allow-host-port).",
+                            ports=", ".join(str(port) for port in where["host_ports"])))
+        return " ".join(found)
+
+    # -- maximised --
+
+    def maximised(self):
+        if self.in_window:
+            window = self.window()
+            return bool(window.isMaximized() or window.isFullScreen())
+        return self.place is not None
+
+    def refresh_maximise(self):
+        on = self.maximised()
+        self.maximise.setChecked(on)
+        self.maximise.setText(tr("Restore") if on else tr("Maximize"))
+        self.maximise.setToolTip(
+            tr("Back to its size (Shift+F11)") if on else
+            tr("The browser fills the screen, in its frame (Shift+F11)") if self.in_window else
+            tr("The browser fills this window, in its frame (Shift+F11); Restore puts it back"))
+        if hasattr(self, "restore"):
+            self.restore.setVisible(on)
+
+    def toggle_maximised(self):
+        """Maximise or Restore (the button, the strip's Restore, Shift+F11, the right click)."""
+        if self.in_window:
+            window = self.window()
+            if window.isMaximized() or window.isFullScreen():
+                window.showNormal()
+            else:
+                window.showMaximized()
+        elif self.place is None:
+            self.maximise_in(self.window())
+        else:
+            self.restore_view()
+        self.refresh_maximise()
+        applog.log("INFO", "browser", f"the browser of {self.name or '?'}: "
+                                      + ("maximised" if self.maximised() else "back to its size"))
+        self.view.setFocus()
+
+    def toggle_full_screen(self):
+        """In a window of its own: the whole screen, still in its frame."""
+        if not self.in_window:
+            return
+        window = self.window()
+        window.showNormal() if window.isFullScreen() else window.showFullScreen()
+        self.refresh_maximise()
+
+    def maximise_in(self, host):
+        """The view over the whole of HOST (the app's window, the Operator's), its place held (MaximisedPlace) in its
+        tab or pane - whose layout is not changed otherwise."""
+        parent = self.parentWidget()
+        layout = parent.layout() if parent is not None else None
+        if layout is None or host is None or host is self:
+            return False
+        place = MaximisedPlace(self)
+        if layout.replaceWidget(self, place) is None:
+            place.deleteLater()
+            return False
+        overlay = QWidget(host)
+        overlay.setObjectName("browserMaximised")
+        overlay.setAutoFillBackground(True)
+        inside = QVBoxLayout(overlay)
+        inside.setContentsMargins(0, 0, 0, 0)
+        inside.addWidget(self)
+        overlay.setGeometry(host.rect())
+        self.place, self.overlay, self.host = place, overlay, host
+        host.installEventFilter(self)  # (that window's resizes only: the overlay follows them)
+        overlay.show()
+        self.show()
+        overlay.raise_()
+        return True
+
+    def restore_view(self):
+        """Back to its place (its tab, its pane)."""
+        place, overlay, host = self.place, self.overlay, self.host
+        if place is None:
+            return
+        self.place = self.overlay = self.host = None
+        with contextlib.suppress(RuntimeError):
+            host.removeEventFilter(self)
+        with contextlib.suppress(RuntimeError):
+            overlay.layout().removeWidget(self)
+            home = place.parentWidget()
+            if home is not None and home.layout() is not None:
+                home.layout().replaceWidget(place, self)
+                self.show()
+            else:
+                self.setParent(None)
+        for gone in (place, overlay):
+            with contextlib.suppress(RuntimeError):
+                gone.hide()
+                gone.deleteLater()
+
+    def eventFilter(self, watched, event):  # noqa: N802
+        if watched is self.host and event.type() == QEvent.Type.Resize and self.overlay is not None:
+            self.overlay.setGeometry(self.host.rect())
+        return False
+
+    # -- the display's size --
+
+    def size_key(self):
+        return str(self.instance_key or self.name or self.path)
+
+    def size_choice(self):
+        """"fit", (width, height) or None (as it started) - kept per session."""
+        value = saved_sizes().get(self.size_key())
+        if value == "fit":
+            return "fit"
+        if isinstance(value, str) and "x" in value:
+            with contextlib.suppress(ValueError):
+                width, height = (int(part) for part in value.split("x", 1))
+                return width, height
+        return None
+
+    def choose_size(self, value):
+        """VALUE ("fit" or (width, height)) for this session's browser from now on, applied at once."""
+        save_size(self.size_key(), "fit" if value == "fit" else f"{value[0]}x{value[1]}")
+        applog.log("INFO", "browser", f"the browser of {self.name or '?'}: its display "
+                                      + ("fits the view" if value == "fit" else f"at {value[0]}x{value[1]}"))
+        self.apply_size()
+
+    def folder(self):
+        return Path(self.path).parent
+
+    def resizable(self):
+        """(True, None) when the display can change its size, else (False, why)."""
+        self.state = display_state(self.folder())
+        if self.state is None:
+            return False, tr("Its browser was started by an older sandbox-ai, which keeps the display's size (it is "
+                             "scaled to the view): stop and start its browser again.")
+        if not self.state["resizable"]:
+            return False, tr("Its display keeps its size: {why}", why=self.state.get("why") or "?")
+        return True, None
+
+    def wanted_size(self):
+        choice = self.size_choice()
+        if choice == "fit":
+            ratio = self.view.devicePixelRatioF() or 1.0
+            return bounded(self.view.width() * ratio, self.view.height() * ratio, self.state)
+        if isinstance(choice, tuple):
+            return bounded(*choice, self.state)
+        return None
+
+    def apply_size(self):
+        """The size chosen (fit: the view's, in its pixels), asked of the display when it differs from the one shown."""
+        if not self.client.ready or self.down:
+            return
+        able, _why = self.resizable()
+        wanted = self.wanted_size() if able else None
+        image = self.client.image
+        if wanted is None or (image.width(), image.height()) == wanted or wanted == self.size_asked:
+            return
+        try:
+            request_size(self.folder(), *wanted)
+        except (OSError, ValueError) as exc:
+            self.say(tr("The display's size could not be asked for: {why}", why=str(exc)), LINK_INFO)
+            return
+        self.size_asked = wanted
+        self.size_timer.start()
+        applog.log("INFO", "browser", f"the browser of {self.name or '?'}: its display asked for {wanted[0]}x"
+                                      f"{wanted[1]}")
+
+    def size_shown(self):
+        image = self.client.image
+        if self.size_asked == (image.width(), image.height()):
+            self.size_timer.stop()
+            self.size_asked = None
+        if self.client.ready:
+            self.say(tr("Connected: {width}×{height}", width=image.width(), height=image.height()), LINK_OK)
+
+    def size_not_shown(self):
+        wanted, self.size_asked = self.size_asked, None
+        if wanted is not None:
+            state = display_state(self.folder()) or {}
+            self.say(tr("The display did not take {width}×{height}: {why}", width=wanted[0], height=wanted[1],
+                        why=state.get("why") or tr("its runtime did not answer")), LINK_INFO)
+
+    def view_resized(self):
+        if self.size_choice() == "fit":
+            self.fit_timer.start()
+
+    def size_commands(self):
+        """[(key, text, enabled, checked, why, callback)] of Display size (the bar's menu and the right click)."""
+        able, why = self.resizable()
+        choice = self.size_choice()
+        found = [("fit", tr("Fit the display to the view"), able, choice == "fit", why,
+                  lambda: self.choose_size("fit"))]
+        for width, height in DISPLAY_SIZES:
+            found.append((f"{width}x{height}", tr("{width}×{height}", width=width, height=height), able,
+                          choice == (width, height), why, lambda w=width, h=height: self.choose_size((w, h))))
+        other = isinstance(choice, tuple) and choice not in DISPLAY_SIZES
+        found.append(("other", tr("Other size…") if not other else tr("Other size: {width}×{height}…", width=choice[0],
+                                                                      height=choice[1]),
+                      able, other, why, self.ask_size))
+        return found
+
+    def ask_size(self):
+        """Other size…: WIDTH×HEIGHT typed (within the display's bounds), for this session's browser from now on."""
+        from PySide6.QtWidgets import QInputDialog
+        self.resizable()
+        low, high = (self.state or {}).get("min") or MIN_DISPLAY, (self.state or {}).get("max") or MAX_DISPLAY
+        image = self.client.image
+        now = f"{image.width()}x{image.height()}" if not image.isNull() else ""
+        text, ok = QInputDialog.getText(
+            self, tr("Display size"), shown_as_text(tr(
+                "The browser's display as WIDTH×HEIGHT, from {low} to {high} (e.g. 1600x1000):",
+                low=f"{low[0]}×{low[1]}", high=f"{high[0]}×{high[1]}")), text=now)
+        if not ok:
+            return False
+        wanted = parse_size(text, low, high)
+        if wanted is None:
+            self.say(tr("Not a size the display can have: {text} (from {low} to {high})", text=printable_text(text)[:40],
+                        low=f"{low[0]}×{low[1]}", high=f"{high[0]}×{high[1]}"), LINK_INFO)
+            return False
+        self.choose_size(wanted)
+        return True
+
+    def fill_size_menu(self):
+        self.size_menu.clear()
+        for _key, text, enabled, checked, why, callback in self.size_commands():
+            action = self.size_menu.addAction(text)
+            action.setCheckable(True)
+            action.setChecked(checked)
+            action.setEnabled(enabled)
+            if why:
+                action.setToolTip(safe_tooltip(why))
+            action.triggered.connect(lambda _=False, c=callback: c())
+        self.size_menu.setToolTipsVisible(True)
+
+    # -- the right click: the bar's and the strip's commands --
+
+    def commands(self):
+        """[(key, text, enabled, checked or None, why, callback) or None] of the right click on the bar and the strip:
+        the same commands as their buttons."""
+        on = self.maximised()
+        found = [("maximise", tr("Restore") if on else tr("Maximize"), True, None, None, self.toggle_maximised)]
+        if self.in_window:
+            full = self.window().isFullScreen()
+            found.append(("full-screen", tr("Leave full screen") if full else tr("Full screen"), True, None, None,
+                          self.toggle_full_screen))
+        found.append(None)
+        found += [(key, text, enabled, checked, why, callback)
+                  for key, text, enabled, checked, why, callback in self.size_commands()]
+        if self.kind == "torbrowser":
+            found += [None, ("identity", tr("New identity"), True, None, None, self.new_identity)]
+        found += [None, ("share", tr("Share the clipboard"), True, self.share.isChecked(), None,
+                         lambda: self.share.setChecked(not self.share.isChecked())),
+                  ("reconnect", tr("Reconnect"), True, None, None, self.reconnect)]
+        if not self.back.isHidden():
+            found.append(("back", tr("Back into the tabs"), True, None, None, self.back.click))
+        return found
+
+    def contextMenuEvent(self, event):  # noqa: N802 - (the view's own right click is the browser's: VncView)
+        menu = QMenu(self)
+        for entry in self.commands():
+            if entry is None:
+                menu.addSeparator()
+                continue
+            _key, text, enabled, checked, why, callback = entry
+            action = menu.addAction(text)
+            action.setEnabled(enabled)
+            if checked is not None:
+                action.setCheckable(True)
+                action.setChecked(checked)
+            if why:
+                action.setToolTip(safe_tooltip(why))
+            action.triggered.connect(lambda _=False, c=callback: c())
+        menu.setToolTipsVisible(True)
+        from .widgets import exec_dropped
+        exec_dropped(menu, event.globalPos())
+
+    def new_identity(self):
+        """Tor Browser of this run started anew (NEW_IDENTITY beside its VNC socket, 0600, replaced at once): its
+        container takes it within a second. True when asked."""
+        try:
+            write_request(Path(self.path).parent, NEW_IDENTITY, "1\n")
+        except OSError as exc:
+            self.say(tr("No new identity: {why}", why=printable_text(exc.strerror or str(exc))), LINK_INFO)
+            return False
+        applog.log("INFO", "browser", f"the browser of {self.name or '?'}: a new identity asked for (Tor Browser)")
+        self.say(tr("A new identity: Tor Browser starts again…"), LINK_INFO)
+        return True
+
+    # -- the link to the display: an icon, words only for what needs them --
+
+    def say(self, text, state):
+        """TEXT about the link to the display in STATE (LINK_*): the icon's colour and its words on hover always, the
+        line of words only while it says something that is not "connected" (a notice goes by itself after NOTICE_MS)."""
+        self.link_state = state
+        self.status.setText(text)
+        shown = state != LINK_OK and bool(text)
+        self.status.setVisible(shown)
+        self.bar_layout.setStretch(1, 1 if shown else 0)
+        self.bar_layout.setStretch(2, 0 if shown else 1)
+        waiting = state == LINK_WAIT and self.reconnecting
+        self.again.setEnabled(not waiting)
+        self.again.setText(tr("Reconnecting…") if waiting else tr("Reconnect"))
+        if state == LINK_INFO:
+            self.notice_timer.start()
+        else:
+            self.notice_timer.stop()
+        self.draw_link()
+
+    def draw_link(self):
+        from . import theme
+        key, status = LINK_ICONS.get(self.link_state, LINK_ICONS[LINK_WAIT])
+        self.link.set_glyph(key, theme.color(status), self.status.text())
+
+    def settle(self):
+        """A notice has been shown long enough: back to what the link is."""
+        if self.down or not self.client.ready or self.link_state != LINK_INFO:
+            return
+        image = self.client.image
+        self.say(tr("Connected: {width}×{height}", width=image.width(), height=image.height()), LINK_OK)
+
+    def reconnect(self):
+        """Reconnect (the button, the right click): from the start, never counted against the tries an earlier loss
+        used up (the user, 2026-11-29: "Neu verbinden: nichts scheint zu passieren" - after the tries were used up the
+        same message came back at once, and a connection that worked looked the same as before). It says at once that
+        it tries (the button too) and how it went."""
+        if self.down:
+            return
+        self.retries, self.reconnecting = 0, True
+        applog.log("INFO", "browser", f"the browser of {self.name or '?'}: reconnecting to its display {self.path}")
+        self.say(tr("Reconnecting to the browser's display…"), LINK_WAIT)
+        self.connect_now()
+
+    def no_answer(self):
+        """The display took the connection and said nothing (its x11vnc hangs): given up, tried again as a loss is."""
+        if self.down or self.client.ready:
+            return
+        applog.log("WARNING", "browser", f"the browser's display {self.path} did not answer within "
+                                         f"{HANDSHAKE_MS // 1000} s")
+        self.client.close()
+        self.lost(tr("The browser's display did not answer"))
 
     def connect_now(self):
         if self.down:
             return
         self.timer.stop()
+        self.handshake.stop()
         self.client.close()
+        state = display_state(self.folder())
+        if state and state.get("refused"):
+            # Its runtime did not start the display (or ended it): its X socket's name was another process's of the
+            # pod, which the browser and this view would have talked to instead (review 2026-11-28). Not asked again.
+            applog.log("WARNING", "browser", f"the browser of {self.name or '?'}: its display was refused: "
+                                             f"{applog.redact(state.get('why') or '?')[:600]}")
+            self.on_failed(tr("Its display was not started: {why}", why=printable_text(state.get("why") or "?")))
+            return
         problem = socket_problem(self.path)
         if problem == tr("it is not there (yet)") and self.retries < RETRIES:
             self.retries += 1
             applog.log("DEBUG", "browser", f"the browser's display {self.path} is not there yet (try {self.retries} "
                                            f"of {RETRIES})")
-            self.status.setText(tr("Waiting for the browser's display (it starts)…"))
+            self.say(tr("Waiting for the browser's display (it starts)…"), LINK_WAIT)
             self.timer.start(RETRY_MS)
             return
         if problem:
             self.on_failed(tr("The browser's display socket {path} is refused: {why}", path=self.path, why=problem))
             return
-        self.client.open(self.path)
+        if self.client.open(self.path):
+            self.handshake.start()
 
     def retarget(self, path):
         """The start runs again with another run (a resumed session): its display is at PATH now."""
@@ -509,7 +1261,15 @@ class BrowserPanel(QWidget):
         applog.log("INFO", "browser", f"connected to the browser's display {self.path}: {width}x{height} (control "
                                       f"{getattr(self, 'control', '?')})")
         self.retries = 0
-        self.status.setText(tr("Connected: {width}×{height}", width=width, height=height))
+        self.handshake.stop()
+        if self.reconnecting:  # (said for a moment: it did something - the display looks the same as before)
+            self.reconnecting = False
+            self.say(tr("Reconnected: {width}×{height}", width=width, height=height), LINK_INFO)
+            self.notice_timer.start()
+        else:
+            self.say(tr("Connected: {width}×{height}", width=width, height=height), LINK_OK)
+        self.size_asked = None
+        self.apply_size()  # (the size chosen for this session: fit, or a fixed one)
         if self.isVisible():
             self.view.setFocus()
         if self.share.isChecked():
@@ -538,7 +1298,9 @@ class BrowserPanel(QWidget):
         self.client.key(KEYSYMS[Qt.Key.Key_Return], False)
 
     def on_failed(self, why):
-        self.status.setText(why)
+        self.handshake.stop()
+        self.reconnecting = False
+        self.say(why, LINK_LOST)
 
     def lost(self, why):
         """The connection failed or was closed. While its start runs the display may come back (the browser's
@@ -552,7 +1314,8 @@ class BrowserPanel(QWidget):
         self.retries += 1
         applog.log("DEBUG", "browser", f"the browser's display {self.path}: {applog.redact(why)}; connecting again "
                                        f"(try {self.retries} of {RETRIES})")
-        self.status.setText(tr("{why} - connecting again…", why=why))
+        self.reconnecting = False  # (the first try of a Reconnect is over: the button can be pressed again)
+        self.say(tr("{why} - connecting again…", why=why), LINK_WAIT)
         self.timer.start(RETRY_MS)
 
     def share_toggled(self, on):
@@ -577,6 +1340,11 @@ class BrowserPanel(QWidget):
             return
         self.down = True
         self.timer.stop()
+        self.handshake.stop()
+        self.notice_timer.stop()
+        self.fit_timer.stop()
+        self.size_timer.stop()
+        self.restore_view()  # (maximised: back into its place first, which its owner then removes)
         self.client.close()
         try:
             QGuiApplication.clipboard().dataChanged.disconnect(self.clipboard_changed)
@@ -591,13 +1359,19 @@ class BrowserPanel(QWidget):
 class BrowserWindow(BrowserPanel):
     """The live browser of one run in a window of its own: an [x] at its top right, Esc closes it."""
 
-    def __init__(self, title, path, control="human", parent=None, tor=None):
-        super().__init__(title, path, control, parent, Qt.WindowType.Window, in_window=True, tor=tor)
+    def __init__(self, title, path, control="human", parent=None, tor=None, kind=None, name="", where=None):
+        super().__init__(title, path, control, parent, Qt.WindowType.Window, in_window=True, tor=tor, kind=kind,
+                         name=name, where=where)
         from .widgets import close_controls
         self.setWindowTitle(title)
         self.setObjectName("browserWindow")
         self.resize(1080, 760)
         close_controls(self)  # an [x] at its top right, Esc closes it
+
+    def changeEvent(self, event):  # noqa: N802 - maximised or full screen by the window manager too: said in the bar
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            self.refresh_maximise()
 
 
 _open = {}  # {socket path: BrowserWindow}: one window per run's browser
@@ -607,13 +1381,30 @@ def browser_record(instance):
     """The browser of a listed start (sandbox-ai list --json "browser"), or None."""
     record = getattr(instance, "record", None) or {}
     browser = record.get("browser") if isinstance(record, dict) else None
-    if not isinstance(browser, dict) or browser.get("kind") not in ("chromium", "firefox") or \
+    if not isinstance(browser, dict) or browser.get("kind") not in ("chromium", "firefox", "torbrowser") or \
             browser.get("control") not in ("human", "agent", "both"):
         return None
     vnc = browser.get("vnc")
     vnc = vnc if isinstance(vnc, str) and vnc.startswith("/") and vnc.endswith("/vnc.sock") and \
         len(vnc) < NAME_LIMIT and "\n" not in vnc else None
-    return {"kind": browser["kind"], "control": browser["control"], "vnc": vnc, "tor": browser.get("tor") is True}
+    return {"kind": browser["kind"], "control": browser["control"], "vnc": vnc, "tor": browser.get("tor") is True,
+            "where": where_of(browser)}
+
+
+OPENS = {"cairn": N_("Cairn's board"), "openhands": N_("OpenHands' Agent Canvas")}
+LOOPBACK = re.compile(r"http://(127\.0\.0\.1:[0-9]{1,5})/")
+
+
+def where_of(browser):
+    """What the browser's record says of where it is (sandbox-ai list's "opens": the page it starts on, "host_ports":
+    the ports of your machine's loopback released to the sandbox): {"opens", "address", "host_ports"}, checked."""
+    opens = browser.get("opens") if isinstance(browser.get("opens"), dict) else {}
+    found = LOOPBACK.fullmatch(str(opens.get("url") or ""))
+    ports = browser.get("host_ports")
+    ports = sorted({int(p) for p in ports if isinstance(p, int) and not isinstance(p, bool) and 0 < p < 65536}
+                   )[:20] if isinstance(ports, list) else []
+    return {"opens": opens.get("page") if opens.get("page") in OPENS and found else None,
+            "address": found[1] if found else None, "host_ports": ports}
 
 
 def tor_of(browser):
@@ -655,7 +1446,9 @@ def open_browser(instance, parent=None):
     except RuntimeError:  # (deleted meanwhile)
         pass
     title = tr("Browser of {name}", name=str(getattr(instance, "name", "") or getattr(instance, "run", "")))
-    window = BrowserWindow(title, path, browser.get("control") or "human", parent, tor=tor_of(browser))
+    window = BrowserWindow(title, path, browser.get("control") or "human", parent, tor=tor_of(browser),
+                           kind=browser["kind"], name=str(getattr(instance, "name", "") or ""),
+                           where=browser.get("where"))
     window.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
     window.destroyed.connect(lambda _=None, p=path: _open.pop(p, None))
     _open[path] = window

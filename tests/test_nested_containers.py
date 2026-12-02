@@ -17,7 +17,7 @@ from test_feature_matrix import m  # noqa: F401  (fixture)
 
 s = fm.s
 rt = s.RUNTIME
-RESERVED = [1, 2, 950]  # the proxy's, PulseAudio's and tor's IDs
+RESERVED = [1, 2, 950, 951]  # the proxy's, PulseAudio's and tor's IDs, Tor Browser's group
 SUBUIDS = [(0, 1000, 1), (1, 100000, 65536)]  # rootless Podman's own map: your user, then 65536 subordinate IDs
 
 
@@ -255,13 +255,13 @@ def covered(extents, side):
 
 def test_the_id_map_of_the_agents_namespace():
     extents = rt.nested_id_map(SUBUIDS, RESERVED)
-    # 0 stays the agent (your user on the host); the reserved IDs inside are the two IDs above "nobody"; 950 is not
-    # mapped (no third spare ID); every other ID up to nobody is itself.
-    assert extents == [(0, 0, 1), (1, 65535, 2), (3, 3, 947), (951, 951, 64584)]
-    assert rt.id_map_text(extents) == "0 0 1\n1 65535 2\n3 3 947\n951 951 64584\n"
+    # 0 stays the agent (your user on the host); the reserved IDs inside are the two IDs above "nobody"; 950 and 951
+    # are not mapped (no third spare ID); every other ID up to nobody is itself.
+    assert extents == [(0, 0, 1), (1, 65535, 2), (3, 3, 947), (952, 952, 64583)]
+    assert rt.id_map_text(extents) == "0 0 1\n1 65535 2\n3 3 947\n952 952 64583\n"
     outside = covered(extents, 1)
     assert not outside & set(RESERVED) and 65534 in outside and 0 in outside
-    assert covered(extents, 0) == set(range(65535)) - {950}
+    assert covered(extents, 0) == set(range(65535)) - {950, 951}
 
 
 def test_the_reserved_ids_are_never_mapped_whatever_the_sandboxs_map():
@@ -347,7 +347,7 @@ def test_the_guard_enters_the_namespace_and_checks_its_map(tmp_path):
     # mqueue included).
     assert libc.calls == [("setns", rt.CLONE_NEWUSER), ("unshare", rt.CLONE_NEWNS),
                           ("unshare", rt.CLONE_NEWIPC)]  # (a /sys there already, no /dev/mqueue to mount on)
-    with pytest.raises(RuntimeError, match=r"maps the reserved IDs \[1, 2, 950\]"):
+    with pytest.raises(RuntimeError, match=r"maps the reserved IDs \[1, 2, 950, 951\]"):
         rt.enter_nested_userns(RESERVED, userns, FakeLibc(), fake_proc(tmp_path / "all", "0 0 65537\n"))
     with pytest.raises(RuntimeError, match=r"gid_map maps the reserved IDs \[950\]"):
         rt.enter_nested_userns(RESERVED, userns, FakeLibc(), fake_proc(tmp_path / "gid", good, good + "950 950 1\n"))
@@ -793,3 +793,18 @@ def test_it_starts_without_an_opt_in_or_a_not_live_tested_note(devices, monkeypa
     assert not any("live-tested" in note for note in s.nested_notes(parsed("--nested-containers")))
     ci = (Path(__file__).resolve().parents[1] / ".github" / "workflows" / "ci.yml").read_text()
     assert "SANDBOX_AI_EXPERIMENTAL" not in ci
+
+
+def test_a_host_without_a_tun_device_is_a_fix_of_the_plan_with_root_s_command(devices):
+    """/dev/net/tun missing is something the host lacks, not only a refusal: the start's plan (--fix-plan, the app's
+    Fix all) lists it with the command that gives it - root's, shown and never run - instead of a start that ends with
+    it after everything else was fixed (user, 2026-11-30: "or that sandbox-ai can fix them directly on asking")."""
+    devices.discard("/dev/net/tun")
+    with pytest.raises(s.FIXES.Missing, match="needs /dev/net/tun") as caught:
+        s.check_nested(parsed("--nested-containers"))
+    [item] = caught.value.fixes
+    assert item["id"] == "host:net-tun" and item["verdict"] == "manual" and item["needed"], item
+    assert item["commands"][0] == ["sudo", "modprobe", "tun"] and "never runs sudo" in item["why"], item
+    assert "modules-load.d" in item["why"] and "/dev/net/tun" in item["missing"], item
+    with pytest.raises(ValueError, match="sudo modprobe tun"):  # (said as before where nothing offers fixes)
+        s.check_nested(parsed("--nested-containers"))  # (a Missing is a ValueError with the same words)

@@ -27,6 +27,15 @@ def notices(monkeypatch):
     return said
 
 
+def test_the_no_open_question_marker_is_sandbox_ais_own(page):
+    approvals = page.sai.module("approvals")
+    assert pages.NO_OPEN_QUESTION == approvals.NO_OPEN_QUESTION
+    with pytest.raises(ValueError) as refused:
+        approvals.answer("1795961618-347965308-6", "allow", "once", runs={})
+    assert pages.question_gone(f"sandbox-ai approvals: {refused.value}")
+    assert not pages.question_gone("sandbox-ai approvals: proxy.example.org has no address")
+
+
 def test_the_marker_is_sandbox_ais_own(page):
     assert pages.CLOSED_NOTE == page.sai.module("approvals").CLOSED_NOTE
     assert pages.closed_note(CLOSED) == page.sai.module("approvals").closed_note(CLOSED)

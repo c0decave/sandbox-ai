@@ -55,8 +55,8 @@ TOUR = (
             "however it was started. A tab's right-click menu has its session's actions."),
          N_("Ctrl-b d detaches from a session; it keeps running.")),
     Step("approvals", N_("Approvals"),
-         N_("Questions of running sandboxes: a connection that is not allowed waits here for your answer, once, "
-            "for the run, or always."),
+         N_("Questions from running sandboxes: a connection that is not allowed waits here for your answer, "
+            "once, for the run, or always."),
          N_("Leave the page open while an agent works, or let the tray tell you.")),
     Step("files", N_("File manager"),
          N_("The files of a sandbox's HOME and workspaces, to look into and to copy in or out."),
@@ -70,7 +70,7 @@ TOUR = (
             "folders; From another host… copies one of another host here."),
          N_("Add a search server from the catalog and connect it on the board.")),
     Step("llm", N_("LLM servers"),
-         N_("Model servers of your own, kept by name on this machine or a host: Ollama, LM Studio, llama.cpp, vLLM "
+         N_("LLM servers of your own, kept by name on this machine or a host: Ollama, LM Studio, llama.cpp, vLLM "
             "or another OpenAI-compatible one, local or behind a VPN. A start with --llm NAME reaches only that "
             "server; its key stays with the proxy. For all hosts… makes one reachable from every host."),
          N_("Add the server you run, then Check it for the agent you use.")),
@@ -83,7 +83,7 @@ TOUR = (
          N_("Log in to your agent once; every sandbox gets the login from here.")),
     Step("team", N_("Teams"),
          N_("Teams of agents on one workspace, on this machine or a host: one sandbox per agent, the lead hands the "
-            "others tasks on the team's board."),
+            "others tasks on the team's task board."),
          N_("Start a team of Claude Code and Codex on the current project, then talk to the lead.")),
     Step("connections", N_("Connections"),
          N_("Every connection the proxy saw: allowed, asked, refused, with the request and the rule that "
@@ -112,9 +112,9 @@ TOUR = (
             "uses the same list."),
          N_("Add a host with its SSH address, then test it: the app runs sandbox-ai there as on this computer.")),
     Step("help", N_("Help"),
-         N_("Everything explained again, in English and German: every page and feature of the app and the ideas "
-            "behind sandbox-ai, searchable, with tours through whole tasks. Each (?) in the app leads here."),
-         N_("Search for preset, then start the tour that builds and saves a preset of your own.")),
+         N_("Everything explained again: every page and feature of the app and the ideas behind sandbox-ai, "
+            "searchable, with tours through whole tasks. Each (?) in the app leads here."),
+         N_("Search for “preset”, then start the tour that builds and saves a preset of your own.")),
 )
 
 
@@ -153,6 +153,9 @@ AGENT_EFFORTS = {"claude": ("low", "medium", "high", "xhigh", "max"),
                  "openhands": ("none", "low", "medium", "high", "xhigh"),
                  "nanobot": ("none", "low", "medium", "high", "xhigh", "max"), "letta": (),
                  "pi": ("off", "minimal", "low", "medium", "high", "xhigh", "max")}
+# The agents a companion or helper part can be (board.AGENTS; a test keeps both the same).
+AGENT_CHOICES = tuple((agent, agent) for agent in ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen",
+                                                   "goose", "openhands", "nanobot", "letta", "pi"))
 
 NODE_QUESTIONS = {
     "workspace": (
@@ -255,17 +258,25 @@ NODE_QUESTIONS = {
                   ("in", N_("the other session reaches this agent")))),
         Question("message", N_("Send messages (message)"), N_("Notes into the other's inbox; more (ask, files, the "
                                                                "observer's actions) in the properties."), "flag"),
-        Question("watch", N_("Observe B (watch)"), N_("The one that reaches observes the other and alerts you."),
+        Question("watch", N_("Observe B (watch)"), N_("The session that reaches the other observes it and alerts you."),
                  "flag"),
     ),
     "team": (
-        Question("name", N_("Name"), N_("The team's name: its members are the sessions NAME-AGENT, its board the MCP "
-                                        "server team-NAME."), "text", placeholder="review", needed=True),
+        Question("name", N_("Name"), N_("The team's name: its members are the sessions NAME-AGENT, its task board the "
+                                        "MCP server team-NAME."), "text", placeholder="review", needed=True),
         Question("lead", N_("Lead"), N_("The agent that talks to you and hands the others tasks; the members, their "
                                         "roles and their own models in the properties."), "choice",
                  # (sandbox-ai's team agents, backend.TEAM_AGENTS: a test keeps both the same)
                  tuple((agent, agent) for agent in ("claude", "codex", "opencode", "hermes", "dsh", "qwen", "goose",
                                                     "openhands", "nanobot", "letta", "opencode2", "pi"))),
+    ),
+    "companion": (
+        Question("agent", N_("Agent"), N_("The agent beside yours in the same sandbox: the same rules, network and "
+                                          "workspace."), "choice", AGENT_CHOICES, needed=True),
+    ),
+    "helper": (
+        Question("agent", N_("Agent"), N_("The agent in a sandbox of its own on the same /work: yours hands it "
+                                          "tasks."), "choice", AGENT_CHOICES, needed=True),
     ),
     "llm": (
         Question("--llm", N_("LLM server"), N_("A server of sandbox-ai llm, NAME or NAME:MODEL: only its address is "
@@ -300,14 +311,13 @@ NODE_QUESTIONS = {
     ),
     "toolchains": (
         Question("--toolchain", N_("Which toolchains"),
-                 N_("Choose from the list: what is in this host's store, then the rest of the signed catalog (added to "
-                    "the store before the start). NAME is its newest version, NAME@VERSION that one (jdk@17). Each is "
-                    "mounted read-only at /opt/toolchains/NAME, its commands on the agent's PATH."),
+                 N_("The toolchains of this host's store first, then the signed catalog's (downloaded before the "
+                    "start). NAME is the newest version, NAME@VERSION that one (jdk@17)."),
                  "list"),
-        Question("--toolchain-offline", N_("Keep their registries closed"),
-                 N_("A toolchain downloads packages from its registries (Go: proxy.golang.org, Rust: crates.io). The "
-                    "start opens them by itself. Ticked: they stay closed - the toolchain works with what is already "
-                    "in the project."),
+        Question("--toolchain-offline", N_("Keep the package registries closed"),
+                 N_("A registry (crates.io, Maven Central, proxy.golang.org) is where a build downloads its packages "
+                    "from. Unticked: the start opens it. Ticked: it stays closed; builds use only what the project "
+                    "already has."),
                  "flag"),
     ),
     "limits": (
@@ -319,18 +329,24 @@ NODE_QUESTIONS = {
     "display": (
         Question("--gui", N_("Virtual display"), N_("A display for GUI programs and browsers in the sandbox."),
                  "flag"),
-        Question("--gui-vnc", N_("Watch it"), N_("A folder for the display's VNC socket, to watch what happens."),
+        Question("--gui-vnc", N_("Watch it over VNC"),
+                 N_("A folder for the display's VNC socket, to watch what happens."),
                  "path"),
     ),
     "browser": (
         Question("--browser", N_("Browser"), N_("Which browser runs beside the agent (its image: sandbox-ai build "
-                                                "browser)."), "choice",
-                 (("chromium", "Chromium"), ("firefox", "Firefox ESR")), needed=True),
-        Question("--browser-control", N_("Who drives it"), N_("You (in its tab in the app), the agent (Chrome's "
-                                                             "DevTools; Chromium only) or both."), "choice",
+                                                "browser; Tor Browser's: sandbox-ai build torbrowser, only with a Tor "
+                                                "profile as the VPN)."), "choice",
+                 (("chromium", "Chromium"), ("firefox", "Firefox ESR"), ("torbrowser", "Tor Browser")), needed=True),
+        Question("--browser-control", N_("Who drives it"), N_("You (in its tab in the app), the agent (DevTools or "
+                                                             "WebDriver BiDi in the sandbox) or both."), "choice",
                  (("", N_("you")), ("agent", N_("the agent")), ("both", N_("you and the agent")))),
         Question("--browser-profile", N_("Profile"), N_("`fresh` (new at every start), `session` (kept with the session) "
                                                         "or a folder of yours."), "text", placeholder="fresh"),
+        Question("--browser-tor-security", N_("Tor Browser's security level"),
+                 N_("Tor Browser only: safer (the default) turns JavaScript's JIT off and JavaScript on sites without "
+                    "HTTPS; safest turns JavaScript off everywhere."), "choice",
+                 (("", N_("safer (the default)")), ("standard", N_("standard")), ("safest", N_("safest")))),
     ),
     "cairn": (
         Question("--cairn", N_("Cairn's board"), N_("Cairn beside the agent (its image: sandbox-ai build cairn); its "

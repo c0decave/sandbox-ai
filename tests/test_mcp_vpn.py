@@ -424,7 +424,9 @@ def test_only_server_network_names_a_network_or_a_vpn_for_a_server():
                                  text.startswith("--pod=") or text in ("--net", "--pod")):
             assert where in allowed_network, (where, text, node.lineno)
         if text == "--network":
-            assert where in ("cli", "parser"), (where, node.lineno)  # (mcp add|set --network: the definition's)
+            # (mcp add|set --network: the definition's; switch_fixes: the `mcp set NAME --network targets` a start
+            # offers for an egress-all server whose target is yours - a definition's change too, never a run line)
+            assert where in ("cli", "parser", "switch_fixes"), (where, node.lineno)
         if isinstance(node, (ast.List, ast.Tuple)) and any(strings(e) == "--vpn" for e in node.elts):
             assert where in ("server_network", "checked_plan"), (where, node.lineno)
 
@@ -464,6 +466,7 @@ ENSURE_RUNNING_CALLS = {
     ("agent_sandbox.py", "start_mcp_servers", "vpn=behind.get(name)"),  # (begin_running: started, then waited for)
     ("mcp.py", "attach", "server_vpn(a, name, vpn)"),
     ("mcp.py", "attach_live", "server_vpn(a, name)"),
+    ("mcp_change.py", "change", "m.server_vpn(a, name)"),  # mcp change NAME START: the instance a start would reach
     ("mcp.py", "cli", "a.vpn"),  # mcp start NAME [--vpn]: no start, only what was given
     ("mcp.py", "check_server", "vpn"),  # mcp check [NAME...] [--vpn]: as mcp start, only what was given
 }

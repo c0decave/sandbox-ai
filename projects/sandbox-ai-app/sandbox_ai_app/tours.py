@@ -27,8 +27,8 @@ class AreaStep:
 
 
 def say(text):
-    """TEXT in the app's language."""
-    return text.de if i18n.language() == "de" else text.en
+    """TEXT in the app's language (an added language's translation, else English: i18n.say)."""
+    return i18n.say(text)
 
 
 def step(target, title, text, try_):
@@ -46,8 +46,8 @@ AREA_TOURS = {
               "Die Seite Board startet einen Agenten in einer Sandbox. Sie zeigt den Start in zwei Ansichten: Board "
               "(Teile und Verbindungen; damit öffnet sich die Seite) und Experte, diese hier - jede Option ein Feld "
               "und der genaue Befehl als Text, den Sie bearbeiten können. Beide sind immer derselbe Start."),
-             ("Open a project folder first (File > Open project folder).",
-              "Öffnen Sie zuerst einen Projektordner (Datei > Projektordner öffnen).")),
+             ("Open a project folder first (File › Open project folder…).",
+              "Öffnen Sie zuerst einen Projektordner (Datei › Projektordner öffnen…).")),
         step("view_switch", ("The switch: Board or Expert", "Der Schalter: Board oder Experte"),
              ("Above the page: Board shows the start as parts, Expert as fields and its command line. Switching "
               "loses nothing - what you set here is on the Board at once, and what you build there is here. F6 "
@@ -58,8 +58,10 @@ AREA_TOURS = {
              ("Choose Board, look at the parts, and come back with Expert.",
               "Wählen Sie Board, sehen Sie sich die Teile an und kommen Sie mit Experte zurück.")),
         step("agent", ("The agent", "Der Agent"),
-             ("Claude Code, Codex or OpenCode. Each has its own image; the System page says whether it is built.",
-              "Claude Code, Codex oder OpenCode. Jeder hat sein eigenes Image; die Seite System sagt, ob es gebaut ist."),
+             ("The coding agent to run - Claude Code, Codex, OpenCode, Goose …. Each has its own image; the System page "
+              "says whether it is built.",
+              "Der Coding-Agent, der läuft - Claude Code, Codex, OpenCode, Goose …. Jeder hat sein eigenes Image; die "
+              "Seite System sagt, ob es gebaut ist."),
              ("Pick the agent you are logged in to.", "Wählen Sie den Agenten, bei dem Sie angemeldet sind.")),
         step("host_choice", ("Where it starts", "Wo es startet"),
              ("This machine or a host of sandbox-ai hosts (over SSH). The Model choice, the Preset list beside "
@@ -71,13 +73,13 @@ AREA_TOURS = {
              ("Choose a host and watch the command line begin with hosts run.",
               "Wählen Sie einen Host und sehen Sie, wie die Befehlszeile mit hosts run beginnt.")),
         step("model_choice", ("The model", "Das Modell"),
-             ("The agent's own provider, or a model server registered on the chosen host (NAME or NAME:MODEL): "
-              "--llm, without --model. Only this server lets the agent reach nothing but that server. The models are "
-              "listed by their traffic light for the agent chosen: green first, then yellow, red and grey.",
-              "Der eigene Anbieter des Agenten oder ein auf dem gewählten Host registrierter Modellserver (NAME "
-              "oder NAME:MODELL): --llm, ohne --model. Nur dieser Server lässt den Agenten nichts als diesen Server "
-              "erreichen. Die Modelle stehen nach ihrer Ampel für den gewählten Agenten: zuerst grün, dann gelb, rot "
-              "und grau."),
+             ("The agent's own provider, or an LLM server registered on the chosen host (NAME or NAME:MODEL): --llm, "
+              "without --model. Ticked, “only this server” lets the agent reach nothing but that server. The models "
+              "are listed by their traffic light for the agent chosen: green first, then yellow, red and grey.",
+              "Der eigene Anbieter des Agenten oder ein auf dem gewählten Host registrierter LLM-Server (NAME oder "
+              "NAME:MODELL): --llm, ohne --model. Angehakt lässt „nur dieser Server“ den Agenten nichts als diesen "
+              "Server erreichen. Die Modelle stehen nach ihrer Ampel für den gewählten Agenten: zuerst grün, dann "
+              "gelb, rot und grau."),
              ("Choose a server of yours, then the agent's provider again.",
               "Wählen Sie einen Ihrer Server, dann wieder den Anbieter des Agenten.")),
         step("profile", ("Your saved settings", "Ihre gespeicherten Einstellungen"),
@@ -164,17 +166,16 @@ AREA_TOURS = {
               "Alles, was Sie hinzufügen können, in Kategorien; Weitere Optionen nimmt jede Option, die kein Teil "
               "zeigt, eine pro Zeile. Doppelklicken Sie ein Teil: Der Guide fragt das Wenige, das es braucht, und "
               "erklärt jedes."),
-             ("Add a folder (a mount) read-only.", "Fügen Sie einen Ordner (ein Mount) nur lesbar hinzu.")),
+             ("Add an Extra folder, read-only.", "Fügen Sie einen Zusatzordner hinzu, nur lesbar.")),
         step("palette", ("Build toolchains", "Bau-Toolchains"),
-             ("A toolchain is a compiler or SDK of the signed catalog - Go, Rust, a JDK, Node …. The part Toolchains "
-              "mounts each read-only at /opt/toolchains/NAME, its commands on the agent's PATH; nothing is installed "
-              "in the image or on your host. The registries it needs (crates.io for Rust) are opened at the start - "
-              "the part lists them; Keep their registries closed leaves them shut.",
-              "Eine Toolchain ist ein Compiler oder SDK aus dem signierten Katalog - Go, Rust, ein JDK, Node …. Das "
-              "Teil Toolchains hängt jede nur lesbar unter /opt/toolchains/NAME ein, ihre Befehle im PATH des "
-              "Agenten; nichts wird im Image oder auf Ihrem Host installiert. Die Registrys, die sie braucht "
-              "(crates.io für Rust), werden beim Start geöffnet - das Teil listet sie; Ihre Registrys geschlossen "
-              "lassen hält sie zu."),
+             ("A toolchain brings a compiler or SDK of the signed catalog - Go, Rust, a JDK, Node …: read-only at "
+              "/opt/toolchains/NAME, its commands on the agent's PATH; nothing is installed in the image or on your "
+              "host. The start opens the package registries it needs (crates.io for Rust) - the part Toolchains "
+              "lists them; Keep the package registries closed leaves them shut.",
+              "Eine Toolchain bringt einen Compiler oder ein SDK aus dem signierten Katalog - Go, Rust, ein JDK, "
+              "Node …: nur lesbar unter /opt/toolchains/NAME, ihre Befehle im PATH des Agenten; nichts wird im Image "
+              "oder auf Ihrem Host installiert. Der Start öffnet die Paket-Registrys, die sie braucht (crates.io für "
+              "Rust) - das Teil Toolchains listet sie; der Haken Paket-Registrys geschlossen halten lässt sie zu."),
              ("Add Toolchains and choose go from the list.",
               "Fügen Sie Toolchains hinzu und wählen Sie go aus der Liste.")),
         step("view", ("Parts and connections", "Teile und Verbindungen"),
@@ -233,7 +234,7 @@ AREA_TOURS = {
              ("Start runs exactly this board, in a terminal tab of the app or a terminal window, as a session if you "
               "like. Copy command (beside CLI command) puts its command line on the clipboard.",
               "Start führt genau dieses Board aus, in einem Terminal-Tab der App oder einem Terminalfenster, auf "
-              "Wunsch als Sitzung. Befehl kopieren (neben Cli-Befehl) legt seine Befehlszeile in die Zwischenablage."),
+              "Wunsch als Sitzung. Befehl kopieren (neben CLI-Befehl) legt seine Befehlszeile in die Zwischenablage."),
              ("Press Start once the findings are empty.", "Drücken Sie Start, sobald die Befunde leer sind.")),
     ),
     "sandboxes": (
@@ -248,7 +249,7 @@ AREA_TOURS = {
               "ein Start mit offener Frage ist als fragt markiert."),
              ("Select a row to see its options and history.", "Wählen Sie eine Zeile, um Optionen und Verlauf zu "
               "sehen.")),
-        step("only_project", ("Only this project", "Nur dieses Projekt"),
+        step("only_project", ("Only the current project", "Nur das aktuelle Projekt"),
              ("Limits the list to the sandboxes of the project that is open.",
               "Beschränkt die Liste auf die Sandboxen des geöffneten Projekts."),
              ("Switch it off to see everything on this computer.", "Schalten Sie es aus, um alles auf diesem Rechner "
@@ -283,7 +284,7 @@ AREA_TOURS = {
               "was es tut (Einstellungen › Beschriftungen der Schaltflächen neben den Symbolen zeigen stellt die Texte "
               "daneben). Diese Reihe gehört der Sitzung: im Fenster oder in der App verbinden, eine Shell, "
               "pausieren, fortsetzen, löschen, mit mehr fortsetzen, auf einen Host kopieren oder verschieben, "
-              "exportieren, Checkpoints, ihr Gedächtnis und ihre Sitzungsdateien. Das Kontextmenü einer Zeile hat "
+              "exportieren, Sicherungspunkte, ihr Gedächtnis und ihre Sitzungsdateien. Das Kontextmenü einer Zeile hat "
               "sie auch."),
              ("Point at the icons to read their names.", "Zeigen Sie auf die Symbole, um ihre Namen zu lesen.")),
         step("run_label", ("While it runs", "Während sie läuft"),
@@ -343,13 +344,14 @@ AREA_TOURS = {
     "approvals": (
         step("open", ("Open questions", "Offene Fragen"),
              ("A sandbox waits here when its agent wants something not allowed yet: a destination, a push with "
-              "warnings, an MCP tool, a page to open. Without an answer within a minute it is refused; a page to "
-              "open waits until it is answered.",
+              "warnings, an MCP tool, a page to open. Unanswered within a minute, the request fails, but the question "
+              "stays open: allowed later, its next try goes through; a page to open waits for its answer.",
               "Eine Sandbox wartet hier, wenn ihr Agent etwas noch nicht Erlaubtes will: ein Ziel, einen Push mit "
-              "Warnungen, ein MCP-Werkzeug, eine zu öffnende Seite. Ohne Antwort innerhalb einer Minute wird es "
-              "abgelehnt; eine zu öffnende Seite wartet, bis sie beantwortet ist."),
+              "Warnungen, ein MCP-Werkzeug, eine zu öffnende Seite. Ohne Antwort innerhalb einer Minute scheitert die "
+              "Anfrage, aber die Frage bleibt offen: später erlaubt, geht ihr nächster Versuch durch; eine zu "
+              "öffnende Seite wartet auf ihre Antwort."),
              ("Keep this page open while an agent works, or let the tray tell you.",
-              "Lassen Sie die Seite offen, während ein Agent arbeitet, oder lassen Sie sich vom Tray benachrichtigen.")),
+              "Lassen Sie die Seite offen, während ein Agent arbeitet, oder lassen Sie sich vom Infobereich benachrichtigen.")),
         step("host_filter", ("Whose questions", "Wessen Fragen"),
              ("The questions of this machine and of every host are listed together; here you narrow them to this "
               "machine or one host.",
@@ -357,11 +359,11 @@ AREA_TOURS = {
               "Rechner oder einen Host."),
              ("Choose This machine.", "Wählen Sie Dieser Rechner.")),
         step("allow_run_button", ("For how long", "Für wie lange"),
-             ("One button per scope: Allow once (Ctrl+Return), Always allow - every same request of this run "
-              "(Ctrl+Shift+Return) - and Always, also for later sessions - remembered for the project (Ctrl+Shift+A). "
+             ("One button per scope: Allow once (Ctrl+Enter), Allow for this run - every same request until this "
+              "sandbox stops (Ctrl+Shift+Enter) - and Allow always - remembered for the project (Ctrl+Shift+A). "
               "The security mode decides what is offered; a button that is off says why.",
-              "Eine Schaltfläche je Geltung: Einmal erlauben (Strg+Eingabe), Immer erlauben - jede gleiche Anfrage "
-              "dieses Laufs (Strg+Umschalt+Eingabe) - und Immer, auch für Folgesitzungen - für das Projekt gemerkt "
+              "Eine Schaltfläche je Geltung: Einmal erlauben (Strg+Eingabe), Für diesen Lauf erlauben - jede gleiche "
+              "Anfrage, bis diese Sandbox stoppt (Strg+Umschalt+Eingabe) - und Immer erlauben - für das Projekt gemerkt "
               "(Strg+Umschalt+A). Der Sicherheitsmodus bestimmt, was angeboten wird; eine abgeschaltete Schaltfläche "
               "sagt, warum."),
              ("Allow once while you are unsure.", "Erlauben Sie einmal, solange Sie unsicher sind.")),
@@ -393,7 +395,7 @@ AREA_TOURS = {
              ("Inspection › Remembered: your standing answers, of this machine or of a host you choose below. "
               "Forget… one and it is asked again; Ask again does the same for what a run decided.",
               "Inspektion › Gemerkt: Ihre dauerhaften Antworten, die dieses Rechners oder eines Hosts, den Sie "
-              "darunter wählen. Vergessen… Sie eine, wird wieder gefragt; Wieder fragen tut dasselbe für das, was ein "
+              "darunter wählen. Nach Vergessen… wird wieder gefragt; Wieder fragen tut dasselbe für das, was ein "
               "Lauf entschied."),
              ("Look through them now and then.", "Sehen Sie sie ab und zu durch.")),
     ),
@@ -402,18 +404,18 @@ AREA_TOURS = {
              ("The sandboxes started in the app, builds and logins, each in a tab. The agent runs in tmux window 0, a "
               "shell in window 1. Right-click a tab for its session: Rename…, Restart, its files, a shell, Add "
               "folder… and While it runs - allow, devices, MCP servers, toolchains.",
-              "Die in der App gestarteten Sandboxen, Builds und Logins, jede in einem Tab. Der Agent läuft in "
+              "Die in der App gestarteten Sandboxen, Builds und Anmeldungen, jede in einem Tab. Der Agent läuft in "
               "tmux-Fenster 0, eine Shell in Fenster 1. Ein Rechtsklick auf einen Tab für seine Sitzung: "
               "Umbenennen…, Neu starten, ihre Dateien, eine Shell, Ordner hinzufügen… und Während sie läuft - "
               "erlauben, Geräte, MCP-Server, Toolchains."),
-             ("Ctrl-b d detaches from a session: it keeps running.", "Strg-b d löst sich von einer Sitzung: Sie "
+             ("Ctrl-b d detaches from a session: it keeps running.", "Strg-b d trennt sich von einer Sitzung: Sie "
               "läuft weiter.")),
         step("starts", ("Sessions", "Sitzungen"),
              ("Below the terminals, folded until you open it: what runs on this machine (or a host), however it was "
               "started: the command line, the app, the web interface. A start in tmux opens with one click; the "
               "others say why there is nothing to attach.",
               "Unter den Terminals, zugeklappt, bis Sie es öffnen: was auf diesem Rechner (oder einem Host) läuft, "
-              "gleich wie es gestartet wurde: Kommandozeile, App, Weboberfläche. Ein Start in tmux öffnet sich mit "
+              "gleich wie es gestartet wurde: Befehlszeile, App, Weboberfläche. Ein Start in tmux öffnet sich mit "
               "einem Klick; die anderen sagen, warum es nichts zum Verbinden gibt."),
              ("Open the terminal of a start you began in a terminal.",
               "Öffnen Sie das Terminal eines Starts, den Sie in einem Terminal begonnen haben.")),
@@ -426,12 +428,14 @@ AREA_TOURS = {
     ),
     "connections": (
         step("directory", ("Which logs", "Welche Protokolle"),
-             ("Every connection the proxy saw, from the log directory of a project or of all runs.",
-              "Jede Verbindung, die der Proxy sah, aus dem Protokollverzeichnis eines Projekts oder aller Läufe."),
+             ("Every connection the proxy saw, from the log folder of a project or of all runs.",
+              "Jede Verbindung, die der Proxy sah, aus dem Protokollordner eines Projekts oder aller Läufe."),
              ("Pick the project you work on.", "Wählen Sie das Projekt, an dem Sie arbeiten.")),
         step("filter", ("Find a host", "Einen Host finden"),
-             ("Filter by host, path or method; refused shows only what was not let through.",
-              "Filtern Sie nach Host, Pfad oder Methode; abgewiesen zeigt nur, was nicht durchgelassen wurde."),
+             ("Filter by host, path or method; “only refused and errors” shows only what was not let through or "
+              "failed.",
+              "Filtern Sie nach Host, Pfad oder Methode; „nur Abgelehntes und Fehler“ zeigt nur, was nicht "
+              "durchgelassen wurde oder scheiterte."),
              ("Type a host your agent used.", "Geben Sie einen Host ein, den Ihr Agent nutzte.")),
         step("refused", ("What was refused", "Was abgewiesen wurde"),
              ("Each refusal comes with the option that would allow it.",
@@ -452,7 +456,7 @@ AREA_TOURS = {
         step("kinds_button", ("Only some kinds", "Nur manche Arten"),
              ("Show only prompts, or only commands and file changes.",
               "Zeigen Sie nur Prompts oder nur Befehle und Dateiänderungen."),
-             ("Leave only commands checked.", "Lassen Sie nur Befehle angehakt.")),
+             ("Leave only commands ticked.", "Lassen Sie nur Befehle angehakt.")),
         step("follow", ("Live", "Live"),
              ("New events appear as they happen, nothing is lost between the list and the live view.",
               "Neue Ereignisse erscheinen, wenn sie geschehen; zwischen Liste und Live-Ansicht geht nichts verloren."),
@@ -534,7 +538,7 @@ AREA_TOURS = {
         step("table", ("Kits", "Kits"),
              ("Skills, agents, commands, prompts, memory templates, hooks and plugins, in kits a project uses with "
               "--kit. New kit… makes one of your own.",
-              "Skills, Agenten, Befehle, Prompts, Memory-Vorlagen, Hooks und Plugins, in Kits, die ein Projekt mit "
+              "Skills, Agenten, Befehle, Prompts, Gedächtnis-Vorlagen, Hooks und Plugins, in Kits, die ein Projekt mit "
               "--kit nutzt. Neues Kit… legt ein eigenes an."),
              ("Select a kit to see what it holds.", "Wählen Sie ein Kit, um zu sehen, was es enthält.")),
         step("add_menu_button", ("Your own skill", "Ein eigener Skill"),
@@ -576,7 +580,7 @@ AREA_TOURS = {
               "a start names it with --mcp.",
               "Geprüfte Server, per Digest festgelegt (Suche, Webseiten als Text, Analysewerkzeuge). Hinzufügen "
               "definiert ihn; ein Start nennt ihn mit --mcp."),
-             ("Add a search server and connect it on the board.", "Fügen Sie einen Suchserver hinzu und verbinden "
+             ("Add a search server and connect it on the Board.", "Fügen Sie einen Suchserver hinzu und verbinden "
               "Sie ihn auf dem Board.")),
         step("properties_button", ("Its properties", "Seine Eigenschaften"),
              ("Properties… (or a double-click) sets the selected server's limits for every start, its network, VPN, "
@@ -588,8 +592,8 @@ AREA_TOURS = {
         step("attach_button", ("Give it to a start", "Einem Start geben"),
              ("Attach to… connects the selected server to an agent start; on Sessions, Add MCP server… "
               "gives one to a running sandbox without a restart.",
-              "Verbinden mit… verbindet den gewählten Server mit einem Start eines Agenten; unter Sandboxen & "
-              "Sitzungen gibt MCP-Server hinzufügen… einer laufenden Sandbox einen ohne Neustart."),
+              "Verbinden mit… verbindet den gewählten Server mit einem Start eines Agenten; unter Sitzungen gibt "
+              "MCP-Server hinzufügen… einer laufenden Sandbox einen ohne Neustart."),
              ("Attach a server to a running start.", "Verbinden Sie einen Server mit einem laufenden Start.")),
         step("copy_button", ("From another host", "Von einem anderen Host"),
              ("From another host… copies a server of another host to the one shown (sandbox-ai mcp copy): a catalog "
@@ -613,15 +617,14 @@ AREA_TOURS = {
     "llm": (
         step("host_box", ("Whose servers", "Wessen Server"),
              ("This machine or a host of sandbox-ai hosts: the list and every button act there.",
-              "Dieser Rechner oder ein Host von sandbox-ai hosts: die Liste und jeder Knopf wirken dort."),
+              "Dieser Rechner oder ein Host von sandbox-ai hosts: die Liste und jede Schaltfläche wirken dort."),
              ("Keep this machine for now.", "Bleiben Sie vorerst bei diesem Rechner.")),
         step("servers", ("Your LLM servers", "Ihre LLM-Server"),
-             ("Model servers of your own, kept by name: Ollama, LM Studio, llama.cpp, vLLM or another "
-              "OpenAI-compatible one, local or behind a VPN. A start uses one with --llm NAME and reaches only its "
-              "address.",
-              "Eigene Modellserver, unter einem Namen aufbewahrt: Ollama, LM Studio, llama.cpp, vLLM oder ein "
-              "anderer OpenAI-kompatibler, lokal oder hinter einem VPN. Ein Start nutzt einen mit --llm NAME und "
-              "erreicht nur seine Adresse."),
+             ("LLM servers of your own, kept by name: Ollama, LM Studio, llama.cpp, vLLM or another OpenAI-compatible "
+              "one, local or behind a VPN. A start uses one with --llm NAME and reaches only its address.",
+              "Eigene LLM-Server, unter einem Namen aufbewahrt: Ollama, LM Studio, llama.cpp, vLLM oder ein anderer "
+              "OpenAI-kompatibler, lokal oder hinter einem VPN. Ein Start nutzt einen mit --llm NAME und erreicht nur "
+              "seine Adresse."),
              ("Select a server to act on it.", "Wählen Sie einen Server, um mit ihm zu arbeiten.")),
         step("add_button", ("Add one", "Einen hinzufügen"),
              ("Its name, kind and URL, optionally a model, a VPN profile and a key; the key is kept as a secret of "
@@ -690,10 +693,10 @@ AREA_TOURS = {
              ("Save, then build.", "Speichern Sie, dann bauen Sie.")),
     ),
     "credentials": (
-        step("tabs", ("Logins, secrets, VPN", "Logins, Geheimnisse, VPN"),
+        step("tabs", ("Logins, secrets, VPN", "Anmeldungen, Geheimnisse, VPN"),
              ("Everything a sandbox may be handed, by kind: agents' logins, secrets, VPN profiles, Git logins and "
               "identities, each on a tab of its own.",
-              "Alles, was eine Sandbox bekommen darf, nach Art: Logins der Agenten, Geheimnisse, VPN-Profile, "
+              "Alles, was eine Sandbox bekommen darf, nach Art: Anmeldungen der Agenten, Geheimnisse, VPN-Profile, "
               "Git-Logins und Identitäten, jedes auf einem eigenen Tab."),
              ("Open each tab once to see what is kept.", "Öffnen Sie jeden Tab einmal, um zu sehen, was aufbewahrt "
               "wird.")),
@@ -701,9 +704,9 @@ AREA_TOURS = {
              ("Each agent's login, kept on this computer; a sandbox gets it when it starts, never more. Sign in to a "
               "cloud subscription… opens the provider's sign-in in the app's browser; Give to a running sandbox… "
               "hands a login to one that runs already.",
-              "Der Login jedes Agenten, auf diesem Rechner aufbewahrt; eine Sandbox bekommt ihn beim Start, nie "
-              "mehr. Bei einem Cloud-Abo anmelden… öffnet die Anmeldung des Anbieters im Browser der App; An "
-              "laufende Sandbox übergeben… gibt einen Login einer, die schon läuft."),
+              "Die Anmeldung jedes Agenten, auf diesem Rechner aufbewahrt; eine Sandbox bekommt sie beim Start, "
+              "nie mehr. Bei einem Cloud-Abo anmelden… öffnet die Anmeldung des Anbieters im Browser der App; An "
+              "laufende Sandbox übergeben… gibt eine Anmeldung einer, die schon läuft."),
              ("Log in to your agent once.", "Melden Sie sich einmal bei Ihrem Agenten an.")),
         step("secrets", ("Secrets", "Geheimnisse"),
              ("API keys and tokens in your keyring (or private files). A start names them; with --api-key or "
@@ -713,29 +716,29 @@ AREA_TOURS = {
               "später."),
              ("Keep one secret by name.", "Bewahren Sie ein Geheimnis unter einem Namen auf.")),
         step("vpn", ("VPN profiles", "VPN-Profile"),
-             ("WireGuard, OpenVPN, Mullvad or Tailscale in front of a sandbox; keys and configs stay here.",
-              "WireGuard, OpenVPN, Mullvad oder Tailscale vor einer Sandbox; Schlüssel und Konfigurationen bleiben "
-              "hier."),
+             ("WireGuard, OpenVPN, Mullvad, Tailscale or Tor in front of a sandbox; keys and configs stay here.",
+              "WireGuard, OpenVPN, Mullvad, Tailscale oder Tor vor einer Sandbox; Schlüssel und Konfigurationen "
+              "bleiben hier."),
              ("Add a profile from a WireGuard file.", "Legen Sie ein Profil aus einer WireGuard-Datei an.")),
     ),
     "team": (
         step("hosts", ("Whose teams", "Wessen Teams"),
              ("This machine or a host of sandbox-ai hosts: the list and every button act there.",
-              "Dieser Rechner oder ein Host von sandbox-ai hosts: die Liste und jeder Knopf wirken dort."),
+              "Dieser Rechner oder ein Host von sandbox-ai hosts: die Liste und jede Schaltfläche wirken dort."),
              ("Keep this machine for now.", "Bleiben Sie vorerst bei diesem Rechner.")),
         step("table", ("The teams", "Die Teams"),
-             ("Each team with its members and its workspace; select one to see its board.",
-              "Jedes Team mit seinen Mitgliedern und seinem Arbeitsordner; wählen Sie eines, um sein Board zu "
-              "sehen."),
+             ("Each team with its members and its workspace; select one to see its task board.",
+              "Jedes Team mit seinen Mitgliedern und seinem Arbeitsordner; wählen Sie eines, um sein Aufgaben-Board "
+              "zu sehen."),
              ("Select a team.", "Wählen Sie ein Team.")),
         step("start_button", ("Start one", "Eines starten"),
-             ("Two or three agents on one workspace, the first leads; each member starts in a sandbox of its own. "
-              "Talk to the lead opens the lead's terminal.",
-              "Zwei oder drei Agenten auf einem Arbeitsordner, der erste leitet; jedes Mitglied startet in einer "
+             ("Two or more agents on one workspace, the first leads; each member starts in a sandbox of its own. Talk "
+              "to the lead opens the lead's terminal.",
+              "Zwei oder mehr Agenten auf einem Arbeitsordner, der erste leitet; jedes Mitglied startet in einer "
               "eigenen Sandbox. Mit der Leitung sprechen öffnet das Terminal der Leitung."),
              ("Start Claude Code with Codex on the current project.", "Starten Sie Claude Code mit Codex auf dem "
               "aktuellen Projekt.")),
-        step("board", ("The board", "Das Board"),
+        step("board", ("The task board", "Das Aufgaben-Board"),
              ("The tasks between the members, and those you post with Post a task…: who for, their state, what they "
               "ask.",
               "Die Aufgaben zwischen den Mitgliedern und die, die Sie mit Aufgabe stellen… stellen: für wen, ihr "
@@ -755,7 +758,7 @@ AREA_TOURS = {
              ("The app's theme and language; the theme also follows your desktop when set to system. All settings… "
               "has every other setting: fonts, notifications, the tray.",
               "Farbschema und Sprache der App; das Farbschema folgt Ihrem Desktop, wenn es auf System steht. Alle "
-              "Einstellungen… hat jede weitere Einstellung: Schriften, Benachrichtigungen, das Tray."),
+              "Einstellungen… hat jede weitere Einstellung: Schriften, Benachrichtigungen, den Infobereich."),
              ("Try another theme.", "Probieren Sie ein anderes Farbschema.")),
         step("update_button", ("Update", "Aktualisieren"),
              ("Check for updates looks for a newer sandbox-ai and app; Update sandbox-ai installs it, and the old "
@@ -780,7 +783,7 @@ AREA_TOURS = {
              ("Show starts opens Sessions with only this host's starts: attach, pause and stop them "
               "there.",
               "Starts zeigen öffnet Sitzungen nur mit den Starts dieses Hosts: Verbinden, pausieren und "
-              "beenden Sie sie dort."),
+              "stoppen Sie sie dort."),
              ("Show the starts of a host.", "Zeigen Sie die Starts eines Hosts.")),
         step("questions_button", ("Its questions", "Seine Fragen"),
              ("Show questions opens the Approvals page with only this host's questions.",
@@ -788,10 +791,11 @@ AREA_TOURS = {
              ("Answer a host's question there.", "Beantworten Sie dort eine Frage des Hosts.")),
         step("tabs", ("Doctor, updates, defaults", "Doctor, Updates, Standards"),
              ("The chosen host's doctor, its updates and its defaults for every start there: security mode, "
-              "canaries, how long kept starts stay, telemetry. A step down in security is asked first.",
+              "canaries, how long kept starts stay, telemetry. A step down in security is asked first. Update "
+              "sandbox-ai runs its own signed update.",
               "Doctor, Updates und Standards des gewählten Hosts für jeden Start dort: Sicherheitsmodus, Canaries, "
               "wie lange aufbewahrte Starts bleiben, Telemetrie. Ein Schritt zu weniger Sicherheit wird vorher "
-              "erfragt."),
+              "erfragt. sandbox-ai aktualisieren führt sein eigenes signiertes Update aus."),
              ("Open Defaults and look at the host's security mode.", "Öffnen Sie Standards und sehen Sie sich den "
               "Sicherheitsmodus des Hosts an.")),
     ),
@@ -803,19 +807,19 @@ AREA_TOURS = {
               "Freigaben, Vorlagen, Kits und mehr."),
              ("Select Presets under Concepts.", "Wählen Sie Vorlagen unter Konzepte.")),
         step("search", ("Search", "Suchen"),
-             ("Finds every section that contains all the words you type, in English and German.",
-              "Findet jeden Abschnitt, der alle eingegebenen Wörter enthält, auf Englisch und Deutsch."),
+             ("Finds every section that contains all the words you type, in any language of the help.",
+              "Findet jeden Abschnitt, der alle eingegebenen Wörter enthält, in jeder Sprache der Hilfe."),
              ("Type proxy.", "Geben Sie proxy ein.")),
-        step("language", ("English or German", "Englisch oder Deutsch"),
+        step("language", ("Language", "Sprache"),
              ("The help follows the app's language; switch it here without restarting.",
               "Die Hilfe folgt der Sprache der App; wechseln Sie sie hier ohne Neustart."),
-             ("Switch to the other language and back.", "Wechseln Sie in die andere Sprache und zurück.")),
+             ("Switch to another language and back.", "Wechseln Sie in eine andere Sprache und zurück.")),
         step("tours", ("Tours", "Touren"),
-             ("Walks through whole tasks across pages: the first start, your own construct saved as a preset, "
+             ("Walks through whole tasks across pages: the first start, your own board saved as a preset, "
               "approvals, the preset gallery, and this help.",
-              "Wege durch ganze Aufgaben über mehrere Seiten: der erste Start, ein eigenes Konstrukt als Vorlage, "
+              "Wege durch ganze Aufgaben über mehrere Seiten: der erste Start, ein eigenes Board als Vorlage, "
               "Freigaben, die Vorlagen-Galerie und diese Hilfe."),
-             ("Start the tour of your own construct.", "Starten Sie die Tour zum eigenen Konstrukt.")),
+             ("Start the tour of your own board.", "Starten Sie die Tour zum eigenen Board.")),
         step("tour_about_button", ("A tour about a topic", "Eine Tour zu einem Thema"),
              ("Tour about… (Ctrl+F1) asks for a topic - network, presets, toolchains - and lists the best tours and "
               "sections on it first.",
@@ -869,7 +873,7 @@ TASK_TOURS = {tour.id: tour for tour in (
         task("system", "checks", ("Check this computer", "Diesen Rechner prüfen"),
              ("sandbox-ai needs rootless Podman or Bubblewrap and a few more things. The host check (sandbox-ai "
               "doctor) lists each with what fixes it.",
-              "sandbox-ai braucht rootless Podman oder Bubblewrap und einiges mehr. Die Host-Prüfung (sandbox-ai "
+              "sandbox-ai braucht ein rootloses Podman oder Bubblewrap und einiges mehr. Die Host-Prüfung (sandbox-ai "
               "doctor) nennt alles mit dem, was es behebt."),
              ("Run the check and fix the first red line.", "Führen Sie die Prüfung aus und beheben Sie die erste "
               "rote Zeile."), "page:system"),
@@ -880,7 +884,7 @@ TASK_TOURS = {tour.id: tour for tour in (
               "Bauen."), "page:images"),
         task("credentials", "logins", ("Log in once", "Einmal anmelden"),
              ("The agent's login is kept here, outside every sandbox; each start gets a copy.",
-              "Der Login des Agenten wird hier aufbewahrt, außerhalb jeder Sandbox; jeder Start bekommt eine "
+              "Die Anmeldung des Agenten wird hier aufbewahrt, außerhalb jeder Sandbox; jeder Start bekommt eine "
               "Kopie."),
              ("Log in to your agent.", "Melden Sie sich bei Ihrem Agenten an."), "page:credentials"),
         task("board", "view_switch", ("The Board page", "Die Seite Board"),
@@ -893,11 +897,12 @@ TASK_TOURS = {tour.id: tour for tour in (
              ("Choose Expert above the page.", "Wählen Sie Experte über der Seite."), "page:launch"),
         task("launch", "open_button", ("Open the project", "Das Projekt öffnen"),
              ("The project folder becomes /work in the sandbox; nothing else of your home is visible.",
-              "Der Projektordner wird in der Sandbox zu /work; sonst ist nichts von Ihrem Home sichtbar."),
+              "Der Projektordner wird in der Sandbox zu /work; sonst ist nichts von Ihrem Home-Ordner sichtbar."),
              ("Open a project folder.", "Öffnen Sie einen Projektordner."), "project"),
         task("launch", "agent", ("Choose the agent", "Den Agenten wählen"),
-             ("Claude Code, Codex or OpenCode: the form below shows its options.",
-              "Claude Code, Codex oder OpenCode: Das Formular darunter zeigt seine Optionen."),
+             ("The coding agent to run - Claude Code, Codex, OpenCode …: the form below shows its options.",
+              "Der Coding-Agent, der läuft - Claude Code, Codex, OpenCode …: Das Formular darunter zeigt seine "
+              "Optionen."),
              ("Pick the agent you logged in to.", "Wählen Sie den Agenten, bei dem Sie angemeldet sind."),
              "page:launch"),
         task("launch", "form", ("What it may reach", "Was er erreichen darf"),
@@ -923,8 +928,8 @@ TASK_TOURS = {tour.id: tour for tour in (
               "Freigaben."),
              ("Give the agent a first task.", "Geben Sie dem Agenten eine erste Aufgabe."), "page:terminals"),
     )),
-    TaskTour("own-construct", Text("Your own construct, saved as a preset",
-                                   "Ein eigenes Konstrukt, als Vorlage gespeichert"),
+    TaskTour("own-construct", Text("Your own board, saved as a preset",
+                                   "Ein eigenes Board, als Vorlage gespeichert"),
              Text("Build a sandbox on the board part by part: add and connect parts, set network, folders and "
                   "devices, check it, apply it, save it as your own preset and start from it again.",
                   "Bauen Sie eine Sandbox auf dem Board Teil für Teil: Teile hinzufügen und verbinden, Netzwerk, "
@@ -935,28 +940,28 @@ TASK_TOURS = {tour.id: tour for tour in (
               "has. Open a project first: its folder becomes the first workspace.",
               "Das Board beginnt mit Agent, Verbindungs-Proxy und Netzwerk: den Teilen, die jede Sandbox hat. Öffnen "
               "Sie zuerst ein Projekt: Sein Ordner wird der erste Arbeitsordner."),
-             ("Open a project folder (File > Open project folder).", "Öffnen Sie einen Projektordner (Datei > "
-              "Projektordner öffnen)."), "project"),
+             ("Open a project folder (File › Open project folder…).", "Öffnen Sie einen Projektordner (Datei › "
+                                                                     "Projektordner öffnen…)."), "project"),
         task("board", "palette", ("Add a folder", "Einen Ordner hinzufügen"),
-             ("Drag Mount from the parts onto the board: it lands where you drop it, and the guide asks for the "
-              "host folder, the path in the sandbox and whether it may be written.",
-              "Ziehen Sie Einbindung aus den Teilen auf das Board: Sie landet, wo Sie sie ablegen, und der Guide "
+             ("Drag Extra folder from the parts onto the board: it lands where you drop it, and the guide asks for "
+              "the host folder, the path in the sandbox and whether it may be written.",
+              "Ziehen Sie Zusatzordner aus den Teilen auf das Board: Er landet, wo Sie ihn ablegen, und der Guide "
               "fragt nach dem Ordner des Hosts, dem Pfad in der Sandbox und ob er beschreibbar sein darf."),
-             ("Drag Mount onto the board (or select it and press Enter).",
-              "Ziehen Sie Einbindung auf das Board (oder wählen Sie sie und drücken Sie Enter)."), "board-has:mount"),
+             ("Drag Extra folder onto the board (or select it and press Enter).",
+              "Ziehen Sie Zusatzordner auf das Board (oder wählen Sie ihn und drücken Sie Enter)."), "board-has:mount"),
         task("board", "view", ("Connect it", "Verbinden"),
-             ("A folder counts only while it is connected to the agent. Drag from the mount's right port onto "
-              "the agent; a dashed line follows and valid targets light up.",
-              "Ein Ordner zählt nur, solange er mit dem Agenten verbunden ist. Ziehen Sie vom rechten Anschluss der "
-              "Einbindung auf den Agenten; eine gestrichelte Linie folgt, und gültige Ziele werden umrandet."),
-             ("Connect the mount to the agent.", "Verbinden Sie die Einbindung mit dem Agenten."),
+             ("A folder counts only while it is connected to the agent. Drag from the folder's right port onto the "
+              "agent; a dashed line follows and valid targets light up.",
+              "Ein Ordner zählt nur, solange er mit dem Agenten verbunden ist. Ziehen Sie vom rechten Anschluss des "
+              "Ordners auf den Agenten; eine gestrichelte Linie folgt, und gültige Ziele werden umrandet."),
+             ("Connect the folder to the agent.", "Verbinden Sie den Ordner mit dem Agenten."),
              "board-connected:mount"),
         task("board", "side", ("Set it up", "Einrichten"),
              ("The inspector shows the selected part's settings. Each change is one step of Undo.",
               "Der Inspektor zeigt die Einstellungen des gewählten Teils. Jede Änderung ist ein Schritt von "
               "Rückgängig."),
-             ("Select the mount and choose its host folder and mode.", "Wählen Sie die Einbindung und legen Sie "
-                                                                       "Ordner und Modus fest.")),
+             ("Select it and choose the host folder and the mode.", "Wählen Sie ihn und legen Sie Ordner und Modus "
+                                                                       "fest.")),
         task("board", "view", ("Open a host", "Einen Host öffnen"),
              ("Select the Network part: --allow-host lists single hosts the agent may reach, one per line; a "
               "profile opens a set at once.",
@@ -986,10 +991,10 @@ TASK_TOURS = {tour.id: tour for tour in (
               "Schreibt .sandbox-ai.json ins Projekt, nachdem es sie gezeigt hat, und vertraut genau dieser."),
              ("Press Apply… and confirm.", "Drücken Sie Übernehmen… und bestätigen Sie."), "board-applied"),
         task("launch", "preview", ("The same start as text", "Derselbe Start als Text"),
-             ("The Expert view of the page shows what you built as fields and one command line - the mount, the "
-              "host, the limit. Edit the line and the Board follows; Copy command takes it to a terminal.",
-              "Die Ansicht Experte der Seite zeigt, was Sie gebaut haben, als Felder und eine Befehlszeile - die "
-              "Einbindung, den Host, die Grenze. Bearbeiten Sie die Zeile, und das Board folgt; Befehl kopieren "
+             ("The Expert view of the page shows what you built as fields and one command line - the extra folder, "
+              "the host, the limit. Edit the line and the Board follows; Copy command takes it to a terminal.",
+              "Die Ansicht Experte der Seite zeigt, was Sie gebaut haben, als Felder und eine Befehlszeile - den "
+              "Zusatzordner, den Host, die Grenze. Bearbeiten Sie die Zeile, und das Board folgt; Befehl kopieren "
               "nimmt sie mit ins Terminal."),
              ("Choose Expert above the page (or F6) and find --mount in the command line.",
               "Wählen Sie Experte über der Seite (oder F6) und finden Sie --mount in der Befehlszeile."),
@@ -1023,18 +1028,18 @@ TASK_TOURS = {tour.id: tour for tour in (
              ("Start an agent and ask it to fetch a page from a new host.", "Starten Sie einen Agenten und bitten "
               "Sie ihn, eine Seite von einem neuen Host zu laden.")),
         task("approvals", "open", ("The question", "Die Frage"),
-             ("The question shows the sandbox, the host and how long it still waits. Without an answer in time it "
-              "is refused.",
-              "Die Frage zeigt die Sandbox, den Host und wie lange sie noch wartet. Ohne Antwort rechtzeitig wird "
-              "sie abgelehnt."),
+             ("The question shows the sandbox, the host and how long it still waits. Unanswered in time, the request "
+              "fails; the question stays open.",
+              "Die Frage zeigt die Sandbox, den Host und wie lange sie noch wartet. Ohne rechtzeitige Antwort "
+              "scheitert die Anfrage; die Frage bleibt offen."),
              ("Select the question.", "Wählen Sie die Frage."), "page:approvals"),
         task("approvals", "allow_run_button", ("For how long", "Für wie lange"),
-             ("One button per scope: Allow once, Always allow (every same request of this run) or Always, also for "
-              "later sessions (remembered for the project). Allow once while you are unsure.",
-              "Eine Schaltfläche je Geltung: Einmal erlauben, Immer erlauben (jede gleiche Anfrage dieses Laufs) oder "
-              "Immer, auch für Folgesitzungen (für das Projekt gemerkt). Erlauben Sie einmal, solange Sie unsicher "
-              "sind."),
-             ("Click Always allow.", "Klicken Sie auf Immer erlauben.")),
+             ("One button per scope: Allow once, Allow for this run (every same request until this sandbox stops) or "
+              "Allow always (remembered for the project). Allow once while you are unsure.",
+              "Eine Schaltfläche je Geltung: Einmal erlauben, Für diesen Lauf erlauben (jede gleiche Anfrage, bis diese "
+              "Sandbox stoppt) oder Immer erlauben (für das Projekt gemerkt). Erlauben Sie einmal, solange Sie "
+              "unsicher sind."),
+             ("Click Allow for this run.", "Klicken Sie auf Für diesen Lauf erlauben.")),
         task("approvals", "allow_button", ("Answer", "Antworten"),
              ("Allow once lets it through this time. Deny for this run refuses it until the run ends, Deny once only "
               "this request, Block always at every later start too.",
@@ -1053,11 +1058,11 @@ TASK_TOURS = {tour.id: tour for tour in (
               "question.",
               "Jede abgelehnte Verbindung kommt mit der Option, die sie erlauben würde, damit der nächste Start keine"
               " Frage braucht."),
-             ("Switch on only refused.", "Schalten Sie nur Abgelehntes und Fehler ein."), "page:connections"),
+             ("Tick “only refused and errors”.", "Haken Sie „nur Abgelehntes und Fehler“ an."), "page:connections"),
         task("approvals", "always", ("Standing answers", "Dauerhafte Antworten"),
              ("Inspection › Remembered: what you allowed always, per project. Forget one and it is asked again.",
-              "Inspektion › Gemerkt: was Sie immer erlaubt haben, pro Projekt. Vergessen Sie eine, wird wieder "
-              "gefragt."),
+              "Inspektion › Gemerkt: was Sie immer erlaubt haben, pro Projekt. Nach Vergessen… wird wieder gefragt."
+              ""),
              ("Look through them.", "Sehen Sie sie durch."), "page:approvals"),
     )),
     TaskTour("presets-gallery", Text("The preset gallery: import, edit and delete your own",
@@ -1093,7 +1098,7 @@ TASK_TOURS = {tour.id: tour for tour in (
               "secret leaves.",
               "Exportieren… schreibt die gewählte Vorlage in eine JSON-Datei zum Weitergeben; sie wird noch einmal "
               "geprüft, damit nichts Geheimes hinausgeht."),
-             ("Export one of yours.", "Exportieren Sie eines Ihrer eigenen.")),
+             ("Export one of yours.", "Exportieren Sie eine Ihrer eigenen.")),
         task("board", "gallery_button", ("Delete", "Löschen"),
              ("Delete removes the selected preset, after asking; only your own can be deleted.",
               "Löschen entfernt die gewählte Vorlage nach Rückfrage; nur Ihre eigenen lassen sich löschen."),
@@ -1102,37 +1107,88 @@ TASK_TOURS = {tour.id: tour for tour in (
              ("The section sandbox-ai's presets lists the launcher's own presets (sandbox-ai presets list); on "
               "the command line a start uses one with --preset NAME.",
               "Der Abschnitt mit den Vorlagen von sandbox-ai zeigt die eigenen Vorlagen des Launchers (sandbox-ai "
-              "presets list); auf der Befehlszeile nutzt ein Start eines mit --preset NAME."),
-             ("Look at one of them.", "Sehen Sie sich eines davon an.")),
+              "presets list); auf der Befehlszeile nutzt ein Start eine mit --preset NAME."),
+             ("Look at one of them.", "Sehen Sie sich eine davon an.")),
     )),
-    TaskTour("help-and-tips", Text("The Help area and the (?) buttons", "Die Hilfe und die (?)-Knöpfe"),
+    TaskTour("operator", Text("Operator mode: one window for one sandbox", "Operator-Modus: ein Fenster für eine "
+                                                                           "Sandbox"),
+             Text("One running sandbox in a window of its own: its agents, shell, browser, files, network and "
+                  "questions in panes you arrange, its kill switch always in view.",
+                  "Eine laufende Sandbox in einem eigenen Fenster: ihre Agenten, Shell, Browser, Dateien, Netzwerk und "
+                  "Fragen in Bereichen, die Sie anordnen, ihr Kill-Switch immer im Blick."), (
+        task("sandboxes", "table", ("Choose the sandbox", "Die Sandbox wählen"),
+             ("Every start that runs is a row here. The operator window is for one of them.",
+              "Jeder laufende Start ist hier eine Zeile. Das Operator-Fenster ist für einen davon."),
+             ("Select a running session.", "Wählen Sie eine laufende Sitzung."), "page:sandboxes"),
+        task("sandboxes", "operator_button", ("Operator mode", "Operator-Modus"),
+             ("Opens the window of the sandbox selected (also in a start's right click, a terminal tab's menu, the "
+              "Board's agent part and the tray). One window per sandbox; several at once, one per monitor.",
+              "Öffnet das Fenster der gewählten Sandbox (auch im Kontextmenü eines Starts, im Menü eines "
+              "Terminal-Tabs, am Agenten-Teil des Boards und im Infobereich). Ein Fenster pro Sandbox; mehrere zugleich, "
+              "eines pro Monitor."),
+             ("Press Operator mode.", "Drücken Sie Operator-Modus.")),
+        task("sandboxes", None, ("Its strip and its left bar", "Seine Leiste oben und links"),
+             ("The strip at the top always shows its questions, Layout, Security mode, its Kill switch and the "
+              "Emergency stop. The left bar folds: Agents, Files, Network, Approvals, Browser, Security, Resources, "
+              "Monitoring, Session & evidence - each opens a pane or acts for this sandbox alone.",
+              "Die Leiste oben zeigt immer ihre Fragen, Anordnung, Sicherheitsmodus, ihren Kill-Switch und den Notaus. "
+              "Die Leiste links klappt auf: Agenten, Dateien, Netzwerk, Freigaben, Browser, Sicherheit, Ressourcen, "
+              "Monitoring, Sitzung & Belege - jeder Abschnitt öffnet einen Bereich oder handelt nur für diese "
+              "Sandbox."),
+             ("Open the Network section and look at what it may reach.",
+              "Öffnen Sie den Abschnitt Netzwerk und sehen Sie, was sie erreichen darf.")),
+        task("sandboxes", None, ("Panes and layouts", "Bereiche und Anordnungen"),
+             ("Drag a pane by its title: onto another to tab them, to an edge to split, out of the window to float it. "
+              "Layout has four ready ones; what you arrange is kept for this sandbox.",
+              "Ziehen Sie einen Bereich an seinem Titel: auf einen anderen, um sie als Tabs zu stapeln, an einen Rand, "
+              "um zu teilen, aus dem Fenster hinaus, um ihn zu lösen. Anordnung hat vier fertige; was Sie anordnen, "
+              "wird für diese Sandbox gemerkt."),
+             ("Choose Layout › Analysis: Agent + Files + Network.",
+              "Wählen Sie Anordnung › Analyse: Agent + Dateien + Netzwerk.")),
+        task("sandboxes", None, ("Agents and their tasks", "Agenten und ihre Aufgaben"),
+             ("Each agent of the sandbox has a pane with a task field: typed into the lead's terminal, a companion's "
+              "one-shot run, a member's task on the team's task board. Add agent… adds one live into this sandbox (it "
+              "must be in the image) or as a helper beside it.",
+              "Jeder Agent der Sandbox hat einen Bereich mit einem Aufgabenfeld: in das Terminal der Leitung getippt, "
+              "als Einmal-Lauf eines Begleiters, als Aufgabe eines Mitglieds auf dem Aufgaben-Board. Agent hinzufügen… "
+              "bringt einen live in diese Sandbox (er muss im Image sein) oder als Helfer daneben."),
+             ("Send a short task to all agents.", "Senden Sie eine kurze Aufgabe an alle Agenten.")),
+        task("sandboxes", None, ("By keyboard", "Mit der Tastatur"),
+             ("At first the agent's terminal has the keyboard. Alt+Q (macOS: Control+Q) goes to its questions - Enter "
+              "allows once, Delete denies - and back once none waits; Ctrl+Tab goes from pane to pane; F1 its Help.",
+              "Zuerst hat das Terminal des Agenten die Tastatur. Alt+Q (macOS: Control+Q) führt zu ihren Fragen - "
+              "Eingabe erlaubt einmal, Entf lehnt ab - und zurück, sobald keine mehr wartet; Strg+Tab geht von "
+              "Bereich zu Bereich; F1 ihre Hilfe."),
+             ("Press Alt+Q in its window.", "Drücken Sie Alt+Q in ihrem Fenster.")),
+    )),
+    TaskTour("help-and-tips", Text("The Help area and the (?) buttons", "Die Hilfe und die (?)-Schaltflächen"),
              Text("Where every explanation is: the (?) next to each area and part, the Help page with every topic "
-                  "in English and German, and the tours.",
-                  "Wo jede Erklärung ist: das (?) neben jedem Bereich und Teil, die Seite Hilfe mit jedem Thema auf "
-                  "Englisch und Deutsch und die Touren."), (
+                  "and the tours.",
+                  "Wo jede Erklärung ist: das (?) neben jedem Bereich und Teil, die Seite Hilfe mit jedem Thema "
+                  "und die Touren."), (
         task("board", "view", ("A (?) everywhere", "Überall ein (?)"),
              ("Each page, area and board part has a small (?). It says what the thing is, what it is for, what "
               "happens when you use it, and the command-line option behind it.",
               "Jede Seite, jeder Bereich und jedes Teil des Boards hat ein kleines (?). Es sagt, was das Ding ist, "
               "wozu es dient, was passiert, wenn Sie es benutzen, und welche Option der Befehlszeile dahintersteht."),
-             ("Click the (?) in the corner of the board, or the one in a node's title band.",
-              "Klicken Sie das (?) in der Ecke des Boards oder das im Titelband eines Knotens."), "tip-opened"),
+             ("Click the (?) in the corner of the board, or the one in a part's title band.",
+              "Klicken Sie das (?) in der Ecke des Boards oder das im Titelband eines Teils."), "tip-opened"),
         task("help", "index", ("More in Help", "Mehr in der Hilfe"),
              ("More in Help in an explanation opens this page at the matching section.",
               "Mehr in der Hilfe in einer Erklärung öffnet diese Seite beim passenden Abschnitt."),
              ("Pick a section on the left.", "Wählen Sie links einen Abschnitt."), "page:help"),
         task("help", "search", ("Search", "Suchen"),
-             ("Type words: sections with all of them remain, in either language.",
-              "Geben Sie Wörter ein: Abschnitte mit allen bleiben übrig, in beiden Sprachen."),
+             ("Type words: sections with all of them remain, in any language of the help.",
+              "Geben Sie Wörter ein: Abschnitte mit allen bleiben übrig, in jeder Sprache der Hilfe."),
              ("Search for canary.", "Suchen Sie nach canary."), "help-search"),
         task("help", "language", ("Language", "Sprache"),
              ("The help follows the app's language; switch it here at any time.",
               "Die Hilfe folgt der Sprache der App; wechseln Sie sie hier jederzeit."),
-             ("Read a section in the other language.", "Lesen Sie einen Abschnitt in der anderen Sprache.")),
+             ("Read a section in another language.", "Lesen Sie einen Abschnitt in einer anderen Sprache.")),
         task("help", "tours", ("Tours", "Touren"),
              ("Start any tour from here; F1 starts the tour of the page you are on.",
               "Starten Sie hier jede Tour; F1 startet die Tour der Seite, auf der Sie sind."),
-             ("Start the tour of your own construct.", "Starten Sie die Tour zum eigenen Konstrukt.")),
+             ("Start the tour of your own board.", "Starten Sie die Tour zum eigenen Board.")),
     )),
 )}
 

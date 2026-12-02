@@ -10,6 +10,8 @@ host that answers as the other one (the same machine), older halves, a dropped l
 import contextlib
 import io
 import json
+import os
+from pathlib import Path
 import threading
 import time
 from types import SimpleNamespace
@@ -642,3 +644,27 @@ def test_a_link_ended_for_a_reason_is_never_a_lost_one(three):
     lost = here.Link(io.BytesIO(b""), Broken(), "host1")
     lost.event("ping", {})
     assert lost.closed.is_set() and lost.lost is True, "a write that fails by itself: the connection is lost"
+
+
+def test_a_canary_alarm_while_the_link_was_lost_suspends_the_rejoined_bridge(three, world):  # noqa: F811
+    """A canary of a side going off while its relayed bridge was down (the relaying machine asleep) is no event the
+    human has looked at: the rejoined half keeps the baseline it had, so the bridge comes back suspended with an
+    alarm - never active as if nothing happened. Before, the rejoin took the count of now as its baseline."""
+    alpha, beta = world.make("alpha"), world.make("beta")
+    data = world.add("host1:alpha", "host2:beta", "message")
+    ident = data["id"]
+    relay = world.broker(ident)
+    real = relay.establish
+
+    def gap(rejoin=False):  # (alpha reads a decoy while this machine is away)
+        if rejoin:
+            events = Path(os.environ["XDG_STATE_HOME"]) / "sandbox-ai/canaries/runs/session-alpha.events.jsonl"
+            events.parent.mkdir(parents=True, exist_ok=True)
+            events.write_text('{"event": "read"}\n')
+        return real(rejoin)
+    relay.establish = gap
+    three.connections[0][1].drop()
+    assert wait_for(lambda: state(three, "host1", ident).get("rejoins") == 1, 30), state(three, "host1", ident)
+    assert wait_for(lambda: state(three, "host1", ident)["state"] == "suspended", 15), state(three, "host1", ident)
+    assert "canary" in state(three, "host1", ident)["reason"]
+    assert any(note[2] for note in three.others["host1"].notes), "an alarm on alpha's host"

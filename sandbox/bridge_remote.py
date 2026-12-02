@@ -1357,6 +1357,7 @@ class Relay:
         reason = None
         try:
             while not self.stopping.is_set():
+                b.bound_log(b.bridge_dir(self.ident) / "broker.log")  # (the SSH processes' stderr: bounded)
                 reason = self.check()
                 if reason:
                     break
@@ -1740,13 +1741,17 @@ def rejoin_half(ident, body, link, refuse=lambda text: None):
     if mine["run"] != old[side]["run"]:
         raise ValueError(f"bridge {ident} is not rejoined: {shown(old[side]['name'])} runs another run now")
     mine["server"] = old[side]["server"]
+    # The canary events seen before the link was lost (at the start, or the human's resume): one that came in the gap
+    # is nobody's to have looked at, so it suspends the rejoined bridge with an alarm (Broker.check), as it would have.
+    seen = (old.get("canary_baseline") or {}).get(side)
+    baseline = seen if isinstance(seen, int) and not isinstance(seen, bool) and seen >= 0 else 0
 
     def reopen(current):
         if current.get("state") != "ended" or not current.get("link_lost"):
             raise ValueError(f"bridge {ident} changed meanwhile ({shown(current.get('state'), 20)})")
         current.update(state="starting", reason=None, ended=None, link_lost=None, rejoined=b.now_text(),
                        rejoins=int(current.get("rejoins") or 0) + 1,
-                       canary_baseline={side: b.canary_count(mine), far: 0})
+                       canary_baseline={side: min(baseline, b.canary_count(mine)), far: 0})
         current[side] = {**current[side], **mine}
     data = b.change(ident, reopen)
     broker = b.Broker(ident)

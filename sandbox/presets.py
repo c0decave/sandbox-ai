@@ -33,6 +33,11 @@ options that copy a login in are refused. Format (JSON):
    "values": {"samples": {"label": "Folder with the samples", "kind": "folder"}},
    "prompt": "...", "notes": ["..."], "translations": {"de": {"title": "...", "description": "..."}}}
 
+A folder value may have a default that needs no typing: a folder of yours below ~/sandbox-ai, named for the preset,
+with "create": true ({"kind": "folder", "default": "~/sandbox-ai/android-debugging/apks", "create": true}). The
+start that mounts it makes it when it is not there (empty, 0700; the launcher's check_mounts), also a start of the
+app's Board or on another host; any other default folder that is not there is said as missing, as before.
+
 A preset may propose a session bridge between its start and another running session (`sandbox-ai bridge add`):
   "values": {"coder": {"label": "The session to review", "kind": "session", "optional": true}},
   "bridge": {"peer": "{coder}", "allow": ["ask", "files:ro:src"], "direction": "out", "both": false, "ask": "first",
@@ -59,6 +64,24 @@ import stat
 import sys
 from types import SimpleNamespace
 
+
+def _lazy_regex():
+    """LazyRegex (lazyre.py: a pattern compiled at its first use, not at import), the one copy of this process."""
+    import sys
+    loaded = sys.modules.get("sandbox_ai_lazyre")
+    if loaded is None:
+        import importlib.util
+        import os
+        spec = importlib.util.spec_from_file_location(
+            "sandbox_ai_lazyre", os.path.join(os.path.dirname(os.path.realpath(__file__)), "lazyre.py"))
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_lazyre", loaded)
+    return loaded.LazyRegex
+
+
+LazyRegex = _lazy_regex()
+
 HERE = Path(__file__).resolve().parent
 BUILTIN = HERE / "presets"
 # The live check's results per built-in preset and backend (scripts/import_live_report.py from a report of
@@ -68,8 +91,8 @@ LIVE_SYMBOLS = {"green": "✓", "red": "✗"}
 FORMAT = "sandbox-ai preset"
 LIMIT = 256 << 10
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
-VALUE_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
-PLACEHOLDER = re.compile(r"\{([a-z][a-z0-9_]{0,31})\}")
+VALUE_NAME = LazyRegex(r"[a-z][a-z0-9_]{0,31}")
+PLACEHOLDER = LazyRegex(r"\{([a-z][a-z0-9_]{0,31})\}")
 KINDS = ("text", "folder", "file", "port", "device", "host", "secret", "llm", "vpn", "number", "session")
 # A preset's "bridge" (optional): a session bridge it PROPOSES between its start and another running session, the
 # value of kind session the human picks (never fixed in the file). Made only once the preset's own start runs, after
@@ -84,10 +107,10 @@ BRIDGE_LIMITS = {"rate": (1, 600), "size": (256, 256 << 10), "ask-timeout": (5, 
                  "daily": (64 << 10, 1 << 34)}  # bridge.LIMIT_RANGES
 BRIDGE_DIRECTIONS = ("out", "in")
 # --until in a preset: a duration (at least a minute) or HH:MM - never a date, which a preset passed on would outlive.
-BRIDGE_UNTIL = re.compile(r"([0-9]{1,6})([smhd])|(?:[01]?[0-9]|2[0-3]):[0-5][0-9]")
+BRIDGE_UNTIL = LazyRegex(r"([0-9]{1,6})([smhd])|(?:[01]?[0-9]|2[0-3]):[0-5][0-9]")
 UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 # A session as `bridge add` takes it: NAME of this machine or HOST:NAME of a host of `sandbox-ai hosts`.
-SESSION = re.compile(r"(?:[a-z0-9][a-z0-9_-]{0,31}:)?[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+SESSION = LazyRegex(r"(?:[a-z0-9][a-z0-9_-]{0,31}:)?[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 # Agents that take an MCP server while they run (bridge.py's warning; the others read theirs only when they start).
 LIVE_MCP_AGENTS = ("claude",)
 # The categories of presets, in the order they are listed (sandbox-ai presets list and categories, the app's gallery):
@@ -171,7 +194,7 @@ REFUSED = ("--copy-auth", "--auth-file", "--auth-from-session", "--import-codex-
            # (what a start lacks is fixed unasked only where the human said so: never by a preset passed on)
            "--fix", "--fix-only", "--fix-plan",
            # (the launcher's own word to an MCP server's sandbox: the run whose tunnel it borrows - vpn.validate_lent)
-           "--vpn-lent-by",
+           "--vpn-lent-by", "--team-member",
            "--preset-value", "--")
 # Your own presets (~/.config/sandbox-ai/presets, outside every workspace) are yours alone and never passed on: in them
 # you may also name the folders a start gets. Built-in presets and those of an extra directory may not.
@@ -221,13 +244,13 @@ def refused_flags(origin=None):
     """REFUSED for a preset from ORIGIN ("built-in", "extra", "yours"): yours may also set OWN_ALLOWED."""
     return tuple(flag for flag in REFUSED if origin != "yours" or flag not in OWN_ALLOWED)
 # A value of these kinds is checked before it goes into an option.
-CHECKS = {"port": re.compile(r"[1-9][0-9]{0,4}"), "number": re.compile(r"[0-9]+(?:\.[0-9]+)?"),
-          "host": re.compile(r"[A-Za-z0-9.:\[\]_-]{1,255}"), "secret": re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}"),
+CHECKS = {"port": LazyRegex(r"[1-9][0-9]{0,4}"), "number": LazyRegex(r"[0-9]+(?:\.[0-9]+)?"),
+          "host": LazyRegex(r"[A-Za-z0-9.:\[\]_-]{1,255}"), "secret": LazyRegex(r"[A-Za-z_][A-Za-z0-9_]{0,63}"),
           # An LLM server as --llm takes it: NAME, NAME:MODEL or NAME:MODEL,MODEL... (llm.py's NAME and MODEL_NAME;
           # qwen2.5-coder:7b, org/Model-GGUF).
-          "llm": re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}(?::[\w.:/@+-]{1,200}(?:,[\w.:/@+-]{1,200}){0,49})?",
+          "llm": LazyRegex(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}(?::[\w.:/@+-]{1,200}(?:,[\w.:/@+-]{1,200}){0,49})?",
                             re.ASCII),
-          "vpn": re.compile(r"[A-Za-z0-9_.-]{1,64}"), "session": SESSION}
+          "vpn": LazyRegex(r"[A-Za-z0-9_.-]{1,64}"), "session": SESSION}
 
 
 def config_home():
@@ -380,9 +403,15 @@ def problems(document, where="preset", origin=None):
     for name, spec in values.items():
         if not VALUE_NAME.fullmatch(name) or not isinstance(spec, dict) or spec.get("kind", "text") not in KINDS \
                 or not isinstance(spec.get("label", ""), str) or set(spec) - {"label", "kind", "default", "optional",
-                                                                             "hint", "vpn_type"}:
+                                                                             "hint", "vpn_type", "empty", "create"} \
+                or not isinstance(spec.get("empty", ""), str) or ("empty" in spec and not spec.get("optional")):
             found.append(f"{where}: value {name!r} needs a label, a kind ({', '.join(KINDS)}) and may have a "
-                         "default, optional, hint and (kind vpn) vpn_type")
+                         "default, optional, hint, (kind vpn) vpn_type, (an optional one) empty: what is lost "
+                         "without it, and (a folder with a default) create: true")
+        elif "create" in spec and (spec["create"] is not True or spec.get("kind") != "folder"
+                                   or not own_default_folder(spec.get("default"))):
+            found.append(f"{where}: value {name!r}: create (true: the default folder is made when it is not there) is "
+                         f"for a value of kind folder whose default is a folder below {DEFAULT_FOLDERS}/")
         elif "vpn_type" in spec and (spec.get("kind") != "vpn" or not isinstance(spec["vpn_type"], str)
                                      or not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", spec["vpn_type"])):
             found.append(f"{where}: value {name!r}: vpn_type (the type its VPN profile must have, e.g. tor) is for a "
@@ -885,11 +914,32 @@ def parse_values(pairs):
     return values
 
 
+# A folder value whose default sandbox-ai makes ("create": true): a folder of your own below this one, named for
+# the preset (~/sandbox-ai/android-debugging/apks) - where you put what the preset works on, without a folder to
+# type (the user 2026-11-29, who had typed /work/apk for android-debugging's APKs: "warum haben wir für sowas nicht
+# funktionierende default werte???"). In your HOME and plain to see, not in sandbox-ai's own data: what you put
+# there is yours, and a sandbox given it gets nothing of sandbox-ai's. The start that mounts it makes it when it is
+# not there (the launcher's check_mounts: MANAGED_FOLDERS), also a start of the app's Board or on another host.
+DEFAULT_FOLDERS = "~/sandbox-ai"
+
+
+def own_default_folder(default):
+    """Whether DEFAULT (a value's default) is a folder below DEFAULT_FOLDERS, each part a plain name: what a preset
+    may ask sandbox-ai to make ("create")."""
+    if not isinstance(default, str) or not default.startswith(DEFAULT_FOLDERS + "/"):
+        return False
+    parts = default[len(DEFAULT_FOLDERS) + 1:].split("/")
+    return 1 <= len(parts) <= 4 and all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", part) for part in parts)
+
+
 def absent_default(spec, value):
     """True when VALUE (expanded) is the default path of a folder, file or device value SPEC and nothing is there:
-    a preset's guess about your computer that does not hold here (given in the app's form or not)."""
+    a preset's guess about your computer that does not hold here (given in the app's form or not). Never a default
+    sandbox-ai makes itself ("create": the start that mounts it makes it)."""
     default = spec.get("default")
     if spec.get("kind") not in ("folder", "file", "device") or default in (None, ""):
+        return False
+    if spec.get("create") is True and spec.get("kind") == "folder" and own_default_folder(default):
         return False
     return value == os.path.expanduser(str(default)) and not os.path.lexists(value)
 
@@ -910,6 +960,9 @@ def checked_values(preset, given, notes=None):
         if value is None or value == "":
             if not spec.get("optional") and spec.get("kind") != "session":  # (a session: picked once the start runs)
                 unset.append(name)
+            elif spec.get("empty") and notes is not None and (name in given or spec.get("default") not in (None, "")):
+                # Left empty on purpose where it has a default (android-debugging's kvm): what is lost, said.
+                notes.append(f"preset {preset['id']}: {name} is empty: {spec['empty']}")
             continue
         value = str(value)
         kind = spec.get("kind", "text")
@@ -925,8 +978,11 @@ def checked_values(preset, given, notes=None):
                 if not spec.get("optional"):
                     absent.append(name)
                 elif notes is not None:
-                    notes.append(f"preset {preset['id']}: {name}: {spec['default']} does not exist here, left out "
-                                 f"(another one: --preset-value {name}=PATH)")
+                    notes.append(f"preset {preset['id']}: {name}: {spec['default']} does not exist here, left out"
+                                 + (f": {spec['empty']}" if spec.get("empty") else "")
+                                 + f" (another one: --preset-value {name}=PATH"
+                                 + (f"; without one on purpose: --preset-value {name}=" if spec.get("empty") else "")
+                                 + ")")
                 continue
         if any(ord(c) < 32 for c in value):
             raise ValueError(f"preset {preset['id']}: {name} contains control characters")
@@ -942,10 +998,32 @@ def checked_values(preset, given, notes=None):
     return values, found
 
 
+def unset_values(preset, given):
+    """[(name, spec)] of the values of PRESET that only you can give and nothing gives: not optional, not given, no
+    default (a free text - a task, a question, a target - that has none to guess)."""
+    return [(name, spec) for name, spec in preset.get("values", {}).items()
+            if not spec.get("optional") and spec.get("kind") != "session"
+            and given.get(name, spec.get("default")) in (None, "")]
+
+
+class NeedsValues(ValueError):
+    """A refusal because values of a preset are not given (resolved_values): what the human can only say. The launcher
+    asks for them on a terminal, and lists each as a fix of the start's plan (fixes.py kind "value", manual) - never a
+    bare refusal. PRESET: its id; UNSET: [(name, spec)]."""
+
+    def __init__(self, message, preset, unset):
+        super().__init__(message)
+        self.preset, self.unset = preset, list(unset)
+
+
 def resolved_values(preset, given, notes=None):
-    """{name: value} for every placeholder (checked_values); ValueError naming what is missing or wrong."""
+    """{name: value} for every placeholder (checked_values); ValueError naming what is missing or wrong - NeedsValues
+    where a value is only yours to give."""
     values, found = checked_values(preset, given, notes)
     if found:
+        unset = unset_values(preset, given)
+        if unset:
+            raise NeedsValues("; ".join(found), preset["id"], unset)
         raise ValueError("; ".join(found))
     return values
 
@@ -967,9 +1045,39 @@ def expand(preset, given=None, extras=True):
             continue
         result.append(PLACEHOLDER.sub(lambda m: values[m.group(1)], option))
         index += 1
+    result = without_dropped_links(options, result)
     if not extras:
         return result
     return result + extras_of(preset, values)
+
+
+def option_pairs(tokens, flag):
+    """[(index, value)] of FLAG VALUE and FLAG=VALUE among TOKENS."""
+    found = []
+    for index, token in enumerate(tokens):
+        if token == flag and index + 1 < len(tokens):
+            found.append((index, tokens[index + 1]))
+        elif str(token).startswith(flag + "="):
+            found.append((index, str(token)[len(flag) + 1:]))
+    return found
+
+
+def without_dropped_links(options, result):
+    """RESULT (a preset's options expanded) without the --mcp-service links to a --service of the preset that the
+    expansion left out (an optional value not given - android-debugging without the emulator): the link goes with
+    its service, never refused for it. A link to a service the preset never had stays (the start refuses it)."""
+    def service(value):
+        return str(value).partition(":")[0]
+    kept = {service(value) for _, value in option_pairs(result, "--service")}
+    dropped = {service(value) for _, value in option_pairs(list(options), "--service")
+               if not PLACEHOLDER.search(service(value))} - kept
+    if not dropped:
+        return result
+    gone = set()
+    for index, value in option_pairs(result, "--mcp-service"):
+        if str(value).partition("=")[2].partition(":")[0] in dropped:
+            gone.update({index, index + 1} if result[index] == "--mcp-service" else {index})
+    return [token for index, token in enumerate(result) if index not in gone]
 
 
 def extras_of(preset, values):
@@ -1161,7 +1269,7 @@ def variant_missing(variant, agent=None):
     except (ValueError, OSError):
         return []
     who = agent or "AGENT"
-    if variant in images.RECIPES:
+    if variant in images.all_recipes():
         return [f"the image variant {variant} is not made yet: sandbox-ai images recipe {variant} --from {who} && "
                 f"sandbox-ai build {variant}"]
     return [f"the image variant {variant} is not made yet: sandbox-ai images new {variant} --from {who}, then "

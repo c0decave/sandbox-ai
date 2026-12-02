@@ -44,6 +44,7 @@ HERE = Path(__file__).resolve().parent
 PREFIX = "sandbox-ai: "
 PROMPT, MORE = "dsh> ", "...> "
 BLOCK = '"""'
+WEB_LOG_LIMIT = 4 << 20  # bytes of sandbox-ai-web.log before it becomes sandbox-ai-web.log.1 and a new one begins
 CANCEL_GRACE = 5  # seconds DSH has after Ctrl+C (SIGINT) before SIGTERM, and as much again before SIGKILL
 TOOL_LINES, LINE_WIDTH = 8, 240
 NOT_THERE = re.compile(r'session "[^"]*" does not exist')
@@ -294,18 +295,30 @@ class Chat:
                       f"tab); its log: {log_path}")
 
         def pump(web):
+            stream = log
+            size = log.tell() if log else 0
             for raw in web.stdout:
                 text = raw.decode("utf-8", "replace").rstrip("\r\n")
-                if log:
-                    log.write(text + "\n")
-                    log.flush()
+                if stream:
+                    stream.write(text + "\n")
+                    stream.flush()
+                    size += len(text.encode("utf-8", "replace")) + 1
+                    if size > WEB_LOG_LIMIT:
+                        # Past the limit (the log is appended to by every chat, and a web UI lives as long as one): the
+                        # log so far is the older part, log.1 (replacing the one before), a new one begins.
+                        stream.close()
+                        try:
+                            os.replace(log_path, log_path.with_name(log_path.name + ".1"))
+                            stream, size = open(log_path, "a", encoding="utf-8"), 0
+                        except OSError:
+                            stream = None
                 if text.startswith(PREFIX):
                     self.out.write(text, "2")
             status = web.wait()
             if self.web is web:
                 self.out.note(f"the web UI ended (status {status}); its log: {log_path}")
-            if log:
-                log.close()
+            if stream:
+                stream.close()
         threading.Thread(target=pump, args=(self.web,), daemon=True).start()
 
     def stop(self):

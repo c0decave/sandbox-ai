@@ -77,8 +77,12 @@ def test_a_domain_below_a_country_suffix_is_one_domain():
 def test_the_wildcards_conditions_name_the_domain():
     with pytest.raises(ValueError, match=r"^--allow-domain example\.org needs the sandbox's questions"):
         s.validate(parsed("--allow-domain", "example.org", "--ask", "off"))
-    with pytest.raises(ValueError, match=r"^--allow-domain example\.org with --dns or --nameserver"):
-        s.validate(parsed("--allow-domain", "example.org", "--dns"))
+    # Real DNS: the names below it open as their connections prove them (address_by_name verified, the default);
+    # with address_by_name ask nothing would open them (tests/test_domain_with_dns.py).
+    s.validate(parsed("--allow-domain", "example.org", "--dns"))
+    with pytest.raises(ValueError, match=r"^--allow-domain example\.org cannot be combined with --dns while "
+                                         r"address_by_name is ask"):
+        s.validate(parsed("--allow-domain", "example.org", "--dns", "--address-by-name", "ask"))
     # As with --allow-host '*.DOMAIN': every destination is open anyway.
     s.validate(parsed("--allow-domain", "example.org", "--ask", "off", "--egress-all-allow"))
     with pytest.raises(ValueError, match="--offline conflicts"):
@@ -190,7 +194,7 @@ def test_net_allow_refuses_what_the_start_refuses(sandbox, capsys):  # noqa: F81
     record = json.loads((sandbox["run"] / "run.json").read_text())
     (Path(record["session_dir"]) / "resolv.conf").write_text("nameserver 1.1.1.1\n")
     assert tn.run_net(["allow", "--allow-domain", "example.org"])[0] == 1
-    assert "past its DNS stub" in capsys.readouterr().err
+    assert "started with real DNS (--dns or --nameserver) and address_by_name ask" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("mode", ["high", "paranoid"])

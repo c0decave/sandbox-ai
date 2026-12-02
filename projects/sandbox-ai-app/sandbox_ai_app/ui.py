@@ -19,52 +19,63 @@ from PySide6.QtGui import QAction, QActionGroup, QBrush, QCloseEvent, QColor, QF
 from PySide6.QtWidgets import (
     QStyleOptionComboBox, QStylePainter,
     QApplication, QCheckBox, QComboBox, QCompleter, QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QHBoxLayout,
-    QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox,
+    QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu,
     QPlainTextEdit, QProgressBar,
     QPushButton,
     QDockWidget, QFrame, QScrollArea, QSizePolicy, QSpinBox, QSplitter, QStackedWidget, QStyle, QSystemTrayIcon, QTabBar,
     QTabWidget, QToolButton, QTreeView, QVBoxLayout, QWidget,
 )
 
-from . import applog, backend, button_icons, i18n, notifications, terminal, theme, widgets
+from . import l10n
+from . import agents_live_view, applog, backend, button_icons, i18n, notifications, stop_keep, terminal, theme, widgets
+from . import why_view
 from . import ask_choice as AC  # (each row of the Sandboxes tree: not imported again per row)
+from .decide_field import DecideField as DecideFieldType  # (--decide's drop-downs: OptionsForm.values)
 from . import bridges as BR
 from .files import printable, printable_text
 from .host_choice import HostFollow, follow_note, on_host
 from .name_fields import NameField
 from .state import choose_folder
 from .i18n import N_, tr
+from .lazy import lazy, lazy_module
 from .short_notices import short_notice
-from .activity_page import ActivityPage
-from .traffic_page import TrafficPage
 from . import mcp_fields as MF
-from .mcp_copy_view import McpCopyDialog, copy_question
 from . import remote_chooser as RC
 from .board_view import BoardPage, HostCombo
 from . import copying, dock_fold, drafts, help_view, labels, short_notices, storage_hosts
 from . import device_picker as DP
 from .prerequisites import Prerequisites
+from . import prerequisites as PREREQ
 from .session_start import SessionStart, StartTab
 from . import board_follow, start_link
 from .start_link import CommandEdit, StartLink, ViewSwitch
 from . import presets as PR
 from . import project_trust as PT
-from .hosts_page import HostsPage
-from .kits_page import KitsPage
 from .state import State, scrub_arguments
-from .pages import ApprovalsPage, CredentialsPage, ImagesPage, StatisticsPage
-from .files_page import FilesPage
+from .pages import ApprovalsPage, StatisticsPage
 from .reviews import REVIEW_PATHS, home_review, restorable_paths, review_refusal
+from .session_components import SessionComponents
 from .start_tree import (
-    ID_ROLE, KEY_ROLE, KIND_ROLE, ORPHANS, StartTree, id_host, orphans, owners, related, row_id,
+    ID_ROLE, KEY_ROLE, KIND_ROLE, ORPHANS, SearchEdit, StartTree, id_host, orphans, owners, related, row_id,
 )
 from . import wizard_llm as WL
 from .widgets import (
     MONO, AsyncCommand, MessageText, ago, StartControls, ThreadCall, append_rows, ask_first, background, busy, confirm,
-    explanation, fill, find_row, fit_columns, flow, inform, local_time, outcome, plain_label, report_each, row_key,
-    run_each, safe_tooltip, selected, selected_rows, set_enabled, several, show_text, table, warn, shown_as_text,
+    explanation, fill, find_row, fit_columns, flow, inform, key_text, local_time, outcome, plain_label, report_each,
+    row_key, run_each, safe_tooltip, selected, selected_rows, set_enabled, several, show_text, table, warn, shown_as_text,
     tame_combos, working,
 )
+
+# Pages made after the first paint: their modules load when the page is first made (lazy.py), not with the window.
+lazy(globals(), "ActivityPage", ".activity_page")
+lazy(globals(), "TrafficPage", ".traffic_page")
+lazy(globals(), "HostsPage", ".hosts_page")
+lazy(globals(), "KitsPage", ".kits_page")
+lazy(globals(), "FilesPage", ".files_page")
+lazy(globals(), "CredentialsPage", ".credentials_page")
+lazy(globals(), "ImagesPage", ".images_page")
+lazy(globals(), "McpCopyDialog", ".mcp_copy_view")
+lazy(globals(), "copy_question", ".mcp_copy_view")
 
 CONNECTIONS_LIMIT = 5000  # records the Connections page keeps (backend.read_connections reads as many)
 FILTER_PAUSE = 200  # ms after the last key before a filter of the Connections page is applied
@@ -231,8 +242,9 @@ class ListField(QWidget):
             layout.addWidget(self.pick, alignment=Qt.AlignmentFlag.AlignTop)
             self.set_choices(None)
 
-    def set_choices(self, names, where="", problem=None):
-        """The names the pick button offers (None: not read yet), those of WHERE ("this computer" or a host)."""
+    def set_choices(self, names, host=None, problem=None):
+        """The names the pick button offers (None: not read yet), those of HOST ("local": this computer)."""
+        from .name_fields import add_text, none_text
         if self.pick is None:
             return
         menu = self.pick.menu()
@@ -243,11 +255,12 @@ class ListField(QWidget):
             hint = OptionsForm.NONE_YET.get(self.option)
             text = (tr("Could not be read: {error}", error=problem) if problem else
                     tr("Reading…") if names is None else
-                    f"{tr('None on {host}', host=where)} - {tr(hint)}" if hint else tr("None on {host}", host=where))
+                    f"{none_text(host)} - {tr(hint)}" if hint else none_text(host))
             menu.addAction(text).setEnabled(False)
         self.pick.setToolTip(safe_tooltip(
-            tr("Add a service of one of your images on {host}", host=where) if self.option == "--service" and where else
-            tr("Add one that {host} has", host=where) if where else tr("Add one")))
+            (tr("Add a service of one of your images on this computer") if host == LOCAL else
+             tr("Add a service of one of your images on {host}", host=printable(host)))
+            if self.option == "--service" and host else add_text(host) if host else tr("Add one")))
 
     def add(self, value):
         if self.option in OptionsForm.SECRET_CHOICES:  # a secret's name: HOST=NAME, URL=NAME or NAME (name_fields)
@@ -457,6 +470,13 @@ class OptionLabel(QWidget):
             self.title.style().polish(self.title)
 
 
+# --browser's Tor Browser in a chooser: why it is greyed out without a VPN profile, and what it is once there is one.
+TOR_BROWSER_WHY = N_("Only with a Tor profile as the VPN: Tor Browser starts no tor of its own, it reaches the "
+                     "internet only through the Tor container's SocksPort")
+TOR_BROWSER_TIP = N_("Tor Browser (sandbox-ai build torbrowser): for you alone, with a Tor profile as the VPN; past "
+                     "the connection proxy - not inspected")
+
+
 class OptionsForm(QTabWidget):
     """Every launcher option, grouped; built from the launcher's own parser (its help texts are sandbox-ai's)."""
     changed = Signal()
@@ -467,6 +487,7 @@ class OptionsForm(QTabWidget):
         widgets.arrow_tabs(self)  # (the app's tab row: arrows at its end when the tabs do not fit)
         self.options, self.widgets, self.labels = options, {}, {}
         self.changed.connect(self.mark_dangerous)
+        self.changed.connect(self.sync_tor_browser)
         groups = {}
         for option in options:
             groups.setdefault(option.group, []).append(option)
@@ -495,6 +516,7 @@ class OptionsForm(QTabWidget):
             scroll.setWidgetResizable(True)
             scroll.setWidget(page)
             self.addTab(scroll, tr(GROUP_TITLES.get(title, title)).replace("&", "&&"))  # & would mark a shortcut
+        self.sync_tor_browser()
 
     def show_flags(self):
         """The setting show_flags changed: each row's option (--…) below its name and in its tooltip, or not."""
@@ -506,6 +528,20 @@ class OptionsForm(QTabWidget):
             tip = safe_tooltip(labels.tip(label.flag.text(), option.help))
             label.setToolTip(tip)
             widget.setToolTip(tip)
+
+    def sync_tor_browser(self):
+        """--browser's Tor Browser offered only with a VPN profile chosen (its type, Tor, the launcher checks): greyed
+        out with why otherwise - kept when chosen already, so that the start says what is missing."""
+        box, vpn = self.widgets.get("--browser"), self.widgets.get("--vpn")
+        if not isinstance(box, QComboBox) or vpn is None or len(self.widgets) < len(self.options):
+            return
+        index = box.findText("torbrowser")
+        if index < 0:
+            return
+        text = vpn.currentText() if hasattr(vpn, "currentText") else vpn.text() if hasattr(vpn, "text") else ""
+        chosen = bool(str(text).strip())
+        widgets.set_row_enabled(box, index, chosen or box.currentText() == "torbrowser")
+        widgets.set_row_tip(box, index, tr(TOR_BROWSER_TIP if chosen else TOR_BROWSER_WHY))
 
     def mark_dangerous(self):
         """The options that weaken the sandbox (labels.DANGEROUS) in the warning colour while they are set."""
@@ -524,8 +560,8 @@ class OptionsForm(QTabWidget):
     NONE_YET = {"--service": N_("the Images page, Your images, adds one"),
                 "--image-variant": N_("the Images page, New variant, makes one"),
                 "--image": N_("the Images page builds the agents' images"),
-                "--vpn": N_("the VPN page adds one"), "--mcp": N_("the MCP servers page adds one"),
-                "--kit": N_("the Kits & plugins page adds one"), "--identity": N_("the Identities page adds one")}
+                "--vpn": N_("Credentials › VPN adds one"), "--mcp": N_("the MCP servers page adds one"),
+                "--kit": N_("the Kits & plugins page adds one"), "--identity": N_("Credentials › Identities adds one")}
     SECRET_CHOICES = ("--secret-env", "--api-key", "--git-token-secret")  # their values name a secret of that host
 
     def widget_for(self, option):
@@ -592,6 +628,9 @@ class OptionsForm(QTabWidget):
             widget.changed.connect(self.changed)
         elif option.kind == "list" and option.long == "--rules":  # what to enter, a starter, the launcher's check
             widget = RulesField(self)
+            widget.changed.connect(self.changed)
+        elif option.kind == "list" and option.long == "--decide":  # a drop-down per kind (Ask, Allow, Deny)
+            widget = DecideFieldType()
             widget.changed.connect(self.changed)
         elif option.kind == "list" and option.long == "--hide":  # globs, the usual secret files suggested
             from . import rules_tools
@@ -663,12 +702,12 @@ class OptionsForm(QTabWidget):
     def set_choices(self, host, found, problems):
         """The choosers' entries: FOUND ({option: [name]} of host_start_choices; None: being read), PROBLEMS ({option:
         why a list could not be read})."""
-        where = tr("this computer") if host == "local" else printable(host)
+        from .name_fields import count_text, none_text, reading_text
         for long in self.HOST_CHOICES:
             widget = self.widgets.get(long)
             names = None if found is None else found.get(long, [] if long not in problems else None)
             if isinstance(widget, ListField):
-                widget.set_choices(names if names is not None or long not in problems else [], where,
+                widget.set_choices(names if names is not None or long not in problems else [], host,
                                    problems.get(long))
             elif isinstance(widget, QComboBox) and widget.isEditable():
                 current = widget.currentText()
@@ -681,15 +720,15 @@ class OptionsForm(QTabWidget):
                     if hasattr(widget, "completions"):
                         widget.completions.setStringList(list(names or []))
                     if names == [] and long in self.NONE_YET:  # none there: where one is added (greyed)
-                        widget.addItem(f"{tr('None on {host}', host=where)} - {tr(self.NONE_YET[long])}")
+                        widget.addItem(f"{none_text(host)} - {tr(self.NONE_YET[long])}")
                         widgets.set_row_enabled(widget, widget.count() - 1, False)
                     widget.setCurrentText(current)  # what was typed or chosen stays, also a name it lacks
                 finally:
                     widget.blockSignals(False)
                 option = next(o for o in self.options if o.long == long)
-                note = (tr("Reading what {host} has…", host=where) if names is None and long not in problems else
+                note = (reading_text(host) if names is None and long not in problems else
                         tr("Could not be read: {error}", error=problems[long]) if long in problems else
-                        tr("{count} on {host}", count=len(names), host=where))
+                        count_text(host, len(names)))
                 widget.setToolTip(safe_tooltip(f"{option.help}\n{note}" if option.help else note))
 
     def values(self):
@@ -700,7 +739,7 @@ class OptionsForm(QTabWidget):
                 result[option.long] = widget.isChecked()
             elif isinstance(widget, QComboBox):
                 result[option.long] = widget.currentText()
-            elif isinstance(widget, (ListField, RulesField, DeviceField, PathField, MultiChoice)):
+            elif isinstance(widget, (ListField, RulesField, DeviceField, PathField, MultiChoice, DecideFieldType)):
                 result[option.long] = widget.value()
             else:
                 result[option.long] = widget.text()
@@ -757,7 +796,7 @@ class OptionsForm(QTabWidget):
                                            Qt.ItemDataRole.ToolTipRole)
                     widget.setEnabled(True)
                 widget.setCurrentText(text)
-            elif isinstance(widget, (ListField, RulesField, DeviceField, MultiChoice)):
+            elif isinstance(widget, (ListField, RulesField, DeviceField, MultiChoice, DecideFieldType)):
                 widget.set_value(value or [])
             elif isinstance(widget, PathField):
                 widget.set_value(value)
@@ -832,10 +871,10 @@ class LaunchPage(Prerequisites, SessionStart, QWidget):
         # Right beside the agent: the model it works with, its own provider or a server of yours (--llm).
         self.model_choice = QComboBox()
         self.model_choice.setMinimumWidth(200)
-        self.model_choice.setToolTip(tr("The agent's own provider (cloud), or a model server of yours (sandbox-ai "
+        self.model_choice.setToolTip(tr("The agent's own provider (cloud), or an LLM server of yours (sandbox-ai "
                                         "llm): --llm NAME[:MODEL], without --model"))
         self.model_only = QCheckBox(tr("only this server"))
-        self.model_only.setToolTip(tr("--no-provider-defaults: the agent reaches the model server and nothing else"))
+        self.model_only.setToolTip(tr("--no-provider-defaults: the agent reaches the LLM server and nothing else"))
         # The picker beside it: every model with search, sorts and its tags (text, code, vision ...): model_picker.py
         from .model_picker import picker_button
         self.model_picker = picker_button(
@@ -901,8 +940,8 @@ class LaunchPage(Prerequisites, SessionStart, QWidget):
                                          "the app's own and yours. What it leaves to you is asked for."))
         self.preset_choice.activated.connect(lambda _index: self.preset_picked())
         self.preset_gallery_button = QPushButton(tr("Gallery…"))
-        self.preset_gallery_button.setToolTip(tr("The presets of the chosen host with a picture of each board, their "
-                                                 "scores and what they need"))
+        self.preset_gallery_button.setToolTip(tr("Show the presets of the chosen host, each with a picture of its "
+                                                 "board, its score and what it needs"))
         self.preset_gallery_button.clicked.connect(lambda _=False: self.open_preset_gallery())
         self.preset_note = plain_label(role="secondary")
         self.preset_note.hide()
@@ -959,8 +998,8 @@ class LaunchPage(Prerequisites, SessionStart, QWidget):
         self.line_note.hide()
         self.line_text = ""  # the line as typed while it cannot be read (update_preview leaves it to the human)
         self.board_button = QPushButton(tr("Show on the Board"))
-        self.board_button.setToolTip(tr("The Board view of this start: its parts, every finding, and what a start "
-                                        "that waits is preparing"))
+        self.board_button.setToolTip(tr("Switch to the Board view of this start: its parts, every finding, and what a "
+                                        "start that waits is preparing"))
         self.board_button.clicked.connect(lambda _=False: self.view_wanted.emit("board"))
         self.board_button.hide()
         note_row = QHBoxLayout()
@@ -1297,9 +1336,12 @@ class LaunchPage(Prerequisites, SessionStart, QWidget):
             self.set_option("--preset-value", pairs)
             left = [name for marker, name in preset.value_names if not values.get(marker)
                     and not next((p.optional for p in preset.placeholders if p.marker == marker), False)]
-            notes.insert(0, tr("--preset {name}: the sandbox-ai on {host} applies it at the start (its options, MCP "
-                               "servers and ruleset); the options here come on top.", name=printable(preset.name),
-                               host=tr("this computer") if host == LOCAL else printable(host)))
+            notes.insert(0, tr("--preset {name}: the sandbox-ai on this computer applies it at the start (its options, "
+                               "MCP servers and ruleset); the options here come on top.", name=printable(preset.name))
+                         if host == LOCAL else
+                         tr("--preset {name}: the sandbox-ai on {host} applies it at the start (its options, MCP "
+                            "servers and ruleset); the options here come on top.", name=printable(preset.name),
+                            host=printable(host)))
         else:
             board = PR.build(self.sai, preset, None, agent=self.agent.currentText(), values=values)
             kept = self.form.values().get("--workspace") or []
@@ -1310,7 +1352,7 @@ class LaunchPage(Prerequisites, SessionStart, QWidget):
             left = [marker for marker, _ in B.placeholders(board)]
             if preset.servers or preset.rules is not None:
                 notes.append(tr("Its own MCP servers and ruleset belong in the project's file: create it on the Board "
-                                "(New from preset) to have them; only its options are here."))
+                                "(New from preset…) to have them; only its options are here."))
         if left:
             notes.append(tr("Still to fill in: {list}", list=", ".join(printable(m) for m in left)))
         self.show_preset_note(" ".join(notes), "notice-warn" if left else "secondary")
@@ -1506,7 +1548,7 @@ class LaunchPage(Prerequisites, SessionStart, QWidget):
         self.use_case_choice.setEnabled(knows)
         self.use_case_choice.setToolTip(safe_tooltip(
             self.use_case_tip if knows else
-            tr("No model server of yours read yet (Model servers page), or this sandbox-ai has no use cases "
+            tr("No LLM server of yours read yet (LLM servers page), or this sandbox-ai has no use cases "
                "(sandbox-ai llm recommend)") if UC.OPTION in self.form.widgets else
             tr("This sandbox-ai has no use cases yet (sandbox-ai llm recommend): update it")))
         chosen = next((entry for entry in found or [] if entry["use_case"] == current), None)
@@ -1964,10 +2006,11 @@ class LaunchPage(Prerequisites, SessionStart, QWidget):
                 return
             rows, templates = result if error is None and isinstance(result, tuple) else (None, set())
             if error is not None or not isinstance(rows, list):
-                warn(self, title, tr("Your images on {host} could not be read (sandbox-ai images list), so the "
-                                     "services' images are not checked: {error}",
-                                     host=tr("this computer") if host == LOCAL else printable(host),
-                                     error=printable_text(error)[-300:] if error is not None else "?"))
+                error = printable_text(error)[-300:] if error is not None else "?"
+                warn(self, title, tr("Your images on this computer could not be read (sandbox-ai images list), so "
+                                     "the services' images are not checked: {error}", error=error) if host == LOCAL
+                     else tr("Your images on {host} could not be read (sandbox-ai images list), so the services' "
+                             "images are not checked: {error}", host=printable(host), error=error))
                 return
             mine = {str(row.get("name")) for row in rows if isinstance(row, dict)}
             problems = B.service_image_problems(self.sai, specs, mine, templates)
@@ -2329,6 +2372,10 @@ class LaunchPage(Prerequisites, SessionStart, QWidget):
         """The start itself, once every check passed: its command in a terminal (a tab of the app or a window)."""
         try:
             host, agent = self.host(), self.agent.currentText()
+            if session and not backend.session_of_start(self.argv(), session):
+                applog.log("INFO", "start", "the start is a probe (--probe) or a dry run: it starts no session, so it "
+                                            f"goes without the session name {printable(session)}")
+                session = None
             ended = self.start_watch(host, agent, session, embedded,
                                      lambda name: self.start(name, embedded)) if embedded else None
             if host != LOCAL:  # ssh -tt there: its tmux keeps an interactive start when the tab closes
@@ -2365,8 +2412,7 @@ class LaunchPage(Prerequisites, SessionStart, QWidget):
         document, main = self.sai.project_document(self.agent.currentText(), self.options, self.form.values(),
                                                    self.agent_arguments())
         if not main:
-            QMessageBox.information(self, tr("Project configuration"),
-                                    tr("Choose a workspace first: the file is written there."))
+            widgets.inform(self, tr("Project configuration"), tr("Choose a workspace first: the file is written there."))
             return
         if not self.folder_made(self.write_project):
             return
@@ -2411,12 +2457,13 @@ def given_network(text):
 
 
 class NetworkDialog(QDialog):
-    def __init__(self, parent, presets, title, supported=None, current=None, op="allow", draft=None):
+    def __init__(self, parent, presets, title, supported=None, current=None, op="allow", draft=None, prefill=None):
         """CURRENT (given_network): what the run may reach now - shown above; to allow (OP), its host sets ticked and
         greyed, so a second Erlauben… never looks as if the first was lost, and only what is new is sent; to revoke,
         the host sets it does not have greyed. DRAFT: the key of what was typed and not sent (drafts.py), filled in
         again. A Git login or an API key is given from Credentials (one place for them, 2026-11-24): Git login or API
-        key… closes this dialog (what was typed is kept) with WANTS_CREDENTIALS set."""
+        key… closes this dialog (what was typed is kept) with WANTS_CREDENTIALS set. PREFILL (Add a release… of a
+        question): {"hosts": [...], "tcp": [...]} typed in already, over a draft; the domains field stays empty."""
         super().__init__(parent)
         self.setWindowTitle(title)
         self.supported = set(supported or ())
@@ -2470,9 +2517,10 @@ class NetworkDialog(QDialog):
         self.nameservers.setToolTip(safe_tooltip(tr("Resolvers instead of the defaults (--nameserver; implies real "
                                                     "DNS), separated by commas or spaces")))
         self.keep = QCheckBox(tr("Keep it for later starts (into the project's .sandbox-ai.json)"))
-        self.keep.setToolTip(safe_tooltip(tr("net allow --keep: the options go into the project's .sandbox-ai.json, "
-                                             "only while that file is exactly what you trusted (the new file is "
-                                             "trusted at once); logins are kept as references, never as tokens")))
+        self.keep.setToolTip(safe_tooltip(tr("Also keep them for later starts: the options go into the project's "
+                                             ".sandbox-ai.json, only while that file is exactly what you trusted "
+                                             "(the new file is trusted at once); logins are kept as references, "
+                                             "never as tokens (net allow --keep)")))
         if "--allow-host-port" in self.supported:
             form.addRow(tr("Ports on this computer"), self.host_ports)
         if "--dns" in self.supported:
@@ -2520,6 +2568,10 @@ class NetworkDialog(QDialog):
             "hosts": self.hosts, "tcp": self.tcp, "nets": self.nets, "domains": self.domains,
             "host_ports": self.host_ports, "dns": self.dns, "nameservers": self.nameservers, "keep": self.keep,
             **{f"preset:{name}": box for name, box in self.presets.items()}})
+        if prefill:  # what the question asks for, over what a draft had (the human chose this question now)
+            self.hosts.setText(" ".join(str(value) for value in prefill.get("hosts") or []))
+            self.tcp.setText(" ".join(str(value) for value in prefill.get("tcp") or []))
+            self.domains.clear()
 
     def to_credentials(self):
         """Git login or API key…: closed (not sent), the window opens Credentials for this host."""
@@ -2723,9 +2775,9 @@ class WorkspaceDialog(QDialog):
         self.edit.textChanged.connect(lambda _="": self.check())
         self.read_only.toggled.connect(lambda _=False: self.check())
         form.addRow(explanation(tr("It appears at /workspaces/NAME until the sandbox ends; a session keeps a folder "
-                                   "for a restart (with its name) unless it is read-only, a file only for this run. "
-                                   "sandbox-ai checks it as at a start: private places, package stores and the "
-                                   "policy are refused.")))
+                                   "for its next start (unless read-only), a file only for this run. It is checked "
+                                   "as at a start: private places, package stores and what the policy forbids are "
+                                   "refused.")))
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         self.buttons.accepted.connect(self.checked_accept)
         self.buttons.rejected.connect(self.reject)
@@ -2955,6 +3007,9 @@ KIND_TITLES = {"run": N_("Run"), "session": N_("Session"), "mcp": N_("MCP server
 ASKS_SUPERVISOR = ("allow", "revoke", "allowed", "add-workspace", "remove-workspace")
 STATE_TITLES = {"running": N_("running"), "paused": N_("paused"), "stopped": N_("stopped"), "damaged": N_("damaged"),
                 "starting": N_("starting"), "failed": N_("failed")}
+# Why a stopped start ended, in a few words (sandbox-ai list --json "ended_by": endcause.CAUSES; its "ended_evidence"
+# and `sandbox-ai why NAME` say more). A stop and the agent's own end are no news: not said in the State column.
+ENDED_BY = why_view.ENDED_BY
 DEMO_PORT = 4000  # the emulated device's port unless --port says otherwise (sandbox-ai demo-device)
 STOP_WAIT = 30  # seconds sandbox-ai stop waits for a start to end unless --wait says otherwise
 REMOTE_SECONDS = 60  # between two looks at the other hosts' starts (over SSH) while the page is hidden
@@ -2963,6 +3018,8 @@ HIDDEN_EVERY = 4  # the Sessions page hidden: this account's starts are read eve
 REMOTE_BACKOFF = 300  # seconds at most between two looks at a host that does not answer (doubled each time)
 START_NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}"  # a start's name as sandbox-ai takes it (rename NEW)
 ENDED_STATES = ("stopped", "ended")
+ENDED_COLUMN = 11  # the Sessions tree's "Ended" column: after Size, so that the saved header states and every column
+# number before it stay valid (shown only with "Ended" on)
 ACTIVE_STATES = ("running", "paused", "starting")
 STOP_ALL_STATES = ("running", "paused", "orphaned", "starting")  # what Stop all… stops (sandbox-ai stop --all)
 SESSION_ACTIONS = (("attach", N_("Attach")), ("attach-app", N_("Attach in the app")), ("shell", N_("Shell")),
@@ -2987,7 +3044,7 @@ CUT_STATES = {"remote": N_("internet cut"), "local": N_("local network cut"), "a
               "all": N_("network cut")}
 EMERGENCY_KEYS = widgets.EMERGENCY_KEYS  # the window's emergency stop: every sandbox's network cut at once
 EMERGENCY_HELP = N_("Cut the network of every running sandbox at once, the model API too, on this machine and on every "
-                    "host (sandbox-ai net cut --all-runs all); no question. File › Lift every cut gives it back.")
+                    "host (sandbox-ai net cut --all-runs all); no question. File › Lift every cut… gives it back.")
 REMOTE_WAIT = 60  # seconds one host may take to list its starts (the hosts are asked at the same time, each apart)
 # What hangs below a start on the Sessions page (start_tree.related), by its kind.
 PART_TITLES = {"mcp": N_("MCP server"), "helper": N_("Helper"), "pod": N_("Pod"), "companion": N_("Companion"),
@@ -2999,7 +3056,7 @@ BELONGS_HELP = {
     "uses": N_("{name} uses it: it belongs to that start and is shown below it."),
     "listed": N_("It belongs to {name} (as sandbox-ai list shows it) and is shown below it."),
     "helper": N_("A helper of {name}: it belongs to that start and is shown below it."),
-    "team": N_("A member of the team {name} leads: shown below the lead."),
+    "team": N_("A member of the team led by {name}, shown below it."),
     "time": N_("Shown below {name}, which started at the same time: the sandbox-ai that started it did not record "
                "whom it belongs to, so this is a guess."),
 }
@@ -3050,8 +3107,7 @@ def gc_lines(result):
     compressed = [e for e in compacted.get("compressed") or [] if isinstance(e, dict)]
     split = [e for e in compacted.get("split") or [] if isinstance(e, dict)]
     if compressed or split:
-        lines.append(tr("compressed, nothing removed: {count} log(s) of ended runs and the older part of {split} large "
-                        "shared log(s), {size}", count=len(compressed), split=len(split),
+        lines.append(tr("compressed, nothing removed ({size}): logs of ended runs: {count}; older parts of large shared logs: {split}", count=len(compressed), split=len(split),
                         size=bytes_text(sum(e.get("bytes") or 0 for e in compressed + split))))
     for e in listed("log_folders"):
         if not isinstance(e, dict):
@@ -3104,7 +3160,7 @@ USAGE_PARTS = {"starts": N_("Starts (kept HOMEs)"), "logs": N_("Logs"), "mcp": N
                "history": N_("Histories"), "checkpoints": N_("Workspace checkpoints"),
                "launcher_log": "launcher.log", "state_other": N_("Other state"),
                "data": N_("Data"), "cache": N_("Cache"), "config": N_("Configuration"),
-               "runtime": N_("Run directories"), "podman_images": N_("Podman images"),
+               "runtime": N_("Runtime folders"), "podman_images": N_("Podman images"),
                "podman_volumes": N_("Podman volumes"), "podman_containers": N_("Podman containers")}
 # What is in a kept HOME, by kind (sandbox-ai gc --usage --detail; statedirs.HOME_KINDS)
 HOME_KINDS = {"caches": N_("download caches"), "toolchains": N_("toolchains"), "agent": N_("agent state"),
@@ -3124,6 +3180,11 @@ IMAGE_GROUPS = {"in_use": N_("a container uses them"), "sandbox_used": N_("sandb
 UPDATE_EVERY_SECONDS = 3600  # while the app runs: whether the update mode's daily check is due, asked this often
 UPDATE_ANNOUNCED = "update-announced"  # state.json: the newer release the app's notification has told already
 STORAGE_FIRST_SECONDS = 120  # the storage check at the app's start: after this long (the window comes first)
+# What runs here and has an update (sandbox-ai outdated --check): first after this long, then this often - the command
+# reads the catalogs at most every 6 hours itself (outdated.READ_EVERY), so most runs read nothing over the network.
+OUTDATED_FIRST_SECONDS = 180
+OUTDATED_EVERY_SECONDS = 1800
+OUTDATED_ASKED = "outdated-asked"  # state.json: the updates of what runs the app asked about already (mode ask)
 STORAGE_EVERY_SECONDS = 3600  # then whether it is due is asked this often
 
 
@@ -3317,11 +3378,11 @@ def usage_lines(result):
                                "with their HOME, {size}", count=expiry.get("count") or 0,
                                days=printable(str(expiry.get("days"))), size=bytes_text(expiry.get("bytes")))
                      + (f" ({names})" if names else ""))
-        lines.append("      " + (tr("sandbox-ai's default (no keep_days there); from {time} on; switch it off: "
-                                    "keep_days 0 in the host's defaults", time=history_time(expiry["removed_from"]))
+        lines.append("      " + (tr("sandbox-ai's default (no keep_days there): removed from {time} on; switch it "
+                                    "off: keep_days 0 in the host's defaults", time=history_time(expiry["removed_from"]))
                                  if expiry.get("removed_from") else
-                                 tr("sandbox-ai's default (no keep_days there), 14 days after it is first said; switch "
-                                    "it off: keep_days 0 in the host's defaults")))
+                                 tr("sandbox-ai's default (no keep_days there): removed only from 14 days after "
+                                    "this is first shown; switch it off: keep_days 0 in the host's defaults")))
     elif expiry.get("origin") == "off":
         lines.append("  " + tr("Kept starts never expire there (keep_days 0)"))
     for older in would.get("logs_older_than") or []:
@@ -3396,7 +3457,7 @@ class ResumeDialog(QDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        # The whole start on the Start page - as a board, or as fields and its command line: every option of the
+        # The whole start on the Board page - as a board, or as fields and its command line: every option of the
         # session with what is added here, to look at, change and start as a new start (the session itself is not
         # changed: that is this dialog's OK).
         self.start_button = buttons.addButton(tr("On the Board page…"), QDialogButtonBox.ButtonRole.ActionRole)
@@ -3406,7 +3467,7 @@ class ResumeDialog(QDialog):
             "by an older sandbox-ai)"), tr(
             "Show this session's whole start on the Board page, with what is added here: as a board or as fields "
             "and its command line, to look at, change and start as a new start. The session itself is not changed "
-            "(that is OK); what Take out names is this dialog's own."))
+            "(only OK does that); Take out is not applied there."))
         self.start_button.clicked.connect(lambda _=False: self.show_on_start())
         form.addRow(buttons)
         # What was typed and not sent (Cancel, a "no", a refusal): filled in again for this start (drafts.py); the
@@ -3452,6 +3513,8 @@ def log_instance_changes(page, host, instances):
     nothing here (said by host_read and apply)."""
     seen = page.__dict__.setdefault("logged_states", {})
     now = {i.key: (i.kind, i.name, i.state) for i in instances if i.host == host}
+    ended = [i for i in instances if i.host == host and i.state == "stopped" and i.key in seen
+             and seen[i.key][2] in ("running", "paused", "starting")]
     for key, (kind, name, state) in now.items():
         before = seen.get(key)
         if before is None or before[2] != state:
@@ -3463,9 +3526,11 @@ def log_instance_changes(page, host, instances):
         applog.log("INFO", "sandboxes", f"{kind} {printable(name)} on {printable(host)}: no longer listed "
                                         f"(was {state or '?'})")
     seen.update({key: (*value, host) for key, value in now.items()})
+    if ended and hasattr(page, "note_ends"):  # (why_view.EndNotices: one notification for ends close in time)
+        page.note_ends(host, ended)
 
 
-class SandboxesPage(QWidget):
+class SandboxesPage(SessionComponents, QWidget):
     """Every sandbox-ai instance of this account in one table: one-off runs (started here, in a terminal, by a
     script or another copy of the app), sessions (also paused and stopped ones), MCP server sandboxes, and
     launchers that have not registered yet. The actions follow the kind of the selected row; what does not
@@ -3477,6 +3542,9 @@ class SandboxesPage(QWidget):
     fleet_changed = Signal(object)  # {host: {"running", "active", "seen", "problem"}} after each look at a host
     started_on = Signal(str)  # the page started something on that host (Resume): its questions are asked for at once
     notice = Signal(str, str, str)  # level, title, text: a notification (what the kill switch cut)
+    # title, text, (host, name): the notification of starts that ended (why_view.EndNotices), its Why… for that start
+    # (name None: the host's last hour; "--hosts": every host's)
+    ended_notice = Signal(str, str, object)
     open_credentials = Signal(str)  # the secrets and logins of that host (the Credentials page with it chosen)
     open_given = Signal(str, str)  # (host, run): what that running start was given during its run, each with Revoke…
     # (host, run): everything it may reach and why - Approvals › Inspection › Allowed now for it (Revoke…, Untaint…,
@@ -3491,7 +3559,9 @@ class SandboxesPage(QWidget):
         self.sai, self.terminal = sai, terminal
         # Where a start's browser opens (the window sets it: a tab of Terminals); None: a window of its own.
         self.browser_opener = None
+        self.browser_closer = None  # the window's: the tab of a browser that was stopped closes (open_start_browser's)
         self.project, self.instances, self.problems, self.stoppable = None, {}, [], None
+        self.components_init()  # what runs for each running start, below its row (session_components)
         self.cuttable = None  # this sandbox-ai has the kill switch (sandbox-ai net cut); None: not known yet
         # The cuts on their way ({(host, run): instance}) and the one chosen meanwhile for each (sent once the first
         # is done).
@@ -3557,8 +3627,9 @@ class SandboxesPage(QWidget):
         # A tree: each host, under it its starts, under each start what belongs to it (start_tree.py); the buttons
         # act on the start rows only. Which groups are open is kept per host and start (open_groups).
         self.table = StartTree([tr("Kind"), tr("Name"), tr("Project"), tr("Agent"), tr("Backend"), tr("Started"),
-                                tr("State"), tr("Proxy"), tr("Host"), tr("Memory"), tr("Size")], stretch=2,
-                               compact=(0, 3, 4, 5, 6, 7, 9, 10))
+                                tr("State"), tr("Proxy"), tr("Host"), tr("Memory"), tr("Size"), tr("column|Ended")],
+                               stretch=2, compact=(0, 3, 4, 5, 6, 7, 9, 10, ENDED_COLUMN))
+        self.table.setColumnHidden(ENDED_COLUMN, True)  # (the starts that ended only: ended_toggled)
         self.table.setAccessibleName(tr("Sandboxes and sessions"))
         self.table.itemSelectionChanged.connect(self.selection_changed)
         self.table.itemExpanded.connect(lambda item: self.group_toggled(item, True))
@@ -3568,6 +3639,30 @@ class SandboxesPage(QWidget):
         self.table.row_chosen.connect(self.show_sessions)  # (a row selected from elsewhere: its tab in front)
         # {row_id: open} of the groups the human opened or closed; new ones: a host open, a start closed.
         self.open_groups, self.hosts_open, self.starts_open = {}, True, False
+        # The search above the tree (user 2026-12-01): the starts whose name, session, run id, project or workspace
+        # folders hold what is typed; the others are hidden, not gone (Escape empties it, Ctrl+F gets here).
+        search_row = QHBoxLayout()
+        search_row.setContentsMargins(0, 0, 0, 0)
+        self.search = SearchEdit()
+        self.search.setClearButtonEnabled(True)
+        self.search.setPlaceholderText(tr("Search name, session, folder…"))
+        self.search.setAccessibleName(tr("Search the starts"))
+        self.search.setToolTip(safe_tooltip(tr(
+            "Only the starts whose name, session, run id, project or workspace folder hold this text (every word of "
+            "it; capitals and accents do not matter; {shortcut}; Escape empties it)",
+            shortcut=key_text("Ctrl+F"))))
+        self.search.textChanged.connect(self.search_changed)
+        search_row.addWidget(self.search, 1)
+        self.search_count = plain_label(role="secondary", word_wrap=False)
+        self.search_count.hide()
+        search_row.addWidget(self.search_count)
+        layout.addLayout(search_row)
+        self.search_shortcut = QShortcut(QKeySequence("Ctrl+F"), self.sessions_tab,
+                                         context=Qt.ShortcutContext.WidgetWithChildrenShortcut,
+                                         activated=self.focus_search)
+        self.searching = False  # the tree holds rows hidden by the search (undone when it is emptied)
+        self.ended_times = {}  # {(host, id or name): when it ended} of the starts list --all gave (ended_time)
+        self.table.hidden_chosen.connect(self.search.clear)  # (Show in Sessions: the row is shown)
         layout.addWidget(self.table, 1)
         below = QHBoxLayout()
         self.detail = plain_label(role="secondary")
@@ -3596,6 +3691,8 @@ class SandboxesPage(QWidget):
                                              "rename)"), self.rename),
                 ("history", tr("History…"), tr("What happened to the selected start: starts, ends, pauses, renames "
                                                "(sandbox-ai list --history)"), self.history),
+                ("why", tr("Why…"), tr("Why the selected start ended: by what, its last lines, what to do - asked on "
+                                       "its host (sandbox-ai why)"), self.why),
                 ("report", tr("Report…"), tr("One report of the selected starts, running or stopped, with their MCP "
                                              "servers, helpers and team: statistics, every destination and why it "
                                              "was allowed or refused, and a security report of what was not allowed "
@@ -3611,9 +3708,9 @@ class SandboxesPage(QWidget):
                                                  "with how much, its command and whether it is safe while starts run; "
                                                  "tick and apply, asked first (sandbox-ai gc --check)"),
                  self.optimize)):
-            # (Optimize… as an icon above the list, beside Disk usage…: the row has no room for one more text in
-            # German - test_layout; its text on hover, and with the setting button_texts)
-            button = button_icons.IconButton(key, text) if key == "optimize" else QPushButton(text)
+            # (Optimize… and Why… as icons above the list, beside Disk usage… and Report…: the row has no room for one
+            # more text in German - test_layout; its text on hover, and with the setting button_texts)
+            button = button_icons.IconButton(key, text) if key in ("optimize", "why") else QPushButton(text)
             button.setToolTip(safe_tooltip(tip))
             button.setAccessibleName(text.rstrip("…"))
             button.clicked.connect(lambda _=False, s=slot: s())
@@ -3641,11 +3738,12 @@ class SandboxesPage(QWidget):
         self.cut_button.setMenu(self.cut_menu)
         below.addWidget(self.detail, 1)
         for key, button in self.manage_buttons.items():
-            if key not in ("report", "usage", "optimize"):
+            if key not in ("report", "usage", "optimize", "why"):
                 below.addWidget(button)
         # Report… above the list, beside Refresh (the row below is full): for the rows selected, running or ended;
         # Disk usage… there too - it is about the whole machine, not the row selected (the row below would need 979 px
         # in German, wider than a small laptop's page).
+        top.insertWidget(top.indexOf(refresh), self.manage_buttons["why"])  # (about the row selected, as Report…)
         top.insertWidget(top.indexOf(refresh), self.manage_buttons["report"])
         top.insertWidget(top.indexOf(refresh), self.manage_buttons["usage"])
         top.insertWidget(top.indexOf(refresh), self.manage_buttons["optimize"])
@@ -3665,7 +3763,7 @@ class SandboxesPage(QWidget):
             button.clicked.connect(lambda _=False, a=action: self.session(a))
             self.session_buttons[action] = button
         self.session_buttons["shell"].setToolTip(tr(
-            "A shell of yours in the selected running start, in a terminal tab: under exactly the agent's rules "
+            "Open a shell of yours in the selected running start, in a terminal tab: under exactly the agent's rules "
             "(its network, proxy, mounts and limits), noted in its activity ({command})",
             command="sandbox-ai shell NAME"))
         self.resume_with_button = button_icons.IconButton("resume-with", tr("Resume with…"), tr("Resume with"))
@@ -3673,6 +3771,14 @@ class SandboxesPage(QWidget):
                                               "servers added (kept for its later starts), or restart it now "
                                               "(sandbox-ai resume)"))
         self.resume_with_button.clicked.connect(lambda _=False: self.resume_with())
+        # Restart (user 2026-11-30): a running or paused session started again as it is - its sandbox, proxy, privacy
+        # check, MCP servers and services set up anew (sandbox-ai resume NAME --restart); the agent continues.
+        self.restart_button = button_icons.IconButton("restart", tr("Restart"))
+        self.restart_button.setToolTip(tr("Start the selected running session again as it is: its sandbox, network, "
+                                          "proxy, privacy check, MCP servers and services are set up anew; its state "
+                                          "is kept and the agent continues its conversation (sandbox-ai resume NAME "
+                                          "--restart)"))
+        self.restart_button.clicked.connect(lambda _=False: self.restart_start())
         # A session of this machine to a host of sandbox-ai hosts: its configuration started again there (session
         # copy), or then stopped here too (session move).
         self.transfer_buttons = {}
@@ -3701,8 +3807,8 @@ class SandboxesPage(QWidget):
                         "HOME with the agent's conversation, memory, checkpoints, approvals ({command})",
                         command="sandbox-ai session export")),
                     ("import", tr("Import…"), tr("Import a session"),
-                     tr("A session's archive (Export with state…) as a session of this machine that Resume "
-                        "continues - checked as untrusted input first ({command})",
+                     tr("Import a session's archive (Export with state…) as a session here that Resume continues; the "
+                        "archive is checked as untrusted input first ({command})",
                         command="sandbox-ai session import"))):
                 button = button_icons.IconButton(key, text, name)
                 button.setToolTip(safe_tooltip(tip))
@@ -3722,8 +3828,9 @@ class SandboxesPage(QWidget):
         # start of an agent - also one that ended without keeping its HOME (its checkpoints stay).
         checkpoints = button_icons.IconButton("checkpoints", tr("Checkpoints…"), tr("Checkpoints"))
         checkpoints.setToolTip(safe_tooltip(tr(
-            "The selected start's workspaces as they were when it began (and later): what changed since, put back "
-            "after a preview - undo what its agent did ({command})", command="sandbox-ai checkpoint")))
+            "See the selected start's workspaces as they were when it began (and "
+            "later), and put them back after a preview - undo what its agent did "
+            "({command})", command="sandbox-ai checkpoint")))
         checkpoints.clicked.connect(lambda _=False: self.open_checkpoints())
         self.transfer_buttons["checkpoints"] = checkpoints
         # Its agent's memory and the agents' own session files, read only (sandbox-ai session memory|files): a list
@@ -3753,15 +3860,31 @@ class SandboxesPage(QWidget):
         # Agent part selected (the window: board_request; board_follow.show). A button here and the first entry of
         # the right-click menu.
         self.board_request = None
+        # A folder of this machine on the Files page (the window sets it): the log viewer's Open in the file manager.
+        self.folder_request = None
+        self.folders_known, self.folders_flight = {}, set()  # (folders_group: {key: (when, folders, error)})
+        self.folders_scan = backend.FoldersScan()  # (one scan of this machine's start folders for every start asked)
+        self.folders_listed = None  # (the starts of the last look: when they change the scan is forgotten)
+        self.folders_waiting = {}  # (folders_group: {key: [fill]} of the menus open while their folders are read)
         self.board_button = button_icons.IconButton("board", tr("Show on the Board"))
         self.board_button.setToolTip(tr("Show the Board with this session's project: its tab, its board, its Agent "
                                         "part selected"))
         self.board_button.clicked.connect(lambda _=False: self.show_on_board())
+        # Operator mode (user 2026-11-24): a window of its own for the selected sandbox alone (operator_window.py);
+        # the window sets operator_request.
+        self.operator_request = None
+        self.notes_request = None  # (the window's: notes.open_notes - Look inside › Notes…)
+        self.operator_button = button_icons.IconButton("operator", tr("Operator mode"))
+        self.operator_button.setToolTip(tr("Open a window for this sandbox alone: its agents, shell, browser, files, "
+                                           "network, questions and kill switch in panes you arrange"))
+        self.operator_button.clicked.connect(lambda _=False: self.open_operator())
         self.session_row.layout().addWidget(flow(self.session_label, *self.session_buttons.values(),
-                                                 self.resume_with_button, *self.transfer_buttons.values(),
-                                                 self.board_button))
+                                                 self.resume_with_button, self.restart_button,
+                                                 *self.transfer_buttons.values(),
+                                                 self.board_button, self.operator_button))
         # What a running sandbox may reach (sandbox-ai net), its devices and limits (until it ends).
         self.run_buttons, self.run_named = [], {}
+        self.agents = agents_live_view.Agents(self)  # Agents ▸: more agents while it runs
         for key, text, tip, slot in (
                 ("allow", tr("Allow…"), tr("Allow more destinations until the sandbox ends (sandbox-ai net allow)"),
                  lambda: self.network("allow")),
@@ -3793,6 +3916,11 @@ class SandboxesPage(QWidget):
                 ("remove-mcp", tr("Remove MCP server…"), tr("Take an MCP server from the selected start now and from "
                                                             "its later starts (sandbox-ai mcp detach --live)"),
                  self.remove_mcp),
+                ("add-service", tr("Add a service…"), tr("Start a service (--service) beside the selected running "
+                                                         "session now: one of its own options, or one you name "
+                                                         "(sandbox-ai service add)"), self.add_service),
+                ("remove-service", tr("Remove a service…"), tr("End a service added while the selected session runs "
+                                                               "(sandbox-ai service remove)"), self.remove_service),
                 ("add-kits", tr("Add skills/plugins…"), tr("Give the selected running start a kit, a skill, a command, "
                                                            "a subagent or a plugin now, read-only (sandbox-ai kits "
                                                            "attach, plugins attach)"), self.add_kits),
@@ -3806,8 +3934,18 @@ class SandboxesPage(QWidget):
                                                  "reload)"), self.reload_rules),
                 ("browser", tr("Browser"), tr("Show the selected sandbox's own browser (--browser) as a tab in "
                                               "Terminals, beside its terminal: its display, your mouse and keyboard; "
-                                              "it takes the sandbox's exit"),
-                 self.open_browser)):
+                                              "it takes the sandbox's exit. A running session without one: start "
+                                              "it now"),
+                 self.open_browser),
+                ("restart-with", tr("Restart with…"), tr("What only a restart gives the selected running session - a "
+                                                          "display, sound, a GPU, a VPN or Tor, Cairn, ARTEX, a larger "
+                                                          "/tmp, nested containers, an identity, publish logins: asked "
+                                                          "once, with why (sandbox-ai resume NAME --restart OPTION); its "
+                                                          "state is kept, the agent continues"),
+                 self.restart_with),
+                *[(key, tr(text), tr(tip), lambda method=method: getattr(self.agents, method)(self.current()))
+                  for (key, text, tip), method in zip(agents_live_view.ACTIONS, (
+                      "add_agent", "make_team", "add_member", "remove_member", "swap_agent"))]):
             button = button_icons.IconButton(key, text)
             button.setToolTip(safe_tooltip(tip))
             button.clicked.connect(lambda _=False, s=slot: s())
@@ -3911,12 +4049,20 @@ class SandboxesPage(QWidget):
         if self.window_shown() and (self.isVisible() or self.ticks % HIDDEN_EVERY == 0):
             self.refresh_soon()
 
+    def stopped_meanwhile(self):
+        """A call found a start stopped meanwhile (widgets.on_stopped_meanwhile): the list is read again."""
+        self.refresh_soon(again=True)
+
     def refresh_soon(self, again=False):
         """Read in a thread, one read at a time (the timer's way, the first look too): sandbox-ai's registry read also
         prunes what ended (it removes files), may ask Podman, and a disk that hangs must not hang the window. AGAIN
         (after an action, the Refresh button): when a read runs already, one more once it is done - what the action
         changed is shown."""
         self.fresh = self.fresh or again  # after an action: Podman asked afresh, not the listing kept a while
+        if again:
+            self.folders_scan.forget()  # (an action may add a workspace, pack a HOME: the folders are scanned anew)
+            for known in getattr(self, "components", {}).values():
+                known["when"] = 0  # (what runs for each start: read anew too)
         if self.reading is not None:
             self.read_again = self.read_again or again
             return
@@ -4162,6 +4308,12 @@ class SandboxesPage(QWidget):
     # -- the starts that ended --
 
     def ended_toggled(self):
+        shown = self.show_ended.isChecked()
+        self.table.setColumnHidden(ENDED_COLUMN, not shown)
+        if not shown and self.table.header().sortIndicatorSection() == ENDED_COLUMN:
+            self.table.header().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)  # not sorted by what nobody sees
+        if shown:
+            fit_columns(self.table)
         self.load_ended()
         if self.show_ended.isChecked():
             for name in self.remote_names:  # each host's own read, whether a read of its starts runs or not
@@ -4205,6 +4357,7 @@ class SandboxesPage(QWidget):
 
     def apply(self, result, error):
         self.loaded = True
+        self.read_failed = error is not None  # (an operator window then never takes a start missing for ended)
         if self.stoppable is None:
             self.read_net_commands()
         if error is not None:
@@ -4217,6 +4370,10 @@ class SandboxesPage(QWidget):
                         "reading this machine's sandboxes: ") + applog.redact("; ".join(map(str, self.problems)))[:600]
                        if self.problems else "this machine's sandboxes are read", quiet=None)
         local = {instance.key: instance for instance in found}
+        listed = frozenset((key, instance.state) for key, instance in local.items())
+        if listed != self.folders_listed:  # (a start came, went or changed its state: its folders may have)
+            self.folders_listed = listed
+            self.folders_scan.forget()
         self.instances = {**local, **{i.key: i for found_ in getattr(self, "remote", {}).values() for i in found_}}
         self.show_instances()
         if self.bridges_box.isVisibleTo(self):  # the bridges after each look (their marks follow when they change)
@@ -4274,6 +4431,10 @@ class SandboxesPage(QWidget):
             state = tr("no terminal (see log)")
         elif terminal == "ended":  # its tmux session is gone (the agent and its shell window), its sandbox not
             state = tr("no agent: its tmux session ended (see log)")
+        ended_by = (i.record or {}).get("ended_by") if i.state == "stopped" else None
+        if ended_by in ENDED_BY:  # why it ended, in a few words (its tooltip: the evidence and sandbox-ai why)
+            state = tr("{state}: {why}", state=state or "?", why=tr(ENDED_BY[ended_by]))
+        ended = self.ended_time(i)
         stale, asking = self.stale(i), self.is_asking(i)
         if stale is not None:  # its host did not answer: what was seen then, not what is now
             state = tr("{state}, last seen {ago}", state=state or "?", ago=ago(stale)) \
@@ -4283,6 +4444,16 @@ class SandboxesPage(QWidget):
         allows_all = AC.allows_all(i.record) and i.state in ("running", "paused")  # --ask allow: nobody is asked
         if allows_all:
             state = f"{state}, {AC.WARN} {tr(AC.BADGE)}"
+        # The decisions per kind it was started with (--decide): what passes or is refused without a question.
+        from .approvals_sections import decide_words
+        decided = decide_words((i.record or {}).get("decide")) if i.state in ("running", "paused") else ""
+        if decided:
+            state = tr("{state}, decided at its start: {what}", state=state or "?", what=decided)
+        # Its security mode was changed while it runs (sandbox-ai mode): said, with what it started as.
+        mode_now, mode_started, mode_pending = backend.mode_of_record(i.record) \
+            if i.state in ("running", "paused") else (None, None, [])
+        if mode_now and mode_started and mode_now != mode_started:
+            state = tr("{state}, mode {mode}", state=state or "?", mode=mode_now)
         # The kill switch holds (sandbox-ai net cut): what is cut, at a glance.
         cut = backend.cut_name((i.record or {}).get("cut")) if i.state in ("running", "paused") else None
         if cut:  # several at once (a shared server): each said
@@ -4298,7 +4469,7 @@ class SandboxesPage(QWidget):
                  printable(i.backend), local_time(i.started), state,
                  "" if i.proxy is None else tr("on") if i.proxy else tr("off"),
                  tr("this machine") if getattr(i, "host", "local") == "local" else printable(i.host),
-                 "" if memory is None else f"{memory[0]:.0f} %", storage_cell(i)]
+                 "" if memory is None else f"{memory[0]:.0f} %", storage_cell(i), local_time(ended or "")]
         color = {"running": "ok", "paused": "warn", "damaged": "bad", "starting": "warn"}.get(i.state)
         if terminal in ("starting", "missing", "ended"):
             color = "warn" if terminal == "starting" else "bad"
@@ -4313,6 +4484,11 @@ class SandboxesPage(QWidget):
         if stale is not None or i.state in ENDED_STATES and i.key.startswith("ended:"):
             color = "muted"
         tip = [tr("Current project")] if self.mine(i) else []
+        if mode_now:
+            from . import security_mode
+            tip.append(tr("Security mode: {mode}", mode=security_mode.mode_text(i.record, long=True))
+                       + (" " + tr("A restart still sets: {what}", what="; ".join(printable(p) for p in mode_pending))
+                          if mode_pending else ""))
         if cut:
             tip.append(tr("Its network is cut by the kill switch ({mode}): {what}. Kill switch › Lift the cut gives it "
                           "back.", mode=cut, what="; ".join(tr(next(text for key, _, text in CUT_CHOICES if key == part))
@@ -4335,15 +4511,31 @@ class SandboxesPage(QWidget):
             tip.append(tr(NO_AGENT) + "\n" + printable_text((i.record or {}).get("terminal_log") or tr("(empty)")))
         if asking:
             tip.append(tr("It waits for an answer on the Approvals page."))
+        if ended_by and (i.record or {}).get("ended_evidence"):
+            tip.append(tr("Why it ended: {evidence}. More: sandbox-ai why {name}",
+                          evidence=printable(str(i.record["ended_evidence"]))[:300], name=printable(i.name)))
         if stale is not None:
             tip.append(tr("{host} does not answer: {problem}", host=printable(i.host),
                           problem=printable(self.remote_problems.get(i.host, ""))[:200]))
         size = storage_of(i)
         if size is not None:
             tip.append(storage_tip(size))
-        # By the share, not as text ("9 %" > "10 %"); the size by its bytes.
+        # By the moment (a start's and an end's, not their texts: "01.12.2026" < "30.11.2026"), by the share ("9 %" >
+        # "10 %") and the size by its bytes; no end (a start that runs) before every end.
         return {"cells": cells, "color": color, "tip": "\n".join(tip) or None,
-                "sort": [None] * 9 + [memory[0] if memory else -1.0, size["bytes"] if size else -1]}
+                "sort": [None] * 5 + [backend.parse_time(i.started) or -1] + [None] * 3
+                + [memory[0] if memory else -1.0, size["bytes"] if size else -1, backend.parse_time(ended) or -1]}
+
+    def ended_time(self, i):
+        """When the start I ended (as sandbox-ai writes it, UTC), or "": its own record's (list --all --json), else
+        that of the same start in the list of the starts that ended (a stopped session of this machine is listed
+        by backend.instances, whose record does not have it). Only a start that ended has one."""
+        if i.state not in ENDED_STATES:
+            return ""
+        record = i.record if isinstance(i.record, dict) else {}
+        found = record.get("ended") or self.ended_times.get((i.host, getattr(i, "ident", i.name))) or \
+            self.ended_times.get((i.host, i.name))
+        return found if isinstance(found, str) else ""
 
     def host_row(self, host, starts):
         """{cells, color, tip, sort} of the row of HOST, above its STARTS: how many, how many run, whether it answers."""
@@ -4359,7 +4551,8 @@ class SandboxesPage(QWidget):
         elif problem is not None:
             state = tr("no answer, last seen {ago}", ago=ago(time.time() - seen)) if seen else \
                 tr("no answer, not seen yet")
-            color, tip = "muted", tr("{host} does not answer: {problem}", host=where, problem=printable_text(problem)[:200])
+            color, tip = "muted", tr("{host} does not answer: {problem}", host=printable(host),
+                                     problem=printable_text(problem)[:200])
         elif seen:
             state = tr("answers, seen {ago}", ago=ago(time.time() - seen))
         else:
@@ -4396,10 +4589,15 @@ class SandboxesPage(QWidget):
             tip = tr("Its Podman pod: Pause and Resume freeze and thaw it.")
         elif kind == "companion":
             tip = tr("Another agent in the same sandbox (--with).")
+            record = start.record if isinstance(start.record, dict) else {}
+            if part["name"] in (record.get("agent_tabs") or []):  # (0.2.53: each in a terminal of its own)
+                state = tr("its own terminal") if start.state == "running" else state
+                tip += "\n" + tr("It has a terminal of its own: double-click (or right-click, Open its terminal) "
+                                 "opens it in a tab.")
         else:
             tip = tr("The team it works in (sandbox-ai team).")
         if target is not None:
-            tip += "\n" + tr("Double-click: its own row, whose buttons act on it.")
+            tip += "\n" + tr("Double-click goes to its own row, whose buttons act on it.")
         cells = [tr(PART_TITLES.get(kind, kind)), printable(part["name"]), "", "", backend_name, "", state, "",
                  tr("this machine") if host == LOCAL else printable(host), ""]
         return {"cells": cells, "color": color, "tip": tip}
@@ -4432,7 +4630,8 @@ class SandboxesPage(QWidget):
             start_id = row_id(host, i.key)
             belongs = (by_key[owned[i.key][0]], owned[i.key][1]) if i.key in owned else \
                 "orphan" if i.key in alone else None
-            plan.append((parent, start_id, "start", i.key, {**self.start_row(i, belongs), "bold": self.mine(i)}))
+            plan.append((parent, start_id, "start", i.key, {**self.start_row(i, belongs), "bold": self.mine(i),
+                                                            "expandable": self.has_components(i)}))
             return start_id
 
         def add_parts(start_id, i):
@@ -4441,6 +4640,8 @@ class SandboxesPage(QWidget):
                     continue  # its own row is in this group already
                 plan.append((start_id, row_id(host, f"{i.key}\n{part['kind']}\n{part['name']}"), "part",
                              part["key"], self.part_row(host, i, part)))
+            # what runs for it (its proxy, VPN, browser, Cairn, services, ...): session_components
+            plan.extend(self.component_plan(host, i, start_id, lambda suffix: row_id(host, f"{i.key}\n{suffix}")))
         for i in tops:
             start_id = add(host_id, i)
             for child in below.get(i.key, []):
@@ -4464,6 +4665,10 @@ class SandboxesPage(QWidget):
         The row selected stays selected (by host and id), the groups stay open or closed as they were left."""
         chosen = self.host_filter.currentData()
         self.rows = self.listed()
+        self.ended_times = {(host, ident): i.record["ended"] for host, found in self.ended.items() for i in found
+                            if isinstance(i.record, dict) and i.record.get("ended")
+                            for ident in (getattr(i, "ident", i.name), i.name)}
+        self.component_of = {}  # (filled again by the plan: the part rows' right-click)
         order = {"run": 0, "session": 1, "mcp": 2, "unregistered": 3}
 
         def sort_key(i):
@@ -4503,8 +4708,11 @@ class SandboxesPage(QWidget):
             finally:
                 tree.blockSignals(False)
             tree.verticalScrollBar().setValue(scroll)
-        if getattr(self, "wanted", "") and tree.selected_item() is None and find_row(tree, self.wanted) >= 0:
-            tree.select_item(tree.start_items()[find_row(tree, self.wanted)])  # (not selectRow: the tab stays)
+        if self.searching or self.search.text().strip():
+            self.apply_search()  # (the rows built again or changed: the search holds still)
+        wanted = find_row(tree, self.wanted) if getattr(self, "wanted", "") and tree.selected_item() is None else -1
+        if wanted >= 0 and not tree.start_items()[wanted].isHidden():
+            tree.select_item(tree.start_items()[wanted])  # (not selectRow: the tab stays)
         if changed:
             fit_columns(tree)  # bold text is wider
         active = [i for i in self.instances.values() if i.state in ("running", "paused", "starting")]
@@ -4527,6 +4735,58 @@ class SandboxesPage(QWidget):
         self.summary.setText(text)
         self.counted.emit(len(running), len(here))
         self.selection_changed()
+        self.read_components()  # (for the starts whose group is open: at most once per FRESH seconds each)
+
+    # -- the search above the tree --
+
+    def focus_search(self):
+        self.search.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self.search.selectAll()
+
+    def search_changed(self, _text=""):
+        self.apply_search(reveal=True)
+        self.selection_changed()  # (a row hidden is not selected any more: the buttons follow the rows shown)
+
+    def search_words(self):
+        """The words typed in the search, as a search compares them (l10n.fold: capitals and accents aside)."""
+        return l10n.fold(self.search.text().strip()).split()
+
+    def search_text(self, instance):
+        """What the search reads of a start: its name, session, ids, project and workspace folders (the record's own,
+        and the others a record lists), folded; nothing is read again for it."""
+        record = instance.record if isinstance(instance.record, dict) else {}
+        found = [instance.name, getattr(instance, "ident", None), instance.run, instance.session, instance.project]
+        found += [record.get(key) for key in ("name", "id", "run", "start", "workspace", "project")]
+        listed = record.get("workspaces")
+        checks = record.get("workspace_checks")
+        for entry in (listed if isinstance(listed, list) else [])[:50]:
+            found.append(entry.get("host") if isinstance(entry, dict) else entry)
+        for entry in (checks.get("workspaces") if isinstance(checks, dict) and isinstance(checks.get("workspaces"), list)
+                      else [])[:50]:
+            found.append(entry.get("host") if isinstance(entry, dict) else None)
+        return l10n.fold("\n".join(text for text in found if isinstance(text, str) and text))
+
+    def apply_search(self, reveal=False):
+        """Hide the start rows that do not hold every word of the search (and the hosts and groups left without a
+        start), say how many are shown, and take a hidden row out of the selection; with an empty search every row is
+        shown again. REVEAL: after a change of the text, what holds a start that matches is opened."""
+        words = self.search_words()
+        rows = getattr(self, "rows", self.instances)
+        texts = {}
+
+        def matches(item):
+            instance = rows.get(item.data(0, KEY_ROLE))
+            if instance is None:
+                return False
+            if instance.key not in texts:
+                texts[instance.key] = self.search_text(instance)
+            return all(word in texts[instance.key] for word in words)
+        shown, total = self.table.filter_rows(matches if words else None, reveal=bool(words) and reveal)
+        self.searching = bool(words)
+        if words and self.table.selected_item() is None and getattr(self, "wanted", ""):
+            self.wanted = ""  # (what was selected is hidden: not selected again by the next read)
+        self.search_count.setText(tr("{shown} of {total}", shown=shown, total=total) if words else "")
+        self.search_count.setVisible(bool(words))
 
     def bridge_sessions(self):
         """The agent sessions of this machine that run: what a bridge may join (New bridge…)."""
@@ -4626,14 +4886,14 @@ class SandboxesPage(QWidget):
             if state == "stopped" and kind == "session":
                 return tr("Stopped: resume it alone (its HOME is reviewed first).")
             ok = state == "paused"
-        return None if ok else tr("Not while it is {state}.", state=shown)
+        return None if ok else tr("Not while its state is {state}.", state=shown)
 
     def update_bulk_buttons(self):
         """Several rows selected: Stop, Pause, Resume and Delete act on those of them they can act on; every other
         button acts on one row and waits."""
         starts, why = self.selected_starts(), self.no_start()
         for button in [*self.run_buttons, *self.transfer_buttons.values(), self.resume_with_button,
-                       self.manage_buttons["rename"], self.manage_buttons["history"]]:
+                       self.restart_button, self.manage_buttons["rename"], self.manage_buttons["history"]]:
             set_enabled(button, False, why)
         for action, button in [("stop", self.stop_button), *self.session_buttons.items()]:
             if action not in BULK_ACTIONS:
@@ -4652,12 +4912,28 @@ class SandboxesPage(QWidget):
                         None if host is not None else tr("Choose a host above (or select a start of the host to clean "
                                                          "up on)."))
 
-    def bulk(self, action):
+    def bulk(self, action, found=None, starts=None, again=None):
         """ACTION (BULK_ACTIONS) on every selected start it can act on: one question naming them (and those left
-        out, with why), then one after the other in the background; what failed is said together at the end."""
-        starts = self.selected_starts()
+        out, with why), then one after the other in the background; what failed is said together at the end. A stop:
+        what each got during its run that its project file lacks (FOUND, stop_keep.read_lists) read first, one list
+        per start in the one question, saved before each stops. STARTS: the ones selected when Stop was chosen (the
+        lists are theirs: a selection changed during the read is not what is asked about)."""
+        starts = self.selected_starts() if starts is None else starts
         able = [instance for instance in starts if self.bulk_why(instance, action) is None]
         title = tr(ACTION_TITLES[action])
+        if action == "resume" and able and again is None:
+            # What a stopped session's last run released for the run: read first, asked in the one question below.
+            stop_keep.with_again(self, self.sai, [(getattr(i, "host", LOCAL), i.name) for i in able
+                                                  if i.kind == "session" and i.state == "stopped"],
+                                 lambda lists: self.bulk(action, found, starts, lists),
+                                 source=[self.stop_button, *self.session_buttons.values()], runner=background)
+            return
+        if action == "stop" and able and found is None:
+            stop_keep.with_lists(self, self.sai, [(getattr(i, "host", LOCAL), i.name) for i in able if i.kind != "mcp"],
+                                 lambda lists: self.bulk(action, lists, starts),
+                                 source=[self.stop_button, *self.session_buttons.values()],
+                                 runner=background)
+            return
         if not able:
             applog.log("INFO", "sandboxes", f"{action} of {len(starts)} selected: none of them can")
             inform(self, title, tr("None of the selected can: {why}", why=self.bulk_why(starts[0], action))
@@ -4678,11 +4954,15 @@ class SandboxesPage(QWidget):
         if left:
             text += "\n\n" + tr("Left out:") + "\n" + "\n".join(
                 f"- {self.bulk_name(instance)}: {self.bulk_why(instance, action)}" for instance in left)
+        released = None
         if action == "delete":
             asked = ask_first(self, "start-delete", title, text, title)
-        elif action == "stop":  # (MCP servers alone: asked as their stop is; with starts: as a start's)
+        elif action == "resume" and again:  # the question names what is released again: it is the confirmation
+            released = stop_keep.ask_again(self, again)
+            asked = released is not None
+        elif action == "stop":  # (MCP servers alone: asked as their stop is; with starts: as a start's, with lists)
             asked = ask_first(self, "mcp-stop", title, text, title) if all(i.kind == "mcp" for i in able) else \
-                ask_first(self, "start-stop", title, text, title)
+                ask_first(self, "start-stop", title, text, title, keep=found)
         else:
             asked = confirm(self, title, text, title)
         if not asked:
@@ -4694,8 +4974,11 @@ class SandboxesPage(QWidget):
 
         def call(instance):
             host = getattr(instance, "host", LOCAL)
+            if action == "stop" and instance.kind != "mcp":  # what to save first (stop_keep), then the stop
+                stop_keep.save_first(self.sai, asked, found, (host, instance.name))
+            words = stop_keep.again_words(released, (host, instance.name)) if action == "resume" else []
             if host != LOCAL:
-                args = [action, instance.name] + (["--yes"] if action == "delete" else [])
+                args = [action, *words, instance.name] + (["--yes"] if action == "delete" else [])
                 if action == "stop" and wait != STOP_WAIT:
                     args = backend.stop_args(instance.name, wait)
                 return self.sai.host_run(host, *args, timeout=180 + wait)
@@ -4708,7 +4991,7 @@ class SandboxesPage(QWidget):
                 return self.sai.stop_run(instance.run)
             if instance.kind == "run":
                 return self.sai.call(action, instance.name, timeout=150)
-            return self.sai.call("session", action, instance.session or instance.name,
+            return self.sai.call("session", action, *words, instance.session or instance.name,
                                  *(["--yes"] if action == "delete" else []), timeout=150)
 
         def done(outcomes):
@@ -4717,8 +5000,9 @@ class SandboxesPage(QWidget):
             hosts = sorted({getattr(instance, "host", LOCAL) for instance in able} - {LOCAL})
             if hosts:
                 self.refresh_remote(hosts)
+            stop_keep.said(self)
         run_each(call, able, owner=self, source=[self.stop_button, *self.session_buttons.values()],
-                 timeout=len(able) * (330 + wait), done=done)
+                 timeout=len(able) * (420 + wait), done=done)
 
     def bulk_name(self, instance):
         host = getattr(instance, "host", LOCAL)
@@ -4801,7 +5085,7 @@ class SandboxesPage(QWidget):
         title = tr("Kill switch: {mode}", mode=tr(next(text for key, text, _ in CUT_CHOICES if key == mode)))
         if not targets:
             inform(self, title, self.no_start() if self.current() is None and not self.several() else
-                   tr("None of the selected runs: only a running sandbox's network can be cut."), modal=False)
+                   tr("None of the selected starts runs: only a running sandbox's network can be cut."), modal=False)
             return
         batch = {"title": title, "mode": mode, "left": len(targets), "outcomes": [], "targets": targets}
         for instance in targets:
@@ -4893,8 +5177,9 @@ class SandboxesPage(QWidget):
     # -- the groups: open or closed, kept per host and start --
 
     def group_toggled(self, item, opened):
-        """The human opened or closed ITEM's group (or a start was selected inside it): kept for the next start."""
-        if item.childCount() == 0:
+        """The human opened or closed ITEM's group (or a start was selected inside it): kept for the next start. A
+        running start's: what runs for it is read once it is open (session_components)."""
+        if item.childCount() == 0 and item.data(0, KIND_ROLE) != "start":
             return
         key = item.data(0, ID_ROLE)
         self.open_groups.pop(key, None)
@@ -4902,6 +5187,8 @@ class SandboxesPage(QWidget):
         while len(self.open_groups) > GROUPS_KEPT:
             self.open_groups.pop(next(iter(self.open_groups)))
         self.keep_groups()
+        if opened and item.data(0, KIND_ROLE) == "start":
+            self.read_components()
 
     def all_folded(self, folded):
         """View › Fold all (FOLDED) or Unfold all: every group closes or opens, new ones too, kept."""
@@ -4925,7 +5212,10 @@ class SandboxesPage(QWidget):
         self.starts_open = saved.get("starts") if isinstance(saved.get("starts"), bool) else False
 
     def open_part(self, item):
-        """Double-click on what belongs to a start: the row of the start or MCP server it stands for, if listed."""
+        """Double-click on what belongs to a start: the row of the start or MCP server it stands for, if listed; a
+        part that runs for it: Show on the Board with it selected."""
+        if self.open_component(item):
+            return
         if item.data(0, KIND_ROLE) != "part" or not item.data(0, KEY_ROLE):
             return
         target = self.table.find_item(row_id(id_host(item.data(0, ID_ROLE)), item.data(0, KEY_ROLE)))
@@ -4936,6 +5226,12 @@ class SandboxesPage(QWidget):
 
     def selection_changed(self):
         instance = self.current()
+        if instance is not None and not self.several() and instance.kind != "unregistered" and \
+                not str(instance.key).startswith("ended:") and instance.key != getattr(self, "folders_for", None):
+            self.folders_for = instance.key  # (another row chosen: never again at each refresh of the same row)
+            known = self.folders_known.get(instance.key)
+            if known is None or time.monotonic() - known[0] > self.FOLDERS_FRESH:
+                self.read_folders(instance)  # (its right-click menu's folders ready when it opens)
         if instance is not None and getattr(self, "state", None) is not None:
             self.wanted = instance.key
             self.state.set("sandboxes-selected", instance.key)
@@ -4953,6 +5249,9 @@ class SandboxesPage(QWidget):
             parts = [tr("Run {run}", run=printable(instance.run)) if instance.run else tr("not in the run registry")]
             if instance.pid:
                 parts.append(f"PID {instance.pid}")
+            if backend.mode_of_record(instance.record)[0] and instance.state in ACTIVE_STATES:
+                from . import security_mode
+                parts.append(tr("Security mode: {mode}", mode=security_mode.mode_text(instance.record, long=True)))
             if instance.project:
                 parts.append(printable(instance.project))
             self.detail.setText(" · ".join(parts))
@@ -4978,7 +5277,7 @@ class SandboxesPage(QWidget):
         mcp = instance.kind == "mcp"
         for key, button in self.run_named.items():
             why = gone or (tr("An MCP server's sandbox: it only stops (sandbox-ai stop there).") if mcp else
-                           None if running or key == "log" else tr("Not while it is {state} on {host}.",
+                           None if running or key == "log" else tr("Not while its state on {host} is {state}.",
                                                                    state=shown_state, host=host))
             set_enabled(button, why is None, why)
         self.update_browser_button(instance)
@@ -4990,7 +5289,7 @@ class SandboxesPage(QWidget):
                  "delete": state == "stopped" and instance.kind == "session"}
         for action, button in self.session_buttons.items():
             why = gone or (tr("An MCP server's sandbox: it only stops (sandbox-ai stop there).") if mcp else
-                           None if rules.get(action) else tr("Not while it is {state} on {host}.", state=shown_state,
+                           None if rules.get(action) else tr("Not while its state on {host} is {state}.", state=shown_state,
                                                              host=host))
             set_enabled(button, why is None, why)
         stoppable = state in ("running", "paused")
@@ -5000,14 +5299,17 @@ class SandboxesPage(QWidget):
         why = gone or (None if instance.kind == "session" and state in ("running", "paused", "stopped") else
                        tr("Only for kept starts (sessions)."))
         set_enabled(self.resume_with_button, why is None, why)
+        set_enabled(self.restart_button, *self.restart_why(instance, instance.kind, state, gone))
         self.update_transfer_buttons(instance)
         self.update_manage_buttons(instance, gone)
 
-    def remote_action(self, instance, action, wait=None):
+    def remote_action(self, instance, action, wait=None, keep=None, again=()):
         """ACTION (pause, resume, stop, delete) on the start INSTANCE of another host, as `sandbox-ai ACTION NAME`
         there (a stop with --wait WAIT when it is not sandbox-ai's own 30 s); the hosts' starts are read again after
-        it."""
-        args = [action, instance.name] + (["--yes"] if action == "delete" else [])
+        it. KEEP (a stop): (answer, found, key) of the Stop question - what to save there first (stop_keep). AGAIN (a
+        resume): the answer about what its last run released for the run (stop_keep.again_words)."""
+        args = [action, *(again if action == "resume" else ()), instance.name] + (
+            ["--yes"] if action == "delete" else [])
         if action == "stop" and wait not in (None, STOP_WAIT):
             args = backend.stop_args(instance.name, wait)
         title = tr("{action} on {host}", action=tr(ACTION_TITLES.get(action, action)), host=printable(instance.host))
@@ -5015,11 +5317,17 @@ class SandboxesPage(QWidget):
         def done(result, error):
             self.command_done(title, result, error)
             self.refresh_remote([instance.host])  # a fresh read of that host, also when one runs already
+            stop_keep.said(self)
         if action == "resume":
             self.started_on.emit(instance.host)
         seconds = 180 + (wait or 0)
-        background(lambda: self.sai.host_run(instance.host, *args, timeout=seconds), owner=self, work=True,
-                   source=[self.stop_button, *self.session_buttons.values()], timeout=seconds + 30, done=done)
+
+        def run():  # (its thread) a stop: what to save there first
+            if keep is not None:
+                stop_keep.save_first(self.sai, *keep)
+            return self.sai.host_run(instance.host, *args, timeout=seconds)
+        background(run, owner=self, work=True, source=[self.stop_button, *self.session_buttons.values()],
+                   timeout=seconds + 120, done=done)
 
     def update_credentials_button(self, instance):
         """Secrets and logins…: of the selected start's host, named ("… on HOST…" for another host)."""
@@ -5027,10 +5335,15 @@ class SandboxesPage(QWidget):
         self.credentials_button.setText(tr("Secrets and logins on {host}…", host=printable(host))
                                         if host not in (None, LOCAL) else tr("Secrets and logins…"))
         self.credentials_button.setEnabled(host is not None)
-        self.credentials_button.setToolTip(safe_tooltip(self.no_start() if host is None else tr(
+        tip = safe_tooltip(self.no_start() if host is None else tr(
+            "The secrets and Git logins of this machine, where the selected start runs: the Credentials page with "
+            "this machine chosen (Give to a running sandbox… gives one to this start). For a start that runs: what it "
+            "was given during its run, each taken back with Revoke…") if host == LOCAL else tr(
             "The secrets and Git logins of {host}, where the selected start runs: the Credentials page with that host "
             "chosen (Give to a running sandbox… gives one to this start). For a start that runs: what it was given "
-            "during its run, each taken back with Revoke…", host=self.host_title(host))))
+            "during its run, each taken back with Revoke…", host=self.host_title(host)))
+        if self.credentials_button.toolTip() != tip:  # (set again unchanged, Qt sent a ToolTipChange at every look)
+            self.credentials_button.setToolTip(tip)
 
     def credentials_of(self, instance=None):
         """The Credentials page with the selected start's host chosen."""
@@ -5046,16 +5359,23 @@ class SandboxesPage(QWidget):
 
     # The run actions that add something to a running start or take it out again, grouped in its menus (the user,
     # 2026-11-23: the right-click menu was too long): Add… and Remove…, each opening the kinds - MCP server,
-    # skills/plugins, toolchain, workspace, device.
-    RUN_GROUPS = (("add", N_("Add…"), ("add-mcp", "add-kits", "add-toolchain", "add-workspace", "add-device")),
+    # skills/plugins, toolchain, workspace, device, service; and Restart with… (what only a restart adds).
+    RUN_GROUPS = (("add", N_("Add…"), ("add-mcp", "add-kits", "add-toolchain", "add-workspace", "add-device",
+                                       "add-service", "restart-with")),  # (the last: what only a restart adds)
                   ("remove", N_("Remove…"), ("remove-mcp", "remove-kits", "remove-toolchain", "remove-workspace",
-                                             "remove-device")))
+                                             "remove-device", "remove-service")),
+                  # more agents while it runs (agents_live_view.py): one submenu, Agents ▸
+                  ("agents", N_("Agents"), ("agents-add", "agents-team", "agents-member-add",
+                                            "agents-member-remove", "agents-swap")))
 
     def table_menu_entries(self):
         """The right click on a start (widgets.context_menu): every command of the buttons around the list, grouped
         (the user 2026-11-24: one long list was overwhelming) - the most used first (to it: Show on the Board, into it;
         its run, the kill switch), then what it may reach and has (Network, Add…, Remove…, Limits…, its secrets), what is inside it,
         copy, move and export, and the rest under Manage; each group between separator lines."""
+        part = self.part_menu(self.table.selected_item()) if not self.several() else None
+        if part is not None:  # a part that runs for a start: what its kind has elsewhere (session_components)
+            return part
         session, transfer, manage, run = (self.session_buttons, self.transfer_buttons, self.manage_buttons,
                                           self.run_named)
 
@@ -5064,19 +5384,145 @@ class SandboxesPage(QWidget):
         group = widgets.MenuGroup
         return [
             self.board_button,  # (the ways to it: first the Board with this session's tab and project)
+            self.operator_button,
             *pick(session, "attach", "attach-app", "shell"), *pick(run, "browser"), None,
-            *pick(session, "resume"), self.resume_with_button, *pick(session, "pause"), self.stop_button,
-            self.cut_button, None,
+            *pick(session, "resume"), self.resume_with_button, self.restart_button, *pick(session, "pause"),
+            self.stop_button,
+            self.cut_button, self.mode_menu(), None,
             group(tr("Network"), pick(run, "allow", "revoke", "allowed", "log", "rules")),
             *[group(tr(title), pick(run, *keys)) for _, title, keys in self.RUN_GROUPS],
             *pick(run, "limits"), self.credentials_button, None,
             group(tr("Look inside"), [*pick(transfer, "checkpoints", "memory", "files", "storage"),
-                                      *pick(manage, "history", "report")]),
+                                      *pick(manage, "history", "why", "report"), self.logs_group(),
+                                      self.folders_group(), self.notes_entry()]),
             group(tr("Copy, move, export"), pick(transfer, "copy", "move", "duplicate", "export", "export-state",
                                                  "import")),
             group(tr("Manage"), [*pick(manage, "rename"), *pick(session, "delete"), self.stop_all_button, None,
                                  *pick(manage, "usage", "clean", "optimize")]),
             None, self.refresh_button]
+
+    def logs_group(self, instance=None):
+        """Logs ▸ (Look inside, and a terminal tab's right click): the start's own logs, each in a log viewer
+        (run_logs), the connection log on the Connections page; what it has not greyed with why. INSTANCE: the
+        selected start by default."""
+        from . import run_logs
+        selected = instance is None
+        if selected:
+            instance = None if self.several() else self.current()
+        if instance is None:
+            why = self.no_start()
+            return widgets.MenuGroup(tr("Logs"), [(tr(title), False, why, None) for _, title, _ in run_logs.LOGS])
+        entries = run_logs.menu_entries(instance, lambda which: self.open_run_log(instance, which),
+                                        lambda: self.log(instance))
+        if selected and "log" in self.run_named:  # (the selected start's: as Network › Connection log is, the same)
+            keys = [key for key, _, _ in run_logs.LOGS]
+            entries[keys.index("connections")] = self.run_named["log"]
+        return widgets.MenuGroup(tr("Logs"), entries)
+
+    # A start's folders (Look inside › Open in the file manager, a terminal tab's File manager; user 2026-11-25):
+    # what sandbox-ai list --folders says of it on its host, and its run directory, read in the background and kept
+    # FOLDERS_FRESH seconds; one it has not greyed with why.
+    FOLDER_NAMES = {"workspace": N_("Workspace"), "home": N_("HOME"), "run-dir": N_("Run folder")}
+    FOLDER_WHY = {"home-packed": N_("Its HOME is packed to save space: Resume unpacks it."),
+                  "home-gone": N_("Its HOME is not there (any more)."),
+                  "home-host": N_("Its HOME is not there on its host: packed (Resume unpacks it) or removed."),
+                  "home-mcp": N_("An MCP server's sandbox keeps no HOME of its own."),
+                  "home-run": N_("A run without a kept start keeps no HOME of its own."),
+                  "run-dir-host": N_("On a host the Files page opens the folders it lists there: its workspaces and "
+                                     "HOME."),
+                  "run-dir-gone": N_("Its run folder is not there (any more).")}
+    FOLDERS_FRESH = 30
+
+    def folders_group(self, instance=None, title=None):
+        """Open in the file manager ▸ (Look inside; TITLE: a terminal tab's "File manager"): the start's workspaces, its
+        HOME and its run directory, each opening the Files page there (on its host: over SSH); what it has not greyed
+        with why. Read in the background (start_folders): until then one greyed entry says so."""
+        title = title or tr("Open in the file manager")
+        if instance is None:
+            instance = None if self.several() else self.current()
+        if instance is None or instance.kind == "unregistered" or str(instance.key).startswith("ended:"):
+            why = self.no_start() if instance is None else tr("It ended: History… shows what happened to it.") \
+                if str(instance.key).startswith("ended:") else tr("It has not registered with sandbox-ai (yet).")
+            return widgets.MenuGroup(title, [(tr("Its folders"), False, why, None)])
+        known = self.folders_known.get(instance.key)
+        if known is None or time.monotonic() - known[0] > self.FOLDERS_FRESH:
+            self.read_folders(instance)
+        if known is None:
+            # (filled where it is open once they came - waiting: the fills of the menus open now, per start)
+            return widgets.MenuGroup(title, [(tr("Reading its folders…"), False, tr(
+                "Its folders are read in the background: they show here in a moment."), None)],
+                later=lambda fill: self.folders_waiting.setdefault(instance.key, []).append(
+                    lambda: fill(self.folders_group(instance, title).entries)))
+        _when, found, error = known
+        if error is not None:
+            return widgets.MenuGroup(title, [(tr("Its folders"), False, tr("Not read: {error}",
+                                                                          error=printable_text(error)), None)])
+        entries = []
+        for item in found:
+            name = tr(self.FOLDER_NAMES.get(item.get("kind"), str(item.get("kind"))))
+            path = item.get("path")
+            if path:
+                shown = path if len(path) <= 70 else path[:30] + "…" + path[-39:]  # (its end says which)
+                entries.append((f"{name}: {printable(shown)}", True, None,
+                                lambda p=path: self.open_folder(instance, p)))
+            else:
+                why = self.FOLDER_WHY.get(item.get("why"))
+                entries.append((name, False, tr(why) if why else tr("Not there."), None))
+        return widgets.MenuGroup(title, entries or [(tr("Its folders"), False, tr("No folders of it."), None)])
+
+    def read_folders(self, instance):
+        """The folders of INSTANCE read in the background (one read per start at a time), kept for folders_group."""
+        key = instance.key
+        if key in self.folders_flight:
+            return
+        self.folders_flight.add(key)
+
+        def done(result, error):
+            self.folders_flight.discard(key)
+            self.folders_known[key] = (time.monotonic(), result if error is None else [],
+                                       None if error is None else str(error))
+            for fill in self.folders_waiting.pop(key, []):
+                fill()
+            if len(self.folders_known) > 200:  # (starts that went: the oldest reads dropped)
+                for old in sorted(self.folders_known, key=lambda k: self.folders_known[k][0])[:100]:
+                    self.folders_known.pop(old, None)
+        # (no owner: a read of its own, never what holds the page's buttons as busy() - a command that runs)
+        background(self.sai.start_folders, instance, self.folders_scan, what="sandbox-ai list --folders", done=done,
+                   timeout=90)
+
+    def open_folder(self, instance, path):
+        """The Files page on PATH, a folder of INSTANCE's host (this machine, or over SSH)."""
+        self.log_asked("file-manager", instance, detail=printable(path))
+        if self.folder_request is not None:
+            self.folder_request(path, getattr(instance, "host", LOCAL) or LOCAL)
+
+    def open_run_log(self, instance, which):
+        """The log WHICH of INSTANCE in its viewer (run_logs.open_viewer: one per start and log, raised if open)."""
+        from . import run_logs
+        why = run_logs.why_not(instance, which)
+        if why is not None:
+            inform(self, tr(run_logs.TITLES.get(which, which)), why)
+            return None
+        self.log_asked(f"log-{which}", instance)
+        return run_logs.open_viewer(self.window(), self.sai, instance, which, folder_request=self.folder_request)
+
+    def mode_menu(self, parent=None, instance=None):
+        """The "Security mode" submenu of a start's right-click menu and of a terminal tab (security_mode.py): the
+        five modes, the one that holds ticked, and each once more "and restart" - `sandbox-ai mode RUN MODE
+        [--restart]` on the start's host, after a confirmation that lists what changes at once and what needs a
+        restart. INSTANCE: the start (default: the row selected; none for several). Disabled with the reason for a
+        start that does not run."""
+        from . import security_mode
+        if instance is None and not self.several():
+            instance = self.current()
+        previous, self._mode_menu = getattr(self, "_mode_menu", None), None
+        if previous is not None:  # the one of the menu shown before
+            with contextlib.suppress(RuntimeError):
+                previous.deleteLater()
+        self._mode_menu = security_mode.menu_for(
+            parent or self, instance,
+            lambda mode, restart, chosen=instance: security_mode.change(self, self.sai, chosen, mode, restart))
+        return self._mode_menu
 
     def run_menu_entries(self):
         """The run buttons for a context menu (widgets.context_menu): the network's and the rest in their order, the
@@ -5105,6 +5551,26 @@ class SandboxesPage(QWidget):
         """Show on the Board: only with one session or sandbox selected (why not, in its tooltip)."""
         why = board_follow.why_not(self.current())
         set_enabled(self.board_button, why is None, why)
+        from . import operator_window
+        why = self.no_start() if self.current() is None else operator_window.why_not(self.current())
+        set_enabled(self.operator_button, why is None and self.operator_request is not None, why)
+
+    def notes_entry(self, instance=None):
+        """Look inside › Notes… (user 2026-11-29): the session's notes in a window of their own (notes.py)."""
+        if instance is None:
+            instance = None if self.several() else self.current()
+        why = self.no_start() if instance is None else None if self.notes_request is not None else \
+            tr("Not a session the app knows (yet): see Sessions")
+        return (tr("Notes…"), why is None, why, lambda: self.notes_request(instance),
+                tr("The session's notes (Markdown), kept on this machine; each can be sent to one of its agents"))
+
+    def open_operator(self, instance=None):
+        """Operator mode: the selected start's window of its own (the window's operator_request)."""
+        instance = instance or self.current()
+        if self.operator_request is None or instance is None:
+            return None
+        self.log_asked("operator-mode", instance)
+        return self.operator_request(instance)
 
     def update_buttons(self):
         instance = self.current()
@@ -5117,7 +5583,7 @@ class SandboxesPage(QWidget):
             # follow the row chosen, so they wait too (they would act on a row the running command may change).
             if instance is not None and getattr(instance, "host", "local") != "local":
                 for button in [*self.run_buttons, *self.session_buttons.values(), self.stop_button,
-                               self.resume_with_button]:
+                               self.resume_with_button, self.restart_button]:
                     set_enabled(button, False, tr("A command runs."))
             for button in [*self.manage_buttons.values(), *self.transfer_buttons.values()]:
                 set_enabled(button, False, tr("A command runs."))
@@ -5132,7 +5598,7 @@ class SandboxesPage(QWidget):
         if instance is not None and instance.key.startswith("ended:"):
             why = tr("It ended: History… shows what happened to it.")
             for button in [*self.run_buttons, *self.session_buttons.values(), self.stop_button,
-                           self.resume_with_button]:
+                           self.resume_with_button, self.restart_button]:
                 set_enabled(button, False, why)
             self.update_transfer_buttons(instance, why)
             self.update_manage_buttons(instance, why)
@@ -5162,7 +5628,7 @@ class SandboxesPage(QWidget):
         for action, button in self.session_buttons.items():
             if plain_run and action in ("pause", "resume"):
                 allowed = state == "running" if action == "pause" else state == "paused"
-                why = None if allowed else tr("Not while it is {state}.", state=tr(STATE_TITLES.get(state, state)))
+                why = None if allowed else tr("Not while its state is {state}.", state=tr(STATE_TITLES.get(state, state)))
                 set_enabled(button, why is None, why)
                 continue
             why = (none if instance is None else tr("Only for sessions.") if kind != "session" else
@@ -5178,6 +5644,7 @@ class SandboxesPage(QWidget):
                None if state in ("running", "paused", "stopped") else
                tr("Not while the session is {state}.", state=tr(STATE_TITLES.get(state, state))))
         set_enabled(self.resume_with_button, why is None, why)
+        set_enabled(self.restart_button, *self.restart_why(instance, kind, state, none))
         self.update_transfer_buttons(instance)
         if instance is None:
             why = none
@@ -5360,7 +5827,7 @@ class SandboxesPage(QWidget):
         instance = instance or self.current()
         why = self.export_why(instance)
         if why is not None:
-            QMessageBox.information(self, tr("Sessions"), shown_as_text(why))
+            widgets.inform(self, tr("Sessions"), why)
             return
         host = getattr(instance, "host", LOCAL)
         name = instance.session if host == LOCAL and instance.session else instance.name
@@ -5375,12 +5842,17 @@ class SandboxesPage(QWidget):
         --browser-control human or both). It can be clicked for every start selected: when there is nothing to show,
         the click says why (a greyed-out entry of the right click did nothing, its reason only in a tooltip). Greyed
         out only for what has no browser at all: no start selected, an MCP server, a start without --browser."""
-        from . import vnc_view
+        from . import browser_start, vnc_view
         button = self.run_named["browser"]
         why = self.browser_why(instance) if instance is not None else self.no_start()
-        has = instance is not None and (vnc_view.browser_record(instance) is not None or self.wants_browser(instance))
-        set_enabled(button, has, why)
-        if has and why is not None:
+        # A running kept start without one (the user, 2026-11-27): a click offers to start it now.
+        startable = browser_start.can_start(instance)
+        has = instance is not None and (vnc_view.browser_record(instance) is not None or self.wants_browser(instance)
+                                        or startable)
+        set_enabled(button, has, None if startable else why)
+        if startable:
+            button.setToolTip(safe_tooltip(tr("It has no browser yet: a click offers to start it now.")))
+        elif has and why is not None:
             button.setToolTip(safe_tooltip(tr("Not now: {why}", why=why)))
 
     def wants_browser(self, instance):
@@ -5388,10 +5860,13 @@ class SandboxesPage(QWidget):
         have been started without it (the Board's part added later)."""
         if instance is None or instance.kind != "session" or getattr(instance, "host", LOCAL) != LOCAL:
             return False
-        start = self.sai.session_start(getattr(instance, "ident", instance.name)) \
-            if hasattr(self.sai, "session_start") else None
-        return any(option in ("--browser", "-bw") or option.startswith("--browser=") for option in
-                   (start[1] if start else []))
+        ident = getattr(instance, "ident", instance.name)
+        if hasattr(self.sai, "session_options"):  # (also a session the listing has not read yet: its own file)
+            options = self.sai.session_options(ident)
+        else:
+            start = self.sai.session_start(ident) if hasattr(self.sai, "session_start") else None
+            options = start[1] if start else []
+        return any(option in ("--browser", "-bw") or option.startswith("--browser=") for option in options)
 
     def browser_why(self, instance):
         """Why INSTANCE's browser cannot be shown now (vnc_view.why_not, its display's socket refused, a session
@@ -5407,19 +5882,26 @@ class SandboxesPage(QWidget):
         if vnc_view.browser_record(instance) is None and self.wants_browser(instance):
             if instance.state not in ("running", "paused"):
                 return tr("It does not run: its browser starts with it (Resume).")
-            return tr("This session's options have the browser (--browser), but the run that runs now was started "
-                      "without it (the browser was added later - on the Board, for example - or an older sandbox-ai "
-                      "started it). Restart the session to start it with its browser: Restart in its terminal tab's "
-                      "right click, or Stop and Resume.")
+            from . import browser_start
+            return browser_start.why_not_now(instance) or tr(
+                "This session's options have the browser, but this run was started without it: Start its browser "
+                "now starts it.")
         return why
 
     def open_browser(self, instance=None):
         """The live browser of INSTANCE (default: the selected start): a tab of Terminals beside its terminal
         (browser_opener), else a window of its own. When it cannot be shown, a dialog says why (and app.log)."""
-        from . import vnc_view
+        from . import browser_start, vnc_view
         instance = instance or self.current()
-        why = self.browser_why(instance)
         name = printable(getattr(instance, "name", "") or "?") if instance is not None else "-"
+        if browser_start.can_start(instance):
+            # Started without it: Start its browser now (asked: the default, or another), then its live view.
+            return self.start_browser(instance)
+        why = self.browser_why(instance)
+        if why is not None and vnc_view.browser_record(instance) is None and self.wants_browser(instance) and \
+                getattr(instance, "state", None) == "running" and instance.kind == "session":
+            applog.log("WARNING", "browser", f"the browser of {name} is not opened: {applog.redact(why)}")
+            return browser_start.restart_offer(self, instance)  # (an older sandbox-ai runs it: Restart with it)
         if why is not None:
             applog.log("WARNING", "browser", f"the browser of {name} is not opened: {applog.redact(why)}")
             inform(self, tr("Browser"), why)
@@ -5427,27 +5909,190 @@ class SandboxesPage(QWidget):
         applog.log("INFO", "browser", f"the browser of {name} is asked for")
         if self.browser_opener is not None:
             return self.browser_opener(instance)
-        return vnc_view.open_browser(instance)
+        window = vnc_view.open_browser(instance)
+        from . import tor_view
+        tor_view.bind_panel(window, self.sai, instance)
+        return window
+
+    def restart_why(self, instance, kind, state, gone=None):
+        """(enabled, why) of Restart for INSTANCE (KIND, STATE as the row shows it; GONE: why it cannot be acted on)."""
+        why = gone or (self.no_start() if instance is None else tr("Only for kept starts (sessions).")
+                       if kind != "session" else None if state in ("running", "paused") else
+                       tr("It does not run: Resume starts it."))
+        return why is None, why
+
+    def restart_start(self):
+        """Restart: the selected running or paused session started again as it is (restart_question.restart_now)."""
+        instance = self.current()
+        if instance is None or instance.kind != "session" or instance.state not in ("running", "paused"):
+            widgets.inform(self, tr("Restart"), tr("Select a running session first."))
+            return False
+        host, name = self.start_host(instance)
+        if not backend.valid_run(name):
+            warn(self, tr("Restart"), tr("Not a start's name: {ident}", ident=printable(name)[:60]))
+            return False
+        self.log_asked("restart", instance)
+        from . import restart_question
+        return restart_question.restart_now(self, self.sai, host, name)
+
+    def restart_with(self, key=None):
+        """Restart with…: what only a restart gives the selected running session (restart_question.COMPONENTS), the
+        one restart question with why; on yes the restart in a terminal tab."""
+        target = self.live_start()
+        if not target:
+            return False
+        host, name, instance = target
+        self.log_asked("restart with", instance)
+        from . import restart_question
+        return restart_question.restart_with(self, self.sai, host, name, key)
+
+    def add_service(self, instance=None, spec=None, done=None):
+        """Add a service…: `sandbox-ai service add` for the selected running session (service_live_view.py)."""
+        from . import service_live_view
+        return service_live_view.Services(self).add(instance or self.current(), spec, done)
+
+    def remove_service(self, instance=None, name=None, done=None):
+        """Remove a service…: one added while it runs, ended (sandbox-ai service remove)."""
+        from . import service_live_view
+        return service_live_view.Services(self).remove(instance or self.current(), name, done)
+
+    # -- the browser of a start as a whole (a terminal tab's menu, a part's right click): open, reconnect, other, stop --
+
+    def browser_running(self, instance):
+        """INSTANCE is a running start that has a browser now."""
+        from . import browser_start
+        return browser_start.running(instance)
+
+    def browser_entries(self, instance):
+        """[(text, enabled, why, callback)] of what can be done with INSTANCE's browser: Open it (or Start it), Reconnect,
+        Other browser…, Stop it - each greyed with why. One list for the right click of a terminal tab, of a part's
+        row and of the Board's browser part."""
+        from . import browser_start, vnc_view
+        if instance is None:
+            why = tr("Select a start first.")
+            return [(text, False, why, None) for text in (tr("Open its browser"), tr("Reconnect"),
+                                                          tr("Other browser…"), tr("Stop its browser"))]
+        has = vnc_view.browser_record(instance) is not None
+        startable = browser_start.can_start(instance)
+        # Open (or Start) it: as the Sessions page's Browser button - a click always answers, with the reason if need be.
+        can_open = has or startable or self.wants_browser(instance)
+        open_why = None if can_open else tr("This start has no browser of its own (start it with --browser).")
+        reconnect_why = vnc_view.why_not(instance)
+        running = browser_start.running(instance)
+        if running:
+            other_why = None
+        elif startable:
+            other_why = None
+        elif getattr(instance, "state", None) == "running":
+            other_why = browser_start.why_not_now(instance)
+        else:
+            other_why = tr("It does not run.")
+        stop_why = None if running else tr("It has no browser now.") if getattr(instance, "state", None) == "running" \
+            else tr("It does not run.")
+        return [(tr("Open its browser") if has else tr("Start its browser…"), can_open, open_why,
+                 lambda: self.open_browser(instance)),
+                (tr("Reconnect"), reconnect_why is None, reconnect_why, lambda: self.reconnect_browser(instance)),
+                (tr("Other browser…"), other_why is None, other_why, lambda: self.choose_browser(instance)),
+                (tr("Stop its browser"), stop_why is None, stop_why, lambda: self.stop_browser(instance))]
+
+    def browser_group(self, instance):
+        """Browser ▸ (a terminal tab's right click): browser_entries."""
+        return widgets.MenuGroup(tr("Browser"), self.browser_entries(instance))
+
+    def choose_browser(self, instance=None):
+        """Other browser…: the one dialog - which browser, who drives it - for a start that has none (it starts), or
+        that has one (it is replaced); the live view follows."""
+        instance = instance or self.current()
+        if instance is None:
+            inform(self, tr("Browser"), self.no_start())
+            return None
+        return self.start_browser(instance, choose=True)
+
+    def stop_browser(self, instance=None):
+        """Stop its browser (`sandbox-ai browser stop`), asked first; its tab closes."""
+        from . import browser_start
+        instance = instance or self.current()
+        if instance is None or not self.browser_running(instance):
+            inform(self, tr("Browser"), self.no_start() if instance is None else tr("It has no browser now."))
+            return None
+        return browser_start.Starter(self, instance, progress=self.status_message).stop()
+
+    def reconnect_browser(self, instance=None):
+        """Reconnect: its live view (opened first when it is not) connects to the browser's display again, from the first
+        try, and says how it went."""
+        from . import vnc_view
+        instance = instance or self.current()
+        panel = self.open_browser(instance) if instance is not None else None
+        if isinstance(panel, vnc_view.BrowserPanel):
+            panel.reconnect()
+        return panel
+
+    def start_browser(self, instance, kind=None, control=None, ask=True, progress=None, done=None, choose=False):
+        """Start its browser now (browser_start.Starter: `sandbox-ai browser start` on its host), then its live view
+        here (a host's: its display is a socket there - said). ASK: the question first (the default, Other browser…,
+        Cancel); else KIND and CONTROL as given (None: the start's own, else Chromium for you)."""
+        from . import browser_start, vnc_view
+
+        def started(result):
+            if result is not None and vnc_view.why_not(instance) is None:
+                (self.browser_opener or vnc_view.open_browser)(instance)
+            elif result is not None:
+                self.status_message(printable_text(str(result.get("message") or ""))[:400])
+            if done is not None:
+                done(result)
+        starter = browser_start.Starter(self, instance, done=started, progress=progress or self.status_message)
+        if choose:  # (Other browser…: the dialog at once, whether or not the session predefines one)
+            return starter.choose()
+        return starter.offer(kind, control) if ask else starter.run(kind, control)
+
+    def status_message(self, text):
+        """TEXT in the window's status line for a while (the progress of a start of its browser)."""
+        window = self.window()
+        bar = getattr(window, "statusBar", None)
+        if callable(bar):
+            with contextlib.suppress(RuntimeError, AttributeError):
+                bar().showMessage(str(text), 12000)
 
     def update_mcp_buttons(self, instance, why=None):
         """Add and Remove MCP server: a kept start (a session) that runs now - sandbox-ai mcp attach --live checks it
         against what the start keeps; paused, it is resumed first."""
+        given = why is not None
         if why is None and instance is not None:
             state = tr(STATE_TITLES.get(instance.state, instance.state))
             why = (tr("An MCP server's sandbox: a server is attached to an agent's start.") if instance.kind == "mcp"
                    else tr("Only for kept starts (sessions): a run without one keeps nothing to check the server "
                            "against.") if instance.kind != "session" else
                    tr("It is paused: resume it first.") if instance.state == "paused" else
-                   None if instance.state == "running" else tr("Not while it is {state}.", state=state))
+                   None if instance.state == "running" else tr("Not while its state is {state}.", state=state))
         set_enabled(self.run_named["add-mcp"], why is None, why)
-        # Skills and plugins for a running kept start (kits attach): the same choice as an MCP server's.
-        for key in ("add-kits", "remove-kits"):
+        # Skills and plugins for a running kept start (kits attach), more agents and a team made of it (Agents ▸):
+        # the same choice as an MCP server's.
+        for key in ("add-kits", "remove-kits", "add-service", "remove-service", "restart-with"):
             set_enabled(self.run_named[key], why is None, why)
+        # (Agents ▸ in its own words: its reason names no MCP server)
+        agents_why = why if given else self.agents_why(instance, why)
+        for key in (action[0] for action in agents_live_view.ACTIONS):
+            set_enabled(self.run_named[key], agents_why is None, agents_why)
+        # Swap agent…: a stopped kept start too (it starts with the new agent; a running one restarts).
+        swap_why = agents_why
+        if instance is not None and instance.kind == "session" and instance.state in ("stopped", "paused",
+                                                                                       "orphaned") and not given:
+            swap_why = None
+        set_enabled(self.run_named["agents-swap"], swap_why is None, swap_why)
         # Remove: a stopped or paused kept start too (mcp detach without --live: out of its later starts).
         remove_why = why
         if instance is not None and instance.kind == "session" and instance.state not in ("damaged",):
             remove_why = None
         set_enabled(self.run_named["remove-mcp"], remove_why is None, remove_why)
+
+    @staticmethod
+    def agents_why(instance, why):
+        """WHY (update_mcp_buttons' reason for INSTANCE, None: none) as Agents ▸ says it."""
+        if why is None or instance is None:
+            return why
+        if instance.kind == "mcp":
+            return tr("An MCP server's sandbox: agents are added only to an agent's start.")
+        return tr("Only for kept starts (sessions).") if instance.kind != "session" else why
 
     def update_manage_buttons(self, instance, gone=None):
         """Rename… and History… follow the selected start; Clean up… acts on the host chosen above."""
@@ -5466,6 +6111,8 @@ class SandboxesPage(QWidget):
         if history_why is None and gone and self.stale(instance) is not None:
             history_why = gone
         set_enabled(self.manage_buttons["history"], history_why is None, history_why)
+        reason = self.why_reason(instance)
+        set_enabled(self.manage_buttons["why"], reason is None, reason)
         self.update_report_button()
         host = self.clean_host(instance)
         stale_host = host not in (None, LOCAL) and host in self.remote_problems
@@ -5513,6 +6160,39 @@ class SandboxesPage(QWidget):
                 self.refresh_remote([host])
         background(lambda: self.sai.host_run(host, "rename", old, new, timeout=60), owner=self, work=True,
                    source=list(self.manage_buttons.values()), timeout=90, done=done)
+
+    def note_ends(self, host, instances):
+        """Starts of HOST seen stopped that ran at the last look: told together a few seconds later (ends that came
+        with the next looks join them), one notification for several."""
+        notes = self.__dict__.setdefault("end_notices", why_view.EndNotices())
+        for instance in instances:
+            notes.seen(host, self.start_host(instance)[1], instance.record if isinstance(instance.record, dict) else {})
+        if notes.pending and not getattr(self, "ends_due", False):
+            self.ends_due = True
+            QTimer.singleShot(why_view.TOGETHER * 1000 + 1000, self.tell_ends)
+
+    def tell_ends(self):
+        self.ends_due = False
+        for notice in self.__dict__.setdefault("end_notices", why_view.EndNotices()).take():
+            self.ended_notice.emit(notice["title"], notice["text"], notice["target"])
+
+    def why_reason(self, instance):
+        """Why Why… cannot say why INSTANCE ended, or None (a stopped or orphaned start of an agent)."""
+        if instance is None:
+            return self.no_start()
+        if instance.kind in ("mcp", "unregistered") or not backend.valid_run(instance.name):
+            return tr("Only an agent's start says why it ended.")
+        if instance.state in ("running", "paused", "starting"):
+            return tr("It runs: it has not ended.")
+        return None
+
+    def why(self, instance=None):
+        """The full text of `sandbox-ai why NAME` of the selected start, from its host, in a window of its own."""
+        instance = instance or self.current()
+        if instance is None or self.why_reason(instance) is not None:
+            return
+        host, name = self.start_host(instance)
+        why_view.show_why(self, self.sai, host, name, owner=self)
 
     def history(self):
         instance = self.current()
@@ -5594,7 +6274,8 @@ class SandboxesPage(QWidget):
                            notice=lambda level, title, text: self.notice.emit(level, title, text))
 
     def host_title(self, host):
-        return tr("this machine") if host in (None, LOCAL) else printable(host)
+        """HOST by name, for a title or text said of another host (this machine's are whole texts of their own)."""
+        return printable(host)
 
     def disk_usage(self):
         """`sandbox-ai gc --usage` on the host chosen above (All hosts: the selected start's host): what takes how much
@@ -5604,7 +6285,8 @@ class SandboxesPage(QWidget):
             inform(self, tr("Disk usage"), tr("Choose a host above (or select a start of the host to clean up on)."),
                    modal=False)
             return
-        title = tr("Disk usage on {host}", host=self.host_title(host))
+        title = tr("Disk usage on this machine") if host in (None, LOCAL) else \
+            tr("Disk usage on {host}", host=self.host_title(host))
         background(self.sai.state_usage, host, owner=self, source=list(self.manage_buttons.values()), timeout=360,
                    done=lambda found, error: self.usage_shown(host, title, found, error))
 
@@ -5625,7 +6307,8 @@ class SandboxesPage(QWidget):
     def homes_in_depth(self, host):
         """`sandbox-ai gc --usage --detail` on HOST: what in each kept HOME is big, by kind (download caches,
         toolchains, agent state, build output, the agent's work) - measured only."""
-        title = tr("HOMEs in depth on {host}", host=self.host_title(host))
+        title = tr("HOMEs in depth on this machine") if host in (None, LOCAL) else \
+            tr("HOMEs in depth on {host}", host=self.host_title(host))
         background(self.sai.home_details, host, owner=self, source=list(self.manage_buttons.values()), timeout=360,
                    done=lambda found, error: self.details_shown(host, title, found, error))
 
@@ -5644,7 +6327,8 @@ class SandboxesPage(QWidget):
             inform(self, tr("Clean up"), tr("Choose a host above (or select a start of the host to clean up on)."),
                    modal=False)
             return
-        title = tr("Clean up on {host}", host=self.host_title(host))
+        title = tr("Clean up on this machine") if host in (None, LOCAL) else \
+            tr("Clean up on {host}", host=self.host_title(host))
         collect = functools.partial(self.sai.collect, caches=True) if caches else self.sai.collect
         background(collect, host, True, owner=self, source=list(self.manage_buttons.values()), timeout=150,
                    done=lambda found, error: self.clean_previewed(host, title, found, error, caches))
@@ -5695,11 +6379,21 @@ class SandboxesPage(QWidget):
                 found[host] = wanted
         return found
 
-    def stop_all(self):
+    def stop_all(self, found=None, targets=None):
         """Stop all…: the list asked about first (start-stop; Cancel the default), then `sandbox-ai stop --all --yes`
         on this machine and `hosts run HOST -- stop --all --yes` on each host, in the background; the list is read
-        again after it."""
-        targets = self.stop_all_targets()
+        again after it. What each got during its run that its project file lacks (FOUND, stop_keep.read_lists): read
+        first, one list per start in the one question, saved before its host's stops. TARGETS: what ran when Stop all
+        was chosen (the lists are theirs: a re-read of the list meanwhile changes neither the question nor them).
+        True: asked (after the read, in the background); False: nothing runs that could be stopped (or Cancel)."""
+        targets = self.stop_all_targets() if targets is None else targets
+        if targets and found is None:
+            stop_keep.with_lists(self, self.sai, [(host, i.name) for host, starts in targets.items() for i in starts
+                                                  if i.state != "orphaned"],
+                                 lambda lists: self.stop_all(lists, targets),
+                                 source=[self.stop_button, self.stop_all_button],
+                                 runner=background)
+            return True
         self.log_asked("stop all", detail="; ".join(
             f"{'this machine' if host == LOCAL else printable(host)}: " + ", ".join(printable(i.name) for i in starts)
             for host, starts in targets.items()) or "nothing runs that could be stopped")
@@ -5709,9 +6403,10 @@ class SandboxesPage(QWidget):
         lines = [f"{tr('this machine') if host == LOCAL else printable(host)}: "
                  + ", ".join(printable(i.name) for i in starts) for host, starts in targets.items()]
         count = sum(len(starts) for starts in targets.values())
-        if not ask_first(self, "start-stop", tr("Stop all"), tr(
-                "Stop these {count} starts? Each ends as Stop ends it; what a session keeps stays.", count=count)
-                + "\n\n" + "\n".join(lines), tr("Stop all")):
+        answer = ask_first(self, "start-stop", tr("Stop all"), tr(
+            "Stop these {count} starts? Each ends as Stop ends it; what a session keeps stays.", count=count)
+            + "\n\n" + "\n".join(lines), tr("Stop all"), keep=found)
+        if not answer:
             return False
         hosts = list(targets)
 
@@ -5719,6 +6414,8 @@ class SandboxesPage(QWidget):
             results = []
             for host in hosts:
                 try:
+                    for instance in targets[host]:  # what to save first (stop_keep): refused, that host stops nothing
+                        stop_keep.save_first(self.sai, answer, found, (host, instance.name))
                     results.append((host, self.sai.host_run(host, "stop", "--all", "--yes", timeout=900)
                                     if host != LOCAL else self.sai.call("stop", "--all", "--yes", timeout=900)))
                 except Exception as exc:  # noqa: BLE001 - said with the others
@@ -5738,6 +6435,7 @@ class SandboxesPage(QWidget):
                         for host, (status, out, err) in results]
                 failed = any(status != 0 for _, (status, _out, _err) in results)
                 (warn if failed else inform)(self, tr("Stop all"), "\n\n".join(said), modal=False)
+            stop_keep.said(self)
             self.refresh_soon(again=True)
             remote = [host for host in hosts if host != LOCAL]
             if remote:
@@ -5746,14 +6444,23 @@ class SandboxesPage(QWidget):
                    done=done)
         return True
 
-    def stop(self, instance=None, asked=False):
+    def stop(self, instance=None, asked=False, found=None):
         """Stop the selected start (several: each), or INSTANCE; asked first unless ASKED (the human chose Stop
-        session in a question of its own already: a terminal tab's Close)."""
+        session in a question of its own already: a terminal tab's Close). FOUND: what it got during its run that its
+        project file lacks (stop_keep.read_lists), read first in the background, then asked about in the Stop
+        question (a tick per item) - also after ASKED - and saved before it stops."""
         if instance is None and self.several():
             self.bulk("stop")
             return
         instance = instance or self.current()
         if instance is None:
+            return
+        host = getattr(instance, "host", LOCAL)
+        sources = [self.stop_button, *self.session_buttons.values(), *self.run_buttons]
+        if instance.kind != "mcp" and found is None:
+            stop_keep.with_lists(self, self.sai, [(host, instance.name)],
+                                 lambda lists: self.stop(instance, asked, lists), source=sources,
+                                 runner=background)
             return
         self.log_asked("stop", instance, f"wait {self.stop_wait.value()} s" + (" (asked already)" if asked else ""))
         what = {"session": tr("session {name}", name=printable(instance.name)),
@@ -5764,31 +6471,51 @@ class SandboxesPage(QWidget):
             text = tr("Stop {what}? It ends; its HOME is kept and Resume starts it again.", what=what)
         elif instance.kind == "mcp":
             text = tr("Stop {what}? Agents that use it lose it until it is started again.", what=what)
-        remote = getattr(instance, "host", "local") != "local"
+        remote = host != "local"
         if remote:  # the host is named: the same name may run on this machine too
             text = tr("On {host}: {text}", host=printable(instance.host), text=text)
-        # An MCP server is shared by every start that uses it (mcp-stop); any other start ends alone (start-stop).
-        if not asked and not (ask_first(self, "mcp-stop", tr("Stop"), text, tr("Stop")) if instance.kind == "mcp" else
-                              ask_first(self, "start-stop", tr("Stop"), text, tr("Stop"))):
-            return
+        # An MCP server is shared by every start that uses it (mcp-stop); any other start ends alone (start-stop),
+        # with the list of what it got during its run (keep).
+        if instance.kind == "mcp":
+            if not asked and not ask_first(self, "mcp-stop", tr("Stop"), text, tr("Stop")):
+                return
+            answer = True
+        else:
+            answer = ask_first(self, "start-stop", tr("Stop"), text, tr("Stop"), detail={"asked": asked}, keep=found)
+            if not answer:
+                return
+        key = (host, instance.name)
+
+        def ended(result, error):
+            self.command_done(tr("Stop"), result, error)
+            stop_keep.said(self)
         wait = self.stop_wait.value()
         if remote:
-            self.remote_action(instance, "stop", wait if instance.kind == "session" else None)
+            self.remote_action(instance, "stop", wait if instance.kind == "session" else None,
+                               keep=(answer, found, key))
             return
-        sources = [self.stop_button, *self.session_buttons.values(), *self.run_buttons]
-        if instance.kind == "session" and wait != STOP_WAIT:  # sandbox-ai stop NAME --wait SECONDS
-            stop = backend.stop_args(instance.name, wait)
-            background(lambda: self.sai.call(*stop, timeout=wait + 60), owner=self, source=sources, timeout=wait + 90,
-                       work=True, done=lambda result, error: self.command_done(tr("Stop"), result, error))
-            return
+
+        # The log names the stop's command itself (as before the lists), not only the inner function below.
         if instance.kind == "session":
-            call = (self.sai.call, "session", "stop", instance.name)
-        elif instance.kind == "mcp":
-            call = (self.sai.stop_mcp, instance.mcp)
+            what = "sandbox-ai command: " + applog.argv_text(
+                backend.stop_args(instance.name, wait) if wait != STOP_WAIT else ["session", "stop", instance.name])
         else:
-            call = (self.sai.stop_run, instance.run)
-        background(*call, owner=self, work=True, source=sources, timeout=330,
-                   done=lambda result, error: self.command_done(tr("Stop"), result, error))
+            what = f"sandbox-ai {'stop_mcp' if instance.kind == 'mcp' else 'stop_run'} with " + applog.argv_text(
+                [instance.mcp if instance.kind == "mcp" else instance.run])
+        saving = stop_keep.to_save(answer, found, key)
+        if saving:
+            what += f" ({len(saving)} item(s) saved into its project file first: sandbox-ai keep)"
+
+        def stopping():  # (its thread) what to save first, then the stop
+            stop_keep.save_first(self.sai, answer, found, key)
+            if instance.kind == "session" and wait != STOP_WAIT:  # sandbox-ai stop NAME --wait SECONDS
+                return self.sai.call(*backend.stop_args(instance.name, wait), timeout=wait + 60)
+            if instance.kind == "session":
+                return self.sai.call("session", "stop", instance.name)
+            if instance.kind == "mcp":
+                return self.sai.stop_mcp(instance.mcp)
+            return self.sai.stop_run(instance.run)
+        background(stopping, owner=self, work=True, source=sources, timeout=wait + 420, done=ended, what=what)
 
     def command_done(self, title, result, error, quiet_success=True):
         status, out, err = outcome(result, error)
@@ -5919,7 +6646,13 @@ class SandboxesPage(QWidget):
                               host=host, **(found or {}))
         if widgets.exec_dropped(dialog) != QDialog.DialogCode.Accepted or not dialog.path():
             return
-        path = dialog.path()
+        self.device_for(host, run, dialog.path())
+
+    def device_for(self, host, run, path):
+        """The device PATH for RUN on HOST, chosen (in Add device…'s dialog, or the Board's Add now): asked as Add
+        device… asks - this machine's after the launcher's own notes on it."""
+        remote = host != "local"
+        key = ("device", host, run)
         if remote:
             if not backend.valid_device(path):
                 warn(self, tr("Not added"), tr("A device is a path under /dev/, or usb:VENDOR:PRODUCT[:SERIAL]."))
@@ -5969,8 +6702,20 @@ class SandboxesPage(QWidget):
             path, ok = QInputDialog.getItem(self, tr("Remove device"), tr("Device"), self.added, 0, False)
             if not ok:
                 return
-        background(self.sai.remove_device, run, path, owner=self, work=True, source=self.run_buttons, timeout=150,
-                   done=lambda result, error: self.device_done(tr("Remove device"), result, error))
+        self.device_remove_for(host, run, path)
+
+    def device_remove_for(self, host, run, path):
+        """The device PATH added to RUN during its run taken back (Remove device…, the Board's Remove now); another
+        host's by the id that host lists for it."""
+        if host == "local":
+            background(self.sai.remove_device, run, path, owner=self, work=True, source=self.run_buttons, timeout=150,
+                       done=lambda result, error: self.device_done(tr("Remove device"), result, error))
+            return
+        title = tr("Remove device from {run} on {host}", run=printable(run), host=printable(host))
+        background(self.sai.host_devices_added, host, run, owner=self, source=self.run_buttons, timeout=90,
+                   done=lambda found, error: self.remote_devices_listed(
+                       host, run, title, [(ident, label) for ident, label in found or [] if str(path) in str(label)]
+                       if error is None else found, error))
 
     def remote_devices_listed(self, host, run, title, found, error):
         """The devices added to RUN on HOST, read there: one is removed by its id (the one there is, or the one
@@ -6010,7 +6755,11 @@ class SandboxesPage(QWidget):
         target = self.target()
         if not target:
             return
-        host, run = target
+        self.toolchain_for(*target)
+
+    def toolchain_for(self, host, run, value=None):
+        """Add toolchain… for RUN on HOST; VALUE (the Board's Add now: NAME or NAME@VERSION) chosen already - its
+        questions as after the choice."""
 
         def read():
             found = self.sai.host_toolchains(host)
@@ -6020,9 +6769,9 @@ class SandboxesPage(QWidget):
                 have = []
             return found, [row["name"] for row in have]
         background(read, owner=self, source=self.run_buttons, timeout=150,
-                   done=lambda result, error: self.choose_toolchain(host, run, result, error))
+                   done=lambda result, error: self.choose_toolchain(host, run, result, error, value))
 
-    def choose_toolchain(self, host, run, result, error):
+    def choose_toolchain(self, host, run, result, error, value=None):
         self.update_buttons()
         title = tr("Add toolchain to {run} on {host}", run=printable(run), host=printable(host)) if host != "local" \
             else tr("Add toolchain to {run}", run=printable(run))
@@ -6043,16 +6792,25 @@ class SandboxesPage(QWidget):
             row = choice["row"]
             label = tr("{name} {version}: {commands}", name=choice["name"], version=printable(row["version"]),
                        commands=printable(", ".join(row.get("commands") or [])[:80])) if choice["stored"] else \
-                tr("{name} {version} (built on this machine from its publisher's downloads first: a license to "
+                tr("{name} {version} (built on this machine from its publisher's downloads first: a licence to "
                    "accept)", name=choice["name"], version=printable(row["version"])) \
                 if backend.license_terms(row) else \
                 tr("{name} {version} (downloaded from the signed catalog first)", name=choice["name"],
                    version=printable(row["version"]))
             labels[label] = choice
-        chosen, ok = QInputDialog.getItem(self, title, tr("Toolchain"), list(labels), 0, False)
-        if not ok or chosen not in labels:
-            return
-        choice = labels[chosen]
+        if value is not None:  # (chosen on the Board: NAME or NAME@VERSION; another version of it is none)
+            choice = next((c for c in choices if value in (c["value"], c["name"])), None)
+            if choice is None:
+                inform(self, title, tr("{name} is not offered for {run}: it is attached already, or neither its "
+                                       "host's store nor the signed catalog has it.", name=printable(value),
+                                       run=printable(run)))
+                return
+            labels = {"": choice}
+        else:
+            chosen, ok = QInputDialog.getItem(self, title, tr("Toolchain"), list(labels), 0, False)
+            if not ok or chosen not in labels:
+                return
+            choice = labels[chosen]
         name, value, row, download = choice["name"], choice["value"], choice["row"], not choice["stored"]
         opens = [*(row.get("hosts") or []), *(f"--allow-{preset}" for preset in row.get("allow") or [])]
         text = tr("Mount {name} read-only into {run} at /opt/toolchains/{name}? Its commands are on the agent's "
@@ -6063,7 +6821,7 @@ class SandboxesPage(QWidget):
         terms = backend.license_terms(row) if download else None
         if download and terms:
             text += "\n\n" + tr("It is built in the store first from {by}'s downloads ({size} MiB, each checked "
-                                "against the signed catalog's recipe); its license is asked next.", by=terms["by"],
+                                "against the signed catalog's recipe); its licence is asked next.", by=terms["by"],
                                 size=int((row.get("size") or 0) / (1 << 20)))
         elif download:
             text += "\n\n" + tr("It is downloaded from the signed catalog into the store first ({size} MiB).",
@@ -6268,7 +7026,7 @@ class SandboxesPage(QWidget):
         it there; None, said, when none is selected."""
         instance = self.current()
         if instance is None or instance.kind != "session" or instance.state != "running":
-            QMessageBox.information(self, tr("Sessions"), tr("Select a running kept start (a session) first."))
+            widgets.inform(self, tr("Sessions"), tr("Select a running kept start (a session) first."))
             return None
         host, name = self.start_host(instance)
         if not backend.valid_run(name):
@@ -6300,6 +7058,11 @@ class SandboxesPage(QWidget):
         if kind == "copy":
             self.copy_mcp(host, start)
             return
+        self.mcp_for(host, start, kind, value)
+
+    def mcp_for(self, host, start, kind, value):
+        """The MCP server (KIND "server") or helper agent (KIND "helper") VALUE for the running START on HOST, chosen
+        (in Add MCP server…'s dialog, or the Board's Add now): asked first (mcp-attach), then `mcp attach … --live`."""
         server, helper = (value, None) if kind == "server" else (None, value)
         applog.log("INFO", "sandboxes", f"add MCP server (live) to {printable(start)} on {printable(host)}: "
                    f"{'server' if server else 'helper'} {printable(value)} chosen")
@@ -6376,7 +7139,7 @@ class SandboxesPage(QWidget):
                    f"on {printable(host)}: " + (f"attached, agent restart {result.get('agent_restart') or 'not needed'}"
                                                if error is None else f"not attached: {applog.error_text(error)}"))
         if error is not None:
-            warn(self, title, tr("Not attached: {reason}", reason=printable_text(error)[:1500]), modal=False)
+            warn(self, title, tr("The MCP server was not attached: {reason}", reason=printable_text(error)[:1500]), modal=False)
             return
         text = "\n\n".join([result.get("message") or "", *result.get("notes", [])]).strip()
         if result.get("agent_restart") in ("required", "maybe"):
@@ -6407,7 +7170,6 @@ class SandboxesPage(QWidget):
         """`sandbox-ai resume START --restart` on HOST: the whole start again (its sandbox ends and starts anew, its HOME
         and conversation kept), then attached in the app again - the tab that showed it ended with its sandbox (exit
         status 143), and a restart from here is no tab's own, so nothing else brings it back."""
-        args = backend.resume_args(start, restart=True)
         current = self.current()
         instance = current if current is not None and getattr(current, "host", LOCAL) == host and \
             start in (current.name, getattr(current, "session", None)) else None
@@ -6417,8 +7179,14 @@ class SandboxesPage(QWidget):
             self.after_live_change(host)
             if instance is not None and outcome(result, error)[0] == 0:
                 self.session("attach-app", instance)
-        background(lambda: self.sai.host_run(host, *args, timeout=300), owner=self, work=True, source=self.run_buttons,
-                   timeout=330, done=done)
+
+        def restart_with(again):
+            args = backend.resume_args(start, restart=True, again=again)
+            background(lambda: self.sai.host_run(host, *args, timeout=300), owner=self, work=True,
+                       source=self.run_buttons, timeout=330, done=done)
+        # (no terminal to ask on: what the run released for the run is asked about here, the answer goes on)
+        stop_keep.again_before(self, self.sai, host, start, restart_with, source=self.run_buttons,
+                               runner=background)
 
     def after_live_change(self, host):
         """The start's rows are read again: the server it reaches now shows below it."""
@@ -6509,6 +7277,14 @@ class SandboxesPage(QWidget):
         if not ok or choice not in labels:
             return
         server = servers[labels.index(choice)]
+        self.detach_chosen(host, start, server, choice, live)
+
+    def detach_chosen(self, host, start, server, choice=None, live=True):
+        """SERVER (a helper's server: that helper) out of START on HOST, chosen (in Remove MCP server…, or the Board's
+        Remove now; CHOICE: as it was shown): asked first (mcp-detach), then `mcp detach … [--live]`."""
+        title = tr("Remove MCP server from {start} on {host}", start=printable(start), host=printable(host)) \
+            if host != LOCAL else tr("Remove MCP server from {start}", start=printable(start))
+        choice = choice or server
         helper = backend.helper_of(server)
         applog.log("INFO", "sandboxes", f"remove MCP server {'(live) ' if live else ''}from {printable(start)} on "
                    f"{printable(host)}: {printable(server)} chosen")
@@ -6592,11 +7368,16 @@ class SandboxesPage(QWidget):
                 return instance.host, instance.name
         elif instance is not None and instance.run:
             return "local", instance.run
-        QMessageBox.information(self, tr("Sessions"), tr("Select a running sandbox first."))
+        widgets.inform(self, tr("Sessions"), tr("Select a running sandbox first."))
         return None
 
-    def network(self, op):
-        target = self.target()
+    def release_for(self, host, run, prefill):
+        """Add a release… of a question (the Approvals page's right-click menu): the Allow… dialog for RUN on HOST,
+        filled in with PREFILL ({"hosts": [NAME]} or {"tcp": [ADDRESS:PORT]}), sent as Allow… sends it."""
+        self.network("allow", target=(host, run), prefill=prefill)
+
+    def network(self, op, target=None, prefill=None):
+        target = target or self.target()
         if not target:
             return
         host, run = target
@@ -6605,20 +7386,16 @@ class SandboxesPage(QWidget):
             found = self.sai.host_net_options(host, op) if host != "local" else self.sai.net_options(op)
             status, out, _ = self.sai.host_run(host, "net", "show", run, "--json", timeout=60)
             return found, given_network(out) if status == 0 else None
-        if host != "local":
-            title = tr("Allow for {run} on {host}", run=printable(run), host=printable(host)) if op == "allow" else \
-                tr("Revoke for {run} on {host}", run=printable(run), host=printable(host))
-        else:
-            title = tr("Allow for {run}", run=run) if op == "allow" else tr("Revoke for {run}", run=run)
+        title = self.network_title(host, run, op)
         # What sandbox-ai there takes (its own `net allow --help`, kept per host and version), not what the one here
         # does; and what the run has already, shown in the dialog (a second Erlauben… never looks as if the first was
         # lost). Asked in the background.
         background(read, owner=self, source=self.run_buttons, timeout=150,
                    done=lambda found, error: self.network_dialog(
                        host, run, op, title, found[0] if error is None else None, error,
-                       current=found[1] if error is None else None))
+                       current=found[1] if error is None else None, prefill=prefill))
 
-    def network_dialog(self, host, run, op, title, supported, error, current=None):
+    def network_dialog(self, host, run, op, title, supported, error, current=None, prefill=None):
         self.update_buttons()
         presets = self.sai.presets()
         if host != LOCAL:
@@ -6630,13 +7407,38 @@ class SandboxesPage(QWidget):
         if op != "allow":
             supported = set(supported or ()) - {"--keep"}
         key = ("net", op, host, run)  # what was typed and not sent: filled in again (drafts.py)
-        dialog = NetworkDialog(self, presets, title, supported, current=current, op=op, draft=key)
+        dialog = NetworkDialog(self, presets, title, supported, current=current, op=op, draft=key, prefill=prefill)
         if widgets.exec_dropped(dialog) != QDialog.DialogCode.Accepted or not dialog.arguments():
             if dialog.wants_credentials:  # Git login or API key…: given from Credentials, for this host
                 self.open_credentials.emit(host)
             return
-        arguments = dialog.arguments()
-        keep = dialog.kept()
+        self.network_send(host, run, op, title, dialog.arguments(), dialog.kept(), supported, key)
+
+    def network_title(self, host, run, op="allow"):
+        if host != "local":
+            return tr("Allow for {run} on {host}", run=printable(run), host=printable(host)) if op == "allow" else \
+                tr("Revoke for {run} on {host}", run=printable(run), host=printable(host))
+        return tr("Allow for {run}", run=run) if op == "allow" else tr("Revoke for {run}", run=run)
+
+    def allow_for(self, host, run, arguments, op="allow"):
+        """`net allow` (OP "revoke": `net revoke`) of ARGUMENTS (--allow-host H ...) for RUN on HOST, chosen (on the
+        Board: Add now, Remove now): what sandbox-ai there takes read first, then asked as Allow… asks."""
+        title = self.network_title(host, run, op)
+
+        def read():
+            return self.sai.host_net_options(host, op) if host != "local" else self.sai.net_options(op)
+
+        def known(supported, error):
+            if error is None and supported is not None and \
+                    any(word.startswith("--") and word not in supported for word in arguments):
+                warn(self, title, tr("sandbox-ai there does not take {options}.", options=printable(
+                    " ".join(word for word in arguments if word.startswith("--") and word not in supported))))
+                return
+            self.network_send(host, run, op, title, list(arguments), False, supported if error is None else None,
+                              ("net", op, host, run))
+        background(read, owner=self, source=self.run_buttons, timeout=150, done=known)
+
+    def network_send(self, host, run, op, title, arguments, keep, supported, key):
         done = lambda result, error_: self.reported(title, result, error_, draft=key)  # noqa: E731
         if op != "allow":  # a revoke narrows: sent at once
             background(self.sai.host_run, host, "net", "revoke", run, *arguments, owner=self, work=True,
@@ -6720,8 +7522,9 @@ class SandboxesPage(QWidget):
                             list=printable(", ".join(result["not_reloaded"]))))
         short_notice(self, title, "\n".join(lines))
 
-    def log(self):
-        instance = self.current()
+    def log(self, instance=None):
+        """The connection log of INSTANCE (the selected start by default) on the Connections page."""
+        instance = instance or self.current()
         if instance is not None and getattr(instance, "host", LOCAL) != LOCAL:
             # That host's log: its proxy's records through sandbox-ai there (the Connections page's host chooser).
             if backend.valid_run(instance.name):
@@ -6757,7 +7560,12 @@ class SandboxesPage(QWidget):
                                                            name=printable(instance.name)), tr("Delete")):
                 return
             if action == "resume" and instance.state == "stopped":
-                self.resume_checked(instance, lambda: self.remote_action(instance, "resume"))
+                # (a resume in the background has no terminal to ask on: what the last run released for the run is
+                # asked about here, after the HOME's review)
+                self.resume_checked(instance, lambda: stop_keep.again_before(
+                    self, self.sai, instance.host, instance.name,
+                    lambda words: self.remote_action(instance, "resume", again=words), restart=False,
+                    source=[self.stop_button, *self.session_buttons.values()], runner=background))
                 return
             self.remote_action(instance, action)
             return
@@ -6773,7 +7581,7 @@ class SandboxesPage(QWidget):
             applog.log("INFO", "sandboxes", f"{action}: not done - "
                        + ("no start selected" if instance is None else f"{instance.kind} {printable(instance.name)} is "
                                                                        "not a session"))
-            QMessageBox.information(self, tr("Sessions"), tr("Select a session first."))
+            widgets.inform(self, tr("Sessions"), tr("Select a session first."))
             return
         name = instance.session
         if action == "shell":
@@ -6792,12 +7600,16 @@ class SandboxesPage(QWidget):
             return
         title = tr(ACTION_TITLES.get(action, action))
 
-        def go():
-            background(self.sai.call, "session", action, name, *(["--yes"] if action == "delete" else []), owner=self,
-                       work=True, source=[self.stop_button, *self.session_buttons.values()], timeout=150,
+        def go(again=()):
+            background(self.sai.call, "session", action, *again, name, *(["--yes"] if action == "delete" else []),
+                       owner=self, work=True, source=[self.stop_button, *self.session_buttons.values()], timeout=150,
                        done=lambda result, error: self.command_done(title, result, error))
         if action == "resume" and instance.state == "stopped":
-            self.resume_checked(instance, go)
+            # (no terminal to ask on: what the last run released for the run is asked about here - as Resume of
+            # several does - and the answer goes to the command)
+            self.resume_checked(instance, lambda: stop_keep.again_before(
+                self, self.sai, LOCAL, instance.name, go, restart=False,
+                source=[self.stop_button, *self.session_buttons.values()], runner=background))
             return
         go()
 
@@ -6814,8 +7626,8 @@ class SandboxesPage(QWidget):
         if older:
             # (else its terminal tab would only show that host's usage line: invalid choice 'shell')
             warn(self, tr("No shell opened"), tr("The sandbox-ai on {host} is {version}: sandbox-ai shell needs 0.1.97 "
-                                                 "or later. Update it first (Hosts: Update, or sandbox-ai hosts update "
-                                                 "{host}).", host=printable(host), version=printable(older)))
+                                                 "or later. Update it first (Hosts › Update sandbox-ai, or sandbox-ai "
+                                                 "hosts update {host}).", host=printable(host), version=printable(older)))
             return
         try:
             argv = (self.sai.command("shell", instance.name) if host == LOCAL else
@@ -6830,7 +7642,7 @@ class SandboxesPage(QWidget):
         (workspace-writable), MCP servers (mcp-attach). A stopped one's HOME is reviewed first (resume_checked)."""
         instance = instance or self.current()
         if instance is None or instance.kind != "session":
-            QMessageBox.information(self, tr("Sessions"), tr("Select a session first."))
+            widgets.inform(self, tr("Sessions"), tr("Select a session first."))
             return
         host, name = self.start_host(instance)
         if host != LOCAL:  # the MCP servers defined on that host (sandbox-ai mcp list --json there), then the dialog
@@ -6898,18 +7710,30 @@ class SandboxesPage(QWidget):
                 tr("Change")):
             return
 
-        def go():
+        def go(again=()):
             def done(result, error):
                 if outcome(result, error)[0] == 0:
                     drafts.drop(key)  # resumed: what was typed is done with (refused: kept)
                 self.command_done(title, result, error, quiet_success=False)
                 if host != LOCAL:
                     self.refresh_remote([host])
-            background(lambda: self.sai.host_run(host, *args, timeout=300), owner=self, work=True,
+            words = backend.resume_args(name, restart, workspaces, mounts, mcp, options, dropped, again) \
+                if again else args
+            background(lambda: self.sai.host_run(host, *words, timeout=300), owner=self, work=True,
                        source=[self.stop_button, *self.session_buttons.values(), self.resume_with_button],
                        timeout=330, done=done)
+
+        def ask_again_then_go():
+            # (a start in the background has no terminal to ask on: what its run released for the run - the last
+            # run's of a stopped session, the running one's before a restart - is asked about here)
+            stop_keep.again_before(self, self.sai, host, name, go, restart=bool(restart),
+                                   source=[self.stop_button, *self.session_buttons.values(), self.resume_with_button],
+                                   runner=background)
         if instance.state == "stopped":
-            self.resume_checked(instance, go)
+            self.resume_checked(instance, ask_again_then_go)
+            return
+        if restart:
+            ask_again_then_go()
             return
         go()
 
@@ -6920,7 +7744,7 @@ class SandboxesPage(QWidget):
         instance = instance or self.current()
         if instance is None or instance.kind != "session" or not instance.session or \
                 getattr(instance, "host", LOCAL) != LOCAL:
-            QMessageBox.information(self, tr("Sessions"), tr("Select a session of this machine first."))
+            widgets.inform(self, tr("Sessions"), tr("Select a session of this machine first."))
             return
         title = tr("Move to host") if move else tr("Copy to host")
         self.log_asked("move to host" if move else "copy to host", instance)
@@ -6966,7 +7790,7 @@ class SandboxesPage(QWidget):
         instance = instance or self.current()
         if instance is None or instance.kind != "session" or not instance.session or \
                 getattr(instance, "host", LOCAL) != LOCAL:
-            QMessageBox.information(self, tr("Sessions"), tr("Select a session of this machine first."))
+            widgets.inform(self, tr("Sessions"), tr("Select a session of this machine first."))
             return
         self.log_asked("duplicate" if key == "duplicate" else "export with state", instance)
         dialog = (SSD.DuplicateDialog(self, self.sai, instance.session, owner=self, succeeded=made)
@@ -7039,6 +7863,14 @@ class SandboxesPage(QWidget):
         (inform if result.get("skipped") else short_notice)(self, title, "\n".join(lines[:40]))
 
 
+def log_run(name):
+    """The run id a connection log's file NAME is of (connections-TIME-RUN.jsonl, its rotated and compressed parts),
+    or None."""
+    match = backend.CONNECTION_PART.fullmatch(str(name))
+    found = re.fullmatch(r"\d{8}-\d{6}-(.+)", match.group(1)) if match else None
+    return found.group(1) if found else None
+
+
 class ConnectionsPage(QWidget):
     """The connection proxy's log: every request, push and refusal. While "follow" is on and the page is
     shown, the log is read again when it changed (log_state: inode, size, time), never more often."""
@@ -7057,8 +7889,8 @@ class ConnectionsPage(QWidget):
         browse = QPushButton(tr("Other folder…"))
         browse.clicked.connect(self.browse)
         self.summary_button = QPushButton(tr("Summary…"))
-        self.summary_button.setToolTip(tr("What the logs of the chosen folder say in short: refusals, their targets, "
-                                          "requests per host (sandbox-ai logs --json)"))
+        self.summary_button.setToolTip(tr("Summarize the logs of the chosen folder: refusals, their targets, requests "
+                                          "per host (sandbox-ai logs --json)"))
         self.summary_button.clicked.connect(lambda _=False: self.show_summary())
         self.file = QComboBox()
         self.file.setMinimumWidth(280)
@@ -7108,6 +7940,9 @@ class ConnectionsPage(QWidget):
         self.read_token = 0  # the newest read (a host switch makes every older one late: its answer is dropped)
         self.listing = 0  # the newest listing of folders or logs (an older one that comes back late is dropped)
         self.wanted_log = None  # the end of the name of the log to choose once the logs are listed
+        # A run's id: only its own logs are listed (an operator window's pane: one sandbox's, not those of the other
+        # runs of its project); "\0": none known - nothing listed. None: every log of the folder.
+        self.only_run = None
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
         self.timer.setInterval(backend.setting("connections_interval"))  # started while the page is shown
@@ -7302,7 +8137,8 @@ class ConnectionsPage(QWidget):
         self.file.blockSignals(True)
         self.file.clear()
         for path in found:
-            self.file.addItem(path.name, str(path))
+            if self.only_run is None or log_run(path.name) == self.only_run:
+                self.file.addItem(path.name, str(path))
         wanted, self.wanted_log = self.wanted_log, None
         if wanted:
             index = next((i for i in range(self.file.count())  # (or compressed by gc: NAME.gz)
@@ -7453,25 +8289,48 @@ class ConnectionsPage(QWidget):
         cache = self.row_cache
         if len(cache) > 3 * CONNECTIONS_LIMIT:  # keys of records that dropped out of the window read
             self.row_cache = cache = {key: value for key, value in cache.items() if key >= self.base}
-        shown = []
+        shown, passed = [], {}
         for index, record in enumerate(records):
             key = first + index
             made = cache.get(key)
             if made is None or made[0] is not record:
                 row = tuple(printable(value) for value in backend.summary(record))
-                bad = row[1] in ("denied", "error", "tls-refused", "tls-upstream-failed", "push REFUSED")
+                # "failed": the host could not reach an allowed destination - amber, not a refusal's red
+                bad = "warn" if row[1] == "failed" else row[1] in ("denied", "error", *backend.REFUSED_EVENTS)
                 made = cache[key] = (record, row, bad, " ".join(row).lower())
             _, row, bad, lowered = made
+            destination = record.get("destination")
+            if not bad and row[1] and isinstance(destination, str) and isinstance(record.get("time"), str):
+                passed.setdefault(destination, []).append(record["time"])  # (it went through then)
             if refused and not bad:
                 continue
             if text and text not in lowered:
                 continue
             shown.append((row, record, bad, key))
-        return shown
+        return self.allowed_later(shown, passed)
+
+    @staticmethod
+    def allowed_later(shown, passed):
+        """SHOWN with a refusal before its destination was allowed saying so ("- before it was allowed at TIME"):
+        PASSED ({destination: [times]}) says a later connection to it went through (allowed during the run), so the
+        refusal is not what holds now."""
+        if not passed:
+            return shown
+        found = []
+        for row, record, bad, key in shown:
+            at = str(record.get("time", ""))
+            later = [when for when in passed.get(record.get("destination"), ()) if when > at] \
+                if row[1] == "denied" else []
+            if later:
+                row = row[:4] + (row[4] + "  " + tr("- before it was allowed at {time}", time=printable(min(later))),) \
+                    + row[5:]
+            found.append((row, record, bad, key))
+        return found
 
     def show_records(self):
         shown = self.shown = self.rows(self.records, self.base)
-        fill(self.table, [row for row, _, _, _ in shown], ["bad" if bad else None for _, _, bad, _ in shown],
+        fill(self.table, [row for row, _, _, _ in shown],
+             ["warn" if bad == "warn" else "bad" if bad else None for _, _, bad, _ in shown],
              keys=[key for _, _, _, key in shown])
         if self.follow.isChecked() and shown:
             self.table.scrollToBottom()
@@ -7552,6 +8411,18 @@ class AddServerDialog(QDialog):
         form = QFormLayout(self)
         description = plain_label(entry.get("description", "") or entry.get("title", ""))
         form.addRow(description)
+        if (entry.get("terms") or {}).get("build_only"):
+            # (no image is published, by its license: Add builds it here after the terms are accepted - said before)
+            fill = {"name": printable(entry.get("name")), "terms": printable(entry["terms"].get("name")),
+                    "url": printable(entry["terms"].get("url"))}
+            form.addRow(plain_label(tr(
+                "No image of {name} is published (its license forbids it): Add builds it on this computer from its "
+                "source after you accept the {terms} ({url}). That takes minutes and several GB of disk; its "
+                "output is in a terminal tab.", **fill) if host == LOCAL else tr(
+                "No image of {name} is published (its license forbids it): Add builds it on {host} from its "
+                "source after you accept the {terms} ({url}). That takes minutes and several GB of disk; its "
+                "output is in a terminal tab.", host=printable(host), **fill),
+                role="notice-warn", selectable=True))
         self.local = QLineEdit(entry.get("name", ""))
         form.addRow(tr("Name for --mcp"), self.local)
         self.mounts, self.mount_lines, self.env_line = {}, None, None
@@ -7561,10 +8432,10 @@ class AddServerDialog(QDialog):
         self.known_targets = [str(m.get("target")) for m in entry.get("_known_mounts", []) if isinstance(m, dict)
                               and isinstance(m.get("target"), str)]
         if entry.get("_listed"):
-            note = tr("The sandbox-ai on {host} is older than 0.1.95: it does not say which folders and variables this "
-                      "entry takes. Type each folder as TARGET=FOLDER - TARGET the path inside the server's container, "
-                      "FOLDER one of {host} (read-only; FOLDER:rw writable). Update {host} (Hosts › Update) to get "
-                      "the fields instead.", host=printable(host))
+            note = tr("The sandbox-ai on {host} is older than 0.1.95: it does not say which folders and variables "
+                      "this entry takes. Type each folder as TARGET=FOLDER - TARGET the path inside the server's "
+                      "container, FOLDER one of {host} (read-only; FOLDER:rw writable). Update {host} (Hosts › "
+                      "Update sandbox-ai) to get the fields instead.", host=printable(host))
             if self.known_targets:
                 note += " " + tr("This machine's catalog names its folders: {list}.", list=", ".join(
                     f"{m.get('target')}" + (f" ({tr('required')})" if m.get("required") else "")
@@ -7587,16 +8458,16 @@ class AddServerDialog(QDialog):
         # asked for then, as before).
         self.declared = MF.folder_defaults(self.mcp, entry, host) if not entry.get("_listed") else {}
         if entry.get("mounts") and not entry.get("_listed"):
-            form.addRow(explanation((tr("Each folder: the field is the folder on this machine that the server's "
-                                        "container sees at the path its label names (read-only unless writable). "
-                                        "Left empty, it is its default: /work the workspace of the start that uses "
-                                        "the server, any other one a folder of the server's own, made by sandbox-ai.")
+            form.addRow(explanation((tr("Each row: the server's container sees the folder of this machine in the field "
+                                        "at the path its label names (read-only unless writable). Empty: /work is the "
+                                        "workspace of the start that uses the server, any other path a folder of the "
+                                        "server's own, made by sandbox-ai.")
                                      if host == LOCAL else
-                                     tr("Each folder: the field is the folder on {host} that the server's container "
-                                        "sees at the path its label names (… chooses one there; read-only unless "
-                                        "writable). Left empty, it is its default: /work the workspace of the start "
-                                        "that uses the server, any other one a folder of the server's own, made there "
-                                        "by sandbox-ai.", host=printable(host)))
+                                     tr("Each row: the server's container sees the folder of {host} in the field "
+                                        "(… chooses one there) at the path its label names (read-only unless "
+                                        "writable). Empty: /work is the workspace of the start that uses the server, "
+                                        "any other path a folder of the server's own, made there.",
+                                        host=printable(host)))
                                     if self.declared else
                                     tr("Each folder: on the left the path inside the server's container, in the field "
                                        "the folder on this machine (read-only unless writable; a writable one that is "
@@ -7646,11 +8517,18 @@ class AddServerDialog(QDialog):
                            self.env.set_secrets(names))
         # Where it reaches: as its entry says (an entry that declares its hosts: only them), or what you choose.
         wanted = entry.get("network", "none")
+        if backend.mcp_network(wanted) == "full" and self.mcp is not None and hasattr(self.mcp, "own_target_entry"):
+            with contextlib.suppress(Exception):  # (its target is yours: only what you release, as mcp add gives it)
+                wanted = "targets" if self.mcp.own_target_entry(entry) else wanted
         hosts = [str(h) for h in entry.get("hosts", []) if isinstance(h, str)] if wanted == "allowlist" else []
         self.network = MF.network_choice(wanted, hosts)
         form.addRow(tr("Network") + (" " + tr("(needs {hosts})", hosts=", ".join(hosts)) if hosts else ""),
                     self.network)
         form.addRow("", MF.lan_warning(self.network))
+        # The target named by a variable typed above (GITEA_HOST=...): "Release HOST:PORT, the address you gave it".
+        self.given = MF.GivenTargets(self.mcp, str(entry.get("id") or entry.get("name") or ""), entry)
+        form.addRow("", self.given)
+        self.network.currentIndexChanged.connect(lambda _index: self.update_state())
         # Empty: what the catalog entry recommends, else the defaults (shown in the fields as such).
         recommended = {}
         if self.mcp is not None and isinstance(entry.get("limits"), dict):
@@ -7743,6 +8621,9 @@ class AddServerDialog(QDialog):
     def update_state(self):
         if hasattr(self, "buttons"):
             self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(not self.problems())
+        if getattr(self, "given", None) is not None:
+            self.given.update_from(self.env.specs() if getattr(self, "env", None) is not None else [],
+                                   self.network.currentData())
 
     def accept(self):
         """OK only with valid values: what is wrong is said here, and the dialog stays open to correct it."""
@@ -7791,7 +8672,14 @@ class AddServerDialog(QDialog):
                 "tmp": limits.get("tmp"),
                 "catalogs": [self.catalog] if self.catalog else [], "no_pull": self.no_pull.isChecked(),
                 "engine": self.engine.currentData() or None, "unsigned": self.unsigned.isChecked(),
-                "vpn": self.vpn.text().strip() or None}
+                "vpn": self.vpn.text().strip() or None, **({"allow_given": True} if self.given_wanted(env) else {})}
+
+    def given_wanted(self, env):
+        """Whether OK releases the target its variables name (the box shown and checked)."""
+        if getattr(self, "given", None) is None:
+            return False
+        self.given.update_from(env, self.network.currentData())
+        return self.given.wanted()
 
     def arguments(self, name):
         """The words after `sandbox-ai mcp add` (checked: backend.mcp_add_args)."""
@@ -7837,6 +8725,11 @@ class McpStartDialog(QDialog):
         start = self.start.currentData() or None
         return {"engine": self.engine.currentData() or None, "vpn": self.vpn.text().strip() or None,
                 "for_start": start, "restart": bool(start) and self.restart.isChecked()}
+
+
+def running(targets, start):
+    """Whether the start named START among TARGETS (dicts with "name" and "state") runs: a restart ends its run."""
+    return any(entry.get("name") == start and entry.get("state") in ("running", "paused") for entry in targets)
 
 
 class AttachServerDialog(QDialog):
@@ -7888,7 +8781,7 @@ class McpPage(QWidget):
         layout.addWidget(flow(self.host_choice, self.follow_note, self.host_note))
         servers = QGroupBox(tr("Your MCP servers (use them with --mcp NAME)"))
         servers_layout = QVBoxLayout(servers)
-        self.servers = table([tr("Name"), tr("Status"), tr("Serves"), tr("Runs"), tr("Catalog"), tr("Check")], stretch=2,
+        self.servers = table([tr("Name"), tr("Status"), tr("Serves"), tr("Runs"), tr("Catalog"), tr("column|Check")], stretch=2,
                              compact=(1, 5))
         self.servers.setAccessibleName(tr("MCP servers"))
         widgets.multi_select(self.servers)  # several at once (Ctrl, Shift): Stop takes them all
@@ -7906,7 +8799,7 @@ class McpPage(QWidget):
         self.attach_button.setEnabled(sai.mcp_attach_supported())
         self.server_buttons.append(self.attach_button)
         self.properties_button = QPushButton(tr("Properties…"))
-        self.properties_button.setToolTip(tr("Its limits for every start, network, VPN, folders and variables "
+        self.properties_button.setToolTip(tr("Set its limits for every start, network, VPN, folders and variables "
                                              "(sandbox-ai mcp set); also a double click or Alt+Enter"))
         self.properties_button.clicked.connect(lambda _=False: self.properties())
         self.server_buttons.append(self.properties_button)
@@ -7933,13 +8826,28 @@ class McpPage(QWidget):
                                              "pins, where there is one (sandbox-ai mcp update)"))
         self.update_all_button.clicked.connect(lambda _=False: self.update_servers(every=True))
         self.server_buttons += [self.update_button, self.update_all_button]
+        # Restart: the instances of the server selected that still run the image from before its update, stopped and
+        # started again as they were started (sandbox-ai mcp restart NAME --older)
+        self.restart_button = QPushButton(tr("Restart"))
+        self.restart_button.setToolTip(tr("Restart the instances of the server selected that run an older image than "
+                                          "its definition names (sandbox-ai mcp restart): their open MCP connections "
+                                          "end, the starts reach the new image with their next connection"))
+        self.restart_button.clicked.connect(lambda _=False: self.restart_server())
         # The catalog's Burp in host mode: the extension jar your own Burp loads (sandbox-ai mcp burp extension)
         self.burp_button = QPushButton(tr("Burp extension…"))
-        self.burp_button.setToolTip(tr("The Burp server selected: write the extension jar of its signed image for your "
-                                       "own Burp and show its path and SHA-256 to copy (sandbox-ai mcp burp "
-                                       "extension); in Burp: Extensions, Add, Java, that file, then its MCP tab"))
+        self.burp_button.setToolTip(tr("Write the extension jar of the selected Burp server's signed image for your "
+                                       "own Burp and show its path and SHA-256 (sandbox-ai mcp burp extension); in "
+                                       "Burp: Extensions, Add, Java, that file, then its MCP tab"))
         self.burp_button.clicked.connect(lambda _=False: self.burp_extension())
         self.burp_button.setVisible(False)  # shown once the list has a Burp server (servers_read)
+        # Release a target…: an address, a name or a network the server reaches now, while it runs (sandbox-ai mcp
+        # allow NAME; Keep: for every start) - the user, 2026-11-27: only us and the targets you released.
+        self.release_button = QPushButton(tr("Release a target…"))
+        self.release_button.setToolTip(tr("Let the server reach an address, a name or a network you name: now, while "
+                                          "it runs, and with Keep at every start (sandbox-ai mcp allow); what it was "
+                                          "refused is in sandbox-ai logs and sandbox-ai mcp show"))
+        self.release_button.clicked.connect(lambda _=False: self.release_target())
+        self.server_buttons.append(self.release_button)
         # Check / Check all: each server started as a start starts it, asked for its tools, stopped again (sandbox-ai
         # mcp check): its result in the Check column - ok, or why and the fix (the user, 2026-11-25: "Bitte auch
         # prüfen, ob wir mit anderen MCP-Servern solche Probleme haben").
@@ -7951,11 +8859,19 @@ class McpPage(QWidget):
         self.check_all_button.setToolTip(tr("Check every server of the host shown (sandbox-ai mcp check --all): one "
                                             "after the other, a few seconds each"))
         self.check_all_button.clicked.connect(lambda _=False: self.check_servers(every=True))
-        self.server_buttons += [self.check_button, self.check_all_button]
+        self.server_buttons += [self.check_button, self.check_all_button, self.restart_button]
+        # Log…: what the server selected said and what went wrong, in one window (sandbox-ai mcp logs NAME on the
+        # host shown) - the user, 2026-11-29: "weder in den mcp logs noch in anderen sieht man was das problem ist".
+        self.log_button = QPushButton(tr("Log…"))
+        self.log_button.setToolTip(tr("What the server selected said and what went wrong: its own error output, its "
+                                      "failed tool calls with their error text, why it ended, what its rules refused "
+                                      "(sandbox-ai mcp logs)"))
+        self.log_button.clicked.connect(lambda _=False: self.show_server_log())
+        self.server_buttons.append(self.log_button)
         self.notes, self.checks = {}, {}
-        # Start…, Attach to…, Properties… and Burp extension…: one server
+        # Start…, Attach to…, Properties…, Burp extension… and Log…: one server
         widgets.one_only(self.servers, [self.server_buttons[0], self.attach_button, self.properties_button,
-                                        self.burp_button])
+                                        self.burp_button, self.restart_button, self.release_button, self.log_button])
         self.servers.itemSelectionChanged.connect(self.update_copy_to)
         self.servers.doubleClicked.connect(lambda _index: self.properties())
         for keys in ("Alt+Return", "Alt+Enter"):
@@ -7981,8 +8897,8 @@ class McpPage(QWidget):
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             shortcut.activated.connect(lambda: self.add())
         self.details_button = QPushButton(tr("Details…"))
-        self.details_button.setToolTip(tr("What the entry is, needs and recommends (its notes, network, folders, "
-                                          "variables, limits)"))
+        self.details_button.setToolTip(tr("Show what the entry is, needs and recommends: its notes, network, folders, "
+                                          "variables, limits"))
         self.details_button.clicked.connect(lambda _=False: self.details())
         self.catalog_source = QLineEdit()
         self.catalog_source.setPlaceholderText(tr("another catalog instead: https://… or a file on the host "
@@ -8052,7 +8968,7 @@ class McpPage(QWidget):
                                   host=printable(host)) if host != LOCAL else "")
         fill(self.servers, [])
         fill(self.catalog, [])
-        self.entries, self.checks = {}, {}
+        self.entries, self.checks, self.notes = {}, {}, {}
         self.host_read_at = None if self.isVisible() else time.monotonic()
         self.refresh()
         if self.catalog_requested:
@@ -8082,9 +8998,9 @@ class McpPage(QWidget):
     def notes_read(self, notes):
         """The status of each server with what ended or failed its processes last (its tooltip: why and the fix) and
         whether its limits are below what its catalog recommends (Properties… applies them)."""
+        self.notes = notes if isinstance(notes, dict) else {}  # (none left: nothing older, newer or wrong any more)
         if not notes:
             return
-        self.notes = notes if isinstance(notes, dict) else {}
         rows, colors, tooltips = [], [], []
         for row in getattr(self, "server_rows", []):
             note = notes.get(row[0]) if isinstance(notes, dict) else None
@@ -8110,11 +9026,21 @@ class McpPage(QWidget):
                                                 f"{backend.short_digest(pair[1])}"
                                                 for key, pair in newer.items() if key in ("image", "rootfs")),
                                name=printable(row[0])))
+            older = note.get("older") if note else None
+            if older:
+                status += " · " + tr("runs an older image")
+                tips.append(tr("Still on the image from before its update: {instances} ({runs}; its definition "
+                               "names {defined}). Restart takes the new one (sandbox-ai mcp restart {name}): its open "
+                               "MCP connections end, the starts reach the new image with their next connection.",
+                               instances=", ".join(printable(i["instance"]) for i in older),
+                               runs=backend.short_digest(older[0]["runs"]),
+                               defined=backend.short_digest(older[0]["defined"]), name=printable(row[0])))
             cell, tip = self.check_cell(row[0])
             if tip:
                 tips.append(tip)
             rows.append((row[0], status, *row[2:5], cell))
-            colors.append("bad" if note and note.get("problem") else "warn" if note and (note.get("below") or newer)
+            colors.append("bad" if note and note.get("problem") else "warn" if note and (note.get("below") or newer
+                                                                                          or older)
                           else "ok" if row[1] == "running" else None)
             tooltips.append("\n".join(tips) or None)
         fill(self.servers, rows, colors, tooltips=tooltips)
@@ -8155,7 +9081,7 @@ class McpPage(QWidget):
             return "", None
         if row["result"] == "ok":
             return tr("ok, {count} tools, {seconds} s", count=row.get("tools") or 0,
-                      seconds=f"{row.get('seconds') or 0:g}"), row.get("note")
+                      seconds=l10n.general(row.get('seconds') or 0)), row.get("note")
         if row["result"] == "skipped":
             return tr("skipped"), row.get("reason")
         tip = tr("Why: {reason}", reason=row.get("reason") or "") + "\n" + tr("Fix: {fix}", fix=row.get("fix") or "")
@@ -8223,6 +9149,94 @@ class McpPage(QWidget):
         background(lambda: self.sai.host_mcp_update(host, names, unsigned=bool(unsigned)), owner=self, work=True,
                    source=self.server_buttons, timeout=3700,
                    done=lambda result, error: self.updated(title, result, error))
+
+    def release_target(self, value=""):
+        """Release a target…: the dialog (ReleaseTargetDialog) for the server selected, which runs `sandbox-ai mcp allow
+        NAME ... [--keep]` on the host shown; a server that does not run keeps it (--keep)."""
+        name = selected(self.servers)
+        title = tr("Release a target…").rstrip("…")
+        if not name or not re.fullmatch(backend.MCP_NAME, name):
+            inform(self, title, tr("Select a server first."))
+            return
+        host = self.host()
+        row = next((r for r in getattr(self, "server_rows", []) if r and r[0] == name), None)
+        running = bool(row) and row[1] == "running"
+
+        def submit(kind, target, keep, done):
+            # (mcp-allow: the dialog's own Release was the question - the app's one confirmation table knows it)
+            if not ask_first(dialog, "mcp-allow", title, "", tr("Release"), detail={"asked": True}):
+                return
+            background(lambda: self.sai.host_mcp_allow(host, name, kind, target, keep), owner=self, work=True,
+                       source=self.server_buttons, timeout=150,
+                       done=lambda result, error: (alive(dialog) and done(result, error), self.released(result, error)))
+        dialog = MF.ReleaseTargetDialog(self, name, host, running=running, submit=submit, value=value)
+        dialog.open()
+
+    def released(self, result, error):
+        if error is None and isinstance(result, dict):
+            self.catalog_status.setText(result.get("message") or tr("Released."))
+            self.refresh()
+
+    def restart_server(self):
+        """Restart: the instances of the server selected that run an older image than its definition names, asked
+        first (mcp-instance-restart), then `sandbox-ai mcp restart NAME --older` on the host shown."""
+        name = selected(self.servers)
+        title = tr("Restart")
+        if not name or not re.fullmatch(backend.MCP_NAME, name):
+            inform(self, title, tr("Select a server first."))
+            return
+        older = (self.notes.get(name) or {}).get("older") or []
+        if not older:
+            inform(self, title, tr("No instance of {name} runs an older image than its definition names.",
+                                   name=printable(name)))
+            return
+        host = self.host()
+        text = tr("Restart {instances} of {name} with the image its definition names? Their open MCP connections end "
+                  "now (a tool call under way fails); the starts they serve reach the new image with their next "
+                  "connection (Claude Code: /mcp, Reconnect).", instances=", ".join(printable(i["instance"])
+                                                                                  for i in older),
+                  name=printable(name))
+        if host != LOCAL:
+            text = tr("On {host}: {text}", host=printable(host), text=text)
+        if not ask_first(self, "mcp-instance-restart", title, text, tr("Restart")):
+            return
+        self.catalog_status.setText(tr("Restarting {name}…", name=printable(name)))
+        background(lambda: self.sai.host_mcp_restart(host, name), owner=self, work=True, source=self.server_buttons,
+                   timeout=950, done=lambda result, error: self.restarted(title, result, error))
+
+    def show_server_log(self):
+        """Log… of the server selected: `sandbox-ai mcp logs NAME` of the host shown, in a window of its own."""
+        name = selected(self.servers)
+        title = tr("Log of {name}", name=printable(name or ""))
+        if not name or not re.fullmatch(backend.MCP_NAME, name):
+            inform(self, tr("Log…").rstrip("…"), tr("Select a server first."))
+            return
+        host = self.host()
+        if host != LOCAL:
+            title = tr("On {host}: {text}", host=printable(host), text=title)
+
+        def shown(result, error):
+            if error is not None:
+                warn(self, title, tr("Its log cannot be read: {reason}", reason=printable_text(str(error))[:1500]),
+                     modal=False)
+                return
+            widgets.show_text_window(self, title, result)
+        background(lambda: self.sai.host_mcp_logs(host, name), owner=self, source=self.log_button, timeout=90,
+                   done=shown)
+
+    def restarted(self, title, result, error):
+        self.refresh()
+        if error is not None:
+            self.catalog_status.setText(tr("Not restarted: {reason}", reason=printable_text(str(error))[:1500]))
+            warn(self, title, tr("Not restarted: {reason}", reason=printable_text(str(error))[:1500]), modal=False)
+            return
+        text = tr("Restarted: {names}.", names=", ".join(result["restarted"])) if result["restarted"] else \
+            tr("Nothing restarted.")
+        if result["not_restarted"]:
+            text += "\n" + tr("Not restarted: {reason}", reason="; ".join(
+                f"{item['instance']}: {item['why']}" for item in result["not_restarted"]))
+        self.catalog_status.setText(text)
+        short_notice(self, title, text)
 
     def updated(self, title, result, error):
         """What `mcp update` said: the servers updated, those that were not (why), or its refusal."""
@@ -8323,16 +9337,16 @@ class McpPage(QWidget):
         if widgets.exec_dropped(dialog) != QDialog.DialogCode.Accepted:
             return
         source, name, choices = dialog.values()
-        title = tr("MCP server from another host to {host}", host=printable(host) if host != LOCAL else
-                   tr("this machine"))
+        title = tr("MCP server from another host to {host}", host=printable(host)) if host != LOCAL else \
+            tr("MCP server from another host to this machine")
         if not ask_first(self, "mcp-copy", title, copy_question(source, name, host, None, choices), tr("Copy")):
             return
         if choices.get("replace") and not ask_first(self, "mcp-replace", title, tr(
                 "An MCP server {name} is there already: replace its definition for every start that uses it?",
                 name=printable(choices.get("as_name") or name)), tr("Replace")):
             return
-        self.catalog_status.setText(tr("Copying {name} from {source}…", name=printable(name),
-                                       source=printable(source) if source != LOCAL else tr("this machine")))
+        self.catalog_status.setText(tr("Copying {name} from {source}…", name=printable(name), source=printable(source))
+                                    if source != LOCAL else tr("Copying {name} from this machine…", name=printable(name)))
         background(lambda: self.sai.host_mcp_copy(source, host, [name], dry_run=False, **choices), owner=self,
                    work=True, source=self.copy_button, timeout=3700,
                    done=lambda result, error: self.copied(title, name, result, error))
@@ -8357,11 +9371,11 @@ class McpPage(QWidget):
                 "An MCP server {name} is there already: replace its definition for every start that uses it?",
                 name=printable(choices.get("as_name") or name)), tr("Replace")):
             return
-        there = printable(target) if target != LOCAL else tr("this machine")
-        self.catalog_status.setText(tr("Copying {name} to {host}…", name=printable(name), host=there))
+        self.catalog_status.setText(tr("Copying {name} to {host}…", name=printable(name), host=printable(target))
+                                    if target != LOCAL else tr("Copying {name} to this machine…", name=printable(name)))
         background(lambda: self.sai.host_mcp_copy(source, target, [name], dry_run=False, **choices), owner=self,
                    work=True, source=self.copy_to_button, timeout=3700,
-                   done=lambda result, error: (self.copied(title, name, result, error, there), self.update_copy_to()))
+                   done=lambda result, error: (self.copied(title, name, result, error, target), self.update_copy_to()))
 
     def copied(self, title, name, result, error, there=None):
         """What the copy said: here (THERE None: From another host…) or to the host THERE (Copy NAME to another
@@ -8375,9 +9389,13 @@ class McpPage(QWidget):
             return
         servers = ", ".join(printable(str(plan.get("server"))) for plan in result.get("servers") or []
                             if isinstance(plan, dict))
+        if there == LOCAL:
+            self.catalog_status.setText(tr("{name} copied to this machine: use it with --mcp {there}.",
+                                           name=printable(name), there=servers or printable(name)))
+            return
         if there is not None:
             self.catalog_status.setText(tr("{name} copied to {host}: use it there with --mcp {there}.",
-                                           name=printable(name), host=there, there=servers or printable(name)))
+                                           name=printable(name), host=printable(there), there=servers or printable(name)))
             return
         self.catalog_status.setText(tr("{name} copied: it is in the list above; use it with --mcp {local}.",
                                        name=printable(name), local=servers or printable(name)))
@@ -8414,8 +9432,17 @@ class McpPage(QWidget):
         if not ask_first(self, "mcp-restart" if restart else "mcp-attach", tr("Attach to…").rstrip("…"), text,
                          tr("Attach")):
             return
-        background(lambda: self.sai.host_mcp_attach(host, name, start, restart), owner=self, source=self.server_buttons,
-                   work=True, timeout=630, done=lambda result, error: self.attached(name, result, error))
+
+        def attach(again=()):
+            background(lambda: self.sai.host_mcp_attach(host, name, start, restart, again) if again else
+                       self.sai.host_mcp_attach(host, name, start, restart), owner=self, source=self.server_buttons,
+                       work=True, timeout=630, done=lambda result, error: self.attached(name, result, error))
+        if restart and running(targets, start):  # (no terminal to ask on: what its run released for the run is
+            # asked about before the restart; a start that does not run has no run to release anything)
+            stop_keep.again_before(self, self.sai, host, start, attach, source=self.server_buttons,
+                                   runner=background)
+        else:
+            attach()
 
     def attached(self, name, result, error):
         applog.log("INFO" if error is None else "WARNING", "mcp", f"Attach to…: {printable(name)} " + (
@@ -8490,9 +9517,18 @@ class McpPage(QWidget):
                     "Give {start} the tools of the MCP server {name}?", start=printable(start), name=printable(name)),
                 tr("Attach")):
             return
-        background(lambda: self.sai.host_run(host, *args, timeout=300), owner=self, source=self.server_buttons,
-                   work=True, timeout=330,
-                   done=lambda result, error: self.server_done("start", result, error, quiet=not start))
+
+        def started(again=()):
+            words = backend.mcp_start_args(name, **values, again=again) if again else args
+            background(lambda: self.sai.host_run(host, *words, timeout=300), owner=self, source=self.server_buttons,
+                       work=True, timeout=330,
+                       done=lambda result, error: self.server_done("start", result, error, quiet=not start))
+        if values["restart"] and running(targets, start):  # (no terminal to ask on: what its run released for the
+            # run is asked about first)
+            stop_keep.again_before(self, self.sai, host, start, started, source=self.server_buttons,
+                                   runner=background)
+        else:
+            started()
 
     def server_done(self, action, result, error, quiet=True):
         status, out, err = outcome(result, error)
@@ -8533,7 +9569,8 @@ class McpPage(QWidget):
         signatures = [(e.get("_signature") or {}).get("state", "unsigned") for _key, e in rows]
         fill(self.catalog, [[key, str(backend.mcp_network_word(e.get("network", ""))) + (
                                  " " + ",".join(e.get("hosts", [])) if e.get("hosts") else ""),
-                             e.get("title", ""), tr("yes") if e.get("digest") else tr("not yet"),
+                             e.get("title", ""), tr("yes") if e.get("digest") else tr("build here") if (
+                                 e.get("terms") or {}).get("build_only") else tr("not yet"),
                              tr("signed") if signature == "good" else tr("signature bad") if signature == "bad" else
                              tr("unsigned"), e.get("_catalog_name") or key.partition(":")[0]]
                             for (key, e), signature in zip(rows, signatures)],
@@ -8554,7 +9591,7 @@ class McpPage(QWidget):
         key = selected(self.catalog)
         entry = self.entries.get(key or "")
         if not entry:
-            QMessageBox.information(self, tr("Add"), tr("Load the catalogs and select an entry first."))
+            widgets.inform(self, tr("Add"), tr("Load the catalogs and select an entry first."))
             return
         if entry.get("_listed") and "_known_mounts" not in entry:
             # A host older than 0.1.95 says the entry's line alone: which folders it takes, as this machine's own
@@ -8576,6 +9613,9 @@ class McpPage(QWidget):
         dialog = AddServerDialog(self, entry, host, catalog)
         if widgets.exec_dropped(dialog) != QDialog.DialogCode.Accepted:
             return
+        # (the entry the dialog showed: run_add's "no published image, build it" reads it - not only self.entries,
+        # which has no entry of another host's catalog: an empty one was taken as unpublished and built)
+        self.__dict__.setdefault("entries_added", {})[(host, key)] = entry
         title = tr("Add {name}", name=printable(key)) if host == LOCAL else \
             tr("Add {name} on {host}", name=printable(key), host=printable(host))
         try:
@@ -8701,6 +9741,14 @@ class McpPage(QWidget):
         """`mcp add` for KEY in the background, each server its own (user 2026-11-19: another one can be added while
         one is: `mcp add` writes the server list under its file lock); the Add button stays usable, the same server
         is not added twice at once."""
+        entry = self.__dict__.get("entries_added", {}).get((host, key)) or self.entries.get(key) or {}
+        if entry and backend.mcp_entry_unpublished(entry) and \
+                (host, key) not in self.__dict__.setdefault("published_ok", set()):
+            # Its catalog has no image of it (CodeQL's license forbids one: build-only): built on that host from its
+            # reviewed source - what would be built read first, its license terms (if it has them) and the build asked
+            # in one question, the build itself in a terminal tab where its output goes (minutes).
+            self.build_entry(host, key, values, args, entry)
+            return
         adding = self.__dict__.setdefault("adding", {})
         if (host, key) in adding:
             self.catalog_status.setText(tr("{name} is already being added.", name=printable(key))
@@ -8710,6 +9758,85 @@ class McpPage(QWidget):
         self.catalog_status.setText(self.adding_text())
         background(lambda: self.sai.host_run(host, *args, timeout=900), owner=self, work=True,
                    timeout=930, done=lambda result, error: self.added(host, key, values, result, error))
+
+    def build_entry(self, host, key, values, args, entry):
+        """ARGS (`mcp add ... KEY`) for an entry with no published image: what building it would build is read first
+        (`mcp add ... --build-plan` on HOST, nothing built, in the background), then build_planned asks."""
+        building = self.__dict__.setdefault("building", {})
+        if (host, key) in building:
+            self.catalog_status.setText(tr("{name} is being built already.", name=printable(key)))
+            return
+        building[(host, key)] = True
+        self.catalog_status.setText(tr("Reading what building {name} would build…", name=printable(key)))
+        plan_args = PREREQ.build_plan_args(args, entry)
+        background(lambda: self.sai.host_run(host, *plan_args, timeout=600), owner=self, timeout=630,
+                   done=lambda result, error: self.build_planned(host, key, values, args, entry, result, error))
+
+    def build_planned(self, host, key, values, args, entry, result, error):
+        """The plan of the build read: its question - the license terms with Accept / Cancel where the entry has them
+        and they are not accepted yet (kept once for the user: mcp-terms.json), else the build question - then the
+        build in a terminal tab (`mcp add ... --build --commit --source-sha256 --yes [--accept-terms]`)."""
+        self.__dict__.setdefault("building", {}).pop((host, key), None)
+        status, out, err = outcome(result, error)
+        title = tr("Build {name}", name=printable(key)) if host == LOCAL else \
+            tr("Build {name} on {host}", name=printable(key), host=printable(host))
+        said = printable_text((out + err).strip())
+        if status != 0 and "has a published image" in said:  # (a host that listed it as not published: it is)
+            self.__dict__.setdefault("published_ok", set()).add((host, key))
+            self.run_add(host, key, values, args)
+            return
+        try:
+            if status != 0:
+                raise ValueError(said.splitlines()[-1] if said else f"exit status {status}")
+            plan = PREREQ.checked_plan(out)
+        except ValueError as exc:
+            applog.log("WARNING", "mcp", f"Build: {printable(key)} on {printable(host)}: no plan: {printable_text(exc)}")
+            self.catalog_status.setText(tr("{name} was not built: what would be built could not be read: {error}",
+                                           name=printable(key), error=printable_text(exc)[:300]))
+            warn(self, title, tr("What building {name} would build could not be read: {error}", name=printable(key),
+                                 error=printable_text(exc)[:600]), modal=False)
+            return
+        details = PREREQ.built_from_source(plan, host, tab=True)
+        terms = PREREQ.plan_terms(plan)
+        question = tr("{entry} has no signed image in its catalog yet. Build it on this computer from its reviewed "
+                      "source and add it UNSIGNED?", entry=plan["entry"]) if host == LOCAL else tr(
+            "{entry} has no signed image in its catalog yet. Build it on {host} from its reviewed source and add it "
+            "UNSIGNED?", entry=plan["entry"], host=printable(host))
+        yes = widgets.accept_terms(self, printable(key), terms, building=details) if terms else ask_first(
+            self, "mcp-build", title, question + "\n\n" + details, tr("Build"))
+        applog.log("INFO", "mcp", f"Build: {printable(key)} on {printable(host)} at {plan['commit']}"
+                   + (f", license terms {'accepted' if yes else 'not accepted'}" if terms else "")
+                   + ("" if terms else (": yes" if yes else ": no")))
+        if not yes:
+            self.catalog_status.setText(
+                tr("{name} was not built: its license terms were not accepted.", name=printable(key)) if terms else
+                tr("{name} was not built: not confirmed.", name=printable(key)))
+            return
+        build = [*args, *PREREQ.build_args(plan, entry)]
+        in_terminal = getattr(self.window(), "in_terminal", None)
+        if callable(in_terminal):
+            argv = self.sai.command(*build) if host == LOCAL else self.sai.host_terminal(host, *build)
+            self.catalog_status.setText(tr("Building {name}: its output is in the terminal tab; the list is read "
+                                           "again when it ends.", name=printable(key)))
+            in_terminal(argv, tr("build {name}", name=printable(key)),
+                        ended=lambda status, *_rest: self.build_ended(host, key, values, status))
+            return
+        self.__dict__.setdefault("adding", {})[(host, key)] = True  # (no terminal: in the background, its output said)
+        self.catalog_status.setText(self.adding_text())
+        background(lambda: self.sai.host_run(host, *build, timeout=7200), owner=self, work=True, timeout=7230,
+                   done=lambda result, error: self.added(host, key, values, result, error))
+
+    def build_ended(self, host, key, values, status):
+        """The build's terminal ended with STATUS: the servers read again; said whether it is in the list."""
+        self.refresh()
+        applog.log("INFO" if status == 0 else "WARNING", "mcp", f"Build: {printable(key)} on {printable(host)}: "
+                   f"the terminal ended with exit status {status}")
+        if status == 0:
+            self.catalog_status.setText(tr("{name} built and added: it is in the list above; use it with --mcp "
+                                           "{local}.", name=printable(key), local=printable(values["name_as"])))
+        else:
+            self.catalog_status.setText(tr("{name} was not built (exit status {status}): see the terminal tab.",
+                                           name=printable(key), status=status))
 
     def adding_text(self):
         """"Adding NAME, NAME…": the servers `mcp add` runs for now."""
@@ -8793,7 +9920,7 @@ class PrivacyDialog(QDialog):
         self.rules = PathField()
         self.rules.setToolTip(tr("Your own rules (default: the project's --privacy-rules, else "
                                  "~/.config/sandbox-ai/privacy if it exists)"))
-        form.addRow(tr("Rules directory"), self.rules)
+        form.addRow(tr("Rules folder"), self.rules)
         self.project = QLineEdit()
         self.project.setPlaceholderText(tr("the repository folder's name"))
         self.project.setToolTip(tr("The name of the project rule file (--project)"))
@@ -8877,8 +10004,8 @@ class SystemPage(QWidget):
         self.update_text = plain_label(tr("Update check not run yet."))
         self.update_button = QPushButton(tr("Check for updates"))
         self.details_button = QPushButton(tr("Details…"))
-        self.details_button.setToolTip(tr("Where this sandbox-ai is installed, the keys its updates must be signed by, "
-                                          "whether the policy demands it (sandbox-ai version --verbose)"))
+        self.details_button.setToolTip(tr("Show where this sandbox-ai is installed, the keys its updates must be "
+                                          "signed by and whether the policy demands it (sandbox-ai version --verbose)"))
         self.details_button.clicked.connect(lambda _=False: self.version_details())
         about_layout.addWidget(self.version, 1)
         about_layout.addWidget(self.update_text, 1)
@@ -8919,7 +10046,8 @@ class SystemPage(QWidget):
         build = QPushButton(tr("Build images"))
         build.clicked.connect(lambda _=False: self.tool(("build", "all")))
         update = self.update_sai_button = QPushButton(tr("Update sandbox-ai"))
-        update.setToolTip(tr("sandbox-ai update in a terminal: the newest signed release, or the version given"))
+        update.setToolTip(tr("Update to the newest signed release, or the version given, in a terminal (sandbox-ai "
+                             "update)"))
         update.clicked.connect(lambda _=False: self.update_sandbox_ai())
         self.update_version = QLineEdit()
         self.update_version.setPlaceholderText(tr("X.Y.Z (empty: the newest)"))
@@ -8946,7 +10074,7 @@ class SystemPage(QWidget):
                                   ("stop", tr("Stop"), tr("Stop the emulated device"))):
             button = QPushButton(text)
             button.setToolTip(safe_tooltip(tip))
-            button.setAccessibleName(tr("{action} the emulated device", action=text))
+            button.setAccessibleName(tr("Emulated device: {action}", action=text))
             button.clicked.connect(lambda _=False, a=action: self.demo_device(a))
             self.demo_buttons[action] = button
         self.demo_text = plain_label(role="secondary")
@@ -8967,7 +10095,7 @@ class SystemPage(QWidget):
         self.theme.setCurrentIndex(max(0, self.theme.findData(current.get("theme", "system"))))
         self.theme.currentIndexChanged.connect(self.choose_theme)
         self.language = QComboBox()
-        for key, text in (("system", tr("as the system")), ("en", "English"), ("de", "Deutsch")):
+        for key, text in (("system", tr("as the system")), *((code, i18n.NAMES[code]) for code in i18n.LANGUAGES)):
             self.language.addItem(text, key)
         self.language.setCurrentIndex(max(0, self.language.findData(current.get("language", "system"))))
         self.language.currentIndexChanged.connect(self.choose_language)
@@ -9424,7 +10552,8 @@ class ProjectBar(QWidget):
         first.addStretch()
         texts.addLayout(first)
         second = QHBoxLayout()
-        self.activity = plain_label(word_wrap=False, role="secondary")
+        # (one line that never asks for more room than about 60 characters: a project bar sets the window's least width)
+        self.activity = widgets.ElidedLabel(about=60, role="secondary")
         second.addWidget(self.activity)
         second.addWidget(self.where, 1)
         texts.addLayout(second)
@@ -9508,7 +10637,7 @@ class ProjectBar(QWidget):
         self.where.setText(printable(middle(path)) if path else tr("Choose a project folder to work in"))
         self.where.setToolTip(safe_tooltip(path) if path else "")
         self.combo.setToolTip(safe_tooltip("\n".join(filter(None, [printable(path) if path else "", tr(
-            "Switch the project: the Board page, the Board, Connections, Statistics, Files and Approvals follow it")]))))
+            "Switch the project: the Board page, Connections, Statistics, the File manager and Approvals follow it")]))))
         self.fill()
 
     def show_state(self, state, detail=""):
@@ -9699,6 +10828,10 @@ SCROLL_MIN_HEIGHT = 220  # the height a scrolled page may shrink to before the w
 # The width a scrolled page may shrink to before the window does: a wider page scrolls sideways there instead of
 # making the window wider than the screen (and Qt never shrinks a window back by itself).
 SCROLL_MIN_WIDTH = 640
+# The same for a page that is no scroll area (the Board, the Terminals): whatever its parts ask, the window is asked for
+# no more than this - a part wider than the room is cut at the edge, the window is not wider than the screen (it
+# was, once, for one row of buttons: Qt never shrinks it back).
+UNSCROLLED_MIN_WIDTH = 900
 
 
 def make_llm_page(sai):
@@ -9796,7 +10929,12 @@ class PageStack(QStackedWidget):
 
     def minimumSizeHint(self):  # noqa: N802
         frame = super().currentWidget()
-        return frame.minimumSizeHint() if frame is not None else super().minimumSizeHint()
+        if frame is None:
+            return super().minimumSizeHint()
+        hint = frame.minimumSizeHint()
+        if not isinstance(frame, PageScroll):
+            hint.setWidth(min(hint.width(), UNSCROLLED_MIN_WIDTH))
+        return hint
 
     def sizeHint(self):  # noqa: N802
         frame = super().currentWidget()
@@ -10282,6 +11420,16 @@ class MainWindow(QMainWindow):
         if check_updates:
             QTimer.singleShot(1500, self.start_update_check)
             self.update_timer.start()
+        # What runs here and has an update (sandbox-ai outdated --check, while the app runs): its count in the status
+        # line (a click opens Settings › Updates), a notification once per new version, mode ask's question, what
+        # mode auto took.
+        self.make_outdated_notice()
+        self.outdated_timer = QTimer(self)
+        self.outdated_timer.setInterval(OUTDATED_EVERY_SECONDS * 1000)
+        self.outdated_timer.timeout.connect(self.start_outdated_check)
+        if check_updates and getattr(self.sai, "has_outdated", lambda: False)():
+            QTimer.singleShot(OUTDATED_FIRST_SECONDS * 1000, self.start_outdated_check)
+            self.outdated_timer.start()
         # The storage check (sandbox-ai gc --check, storage.py): at the start (after a while: the window first) and
         # then as Settings › Storage says - weekly by default, daily, or off; it applies the storage rules, records
         # each start's size (the Size column) and says above the threshold what could be freed (Optimize…). As the
@@ -10432,6 +11580,9 @@ class MainWindow(QMainWindow):
             page.view_wanted.connect(self.choose_view)
         elif key == "sandboxes":
             page.board_request = self.show_on_board  # its "Show on the Board" (button and right-click menu)
+            page.folder_request = self.show_local_folder  # a log viewer's Open in the file manager
+            page.operator_request = self.open_operator  # its "Operator mode" (button and right-click menu)
+            page.notes_request = self.open_notes  # Look inside › Notes…
             combo = page.host_filter
             combo.currentIndexChanged.connect(lambda _=0: self.host_follow.choose(combo.currentData()))
             page.open_log.connect(self.show_log)
@@ -10443,16 +11594,25 @@ class MainWindow(QMainWindow):
                 agent, argv, arguments, host))
             page.counted.connect(lambda running, here: self.update_activity(sandboxes=here))
             page.updated.connect(self.sync_tabs)
+            # A read that found its start stopped meanwhile (widgets.stopped_meanwhile): the list is read again.
+            # (held weakly: a closed window's page and backend go - test_performance's closed window)
+            widgets.on_stopped_meanwhile(page.stopped_meanwhile)
             # The Board's Bridge parts offer the sessions that run here.
             page.updated.connect(lambda local: self.built("board") is not None and self.board.set_running(local))
             page.browser_opener = self.open_start_browser  # a start's browser: a tab of Terminals
+            page.browser_closer = self.close_start_browser  # (its tab closes when it was stopped)
             # The fleet: the Hosts page lists what the Sandboxes and Approvals pages last saw of every host; the
             # Approvals page asks only the hosts where something runs for questions.
             page.fleet_changed.connect(self.fleet_changed)
             page.started_on.connect(lambda host: self.approvals.wake_hosts([host]))
             page.notice.connect(lambda level, title, text: self.notify(title, text, level=level))
+            page.ended_notice.connect(lambda title, text, target, page=page: self.notify(
+                title, text, level="warning", action=(tr("Why…"), lambda: why_view.show_why(
+                    self, self.sai, target[0], target[1], owner=page))))
         elif key == "approvals":
             page.pending_changed.connect(self.questions_changed)
+            # Add a release… of a question: the Sessions page's Allow… dialog for its run, filled in.
+            page.release_wanted.connect(lambda host, run, prefill: self.sandboxes.release_for(host, run, prefill))
             sandboxes = self.built("sandboxes")
             if sandboxes is not None and getattr(sandboxes, "loaded", False):
                 page.set_fleet(sandboxes.fleet())
@@ -10492,6 +11652,9 @@ class MainWindow(QMainWindow):
                                                                self.mcp.properties(name, host)))
             page.server_defaults.connect(lambda name, host, values: (self.show_page("mcp"),
                                                                      self.mcp.properties(name, host, values)))
+            page.operator_wanted.connect(self.open_operator_for_project)  # its agent part's "Operator mode"
+            # A part's Add now / Remove now on the running start (board_live_parts): the Sessions page's own calls
+            page.sessions_page = lambda: self.sandboxes
             page.open_request = self.choose_project_folder
             page.project_request = self.set_project  # a project folder dropped on the board opens in its tab
             page.inspector_request = lambda: self.reopen_panel("inspector")  # a part selected: its inspector
@@ -10750,7 +11913,7 @@ class MainWindow(QMainWindow):
         self.browser_button.setObjectName("windowControl")
         self.browser_button.setAutoRaise(True)
         self.browser_button.setIconSize(QSize(18, 18))
-        self.browser_button.setToolTip(tr("Browser (Ctrl+Shift+O): sign in to a cloud subscription in the app"))
+        self.browser_button.setToolTip(tr("Open the app's browser (Ctrl+Shift+O), to sign in to a cloud subscription"))
         self.browser_button.setAccessibleName(tr("Browser"))
         self.browser_button.clicked.connect(lambda _=False: self.open_browser())
         self.project_bar.add_controls([self.browser_button, self.emergency_button], self.window_buttons.values())
@@ -10793,7 +11956,7 @@ class MainWindow(QMainWindow):
         # From every window of the app (the log, the questions, an editor), as Qt's own shortcut: no event filter.
         emergency.setShortcutContext(Qt.ShortcutContext.ApplicationShortcut)
         widgets.EMERGENCY_ACTION = emergency  # also added to the dialogs: Qt takes none in a window a modal one blocks
-        action(file_menu, "lift-cut", tr("Lift every cut"), self.lift_every_cut)
+        action(file_menu, "lift-cut", tr("Lift every cut…"), self.lift_every_cut)
         file_menu.setToolTipsVisible(True)
         file_menu.addSeparator()
         action(file_menu, "quit", tr("Quit"), self.quit_app, ["Ctrl+Q"])
@@ -10885,7 +12048,7 @@ class MainWindow(QMainWindow):
         # Help: the topics, then the tours and the videos one submenu each (the user 2026-11-24: x times Tour, Help
         # ... in 1-2 entries or submenus); the keys stay (an entry of a submenu takes its key as any other).
         help_menu = bar.addMenu(tr("&Help"))
-        action(help_menu, "help", tr("Help: every topic, in English and German"), lambda: self.show_help(),
+        action(help_menu, "help", tr("Help: every topic"), lambda: self.show_help(),
                ["Shift+F1"])
         tours_menu = help_menu.addMenu(tr("Tours"))
         action(tours_menu, "area-tour", tr("Tour of this page"), lambda: self.start_area_tour(self.current_page()),
@@ -10915,6 +12078,8 @@ class MainWindow(QMainWindow):
         action(help_menu, "log", tr("Show the log"), self.show_log_file)
         action(help_menu, "readme", tr("Read the README"), self.readme)
         action(help_menu, "about", tr("About sandbox-ai-app"), self.about)
+        # One Alt letter per menu in every language (Finnish Asenna and Asetukset, Polish Plik and Przejdź had one).
+        widgets.unique_mnemonics(bar.actions())
         self.terminal_keys = {key: self.actions[key].shortcuts() for key in ("close-tab", "next-tab", "previous-tab",
                                                                          "back", "forward")}
 
@@ -10946,13 +12111,7 @@ class MainWindow(QMainWindow):
             open_already.raise_()  # one at a time: an emergency stop closes the one open (a second stayed open)
             open_already.activateWindow()
             return
-        box = QMessageBox(QMessageBox.Icon.Warning, tr("Lift every cut"), text, QMessageBox.StandardButton.NoButton,
-                          self)
-        lift = box.addButton(tr("Lift every cut"), QMessageBox.ButtonRole.AcceptRole)
-        lift.setProperty("role", "danger")
-        keep = box.addButton(tr("Cancel"), QMessageBox.ButtonRole.RejectRole)
-        box.setDefaultButton(keep)
-        box.setEscapeButton(keep)
+        box, lift = widgets.question_box(self, tr("Lift every cut"), text, tr("Lift every cut"), destructive=True)
         box.setWindowModality(Qt.WindowModality.NonModal)
         box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         lift.clicked.connect(lambda _=False: self.request_cut("off"))
@@ -11021,8 +12180,8 @@ class MainWindow(QMainWindow):
             if failures:
                 text += "\n" + (tr("Not cut:") if mode == "all" else tr("Not lifted:")) + " " + "; ".join(failures)
             if mode == "all":
-                text += "\n" + tr("To lift it: File › Lift every cut, Kill switch › Lift the cut on the Sessions page, "
-                                  "or sandbox-ai net cut --all-runs off.")
+                text += "\n" + tr("To lift it: File › Lift every cut…, Kill switch › Lift the cut on the Sessions "
+                                  "page, or sandbox-ai net cut --all-runs off.")
             self.notify(title, text, level="error" if failures else "warning" if mode == "all" else "success",
                         action=(tr("Show the sandboxes"), lambda: (self.show_page("sandboxes"),
                                                                    self.sandboxes.show_sessions())))
@@ -11044,7 +12203,7 @@ class MainWindow(QMainWindow):
             text = tr("No log yet: {error}", error=printable_text(str(exc)))
         show_text(self, tr("Log: {path}", path=printable(str(path))),
                   (tr("Debug mode is on.") if applog.debugging() else
-                   tr("Debug mode is off (Settings > Window): only errors and warnings are logged.")) + "\n\n" + text)
+                   tr("Debug mode is off (Settings › Window): only errors and warnings are logged.")) + "\n\n" + text)
 
     def start_area_tour(self, page):
         """The tour of PAGE's area (tours.py) in the guide's panel: one step per control, outlined on the page."""
@@ -11151,6 +12310,13 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(tr("The browser of {name} is open in Terminals",
                                         name=printable(getattr(instance, "name", "") or "?")), 8000)
         return panel
+
+    def close_start_browser(self, instance):
+        """The tab (or window) of INSTANCE's browser closes: the browser was stopped."""
+        terminals = self.built("terminals")
+        panel = terminals.browsers.find(instance.key) if terminals is not None else None
+        if panel is not None:
+            terminals.browsers.close(panel, why="closed (its browser was stopped)")
 
     def open_browser(self, url=None):
         """The app's browser (web_browser.py: Chromium with the login browser's profile and rules), at URL."""
@@ -11518,7 +12684,13 @@ class MainWindow(QMainWindow):
             page.shell_request = lambda instance: self.sandboxes.open_shell(instance)
             page.workspace_request = self.add_folder_to
             page.run_menu_request = self.run_menu_for
+            page.logs_menu_request = lambda instance: self.sandboxes.logs_group(instance)  # a tab's Logs ▸
+            # a tab's File manager ▸: the same folders as Sessions › Look inside › Open in the file manager
+            page.folders_menu_request = lambda instance: self.sandboxes.folders_group(instance, tr("File manager"))
+            page.mode_menu_request = self.mode_menu_for
             page.board_request = self.show_on_board  # a tab's "Show on the Board"
+            page.operator_request = self.open_operator  # a tab's "Operator mode"
+            page.notes_request = self.open_notes  # a tab's "Notes…"
             QTimer.singleShot(0, page.reopen)
         if key in ("connections", "statistics"):
             name = f"{key}-folder"
@@ -11979,10 +13151,12 @@ class MainWindow(QMainWindow):
         dialog.intro_requested.connect(self.play_intro)
         return dialog
 
-    def open_settings(self, policy=False):
+    def open_settings(self, policy=False, updates=False):
         dialog = self.settings_dialog()
         if policy:
             dialog.show_policy()
+        if updates:
+            dialog.show_updates()
         dialog.exec()
         widgets.drop_after_exec(dialog)  # (made anew each time)
         return dialog
@@ -12297,9 +13471,13 @@ class MainWindow(QMainWindow):
                                      ("resume", tr("Resume"), state in ("paused", "stopped"))):
                 found.append((action, text, ok and instance is not None,
                               lambda a=action: self.sandboxes.session(a, self.sandboxes.instances.get(entry["key"]))))
+        from . import browser_start
         if entry["kind"] in ("session", "run") and instance is not None and \
                 (instance.record or {}).get("browser"):  # --browser: its live view (when not, the click says why)
             found.append(("browser", tr("Browser"), True,
+                          lambda: self.sandboxes.open_browser(self.sandboxes.instances.get(entry["key"]))))
+        elif browser_start.can_start(instance):  # started without it: started now (asked first), then shown
+            found.append(("browser", tr("Start its browser now"), True,
                           lambda: self.sandboxes.open_browser(self.sandboxes.instances.get(entry["key"]))))
         if entry["kind"] in ("session", "run"):
             stoppable = state in ("running", "paused") and instance is not None and (
@@ -12368,6 +13546,12 @@ class MainWindow(QMainWindow):
                 add(menu, entry)
         return menu
 
+    def mode_menu_for(self, parent, instance):
+        """The "Security mode" submenu of a terminal tab: the Sessions page's (SandboxesPage.mode_menu) for the tab's
+        session, as the page lists it now (its mode ticked). None when the page does not list the start."""
+        listed = (getattr(self.sandboxes, "instances", None) or {}).get(getattr(instance, "key", None))
+        return self.sandboxes.mode_menu(parent, listed) if listed is not None else None
+
     def select_quietly(self, key):
         """The start KEY's row selected on the Sessions page without showing the page (its host and Ended as
         show_instance sets them); its buttons follow the row. False when it is not listed."""
@@ -12423,6 +13607,15 @@ class MainWindow(QMainWindow):
             target = targets[names.index(chosen)]
         sandboxes.add_workspace_for(*target, path=path)
         return True
+
+    def show_local_folder(self, folder, host="local"):
+        """The Files page on FOLDER of HOST - this machine (a log viewer's Open in the file manager), or a host's
+        folder of its sandboxes, over SSH (Sessions › Look inside › Open in the file manager)."""
+        if not folder:
+            return False
+        self.show_page("files")
+        page = self.built("files")
+        return bool(page is not None and hasattr(page, "show_start") and page.show_start(host or "local", folder))
 
     def show_files_for(self, instance):
         """A tab's "File manager": the Files page on INSTANCE's folder (its workspace; a start on another host: that
@@ -12528,11 +13721,80 @@ class MainWindow(QMainWindow):
             return False
         return True
 
-    def show_on_board(self, instance, quiet=False):
+    # -- operator mode: a window of its own for one sandbox (operator_window.py) --
+
+    def open_notes(self, instance):
+        """The notes window of INSTANCE's session (notes.py; user 2026-11-29): the one open already, raised, or a new
+        one."""
+        from . import notes
+        listed = (getattr(self.sandboxes, "instances", None) or {}).get(getattr(instance, "key", None)) or instance
+        return notes.open_notes(self, listed)
+
+    def open_operator(self, instance):
+        """The operator window of INSTANCE (a start of the Sessions page, a terminal tab's session): the one open
+        already, raised, or a new one; None (said why) for a start that has none."""
+        from . import operator_window
+        listed = (getattr(self.sandboxes, "instances", None) or {}).get(getattr(instance, "key", None)) or instance
+        why = operator_window.why_not(listed)
+        if why is not None:
+            inform(self, tr("Operator mode"), why, modal=False)
+            return None
+        return operator_window.open_for(self, listed)
+
+    def open_operator_target(self, target):
+        """`sandbox-ai-app --operator NAME[@HOST]` (also a later start's, through the running app)."""
+        from . import operator_window
+        return operator_window.open_target(self, target)
+
+    def open_operator_for_project(self, host, path):
+        """The Board's agent part: the operator window of the start that runs its project (on HOST) now."""
+        wanted = os.path.realpath(path) if path and host == LOCAL else path
+        for instance in (getattr(self.sandboxes, "instances", None) or {}).values():
+            record = instance.record if isinstance(instance.record, dict) else {}
+            folder = record.get("workspace") or instance.project
+            folder = os.path.realpath(folder) if folder and host == LOCAL else folder
+            if getattr(instance, "host", LOCAL) == host and instance.kind in ("session", "run") and \
+                    instance.state in ("running", "paused") and folder and folder == wanted:
+                return self.open_operator(instance)
+        inform(self, tr("Operator mode"), tr("No sandbox runs this project now: start it first."), modal=False)
+        return None
+
+    def operator_menu(self, parent):
+        """The tray's "Operator mode" submenu: each running sandbox of the Sessions page, opening its window."""
+        menu = QMenu(tr("Operator mode"), parent)
+        running = sorted((i for i in (getattr(self.sandboxes, "instances", None) or {}).values()
+                          if i.kind in ("session", "run") and i.state in ("running", "paused")),
+                         key=lambda i: (getattr(i, "host", LOCAL) != LOCAL, str(i.name)))
+        for instance in running:
+            host = getattr(instance, "host", LOCAL)
+            text = printable(instance.name) if host == LOCAL else tr("{sandbox} on {host}", sandbox=printable(
+                instance.name), host=printable(host))
+            action = QAction(text.replace("&", "&&"), menu)
+            action.triggered.connect(lambda _=False, i=instance: (self.open_operator(i)))
+            menu.addAction(action)
+        if not running:
+            action = QAction(tr("No sandbox runs"), menu)
+            action.setEnabled(False)
+            menu.addAction(action)
+        return menu
+
+    def fill_tray_operator(self):
+        menu = getattr(self, "tray_operator", None)
+        if menu is None:
+            return
+        menu.clear()
+        source = self.operator_menu(menu)
+        for action in list(source.actions()):
+            action.setParent(menu)
+            menu.addAction(action)
+        source.deleteLater()
+
+    def show_on_board(self, instance, quiet=False, part=None):
         """Show on the Board (Sessions, a terminal tab): the Board with the project of the session or sandbox INSTANCE -
-        its tab opened or selected, its board shown, its Agent part selected (board_follow.show). QUIET: the Board
-        following a session one comes from - nothing asked, nothing said, the page not changed."""
-        return board_follow.show(self, instance, quiet=quiet)
+        its tab opened or selected, its board shown (a running session's: its active board), its Agent part selected
+        (board_follow.show) - PART (kind, name): that part. QUIET: the Board following a session one comes from -
+        nothing asked, nothing said, the page not changed."""
+        return board_follow.show(self, instance, quiet=quiet, part=part)
 
     def fit_inspector(self, opened=False):
         """The Board's properties show a part's rows: big enough for all of them - floating: sized to what they need
@@ -12768,8 +14030,8 @@ class MainWindow(QMainWindow):
 
     def question_actions(self, key, canary=False, whole=True):
         """The buttons of a question's notification: answered right there, at once - the click is the answer: Allow
-        once, Always allow (every same request of this run), Always, also for later sessions (remembered for the
-        project), Block (for this run), Block always (remembered for the project; user 2026-11-17: no second window
+        once, Allow for this run (every same request until this sandbox stops), Allow always (remembered for the
+        project), Deny for this run, Block always (remembered for the project; user 2026-11-17: no second window
         after a click - the Approvals page offers Undo), as on the Approvals page - and the way to its page. A scope
         the question cannot get there (its caps: the policy, the run's security mode, the kind) is left out here (a
         notification says no why; the page's button does). A canary's alarm only leads to its page. Not WHOLE (a
@@ -12781,15 +14043,31 @@ class MainWindow(QMainWindow):
             return open_page
         approvals = getattr(self, "approvals", None)
         entry = approvals.questions.get(key) if approvals is not None and key is not None else None
+        # (the main answer first: Allow for this run on a connection or a lookup, else Allow once - pages.main_scope;
+        # a notification has no default action: a click on its text answers nothing)
+        from .pages import main_scope
+        first = main_scope(approvals, entry) if entry is not None else "once"
+        scopes = sorted(ALLOW_SCOPES, key=lambda item: item[1] != first)
         allow = [(tr(label), lambda k=key, s=scope: self.answer_question(k, "allow", s))
-                 for _, scope, label in ALLOW_SCOPES
+                 for _, scope, label in scopes
                  if entry is None or approvals.scope_refused(entry, scope) is None] if whole else []
-        return [*allow,
-                (tr("Block"), lambda k=key: self.answer_question(k, "deny", "run")),
+        # A connection whose NAME can be proven: allowed as a name for the run, or always (every address of it).
+        from .pages import NAME_SCOPES, name_refused
+        named = [(tr(label), lambda k=key, s=scope: self.answer_question(k, "allow", s, name=True))
+                 for scope, label in NAME_SCOPES if scope != "once" and entry is not None
+                 and name_refused(approvals, entry, scope) is None] if whole else []
+        # A question of a kind (a young package version, a new package, a push with warnings): the whole kind at once.
+        from .pages import kind_refused
+        kinds = [(tr(label), lambda k=key, d=decision: self.answer_question(k, d, "run", all_of_kind=True))
+                 for decision, label in (("allow", N_("Allow all of this kind")), ("deny", N_("Deny all of this kind")))
+                 if entry is not None and kind_refused(approvals, entry, decision) is None] if whole else []
+        return [*allow, *named,
+                (tr("Deny for this run"), lambda k=key: self.answer_question(k, "deny", "run")),
+                *kinds,
                 (tr("Block always"), lambda k=key: self.answer_question(k, "deny", "always")),
                 open_page]
 
-    def answer_question(self, key, decision, scope):
+    def answer_question(self, key, decision, scope, name=False, all_of_kind=False):
         """A notification's answer: the Approvals page sends it (the same checks as its own buttons) without asking
         again - the button clicked on the notification was the answer, "always" too. A question answered
         or ended meanwhile is left alone, and why an answer cannot be given is said (the page may not be shown)."""
@@ -12800,13 +14078,22 @@ class MainWindow(QMainWindow):
             return
         rules = approvals.answer_rules(entry)
         refused = rules["allow"] if decision == "allow" else rules["block"] if scope == "always" else rules["deny"]
-        if refused is None and decision == "allow":
+        if refused is None and decision == "allow" and not all_of_kind:
             refused = approvals.scope_refused(entry, scope)
+        if refused is None and all_of_kind:
+            from .pages import kind_refused
+            refused = kind_refused(approvals, entry, decision)
         if refused:
             self.notify(tr("Not answered"), refused, level="info", action=(tr("Open approvals"),
                                                                              lambda k=key: self.open_question(k)))
             return
-        approvals.answer(decision, scope, entry=entry, parent=self, asked=True)
+        if name:
+            from .pages import name_refused
+            refused = name_refused(approvals, entry, scope)
+            if refused:
+                self.notify(tr("Not answered"), refused, level="info")
+                return
+        approvals.answer(decision, scope, entry=entry, parent=self, asked=True, name=name, all_of_kind=all_of_kind)
         self.close_settled_toasts()
 
     def watcher_heartbeat(self):
@@ -12870,6 +14157,7 @@ class MainWindow(QMainWindow):
         page = self.built("activity")
         if page is not None:
             page.safeguards.add_live(records)
+            page.dns_lists.add_live(records)
 
     def show_safeguards(self):
         self.show_page("activity")
@@ -12888,6 +14176,8 @@ class MainWindow(QMainWindow):
         shown = backend.setting("notifications")
         applog.log({"error": "ERROR", "warning": "WARNING"}.get(level, "INFO"), "notifications",
                    f"{title}: {text}" if text else title)
+        from . import operator_window
+        operator_window.forward(title, text, level)  # (an operator window of the sandbox it names says it too)
         if not shown:
             return None
         style = backend.setting("notify_style")
@@ -13116,6 +14406,73 @@ class MainWindow(QMainWindow):
         self.notify(tr("sandbox-ai {available} is available", available=available),
                     tr("installed: {installed}; {way}", installed=installed, way=way), level="info")
 
+    # -- what runs here and has an update (sandbox-ai outdated) --
+
+    def make_outdated_notice(self):
+        """In the status line, while something that runs here has an update: its count; a click opens Settings ›
+        Updates, where it is listed and taken."""
+        self.outdated_running = False
+        self.outdated_button = QPushButton()
+        self.outdated_button.setObjectName("outdated_notice")
+        self.outdated_button.setFlat(True)
+        self.outdated_button.setAccessibleName(tr("New updates"))
+        self.outdated_button.clicked.connect(lambda _=False: self.open_settings(updates=True))
+        self.outdated_button.hide()
+        self.statusBar().addPermanentWidget(self.outdated_button)
+
+    def start_outdated_check(self):
+        if self.outdated_running or not getattr(self.sai, "has_outdated", lambda: False)():
+            return
+        self.outdated_running = True
+        background(lambda: self.sai.outdated(check=True), owner=self, timeout=960, what="outdated --check",
+                   done=lambda data, error: self.outdated_checked(data, error))
+
+    def outdated_checked(self, data, error):
+        """What `sandbox-ai outdated --check` found: the count in the status line; what is new told once (the command
+        keeps what it told); what mode auto took told; in mode ask the question, once per update (state.json)."""
+        self.outdated_running = False
+        if error is not None or not isinstance(data, dict):
+            applog.log("INFO", "outdated", f"not checked: {printable_text(str(error))[:300]}")
+            return
+        self.outdated_found(data)
+        if data["told"]:
+            self.notify(tr("New updates: {count}", count=len(data["told"])),
+                        "; ".join(f"{item['name']}: {item['what']}" for item in data["told"][:6]), level="info",
+                        action=(tr("Show…"), lambda: self.open_settings(updates=True)))
+        if data["taken"]:
+            self.notify(tr("Updated what runs here"), ", ".join(data["taken"][:12]), level="success")
+        asked = set(self.state.get(OUTDATED_ASKED, [], list))
+        askable = [item for item in data["items"] if data["modes"].get(item["category"]) == "ask"
+                   and item["kind"] != "image" and item["key"] not in asked]
+        if not askable:
+            return
+        self.state.set(OUTDATED_ASKED, sorted(asked | {item["key"] for item in askable})[-500:])
+        if not ask_first(self, "outdated-update", tr("New updates"),
+                         tr("Update now: {list}? MCP servers get the newer image their catalog pins, toolchains the "
+                            "newest version of their line (each signature checked again).",
+                            list="; ".join(f"{item['name']} ({item['what']})" for item in askable[:12])),
+                         tr("Update")):
+            return
+        background(self.sai.outdated_update, owner=self, work=True, timeout=3700, what="outdated --update",
+                   done=lambda result, error: self.outdated_updated(result, error))
+
+    def outdated_updated(self, result, error):
+        if error is not None:
+            self.notify(tr("New updates"), printable_text(str(error))[:600], level="error")
+            return
+        data, errors = result
+        self.outdated_found(data)
+        self.notify(tr("New updates"), "; ".join(errors) if errors else tr("Done."),
+                    level="error" if errors else "success")
+
+    def outdated_found(self, data):
+        """The status line's count of what runs here and has an update (DATA: backend.outdated_data)."""
+        count = len(data.get("items") or [])
+        self.outdated_button.setText(tr("New updates: {count}", count=count))
+        self.outdated_button.setToolTip(safe_tooltip("\n".join(f"{item['name']}: {item['what']}"
+                                                               for item in (data.get("items") or [])[:20])))
+        self.outdated_button.setVisible(count > 0)
+
     def make_update_notice(self):
         """In the status line, while a newer sandbox-ai is there: what the check found, and "Update now…" where this
         copy can update itself (install.sh's installation; a system one with sudo) - else the hint stays, and its
@@ -13132,7 +14489,7 @@ class MainWindow(QMainWindow):
         self.update_now_button.clicked.connect(lambda _=False: self.update_now())
         self.restart_button = QPushButton(tr("Restart the app"))
         self.restart_button.setAccessibleName(tr("Restart the app"))
-        self.restart_button.setToolTip(safe_tooltip(tr("Quit the app the usual way and start it again: the new "
+        self.restart_button.setToolTip(safe_tooltip(tr("Quit the app the usual way and start it again, with the new "
                                                        "version")))
         self.restart_button.clicked.connect(lambda _=False: self.restart_app())
         row.addWidget(self.update_label)
@@ -13173,10 +14530,12 @@ class MainWindow(QMainWindow):
             self.update_now_button.setToolTip(safe_tooltip(
                 tr("Installed for every user in {path}: sudo sandbox-ai update runs in a terminal, where sudo asks "
                    "for your password (the app never sees it)", path=printable(where)) if route == "root" else
-                tr("sandbox-ai update in a terminal: the release's file for this copy, checked (SHA256SUMS and its "
-                   "signature), replaces {path}; the version before is kept", path=printable(where))
+                tr("Update in a terminal (sandbox-ai update): the release's file for this copy, "
+                   "checked against SHA256SUMS and its signature, replaces {path}; the version "
+                   "before is kept", path=printable(where))
                 if route == "self" else
-                tr("sandbox-ai update in a terminal: the newest signed release; the version before is kept")))
+                tr("Update to the newest signed release in a terminal (sandbox-ai update); the version before is "
+                   "kept")))
             why = ""
         else:
             text = hint if available is not None else ""
@@ -13376,15 +14735,17 @@ class MainWindow(QMainWindow):
         if command is None:
             applog.log("WARNING", "terminal", f"{printable(title)}: not started - no terminal emulator found (set "
                                               "SANDBOX_AI_TERMINAL)")
-            QMessageBox.warning(self, tr("No terminal"), shown_as_text(tr(
-                "No terminal emulator found. Set SANDBOX_AI_TERMINAL, or run:") + "\n\n" + shlex.join(argv)))
+            # (the command line in the fixed-width font, open: what the human runs instead)
+            widgets.warn(self, tr("No terminal"), tr("No terminal emulator found. Set SANDBOX_AI_TERMINAL, or run:"),
+                         details=shlex.join(argv), details_shown=True)
             return False
         started = QProcess.startDetached(command[0], command[1:])
         ok = started[0] if isinstance(started, tuple) else started
         applog.log("INFO" if ok else "WARNING", "terminal", f"{printable(title)}: terminal window "
                    f"{'started' if ok else 'did not start'}: {applog.argv_text(command, 1500)}")
         if not ok:
-            QMessageBox.warning(self, tr("Not started"), shown_as_text(shlex.join(command)))
+            widgets.warn(self, tr("Not started"), tr("The terminal window did not start. Its command:"),
+                         details=shlex.join(command), details_shown=True)
         elif status_file is not None:
             self.await_status_file(status_file, ended)
         return ok
@@ -13515,6 +14876,8 @@ class MainWindow(QMainWindow):
             # (Qt's quit stops at a window that stays open: an editor of changes not saved asked with nobody there to
             # answer, and the app went on running)
             files_page.drop_changes()
+        from . import operator_window
+        operator_window.shutdown_all()  # (the same for the operator windows' file managers; their layouts kept)
         self.stop_work()
         QApplication.quit()
 
@@ -13525,6 +14888,10 @@ class MainWindow(QMainWindow):
         self.tray.messageClicked.connect(lambda: self.show_page("approvals"))
         self.tray_menu = QMenu(self)
         self.tray_menu.addAction(tr("Show sandbox-ai"), lambda: self.show_page("approvals"))
+        # Operator mode: a running sandbox's window of its own, from the tray (its entries read when it opens).
+        self.tray_operator = QMenu(tr("Operator mode"), self.tray_menu)
+        self.tray_operator.aboutToShow.connect(self.fill_tray_operator)
+        self.tray_menu.addMenu(self.tray_operator)
         self.tray_menu.addAction(tr("Quit"), self.quit_app)
         self.tray.setContextMenu(self.tray_menu)
         self.tray.show()
@@ -13606,9 +14973,11 @@ class MainWindow(QMainWindow):
         if getattr(self, "shut_down", False):
             return
         try:
+            from . import operator_window
             self.commit_edits()
             self.save_docks()
             self.save_tabs()
+            operator_window.save_all()  # (each operator window's layout)
             self.state.flush()
         except Exception as exc:  # noqa: BLE001 - never stops the quitting
             applog.log("WARNING", "state", f"not written before quitting: {exc}")
@@ -13664,6 +15033,10 @@ class MainWindow(QMainWindow):
         if files_page is not None and hasattr(files_page, "may_quit") and not files_page.may_quit():
             event.ignore()
             return
+        from . import operator_window
+        if not operator_window.may_quit_all():  # (the same for the file managers of the operator windows)
+            event.ignore()
+            return
         # Tabs of sessions and attached starts only detach (the sandbox and its agent run on): no question for
         # them. Asked only for commands that really end with the app, by name.
         terminals = self.built("terminals")
@@ -13704,9 +15077,11 @@ class MainWindow(QMainWindow):
         """Stop timers, commands and terminals; once (closing, app.aboutToQuit and tests may all call it)."""
         if getattr(self, "shut_down", False):
             return
+        from . import operator_window
         self.commit_edits()
         self.save_docks()
         self.save_tabs()
+        operator_window.shutdown_all()  # their layouts kept, their terminals closed: before the state is written
         terminals = self.built("terminals")
         if terminals is not None and hasattr(terminals, "save_tabs"):
             terminals.save_tabs()  # the terminals of running starts, reopened at the next start

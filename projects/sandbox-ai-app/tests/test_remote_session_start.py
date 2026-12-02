@@ -1,6 +1,6 @@
 """A start under a session's name that is taken, and the login of its agent - on this machine and on another host.
 
-User (2026-11-19), a Board start on a remote host (192.168.88.150) that ended in a terminal tab:
+User (2026-11-19), a Board start on a remote host (192.168.50.150) that ended in a terminal tab:
   "agent-sandbox: the host has no codex login; log in with `sandbox-ai login codex` ...
    git-logins: https://github.com left out ...
    agent-sandbox: Session vital-wallaby-azalea is running; attach with: sandbox-ai attach vital-wallaby-azalea

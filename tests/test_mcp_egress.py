@@ -53,22 +53,41 @@ def parse_set(text):
     return [ipaddress.ip_network(item, strict=False) for item in items if item]
 
 
-def verdict(rules, address, proto="tcp", port=443, mark=0, uid=1000, icmp=None, hoplimit=64):
+def verdict(rules, address, proto="tcp", port=443, mark=0, uid=1000, icmp=None, hoplimit=64, recorded=None,
+            released=()):
     """accept or reject: the output chain of RULES (one table) for a packet to ADDRESS:PORT over PROTO (icmpv6:
     ICMP its type's nft name, HOPLIMIT its hop limit), as nft would judge it - each line understood here or the
-    test fails."""
+    test fails. RECORDED (a list): gets (set, address, proto, port) for each refused set the packet is added to;
+    RELEASED: rules of the chain "released" (as egress-watch adds them, without "add rule inet ... released")."""
     ip = ipaddress.ip_address(address)
     loopback = ip.is_loopback
     chain = re.search(r"chain output \{ type filter hook output priority (-?\d+); policy (accept|drop);\n(.*?)\n }",
                       rules, re.S)
     assert chain, rules
     assert int(chain[1]) < -100, "the rules must judge the destination before any NAT redirect"
+    lines = []
     for line in chain[3].splitlines():
+        if line.strip() == "jump released":
+            assert re.search(r"chain released \{\n }", rules), "the chain released is there, empty at the start"
+            lines += list(released)
+        else:
+            lines.append(line)
+    for line in lines:
         line = line.strip()
-        action = "accept" if line.endswith("accept") else "reject" if "reject" in line else None
-        assert action, line
-        condition = line[:-len("accept")].strip() if action == "accept" else line[:line.index("reject")].strip()
+        added = re.search(r" meta l4proto \{ tcp, udp \} add @(refused[46]) \{ (ip6?) daddr \. meta l4proto \. th dport \}$",
+                          line)
+        if added:
+            condition = line[:added.start()].strip()
+            assert condition.startswith(f"meta nfproto ipv{added[1][-1]}"), line
+            condition = condition[len("meta nfproto ipv4"):].strip()
+            action = "record"
+        else:
+            action = "accept" if line.endswith("accept") else "reject" if "reject" in line else None
+            assert action, line
+            condition = line[:-len("accept")].strip() if action == "accept" else line[:line.index("reject")].strip()
         matched = True
+        if action == "record":
+            matched &= ip.version == int(added[1][-1]) and proto in ("tcp", "udp")
         rest = condition
         while rest:
             if rest.startswith('oifname "lo"'):
@@ -105,6 +124,10 @@ def verdict(rules, address, proto="tcp", port=443, mark=0, uid=1000, icmp=None, 
                 rest = rest[found.end():].strip()
             else:
                 raise AssertionError(f"the oracle does not know: {rest!r} (in {line!r})")
+        if matched and action == "record":
+            if recorded is not None:
+                recorded.append((added[1], str(ip), proto, port))
+            continue
         if matched:
             return action
     return chain[2]
@@ -448,7 +471,9 @@ def test_the_networks_a_definition_may_name(home):
 def test_the_plan_of_a_server_with_network_carries_its_egress(home):
     full = m.server_network("web", {"image": IMAGE, "network": "full", "allow_tcp": ["10.0.0.7:8080"]})
     assert full["egress"] == {"kind": "internet", "hosts": [], "allow_private": [], "allow_tcp": ["10.0.0.7:8080"],
-                              "network": l.POD_NETWORK}
+                              "network": l.POD_NETWORK, "server": "web",
+                              "log": str(m.state_dir("web") / "egress-refused.jsonl"),
+                              "released": str(m.state_dir("web") / "egress-released.json")}
     hosts = m.server_network("ddg", {"image": IMAGE, "network": "allowlist", "hosts": ["html.duckduckgo.com:443"]})
     assert hosts["egress"]["kind"] == "hosts" and hosts["egress"]["hosts"] == ["html.duckduckgo.com:443"]
     assert hosts["egress"]["hosts_file"] == str(m.state_dir("ddg") / "egress-hosts")

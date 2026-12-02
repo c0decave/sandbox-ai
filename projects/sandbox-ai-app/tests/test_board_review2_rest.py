@@ -470,7 +470,7 @@ def test_a_kept_wait_that_cannot_be_used_is_dropped_with_a_word(qapp, env, monke
         pump(qapp, 5)
         assert board.bridge_waiters == [] and made == []
         said = [text for title, text, _ in widgets.SHOWN if title == "Not bridged"]
-        assert said and "cannot be used were dropped" in said[0] and "--evil" in said[0], widgets.SHOWN
+        assert said and "could not be used and were dropped" in said[0] and "--evil" in said[0], widgets.SHOWN
         assert not [t for t, *_ in widgets.SHOWN if t == "Bridges wait"]
     finally:
         close(again)

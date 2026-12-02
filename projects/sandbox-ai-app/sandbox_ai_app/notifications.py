@@ -25,7 +25,9 @@ osascript (Qt's needs a bundle).
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QTimer, Signal
+import time
+
+from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor, QGuiApplication, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QTextCursor, QTextOption,
 )
@@ -44,6 +46,9 @@ TITLE_LIMIT = 120
 TEXT_LIMIT = 500
 MAX_SHOWN = 4
 MARGIN = 16  # pixels from the screen's edge and between toasts
+# A button of a toast whose mouse press came less than this many seconds after the toast appeared acts not: the press
+# was aimed at what was there before (pages.FRESH_CLICK, the same for the answers on the Approvals page).
+FRESH_CLICK = 0.6
 WIDTH = 380
 LONG_ACTION = 18  # characters: a toast's button with a longer text takes a row of its own (half the toast cut it)
 LEVEL_NAMES = {"info": N_("Information"), "success": N_("Done"), "warning": N_("Warning"), "error": N_("Error")}
@@ -351,8 +356,8 @@ class Toast(QFrame):
             label.copy_all.connect(self.copy_all)
         texts.addWidget(self.title)
         texts.addWidget(self.text)
-        # ACTION: (label, callback), or a list of them (a question's answers: Allow once, Always allow, Always, also
-        # for later sessions, Block, Block always, then the way to its page), two to a row - a long one (wider than
+        # ACTION: (label, callback), or a list of them (a question's answers: Allow once, Allow for this run, Allow
+        # always, Deny for this run, Block always, then the way to its page), two to a row - a long one (wider than
         # half the toast) in a row of its own, never cut.
         actions = [action] if isinstance(action, tuple) else list(action or [])
         self.action, self.actions = None, []
@@ -367,6 +372,7 @@ class Toast(QFrame):
                 button.setObjectName("toastAction")
                 button.setCursor(Qt.CursorShape.PointingHandCursor)
                 button.clicked.connect(lambda _=False, c=callback: self.act(c))
+                button.installEventFilter(self)  # (its press time: a click pressed as the toast came acts not)
                 if len(button.text()) > LONG_ACTION:
                     if column:
                         row, column = row + 1, 0
@@ -427,6 +433,10 @@ class Toast(QFrame):
         """A button of the toast: the toast closes first, then CALLBACK runs from the event loop - an answer may ask
         first (a dialog of its own), and meanwhile the toast's time ran out and it was deleted; closing it after the
         callback then raised "Internal C++ object (Toast) already deleted"."""
+        pressed, self.pressed_at = getattr(self, "pressed_at", None), None
+        shown = getattr(self, "shown_at", None)
+        if pressed is not None and shown is not None and pressed - shown < FRESH_CLICK:
+            return  # pressed as it appeared (under a pointer aimed at what was there before): it answers nothing
         self.timer.stop()
         QTimer.singleShot(0, callback)  # (not bound to the toast: it runs whatever happens to the toast)
         self.close()
@@ -529,6 +539,8 @@ class Toast(QFrame):
 
     def eventFilter(self, watched, event):  # noqa: N802
         if event.type() == QEvent.Type.MouseButtonPress:
+            if watched in self.actions:
+                self.pressed_at = time.monotonic()  # (act: a press as the toast appeared acts not)
             self.take_keyboard()
         return False
 
@@ -573,6 +585,7 @@ class Toast(QFrame):
     # -- its time --
 
     def start(self):
+        self.shown_at = time.monotonic()
         if self.seconds:
             self.timer.start(int(self.seconds * 1000))
 
@@ -686,25 +699,58 @@ class Notifier:
         return screen.availableGeometry() if screen is not None else QRect(0, 0, 1280, 800)
 
     def layout(self):
-        """Newest at the bottom right corner, older ones above it."""
+        """Each toast at the right edge; a shown one never moves (user 2026-11-28: "verrutscht immer von oben nach
+        unten und andersherum" - every new toast pushed the others up, every closed one let them fall, under the
+        mouse that was about to answer one): a new one takes the lowest free place (the corner when it is free), a
+        closed one leaves its place free for the next."""
         from .widgets import fit_on_screen
-        bottoms = {}
-        for toast in reversed(self.toasts):
+        taken, waiting = {}, []
+        for toast in self.toasts:  # those placed keep their places (the oldest first)
             area = self.area(toast.overlay)
-            bottom = bottoms.get(toast.overlay, area.bottom() - MARGIN)
-            # As wide as WIDTH, less in a narrow window or screen; every line of its wrapped text shown: the height
-            # for that width (a label's size hint guesses another width), never more than the area.
-            width = max(220, min(WIDTH, area.width() - 2 * MARGIN))
-            if toast.width() != width:
-                toast.setFixedWidth(width)
-            height = toast.heightForWidth(width) if toast.hasHeightForWidth() else -1
-            height = max(height, toast.minimumSizeHint().height()) if height > 0 else toast.sizeHint().height()
-            height = min(height, max(80, area.height() - 2 * MARGIN))
+            width, height = self.toast_size(toast, area)
+            place = getattr(toast, "place", None)
+            if place is not None and place[0] == area and toast.size() == QSize(width, height) and \
+                    self.free(taken.get(toast.overlay, []), place[1], height):
+                taken.setdefault(toast.overlay, []).append((place[1], place[1] + height - 1))
+            else:
+                waiting.append((toast, area, width, height))
+        for toast, area, width, height in waiting:  # the new ones (and one that no longer fits where it was)
+            spots = taken.setdefault(toast.overlay, [])
+            top = self.free_top(area, height, spots)
+            toast.place = (QRect(area), top)
+            spots.append((top, top + height - 1))
             toast.resize(width, height)
-            toast.move(area.right() - MARGIN - width + 1, bottom - height + 1)  # QRect's right and bottom: inside
+            toast.move(area.right() - MARGIN - width + 1, top)  # QRect's right: inside
             if not toast.overlay:
                 fit_on_screen(toast)  # (a screen smaller than the toasts: inside it all the same)
-            bottoms[toast.overlay] = bottom - height - MARGIN // 2
+
+    @staticmethod
+    def toast_size(toast, area):
+        """(width, height) of TOAST in AREA: as wide as WIDTH, less in a narrow window or screen; every line of its
+        wrapped text shown: the height for that width (a label's size hint guesses another width), never more than
+        the area."""
+        width = max(220, min(WIDTH, area.width() - 2 * MARGIN))
+        if toast.width() != width:
+            toast.setFixedWidth(width)
+        height = toast.heightForWidth(width) if toast.hasHeightForWidth() else -1
+        height = max(height, toast.minimumSizeHint().height()) if height > 0 else toast.sizeHint().height()
+        return width, min(height, max(80, area.height() - 2 * MARGIN))
+
+    @staticmethod
+    def free(spots, top, height):
+        """Nothing in SPOTS ([(top, bottom)]) within MARGIN // 2 of the rows TOP to TOP + HEIGHT - 1."""
+        gap = MARGIN // 2
+        return all(top + height - 1 + gap < first or top > last + gap for first, last in spots)
+
+    def free_top(self, area, height, spots):
+        """The top of the lowest free place for a toast of HEIGHT in AREA, SPOTS taken: the corner, else just above
+        one of them; the area's top when none is free."""
+        bottoms = [area.bottom() - MARGIN] + [first - MARGIN // 2 - 1 for first, _ in spots]
+        for bottom in sorted(bottoms, reverse=True):
+            top = bottom - height + 1
+            if top >= area.top() + MARGIN and bottom <= area.bottom() - MARGIN and self.free(spots, top, height):
+                return top
+        return area.top() + MARGIN
 
     def _closed(self, toast):
         if toast in self.toasts:

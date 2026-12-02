@@ -5,12 +5,14 @@ Every check returns (status, title, detail, hint) with status "ok", "warn", "fai
 Nothing is changed; with --backend podman (default) only Podman requirements can fail.
 """
 import argparse
+import contextlib
 import getpass
 import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shlex
 import shutil
@@ -335,13 +337,79 @@ def check_image(agent, podman_url=None):
         return "skip", title, "no podman", ""
     if not podman_answers(podman_url):
         return "skip", title, "Podman does not answer", ""
-    code, version = run([*podman_base(podman_url), "image", "inspect", image, "--format",
-                         '{{index .Labels "sandbox-ai.agent-version"}}'])
+    code, labels = run([*podman_base(podman_url), "image", "inspect", image, "--format",
+                        '{{index .Labels "sandbox-ai.agent-version"}}|{{index .Labels "sandbox-ai.build-hash"}}'])
     if code != 0:
         return "skip" if agent in OPTIONAL else "warn", title, f"{image} missing", f"sandbox-ai build {agent}"
+    version, _, built_from = labels.partition("|")
     if not version or version == "<no value>":
         return "ok", title, f"{image} (built before version labels)", f"sandbox-ai build {agent} to update"
+    # Built from another Containerfile of sandbox-ai than this version's (images.build_hash; sandbox-ai outdated):
+    # its base, its pinned tools or its guards changed since - a rebuild is advised.
+    if built_from and built_from != "<no value>":
+        with contextlib.suppress(Exception):
+            if built_from != images_module().build_hash(agent):
+                return ("warn", title, f"{image}, {agent} {version}: built from another Containerfile of sandbox-ai "
+                        "than this version's (its base, pinned tools or guards changed)", f"sandbox-ai build {agent}")
     return "ok", title, f"{image}, {agent} {version}", ""
+
+
+DNS_NAMES = ("api.anthropic.com", "api.openai.com")  # the names the DNS check asks (two providers' APIs)
+
+
+def check_dns(podman_url=None, backend="podman", look_up=None, pod_lookup=None, image=None):
+    """DNS as a start needs it: this host's resolver, and - for Podman - the resolver of Podman's network, asked in a
+    container of an agent image as a start asks it (agent_sandbox.resolve_pod_hosts). Not one name in Podman's
+    network while this host answers: pasta's DNS forward (a 127.0.0.53 stub, a VPN that took the resolver). Each name
+    answered by itself (name_lookup.py), so a dead resolver is said in seconds. SANDBOX_AI_DOCTOR_NO_DNS=1 skips it
+    (the tests, a host without network on purpose)."""
+    title = "DNS"
+    if os.environ.get("SANDBOX_AI_DOCTOR_NO_DNS") == "1":
+        return "skip", title, "not checked (SANDBOX_AI_DOCTOR_NO_DNS=1)", ""
+    l = launcher()
+    nl = l.load_name_lookup_module()
+    try:
+        here = (look_up or (lambda names: nl.look_up(names, budget=6.0, name_time=4.0, tries=2)))(list(DNS_NAMES))
+    except Exception as exc:  # noqa: BLE001 - said as the check's own failure
+        return "warn", title, f"this host's resolver could not be asked: {exc}", ""
+    host_ok = nl.resolved(here)
+    if not host_ok:
+        words = sorted({value.get("text", "?") for value in here.values() if isinstance(value, dict)})
+        return ("fail", title, f"this host resolves none of {', '.join(DNS_NAMES)} ({'; '.join(words)})",
+                "is the network up, and does /etc/resolv.conf name a resolver that answers? A start needs DNS for "
+                "its allowed names")
+    if backend not in ("podman", "both") or not shutil.which("podman") or not podman_answers(podman_url):
+        return "ok", title, f"this host resolves {', '.join(sorted(host_ok))}", ""
+    if pod_lookup is None:
+        image = image or next((f"localhost/{agent}-sandbox:latest" for agent in AGENTS if run(
+            [*podman_base(podman_url), "image", "exists", f"localhost/{agent}-sandbox:latest"])[0] == 0), None)
+        if image is None:
+            return ("ok", title, f"this host resolves {', '.join(sorted(host_ok))}; Podman's network not checked "
+                    "(no agent image built)", "")
+        a = l.argparse.Namespace(podman_url=podman_url, network=None, image=image)
+        pod_lookup = lambda names: l.resolve_pod_hosts(a, names)  # noqa: E731
+    try:
+        pod_lookup(list(DNS_NAMES))
+    except l.Unresolved as exc:
+        if exc.found:
+            return "ok", title, f"this host and Podman's network resolve {', '.join(sorted(exc.found))}", ""
+        if l.load_name_lookup_module().no_dns(exc.failed, len(DNS_NAMES)):
+            return ("fail", title, "this host resolves the names, Podman's network does not (no answer from the "
+                    "resolver)", "pasta forwards the sandbox's DNS to the resolvers of /etc/resolv.conf: a stub on "
+                    "127.0.0.53 (systemd-resolved) pasta cannot reach, or a VPN that took over the resolver, are the "
+                    "usual causes; with a stub, name the upstream resolvers (resolvectl status) in "
+                    "~/.config/containers/containers.conf [containers] dns_servers")
+        return "warn", title, f"Podman's network: {exc}", ""
+    except ValueError as exc:
+        return "warn", title, f"Podman's network was not checked: {str(exc).splitlines()[0][:200]}", ""
+    return "ok", title, f"this host and Podman's network resolve {', '.join(DNS_NAMES)}", ""
+
+
+def images_module():
+    spec = importlib.util.spec_from_file_location("sandbox_ai_images_for_doctor", HERE / "images.py")
+    loaded = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(loaded)
+    return loaded
 
 
 def check_vpn(podman_url=None, modules=Path("/sys/module"), tun=Path("/dev/net/tun")):
@@ -760,6 +828,29 @@ def check_packages(status=None):
     return "ok", PACKAGES_CHECK, detail, ""
 
 
+DNS_LISTS_CHECK = "DNS blocklists"
+
+
+def check_dns_lists(status=None):
+    """The DNS blocklists you ticked (sandbox-ai dns-lists): each one on this machine and not older than 14 days. None
+    ticked is no problem (they are yours to tick); a ticked list that is not synced, an old copy or a damaged one is
+    a warning with the command that fixes it."""
+    try:
+        if status is None:
+            spec = importlib.util.spec_from_file_location("sandbox_dns_lists_for_doctor", HERE / "dns_lists.py")
+            loaded = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(loaded)
+            status = loaded.status()
+    except Exception as exc:  # noqa: BLE001 - the other checks still run
+        return "skip", DNS_LISTS_CHECK, f"not checked: {exc}", ""
+    if not status.get("enabled"):
+        return "ok", DNS_LISTS_CHECK, "none ticked (sandbox-ai dns-lists catalog: names a sandbox may not look up)", ""
+    detail = f"{len(status['enabled'])} ticked, {status.get('entries', 0)} entries here"
+    if status.get("problems"):
+        return "warn", DNS_LISTS_CHECK, f"{detail}; " + "; ".join(status["problems"][:3]), "sandbox-ai dns-lists sync"
+    return "ok", DNS_LISTS_CHECK, detail, ""
+
+
 def kits():
     if "kits" not in _modules:
         spec = importlib.util.spec_from_file_location("sandbox_kits_for_doctor", HERE / "kits.py")
@@ -871,6 +962,68 @@ def check_mode(cwd=None):
     return "ok", "Security mode", f"{name} ({origin}); modes: {names}", ""
 
 
+def check_privacy_rules(cwd=None):
+    """Which folder of your own privacy rules a start in CWD uses (--privacy-rules of the project file, your defaults'
+    privacy_rules, the built-in folder) and whether its rule files read: one that does not stops the start."""
+    l = launcher()
+    title = "Privacy rules"
+    try:
+        argv = ["codex", "--workspace", str(Path(cwd or os.getcwd()))]
+        a = l.parse_args(argv)
+        try:
+            _, document = l.load_project_config(a)
+            if document:
+                a = l.parse_args(l.merge_config(argv, a, document))
+        except ValueError:
+            pass  # (Project configuration reports it)
+        user_defaults = l.load_user_defaults(a)
+        a.privacy_rules_default = user_defaults.get("privacy_rules")
+        folder, origin = l.privacy_rules_choice(a)
+        # which writes ask about warnings (--privacy-writes of the project file, your default privacy_writes)
+        given = getattr(a, "privacy_writes", None)
+        writes = given or user_defaults.get("privacy_writes") or "every"
+        writes = f"; writes: {writes}" + (" (--privacy-writes)" if given else " (defaults privacy_writes)"
+                                          if user_defaults.get("privacy_writes") else "")
+    except (OSError, ValueError) as exc:
+        return "warn", title, l.printable(exc), "fix the file named"
+    if folder is None:
+        return ("ok", title, "none: the built-in and derived rules only" + writes,
+                "your own: sandbox-ai defaults set privacy_rules DIR")
+    count, why = l.load_privacy_module().rules_dir_status(folder)
+    if why:
+        return "fail", title, l.printable(f"{folder} ({origin}): {why}; a start stops there"), \
+            "fix the rule file, or sandbox-ai defaults set privacy_rules DIR"
+    return "ok", title, l.printable(f"{folder} ({origin}): {count} rule file(s), readable{writes}"), ""
+
+
+def check_address_by_name(cwd=None):
+    """Whether a start in CWD lets an address nobody released pass for a released name it proves (--address-by-name of
+    the project file, your defaults' address_by_name, else verified)."""
+    l = launcher()
+    title = "Address by name"
+    try:
+        argv = ["codex", "--workspace", str(Path(cwd or os.getcwd()))]
+        a = l.parse_args(argv)
+        try:
+            _, document = l.load_project_config(a)
+            if document:
+                a = l.parse_args(l.merge_config(argv, a, document))
+        except ValueError:
+            pass  # (Project configuration reports it)
+        given = getattr(a, "address_by_name", None)
+        configured = l.load_user_defaults(a).get("address_by_name")
+    except (OSError, ValueError) as exc:
+        return "warn", title, l.printable(exc), "fix the file named"
+    value = given or configured or "verified"
+    origin = "--address-by-name of the project file" if given else "defaults address_by_name" if configured else \
+        "the default"
+    if value == "ask":
+        return ("ok", title, f"ask ({origin}): every address nobody released is asked about, also one of a released "
+                             "name", "sandbox-ai defaults set address_by_name verified")
+    return ("ok", title, f"verified ({origin}): an address of a released name passes once the name is proven (its "
+                         "certificate and Host, or the host's resolver); never a private address", "")
+
+
 # The settings files a user (or the app) writes, in ~/.config/sandbox-ai: each read where it is used, and a damaged one
 # stops only that use - said here together, with the files that are fine left unnamed.
 SETTINGS_FILES = ("defaults.json", "llm.json", "llm-shares.json", "mcp.json", "hosts.json", "identities.json",
@@ -978,6 +1131,47 @@ def check_mcp_network(servers=None, problem=None):
     return "ok", "MCP network", detail, ""
 
 
+def check_mcp_service_link(release=None, has_pidfd=None):
+    """What --mcp-service needs of this host (an MCP server linked to one port of a service of its start: mcp_link.py):
+    Linux 5.3 or newer (the forwarder holds a pidfd of the service, so that a port the service left is never handed
+    to whoever binds it next) and Python's os.pidfd_open."""
+    title = "MCP service link"
+    release = platform.release() if release is None else release
+    has_pidfd = hasattr(os, "pidfd_open") if has_pidfd is None else has_pidfd
+    match = re.match(r"([0-9]+)\.([0-9]+)", str(release))
+    if not match:
+        return "skip", title, f"the kernel's version is not known ({release!r})", ""
+    if (int(match[1]), int(match[2])) < (5, 3) or not has_pidfd:
+        return ("warn", title, f"Linux {match[1]}.{match[2]}" + ("" if has_pidfd else ", no os.pidfd_open in Python")
+                + ": --mcp-service is refused at the server's first connection",
+                "Linux 5.3 or newer and Python 3.9 or newer (only for --mcp-service)")
+    return "ok", title, f"Linux {match[1]}.{match[2]}, pidfd: --mcp-service can link a server to a service", ""
+
+
+def check_toolchains_outdated():
+    """The installed toolchain lines whose catalog (as it was last read here: sandbox-ai outdated --refresh reads it)
+    has a newer version, or rebuilt the one installed: sandbox-ai toolchain update."""
+    title = "Toolchains"
+    try:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_toolchains_for_doctor", HERE / "toolchains.py")
+        toolchains = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(toolchains)
+        if not toolchains.installed():
+            return "skip", title, "none in the store", ""
+        rows = toolchains.update_plan(unsigned=True, mode=toolchains.default_mode())
+    except Exception as exc:  # noqa: BLE001 - the other checks go on
+        return "skip", title, f"not looked at ({launcher().printable(str(exc))[:200]})", ""
+    found = [row for row in rows if row["state"] in ("newer", "rebuilt")]
+    if not found:
+        return "ok", title, f"{len(rows)} line{'s' if len(rows) != 1 else ''}, each the newest of the catalog as it " \
+            "was last read here (sandbox-ai outdated --refresh reads it now)", ""
+    printable = launcher().printable
+    return ("warn", title, printable("; ".join(f"{row['name']} {row['version']} -> {row['to']}" if row["state"] == "newer"
+                                               else f"{row['name']} {row['version']} rebuilt in the catalog"
+                                               for row in found)),
+            printable("sandbox-ai toolchain update " + " ".join(sorted({row["line"] for row in found}))))
+
+
 def check_mcp_images(servers=None):
     """The catalog MCP servers of yours whose catalog pins a newer image (or rootfs) than they run - a definition
     keeps the digest it was added with - as each catalog was last read here (nothing downloaded): `sandbox-ai mcp
@@ -994,6 +1188,11 @@ def check_mcp_images(servers=None):
         return "skip", "MCP images", "no catalog server of yours", ""
     newer = [entry for entry in catalog if entry.get("newer")]
     printable = launcher().printable
+    older = [entry for entry in catalog if entry.get("older")]
+    if older and not newer:  # (updated, but an instance still runs the image from before: mcp restart)
+        return ("warn", "MCP images", printable("; ".join(mcp.older_text(entry["name"], entry["older"])
+                                                          for entry in older)),
+                printable("; ".join(f"sandbox-ai mcp restart {entry['name']}" for entry in older)))
     if not newer:
         return "ok", "MCP images", f"{len(catalog)} catalog server{'s' if len(catalog) != 1 else ''}, each with the " \
             "image its catalog pins (as the catalogs were last read here: sandbox-ai mcp update --check reads them " \
@@ -1002,6 +1201,39 @@ def check_mcp_images(servers=None):
     unsigned = any(not entry["newer"].get("signed") for entry in newer)
     return ("warn", "MCP images", printable("; ".join(mcp.newer_text(entry["name"], entry["newer"]) for entry in newer)),
             printable(f"sandbox-ai mcp update {' '.join(names)}" + (" --unsigned" if unsigned else "")))
+
+
+def check_mcp_endpoints(servers=None, secret=None, listening=None):
+    """The MCP servers of yours on a machine of yours (an endpoint entry: x64dbg in your Windows VM): its token set
+    (sandbox-ai secrets) and something listening at its address (a quick look, no MCP: sandbox-ai mcp endpoint NAME
+    check asks it). SERVERS: mcp.server_list(); SECRET(name): the secret's value or None; LISTENING(definition)."""
+    try:
+        mcp = launcher().load_mcp_module()
+        found = mcp.server_list() if servers is None else servers
+        secret = secret or mcp.secret_value
+        listening = listening or (lambda d: mcp.endpoint_listening(d["endpoint"],
+                                                                    lan=mcp.endpoints_module().is_lan(d)))
+    except Exception as exc:  # noqa: BLE001 - the other checks go on
+        return "skip", "MCP endpoints", f"not looked at ({launcher().printable(str(exc))[:200]})", ""
+    remote = [entry for entry in found if isinstance((entry.get("definition") or {}).get("endpoint_entry"), dict)]
+    if not remote:
+        return "skip", "MCP endpoints", "no server of yours on another machine", ""
+    problems, fixes, fine = [], [], []
+    for entry in remote:
+        definition, name = entry["definition"], entry["name"]
+        token = definition.get("endpoint_token")
+        if token and secret(token) is None:
+            problems.append(f"{name}: its token {token} is not set")
+            fixes.append(f"sandbox-ai secrets set {token}")
+        elif not listening(definition):
+            problems.append(f"{name}: nothing answers at {definition['endpoint']}")
+            fixes.append(f"start x64dbg with its MCP plugin in your VM, then sandbox-ai mcp endpoint {name} check")
+        else:
+            fine.append(f"{name} at {definition['endpoint']}")
+    printable = launcher().printable
+    if problems:
+        return "warn", "MCP endpoints", printable("; ".join(problems + fine)), printable("; ".join(fixes))
+    return "ok", "MCP endpoints", printable("; ".join(fine) + " - each with its token, listening"), ""
 
 
 MCP_FAILURE_DAYS = 7  # how long a server's last failure is said by doctor
@@ -1081,10 +1313,11 @@ def checks(backend="podman", podman_url=None, cwd=None):
         result = [check_installation(), check_path_order(), check_updates(), check_packages(), check_user(),
                   check_python(), check_machine(),
                   check_podman(podman_url)]
-        result += [check_image(agent, podman_url) for agent in AGENTS] + [check_vpn(podman_url)]
+        result += [check_image(agent, podman_url) for agent in AGENTS] + [check_vpn(podman_url), check_dns(podman_url)]
         result += [check_login(agent) for agent in AGENTS]
         result += [check_kit(agent) for agent in AGENTS] + [check_kits(), check_plugins(), check_memory(cwd)]
-        result += [check_git_identity(), check_secrets(), check_project(cwd), check_mode(cwd), check_settings_files(),
+        result += [check_git_identity(), check_secrets(), check_project(cwd), check_mode(cwd), check_privacy_rules(cwd),
+                   check_address_by_name(cwd), check_dns_lists(), check_settings_files(),
                    check_sessions(), check_orphans(), check_remote_folders()]
         return result
     result = [check_installation(), check_path_order(), check_updates(), check_packages(), check_user(),
@@ -1095,6 +1328,7 @@ def checks(backend="podman", podman_url=None, cwd=None):
         if not podman_url:
             result += [check_subids(backend=backend), check_newuidmap()]
         result += [check_image(agent, podman_url) for agent in AGENTS] + [check_vpn(podman_url)]
+    result.append(check_dns(podman_url, backend))
     if backend in ("bwrap", "both"):
         result += [check_bwrap_tools(), check_tiocsti()]
         if backend == "bwrap":
@@ -1105,9 +1339,11 @@ def checks(backend="podman", podman_url=None, cwd=None):
     result += [check_syscall_filters(), check_io_uring(), check_lsm(backend=backend), check_disk()]
     result += [check_login(agent) for agent in AGENTS]
     result += [check_kit(agent) for agent in AGENTS] + [check_kits(), check_plugins(), check_memory(cwd)]
-    result += [check_git_identity(), check_secrets(), check_project(cwd), check_mode(cwd), check_settings_files(),
-               check_sessions(), check_orphans(), check_remote_folders(), check_mcp_network(), check_mcp_images(),
-               check_mcp_servers()]
+    result += [check_git_identity(), check_secrets(), check_project(cwd), check_mode(cwd), check_privacy_rules(cwd),
+               check_address_by_name(cwd), check_dns_lists(), check_settings_files(),
+               check_sessions(), check_orphans(), check_remote_folders(), check_mcp_network(),
+               check_mcp_service_link(), check_mcp_images(), check_mcp_endpoints(), check_mcp_servers(),
+               check_toolchains_outdated()]
     return result
 
 
@@ -1215,7 +1451,7 @@ KINDS = {"ok": "ok", "warn": "orange", "fail": "bad", "skip": "muted"}
 GROUPS = (("System", ("sandbox-ai", "Commands in PATH", "Updates", "Package guard", "Ordinary user", "Python", "User namespaces",
                       "systemd user session", "Connection proxy", "Landlock", "Remote folders", "Secrets")),
           ("Engine", ("Podman", "podman machine", "pasta", "Delegated UID/GID ranges", "newuidmap", "Image ", "VPN", "Bubblewrap",
-                      "TIOCSTI", "Firejail", "nft", "setpriv", "slirp", "MCP network", "Isolation")),
+                      "TIOCSTI", "Firejail", "nft", "setpriv", "slirp", "MCP network", "MCP service link", "Isolation", "DNS")),
           ("Agents", ("Login ", "Kit ", "Kits", "Plugins")),
           ("Project", ()))
 

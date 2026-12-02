@@ -124,7 +124,7 @@ def test_every_answer_is_offered(state):
     found = ap.choices(CONNECT, {})
     assert [(c["decision"], c["scope"], c["label"]) for c in found] == [
         ("allow", "once", "Allow once"), ("allow", "run", "Allow for this run"), ("allow", "always", "Allow always"),
-        ("deny", "run", "Block"), ("deny", "always", "Block always")]
+        ("deny", "run", "Deny for this run"), ("deny", "always", "Block always")]
     assert all(c["enabled"] for c in found)
     always = table(found)["allow", "always"]
     assert always["reason"] == "remembers" and "10.0.2.15:1234 (address only" in always["why"], \
@@ -195,6 +195,8 @@ def test_the_notification_offers_what_is_possible_and_says_why_not(state):
                                  question=CONNECT, record={"mode": {"name": "high", "approval_scope": "run"}})
     assert chosen == "run" and answered == [("allow", "run")]
     actions = [part for part in commands[0] if part.startswith("--action=")]
-    assert actions == ["--action=once=Allow once", "--action=run=Allow for this run", "--action=deny=Block"]
+    # (a connection's main answer first: Allow for this run, as the app and the web interface - user 2026-11-27)
+    assert actions == ["--action=run=Allow for this run", "--action=once=Allow once",
+                       "--action=deny=Deny for this run"]
     assert "Allow always: capped by the security mode high" in commands[0][-1]
     assert "Block always: capped by the security mode high" in commands[0][-1]

@@ -148,6 +148,9 @@ if [[ $kind != pyz && $cli_only == 0 ]]; then
   if out=$(QT_QPA_PLATFORM=offscreen app --self-test 2>&1) && grep -q "self-test: ok" <<<"$out"; then
     pass "app --self-test ($(elapsed "$start")): $(grep 'self-test: ok' <<<"$out")"
   else fail "app --self-test: $(tail -n 30 <<<"$out")"; fi
+  # Qt's own words (its dialogs' buttons, a field's menu) in every language of the app: its translations are shipped
+  if grep -q "Qt's words in: de pl fi)" <<<"$out"; then pass "Qt's translations: de pl fi"
+  else fail "Qt's translations missing: $(grep -o "Qt's words in: [^)]*" <<<"$out" || echo 'not said')"; fi
 fi
 
 [[ -z ${WORK:-} ]] && { chmod -R u+w -- "$work" 2>/dev/null || true; rm -rf -- "$work"; }

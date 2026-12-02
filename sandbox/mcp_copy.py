@@ -173,6 +173,8 @@ def image_secrets(definition):
               for name in definition.get("env_optional", [])]
     found += [{"variable": name, "secret": secret, "required": True, "from": "secret"}
               for name, secret in (definition.get("env_secrets") or {}).items()]
+    if isinstance(definition.get("endpoint_token"), str):  # (a server on a machine of yours: its relay's token)
+        found.append({"variable": "token", "secret": definition["endpoint_token"], "required": True, "from": "secret"})
     return found
 
 
@@ -350,6 +352,10 @@ def described(kind, definition):
         raise ValueError("the export's definition: env_secrets must name a secret for each variable")
     checked = {"env": texts(definition.get("env", []), "env"),
                "env_optional": texts(definition.get("env_optional", []), "env_optional"), "env_secrets": env_secrets}
+    if "endpoint_token" in definition:
+        if not isinstance(definition["endpoint_token"], str):
+            raise ValueError("the export's definition: endpoint_token must name a secret")
+        checked["endpoint_token"] = definition["endpoint_token"]
     return image_secrets(checked), [{"kind": "mount", "target": mount["target"], "path": mount["host"],
                                      "mode": mount.get("mode", "ro")} for mount in mounts]
 
@@ -945,7 +951,9 @@ def import_main(a, out=print, stdin=None):
     if a.file == "-":
         text = (stdin or sys.stdin).read(DOCUMENT_LIMIT + 1)
     else:
-        text = Path(os.path.expanduser(a.file)).read_text()[:DOCUMENT_LIMIT + 1]
+        # (read up to the limit only: a file that does not end - a pipe, /dev/zero - is not read into memory first)
+        with open(os.path.expanduser(a.file), encoding="utf-8", errors="replace") as stream:
+            text = stream.read(DOCUMENT_LIMIT + 1)
     document = read_document(text)
     catalogs = [(f"c{index}", value) for index, value in enumerate(a.catalog)] or None
     plan = plan_import(document, a.as_name, a.replace, parse_paths(a.path), a.drop_path, a.unsigned,
@@ -1203,13 +1211,20 @@ def copy(a, out=print):
         if not confirm(f"Replace {names} on {host_label(a.target)}?"):
             raise ValueError(f"{names} not replaced (--replace asks first; --yes when nothing can ask)")
     for document, plan in zip(documents, plans):
-        if plan.get("image") and plan["image"].get("action") == "copy":
-            copy_image(a.source, a.target, document, out)
-        done, status = import_on(a.target, document, a, dry_run=False, replace_yes=True)
-        if status != 0 or done["problems"]:
-            raise ValueError(problems_text(done, host_label(a.target)) if done["problems"] else
-                             f"{host_label(a.target)}: sandbox-ai mcp import {plan['server']}: exit status {status}: "
-                             + " ".join(done.get("said") or []))
+        try:
+            if plan.get("image") and plan["image"].get("action") == "copy":
+                copy_image(a.source, a.target, document, out)
+            done, status = import_on(a.target, document, a, dry_run=False, replace_yes=True)
+            if status != 0 or done["problems"]:
+                raise ValueError(problems_text(done, host_label(a.target)) if done["problems"] else
+                                 f"{host_label(a.target)}: sandbox-ai mcp import {plan['server']}: exit status "
+                                 f"{status}: " + " ".join(done.get("said") or []))
+        except ValueError as exc:
+            copied = [item["server"] for item in plans if item.get("written")]
+            if copied:  # (the ones before it are there: said, never left to be found out)
+                raise ValueError(f"{exc}\nAlready copied to {host_label(a.target)}: {', '.join(copied)}; the "
+                                 "others were not") from None
+            raise
         plan.update({"written": True, "definition": done.get("definition"), "said": done.get("said", [])})
         result["written"] = True
     if a.attach:

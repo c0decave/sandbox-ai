@@ -1,0 +1,36 @@
+# The Tor Browser container of sandbox-ai (`sandbox-ai build torbrowser`): the sandbox's own browser as Tor Browser
+# (--browser torbrowser, only with a Tor profile as --vpn), beside the agent in its pod - never in an agent's image.
+# The Tor Project's own build for Linux at the version torbrowser_fetch.py pins (archive.torproject.org), unpacked only
+# when its SHA-256 is the pinned one AND its signature verifies with the Tor Browser Developers' key committed beside
+# it (torbrowser-signing-key.asc, the primary key pinned by fingerprint); its own tor and pluggable transports are
+# removed (it uses the Tor container's SocksPort). Debian's packages of the base image's release for the rest: Xvfb,
+# x11vnc, the libraries Tor Browser needs, gpgv for the check, python3 for the runtime (sandbox/browser_runtime.py and
+# runtime.py, mounted read-only at /sandbox-browser at every start, so a new sandbox-ai version needs no rebuild).
+# `sandbox-ai build torbrowser` pins the base by its digest (DEBIAN_IMAGE=docker.io/library/debian@sha256:...).
+ARG DEBIAN_IMAGE=docker.io/library/debian:bookworm-slim
+
+FROM ${DEBIAN_IMAGE}
+ARG DEBIAN_IMAGE
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3 ca-certificates util-linux gpgv xvfb x11vnc \
+    libgtk-3-0 libdbus-glib-1-2 libasound2 libx11-xcb1 libxt6 libxtst6 libpci3 fontconfig \
+    && rm -rf /var/lib/apt/lists/*
+COPY torbrowser_fetch.py torbrowser-signing-key.asc /usr/local/share/sandbox-ai/torbrowser/
+# Downloaded, checked (SHA-256 pinned, signature by the pinned key), unpacked; nothing unchecked reaches the image.
+RUN python3 -I /usr/local/share/sandbox-ai/torbrowser/torbrowser_fetch.py install "$(uname -m)" /opt/tor-browser \
+    && python3 -I /usr/local/share/sandbox-ai/torbrowser/torbrowser_fetch.py libraries /opt/tor-browser
+# Its own policies (Firefox's enterprise policies, which Tor Browser keeps): no updater (the version is the one
+# pinned here; a new one comes with a new sandbox-ai and a new build), no telemetry, no extension updates. Nothing
+# that a site can see: its preferences stay Tor Browser's own.
+RUN mkdir -p /opt/tor-browser/Browser/distribution \
+    && printf '%s\n' '{"policies": {"DisableAppUpdate": true, "DisableTelemetry": true,' \
+       '"ExtensionUpdate": false}}' \
+       > /opt/tor-browser/Browser/distribution/policies.json \
+    && python3 -c 'import json; json.load(open("/opt/tor-browser/Browser/distribution/policies.json"))' \
+    && test ! -e /opt/tor-browser/Browser/TorBrowser/Tor/tor
+RUN x11vnc -version && command -v Xvfb && command -v setpriv && python3 --version
+RUN mkdir -p /sandbox-browser
+LABEL sandbox-ai.role=torbrowser
+LABEL sandbox-ai.base=${DEBIAN_IMAGE}
+LABEL sandbox-ai.torbrowser-version=16.0.1
+ENTRYPOINT ["/usr/bin/python3", "-I", "/sandbox-browser/browser_runtime.py"]

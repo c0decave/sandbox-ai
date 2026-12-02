@@ -418,7 +418,11 @@ def test_the_launcher_hands_the_rules_to_the_proxy_and_the_relays(tmp_path, monk
     assert [rule["id"] for rule in relay["rules"][0]["mcp"]] == ["tainted-files"] and relay["rules"][0]["untrusted"] == []
     assert s.mcp_relay_config(a, "web")["rules"][0]["untrusted"][0]["id"] == "fetch"
     other = s.mcp_relay_config(a, "other")
-    assert {k: v for k, v in other.items() if k != "tools_pin"} == {"server": "other", "rules": []}
+    # What a server asks of the agent's side is judged in the run's relay (docs/design/mcp-protocol-2026.md): its
+    # rules naming such methods (none here), the project's remembered entries (none), and the relay asks.
+    assert {k: v for k, v in other.items() if k != "tools_pin"} == {
+        "server": "other", "rules": [], "server_requests": "ask", "request_rules": [], "remembered_requests": []}
+    assert relay["server_requests"] == "ask" and relay["request_rules"] == [] and relay["remembered_requests"] == []
     assert other["tools_pin"]["pins"] is None  # nothing pinned yet for this project
 
 
@@ -459,19 +463,22 @@ def test_canary_scan_rules_and_taint_work_together(tmp_path, pki):  # noqa: F811
 
 def test_a_result_the_relay_cannot_read_still_taints_the_run(relay):
     """A reply too deep (or too long) to parse may be any pending call's result: the pending untrusted tool counts
-    as answered, the run is tainted before the agent reads it (fail closed)."""
+    as answered, the run is tainted (fail closed). It is not passed on (the human's decision, 2026-11-25: the agent's
+    parser might read a request in it that the relay could not judge); the one call open gets an error at once that
+    says why - not "ended before it answered" once the connection ends, or a hang until the agent's timeout."""
     web = relay["dir"] / "run/web/server.sock"
     assert not relay["taint"].shown().get("tainted")
     with socket.socket(socket.AF_UNIX) as client:
         client.settimeout(20)
         client.connect(str(web))
         client.sendall((json.dumps(call("fetch", url="https://x.example/", deep=True)) + "\n").encode())
-        client.shutdown(socket.SHUT_WR)
-        data = b""
-        while chunk := client.recv(1 << 20):
-            data += chunk
-    assert len(data) > 200000  # passed on as it came
+        answer = json.loads(client.makefile("rb").readline())  # at once, the connection still open
+    assert answer["error"]["message"] == ("sandbox-ai: the server's answer could not be read (too deep or too long) "
+                                          "and was not passed on; the human sees more: sandbox-ai mcp show web")
     assert relay["taint"].shown()["tainted"] is True
+    records = [json.loads(line) for line in (relay["dir"] / "mcp-calls.jsonl").read_text().splitlines()]
+    dropped = [r for r in records if r.get("event") == "dropped"]
+    assert len(dropped) == 1 and dropped[0]["answered"] == dropped[0]["pending"][0] and dropped[0]["server"] == "web"
 
 
 def test_a_proxy_whose_supervisor_did_not_answer_stays_tainted_until_the_supervisor_decides(tmp_path):

@@ -21,7 +21,7 @@ from .i18n import N_, tr
 from .widgets import plain_label, safe_tooltip
 
 SORTS = (("name", N_("Name")), ("params", N_("Parameters")), ("size", N_("Size")))
-COLUMNS = (N_("Model"), N_("Tags"), N_("Parameters"), N_("Size"))
+COLUMNS = (N_("Model"), N_("model|Tags"), N_("Parameters"), N_("Size"))
 SUPPORT = N_("Support")  # the traffic light's column: only when some row has one (model_profile.support_of)
 
 

@@ -39,7 +39,7 @@ before anything leaves.**
 | ![Sessions](docs/screenshots/sandboxes.png) **Sessions**: everything that runs, however it was started | ![Approvals](docs/screenshots/approvals.png) **Approvals**: what the agents ask, answered in one click |
 | ![Connections](docs/screenshots/connections.png) **Connections**: every request with the process behind it | ![Activity](docs/screenshots/activity.png) **Activity**: prompts, tool calls, files and network per run |
 | ![Terminals](docs/screenshots/terminals.png) **Terminals**: attach to any running session in a tab | ![Kits and plugins](docs/screenshots/kits.png) **Kits & plugins**: skills, plugins and hooks for every agent |
-| ![Hosts](docs/screenshots/hosts.png) **Hosts**: other machines over SSH, in the same window | ![Help](docs/screenshots/help.png) **Help**: every page and concept explained, in English and German, with tours |
+| ![Hosts](docs/screenshots/hosts.png) **Hosts**: other machines over SSH, in the same window | ![Help](docs/screenshots/help.png) **Help**: every page and concept explained, in English, German, Polish and Finnish, with tours |
 | ![Notifications in the theme](docs/screenshots/notifications.png) **Notifications** in your theme: warnings and errors in its colours | ![The web interface](docs/screenshots/web.png) **Web interface**: the same from a browser, with password and TOTP |
 
 Screenshots show staged demo data (a project in a temporary folder and a run with two open questions).
@@ -49,18 +49,18 @@ Screenshots show staged demo data (a project in a temporary folder and a run wit
 ```bash
 curl -fsSL https://github.com/c0decave/sandbox-ai/releases/latest/download/install.sh | bash   # or the AppImage / .app
 sandbox-ai doctor                      # checks the host: Podman or Bubblewrap, Firejail, nftables
-sandbox-ai build claude                # the agent's image (claude, codex or opencode)
+sandbox-ai build claude                # the agent's image (or codex, opencode ... - any of the twelve)
 sandbox-ai claude -w ~/src/myproject   # the agent in its sandbox; Ctrl-b d detaches, it keeps working
-sandbox-ai-app                         # the desktop app: Start (Board | Expert), Approvals, Terminals, Help
+sandbox-ai-app                         # the desktop app: Board (Board | Expert), Sessions, Terminals, Approvals, Help
 ```
 
 In the app: open the project folder; on the **Board** drag the setup together, or switch to its **Expert** view
 (F6) and set the agent and options as fields or type the command line - both views show one start. Press **Start**,
-and answer what the agent asks under **Approvals**. **Help → Tours** walks you through
+and answer what the agent asks under **Approvals**. **Help → Tours ▸** walks you through
 your first start, your own preset, approvals and the rest; F1 starts the tour of the page you are on.
 
-Linux launchers that run **Codex**, **Claude Code** and **OpenCode** inside two
-sandbox layers, with a default-deny network:
+Linux launchers that run each of the twelve agents (**Claude Code**, **Codex**, **OpenCode** and the others above)
+inside two sandbox layers, with a default-deny network:
 
 ```text
 Host user → rootless Podman pod or Bubblewrap → Firejail → agent
@@ -89,8 +89,8 @@ destinations you name, and makes this checkable rather than promised:
 - **Ask instead of fail.** A connection the options do not allow becomes a
   question on your desktop (`sandbox-ai approvals`), naming the sandbox that
   asks; you allow it once, for the run or for the project.
-- **Your agent as it is.** Claude Code, Codex and OpenCode with their own
-  logins, plugins and MCP servers, in a terminal, a tmux session you can detach
+- **Your agent as it is.** Each of the twelve agents with its own
+  login, plugins and MCP servers, in a terminal, a tmux session you can detach
   from, or the [desktop app](#desktop-app).
 
 Use something else if you need protection against kernel exploits (use a VM),
@@ -133,30 +133,31 @@ No clone needed: [sandbox-ai.pyz, the AppImage or the macOS app](#four-ways-to-i
 16. [Every start: names, detach, keep, resume](#every-start-names-detach-keep-resume)
 17. [tmux mode](#tmux-mode)
 18. [GUI apps and browsers](#gui-apps-and-browsers)
-19. [Hardware: devices and GPUs](#hardware-devices-and-gpus)
-    - [Toolchains: build tools mounted in](#toolchains-build-tools-mounted-in)
-20. [Permission-free agents](#permission-free-agents)
-21. [Egress and file access logs](#egress-and-file-access-logs)
-22. [Agent activity](#agent-activity)
-23. [Telemetry of the agents](#telemetry-of-the-agents)
-24. [Privacy check before publishing](#privacy-check-before-publishing)
-25. [Connection proxy](#connection-proxy)
-26. [Approvals and browser requests](#approvals-and-browser-requests)
-27. [Rulesets](#rulesets)
-28. [Safeguard warnings](#safeguard-warnings)
-29. [Reports](#reports)
-30. [Canary files](#canary-files)
-31. [Secrets](#secrets)
-32. [The sandbox's isolation](#the-sandboxs-isolation)
-33. [Containers inside the sandbox](#containers-inside-the-sandbox)
-34. [Resource limits](#resource-limits)
-35. [Administrator policy](#administrator-policy)
-36. [Web interface](#web-interface)
-37. [Desktop app](#desktop-app)
-38. [Option reference](#option-reference)
-39. [Testing](#testing)
-40. [Troubleshooting](#troubleshooting)
-41. [Limits and remaining work](#limits-and-remaining-work)
+19. [Toolchains: build tools mounted in](#toolchains-build-tools-mounted-in)
+20. [Hardware: devices and GPUs](#hardware-devices-and-gpus)
+21. [Permission-free agents](#permission-free-agents)
+22. [Egress and file access logs](#egress-and-file-access-logs)
+23. [Agent activity](#agent-activity)
+24. [Telemetry of the agents](#telemetry-of-the-agents)
+25. [Privacy check before publishing](#privacy-check-before-publishing)
+26. [Connection proxy](#connection-proxy)
+27. [Approvals and browser requests](#approvals-and-browser-requests)
+28. [Rulesets](#rulesets)
+29. [Safeguard warnings](#safeguard-warnings)
+30. [Reports](#reports)
+31. [Scheduled runs](#scheduled-runs)
+32. [Canary files](#canary-files)
+33. [Secrets](#secrets)
+34. [The sandbox's isolation](#the-sandboxs-isolation)
+35. [Containers inside the sandbox](#containers-inside-the-sandbox)
+36. [Resource limits](#resource-limits)
+37. [Administrator policy](#administrator-policy)
+38. [Web interface](#web-interface)
+39. [Desktop app](#desktop-app)
+40. [Option reference](#option-reference)
+41. [Testing](#testing)
+42. [Troubleshooting](#troubleshooting)
+43. [Limits and remaining work](#limits-and-remaining-work)
 
 ## Requirements
 
@@ -270,6 +271,24 @@ printf 'release@sandbox-ai namespaces="sandbox-ai-release" %s\n' "ssh-ed25519 AA
 ssh-keygen -Y verify -f signers -I release@sandbox-ai -n sandbox-ai-release -s SHA256SUMS.sig < SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS      # macOS: shasum -a 256 -c --ignore-missing SHA256SUMS
 ```
+
+**From PyPI** - the package is called `sandbox-ai-app` (the name `sandbox-ai`
+on PyPI is not this project), its command is still `sandbox-ai`:
+
+```bash
+pipx install sandbox-ai-app                    # the command line and the web interface (sandbox-ai web)
+pipx install 'sandbox-ai-app[gui]'             # with the desktop app: sandbox-ai-app (PySide6)
+python3 -m pip install 'sandbox-ai-app[gui]'   # the same with pip, in a virtual environment
+sandbox-ai update                              # update: the release's wheel, signed (or from PyPI:
+pipx upgrade sandbox-ai-app                    #   pipx upgrade, pip install -U 'sandbox-ai-app[gui]')
+```
+
+The extra `[gui]` pins PySide6 exactly (6.12.0 on Python 3.12+; older Pythons
+get the release that runs there). Started without it, `sandbox-ai-app` says how
+to add it. The app finds the `sandbox-ai` of its own installation. A checkout works
+without installing (`./sandbox-ai claude`), but it must not be a workspace
+itself: the agent could rewrite the launcher. How releases are built and
+published is in [RELEASING.md](RELEASING.md).
 
 ### Updates, for every kind of installation
 
@@ -451,23 +470,47 @@ pull` and `./install.sh --from .`, `sudo -H … update`; from PyPI: `pipx upgrad
 is root's to update (`sudo sandbox-ai update`) and gets `notify` for each user. Releases mark no pre-releases (every published release is
 stable), so there is no channel to choose.
 
-**From PyPI** - the package is called `sandbox-ai-app` (the name `sandbox-ai`
-on PyPI is not this project), its command is still `sandbox-ai`:
+### What runs: MCP servers, toolchains, images (`sandbox-ai outdated`)
+
+sandbox-ai's own update is one thing; what it runs has updates of its own. `sandbox-ai outdated` lists them in one
+view, from what the catalogs pinned when they were last read (no network; `--refresh` reads them now, each signature
+checked; `--json` for programs):
+
+| Kind | Outdated when | Taken with |
+|---|---|---|
+| MCP server | its signed catalog pins a newer image (or rootfs) than your definition runs | `sandbox-ai mcp update NAME` |
+| older instance | an instance still runs the image from before its update | `sandbox-ai mcp restart NAME` |
+| toolchain | the catalog has a newer version of a line you installed (`jdk` 17.0.20 -> 17.0.21), or rebuilt yours (a recipe changed) | `sandbox-ai toolchain update NAME@LINE` |
+| image | an agent image built from another Containerfile of sandbox-ai than this version's (its base, pinned tools or guards changed; the label `sandbox-ai.build-hash`), or whose extension or base changed since | `sandbox-ai build AGENT` |
+| Burp extension | the jar your Burp loaded is of the image before the server's update | `sandbox-ai mcp burp extension` |
+
+`sandbox-ai outdated --update` takes them all at once (asked first, `--yes` for scripts; `--restart` restarts the
+updated servers' running instances); an image is only named, a build takes long. Two settings decide what happens by
+itself, `mcp_update_mode` and `toolchain_update_mode` in your defaults (`sandbox-ai defaults set mcp_update_mode
+auto`; the app: Settings > Updates; the web interface: the Doctor page):
+
+| Mode | Does |
+|---|---|
+| `off` | nothing is read or said unless asked |
+| `notify` (the default) | a desktop notification once per new version, the app's status line, `sandbox-ai doctor` |
+| `ask` | the same, and the question "update now?" - on a terminal (`outdated --check`) and in the app |
+| `auto` | taken in the update window (`update_window`, default `03:00-05:00`) when nothing uses it: an MCP server once none of its instances runs (its last start ended), a toolchain beside the old version, which is removed once no sandbox mounts it. Never in the security modes high and paranoid, never unsigned, never a bad signature; an image is never rebuilt by itself |
+
+Only what the signed catalogs pin counts, as for `mcp update` and `toolchain add`: an entry whose signature does not
+verify is never offered, one of an unsigned catalog only for what was added unsigned (`--unsigned`, by hand, never in
+high and paranoid). The check runs by itself while the app runs (the catalogs read at most every 6 hours), with the
+update timer of `sandbox-ai update mode`, or from your own cron or systemd timer: `sandbox-ai outdated --check` (reads
+the catalogs when 6 hours passed, then each mode's notice, question or update). `sandbox-ai version --verbose` says
+the last count (`outdated: N`), `sandbox-ai hosts list` shows it per host, `sandbox-ai hosts run HOST -- outdated`
+lists a host's.
 
 ```bash
-pipx install sandbox-ai-app                    # the command line and the web interface (sandbox-ai web)
-pipx install 'sandbox-ai-app[gui]'             # with the desktop app: sandbox-ai-app (PySide6)
-python3 -m pip install 'sandbox-ai-app[gui]'   # the same with pip, in a virtual environment
-sandbox-ai update                              # update: the release's wheel, signed (or from PyPI:
-pipx upgrade sandbox-ai-app                    #   pipx upgrade, pip install -U 'sandbox-ai-app[gui]')
+sandbox-ai outdated                          # what has an update (as the catalogs were read last)
+sandbox-ai outdated --refresh                # the catalogs read now first
+sandbox-ai outdated --update                 # take it all (asked first)
+sandbox-ai defaults set mcp_update_mode auto # MCP servers updated at night once none of their instances runs
+0 */6 * * *  sandbox-ai outdated --check     # (crontab) the background check without the app
 ```
-
-The extra `[gui]` pins PySide6 exactly (6.12.0 on Python 3.12+; older Pythons
-get the release that runs there). Started without it, `sandbox-ai-app` says how
-to add it. The app finds the `sandbox-ai` of its own installation. A checkout works
-without installing (`./sandbox-ai claude`), but it must not be a workspace
-itself: the agent could rewrite the launcher. How releases are built and
-published is in [RELEASING.md](RELEASING.md).
 
 ## The sandbox-ai command
 
@@ -568,8 +611,10 @@ never listed, a Tab must not unlock the keyring).
 | `sandbox-ai attach\|pause\|resume\|stop\|delete NAME` | `sandbox-ai session …` | any start by its name or run id: attach this terminal (detach with Ctrl-b d or by closing it; a session still starting is waited for), freeze and thaw, end, remove a stopped one with its HOME |
 | `sandbox-ai shell NAME [-n] [-- COMMAND ...]` | | a shell of yours in a running start (one in tmux), or COMMAND run there with its exit status passed on: under exactly the agent's rules (its user, `/work`, environment, firewall, proxy and CA, no capability, its mounts only); `-n`/`--no-tty` without a terminal, for scripts; recorded in its activity ([a shell in a start](#a-shell-in-a-running-start)) |
 | `sandbox-ai stop --all [--yes] [--wait SECONDS]` | | every start of yours on this host that runs, is paused or orphaned (sessions, runs, tasks; not the MCP servers), one after another, asked first with the list; a summary at the end, exit status 1 when one did not stop |
+| `sandbox-ai stop NAME [--keep\|--no-keep]`, `sandbox-ai keep NAME [--json] [--yes [--only ID]... [--all]]`, `sandbox-ai keep NAME --last-run`, `sandbox-ai resume NAME [--again\|--again-only ID\|--no-again]` | | before a start ends: what it got during its run that its project file lacks (hosts allowed, workspaces, devices, MCP servers, kits, toolchains, agents, limits), asked about or saved as `keep_at_stop` says; `keep` lists it or saves it at any time ([saving what a run got](#saving-what-a-run-got-when-it-ends)) |
 | `sandbox-ai resume NAME [--restart] --workspace DIR` / `--mount SRC:DEST[:ro\|rw]` | | start a kept start (again) with another workspace or mount added (a mount without `:rw` is read-only); the paths get every check of a new start, the agent continues its conversation and the addition stays for later starts. `--restart` stops a running one first; `sandbox-ai workspace add` adds a workspace without a restart |
 | `sandbox-ai resume NAME [--restart] [OPTIONS] [--drop-option OPTION[=VALUE]]` | | start a kept start (again) with other launcher options (`--gui`, `--cpus 4`, `--allow-host H` ...): one value replaces the saved one, a list option adds; `--drop-option` takes one out; checked as a new start, kept for later starts ([a rebirth's options](#every-start-names-detach-keep-resume)) |
+| `sandbox-ai resume NAME [--restart] --last-config` | | start it once with its project file as its last start read it: its file changed since (by its agent?) and is not trusted ([a running sandbox keeps its project file](#project-configuration-and-wizard)) |
 | `sandbox-ai resume NAME --review-home [--json]` | | what changed in a kept HOME's start files (shell, git, ssh, the agent's settings, hooks, plugins) since its last start; starts nothing ([every start](#every-start-names-detach-keep-resume)) |
 | `sandbox-ai resume NAME --restore-home [--path PATH] [--yes] [--json]` | | put back the text those files had at its last start, as recorded (small text files, never keys or tokens); asked file by file or `--yes`; starts nothing |
 | `sandbox-ai gc [--older-than DAYS] [--logs-older-than DAYS] [--caches] [--images[=unnamed\|old\|prune]] [--no-compact] [--dry-run] [--json]` | | remove leftovers and compress the logs of ended runs; with DAYS also the stopped kept starts unused for that long, with their HOME (without keep_days: 90 days, announced first); `--logs-older-than` the log folders not written for that long; `--caches` the download caches in their HOMEs ([disk space](#disk-space-what-sandbox-ai-keeps-and-gc)) |
@@ -592,7 +637,7 @@ never listed, a Tab must not unlock the keyring).
 | `sandbox-ai board export (--session NAME \| --board FILE\|NAME\|-) OUT [--images] [--host HOST]` | | a session (running or not) or a board as one self-sufficient file: never a secret's value; [a board or session as one file](#a-board-or-session-as-one-file) |
 | `sandbox-ai board import FILE [--check] [--as NAME] [--map OLD=NEW] [--value NAME=VALUE] [--rename KIND:OLD=NEW] [--replace KIND:NAME] [--images] [--pull] [--yes] [--host HOST]` | | such a file taken in: its plan first, then its parts written and the board kept (never started); `board list`, `board show NAME [--check]`, `board delete NAME` |
 | `sandbox-ai schedule add NAME (--every SPEC \| --at TIME \| --cron SPEC) [--on-push REPO] [--prompt TEXT] ... -- AGENT [OPTIONS]` | | an agent started on a timetable or a trigger, with a report of each run; `schedule list\|show\|history\|report\|pause\|resume\|run-now\|remove`, `schedule enable\|disable` (the user-level timer); [scheduled runs](#scheduled-runs) |
-| `sandbox-ai mcp …` | | MCP server sandboxes |
+| `sandbox-ai mcp list\|catalog\|add\|set\|show\|check\|update\|restart\|start\|stop\|attach\|detach\|copy\|export\|import …` | | MCP servers in sandboxes of their own: from the catalogs or yours, checked, updated, attached to a running start ([local MCP servers](#local-mcp-servers)) |
 | `sandbox-ai bridge add\|list\|show\|revoke\|resume …` | | let one running session reach another (message, ask, files, watch); [a bridge between two running sessions](#a-bridge-between-two-running-sessions) |
 | `sandbox-ai wizard [new\|edit\|trust\|forget\|models] …` | | project setup, editing and trust |
 | `sandbox-ai login claude\|codex\|opencode\|hermes\|qwen\|pi` | | log in inside a sandbox; the login is kept for all sandboxes of that agent ([login store](#login-store-for-sandboxes)) |
@@ -600,21 +645,31 @@ never listed, a Tab must not unlock the keyring).
 | `sandbox-ai login --status --sessions [--json] [--host HOST]`, `sandbox-ai login AGENT --from-session NAME [--yes] [--replace] [--dry-run] [--expect FINGERPRINT] [--json] [--host HOST]`, `sandbox-ai login give RUN [AGENT] [--from-session NAME] [--yes] [--restart] [--dry-run] [--expect FINGERPRINT] [--json] [--host HOST]` | | which login each running or kept session uses (never a token, a fingerprint); a session's login imported as the central login, its account shown and asked first ([logins of sessions](#logins-of-sessions-from-a-session-into-the-login-store-or-a-new-start)) |
 | `sandbox-ai plugins claude\|codex\|opencode2\|all [--update] [--marketplaces-only]`, `sandbox-ai plugins --status`, `sandbox-ai plugins marketplaces [MARKETPLACE] [--agent A] [--json]`, `sandbox-ai plugins claude -- ARGS`, `sandbox-ai plugins claude\|codex\|opencode2 trust-hooks PLUGIN` | | install the plugins the kits declare for Claude, Codex or OpenCode 2 (one store) ([plugins](#kits-project-memory-and-plugins)); show declared vs. installed; every marketplace with its plugins and their state ([marketplaces](#the-plugin-marketplaces-sandbox-ai-plugins-marketplaces)); run `claude plugin ARGS` on the store; approve a plugin's hooks, or an OpenCode 2 plugin ([hooks in kits](#hooks-in-kits)) |
 | `sandbox-ai kits [list\|show\|new\|add-skill\|new-skill\|add-plugin\|enable-plugin\|disable-plugin\|add-marketplace\|remove-marketplace\|import-marketplace\|remove-skill\|remove-plugin\|add-hook\|remove-hook\|trust-hooks\|host-list\|host-show\|host-import\|delete] …` | | every kit and what it brings (`--json` for programs); create your own kits, copy or write skills, declare, enable and disable plugins and marketplaces, import an agent's marketplace, add and approve hooks ([kits](#managing-kits-sandbox-ai-kits), [hooks in kits](#hooks-in-kits)); what your agents here or on a host have set up themselves, imported part by part ([from your agents](#from-your-agents-sandbox-ai-kits-host-list)) |
-| `sandbox-ai build [--pin V] [--extension-only] AGENT\|all\|VARIANT\|NAME@AGENT`, `sandbox-ai build --variant NAME`, `sandbox-ai build team [--with AGENT,...]\|cairn\|artex\|vpn\|tor\|browser` | | build the images and their extensions ([extensions](#extensions-and-variants)), the team image for `--with` with the other agents as its layers ([other agents in the same sandbox](#other-agents-in-the-same-sandbox)), Cairn's, ARTEX's ([ARTEX](#artex-an-ai-pentest-platform-beside-the-agent)), the VPN container ([VPN](#vpn)), the Tor container ([Tor](#tor)) or the sandbox's own browser; `all` builds every one of them and each of your variants, one build each, with a summary |
+| `sandbox-ai build [--pin V] [--extension-only] AGENT\|all\|VARIANT\|NAME@AGENT`, `sandbox-ai build --variant NAME`, `sandbox-ai build team [--with AGENT,...]\|cairn\|artex\|vpn\|tor\|browser\|torbrowser` | | build the images and their extensions ([extensions](#extensions-and-variants)), the team image for `--with` with the other agents as its layers ([other agents in the same sandbox](#other-agents-in-the-same-sandbox)), Cairn's, ARTEX's ([ARTEX](#artex-an-ai-pentest-platform-beside-the-agent)), the VPN container ([VPN](#vpn)), the Tor container ([Tor](#tor)) or the sandbox's own browser; `all` builds every one of them and each of your variants, one build each, with a summary |
+| `sandbox-ai install [--list] [--all] [--kind KIND] [ITEM...] [--dry-run] [--json]` | | agent images, MCP servers, toolchains and what a preset needs: all, nothing or a part ([install](#install-all-nothing-or-a-part)) |
 | `sandbox-ai doctor [--backend podman\|bwrap\|both] [--plain] [--no-color] [--json] [--fix]` | | a table by section (System, Engine, Agents, Project), in colour on a terminal (ok green, WARN orange, FAIL red; `--no-color` or `NO_COLOR` without; `--plain` one line per check); first sandbox-ai itself (its version, where it is installed: the user's own or a system installation and its prefix, a package, pip or a checkout, and the Python it runs with; in `--json` the first entry, `"id": "sandbox-ai-version"` with `version`, `kind`, `path`, `prefix`, `python`), then check the host: user, Python, user namespaces, Podman (rootless), pasta, Podman's init binary (catatonit: needed only by MCP image servers and `--service` images without an init of their own), subuid/subgid, images with agent versions, Bubblewrap tools, TIOCSTI, host logins (expiry only), the default kit and the kits with their skills, agents, commands and prompts, Claude plugins declared vs. installed, the memory of the project in the current directory, Git identity, project trust, damaged settings files in `~/.config/sandbox-ai` and damaged kept sessions; each problem with the command that fixes it, and after the table all those commands as one block to copy (a missing host package as your distribution's command, never installed for you); `--fix` (`-f`) then builds the images that are not built, without asking (a login and the plugin installer talk to you: their commands are in the block); in `--json` such a check has a `"fix"` (as a start's `--fix-plan` names it); exit 1 on a failure |
 | `sandbox-ai logs [DIR\|--project P] [--json]` | | summarize blocked egress and file access of a log directory (every start keeps one) and suggest the option for each blocked target (`--allow-pypi`, `--allow-host`, `--allow-tcp`, `--allow-host-port` …) |
+| `sandbox-ai logs NAME --supervisor\|--launcher\|--mcp-calls [-f\|--follow] [-n\|--lines N] [--since BYTES] [--json]`, `sandbox-ai logs NAME --list [--json]` | | one of a start's own logs: its supervisor.log, this machine's launcher.log or its MCP tool calls as rows - the newest lines of the last 8 MiB, secrets masked, control characters escaped, followed as it grows; which logs a start has and why not ([a start's own logs](#a-starts-own-logs)) |
 | `sandbox-ai activity [RUN\|--session NAME\|--project P\|--log-dir DIR] [-f] [--since T] [-k KIND] [--json]` | | what the agents did: prompts, replies, tool calls, commands, file changes, network, approvals, tokens ([agent activity](#agent-activity)) |
 | `sandbox-ai net list\|show\|allow\|revoke\|untaint\|cut …` | | change what a running sandbox may reach ([network changes](#changing-the-network-of-a-running-sandbox)), cut it at once ([the kill switch](#the-kill-switch-cutting-a-running-sandboxs-network)); it ends with `sandbox-ai stop NAME` |
-| `sandbox-ai toolchain catalog\|add\|list\|show\|remove NAME[@VERSION]`, `toolchain attach\|detach [RUN] NAME` | | build toolchains (Go, Rust, a JDK ...) from the signed catalog, mounted read-only into a sandbox; older versions as `jdk@17`; the Android SDK (`android-sdk`) built on your machine from Google's downloads once you accepted their license ([toolchains](#toolchains-build-tools-mounted-in)) |
+| `sandbox-ai toolchain catalog\|add\|list\|show\|remove\|update NAME[@VERSION]`, `toolchain attach\|detach [RUN] NAME` | | build toolchains (Go, Rust, a JDK ...) from the signed catalog, mounted read-only into a sandbox; older versions as `jdk@17`; the Android SDK (`android-sdk`) built on your machine from Google's downloads once you accepted their license ([toolchains](#toolchains-build-tools-mounted-in)) |
 | `sandbox-ai cairn workers [AGENT...] [--json]` | | how far each harness is supported as Cairn's worker: its traffic light, one line each; for the AGENTs named the command line a task runs, the evidence, its limits ([Cairn](#cairn-a-board-for-several-agents-experimental)) |
+| `sandbox-ai agents list\|add\|remove START [AGENT] [--helper] [--dry-run]`, `agents swap START AGENT [--yes] [--dry-run]` | | more agents for a running start: in its sandbox (each in a terminal of its own: `attach START --agent AGENT`), or as helpers ([more agents while a session runs](#more-agents-while-a-session-runs)); a kept start's own agent replaced, its old HOME kept for a swap back ([other agents in the same sandbox](#other-agents-in-the-same-sandbox)) |
+| `sandbox-ai artex console [RUN]` | | the console of a running ARTEX: its address, user and password ([ARTEX](#artex-an-ai-pentest-platform-beside-the-agent)) |
+| `sandbox-ai models [--agent AGENT] [--json]` | | the cloud models of each agent and their effort levels ([cloud models](#cloud-models-and-their-effort-sandbox-ai-models)) |
 | `sandbox-ai devices list\|add\|remove [RUN] PATH\|usb:VID:PID`, `sandbox-ai limits [RUN] …` | | devices and limits of a running sandbox ([hardware](#hardware-devices-and-gpus), [limits](#resource-limits)) |
 | `sandbox-ai usage [RUN\|--all] [--json] [--follow]` | | what a running sandbox uses now: CPU, memory, processes, its top processes ([limits](#resource-limits)) |
 | `sandbox-ai top [--sort cpu\|mem\|io\|net\|pids] [--watch]` | | the system monitor: what every running sandbox uses now, by project, with warnings and what helps ([system monitor](#system-monitor)) |
 | `sandbox-ai stats usage [--since 7d] [--by project\|run\|agent]` | | what the runs used over a window: averages, peaks, totals, idle runs holding memory |
+| `sandbox-ai browser start\|stop\|status NAME` | | the sandbox's own browser for a running start, now ([adding to a running sandbox](#adding-to-a-running-sandbox)) |
+| `sandbox-ai tor status\|new-identity\|log NAME [--circuits] [--json]` | | whether the Tor of a running start works: its bootstrap, circuits with their relays and countries, streams and warnings, read from tor itself ([Is Tor working right now?](#tor-status)) |
+| `sandbox-ai service add\|remove NAME ...` | | a service beside a running start, now ([adding to a running sandbox](#adding-to-a-running-sandbox)) |
 | `sandbox-ai workspace list\|add\|remove [RUN] DIR\|FILE [--ro] [--name NAME] [--force]` | | a host directory (or a single file) added to a running sandbox at `/workspaces/<name>` (or `/workspaces/NAME`), with the checks of a start, and taken back ([workspaces and mounts](#workspaces-and-mounts)) |
 | `sandbox-ai approvals list\|show\|allow\|deny\|ask-again\|blocked\|decided\|history\|remembered\|forget …` | | answer what running sandboxes ask, change an answer during the run, see what a run refused; what was allowed always ([approvals](#approvals-and-browser-requests)) |
+| `sandbox-ai mode [RUN] [MODE] [--restart] [--dry-run] [--yes] [--json]` | | the security mode of a running sandbox: shown, changed while it runs (stricter at once, laxer asked), or with a restart ([changing the mode](#changing-the-mode-of-a-running-sandbox-sandbox-ai-mode)) |
 | `sandbox-ai rules check\|show\|reload …` | | check ruleset files, show a start's rulesets with where each comes from, make a running start read its HTTP rules anew ([rulesets](#rulesets)) |
 | `sandbox-ai canaries list [RUN]`, `sandbox-ai canaries resume RUN` | | the decoy files of the runs and what happened to them; continue a sandbox a canary paused ([canary files](#canary-files)) |
+| `sandbox-ai dns-lists [catalog\|enable\|disable\|sync\|status\|check\|allow\|forget\|list\|mute\|hits] …` | | DNS blocklists you only tick: load them (`sync`), look a name up, your exceptions, what a run asked for that they refused ([DNS blocklists](#dns-blocklists)) |
 | `sandbox-ai packages [status\|sync\|check\|allow\|forget\|list] …` | | the package guard: the offline copy of the known malicious packages (its age, `sync`), a local lookup, the packages you allow per project ([package guard](#package-guard)) |
 | `sandbox-ai secret-guard [status\|allow\|forget\|list] …` | | the secret guard: what the proxy looks for in outgoing requests, what you allow to go where per project ([secret guard](#secret-guard)) |
 | `sandbox-ai safeguards [RUN\|--all] [--follow] [--json]` | | what the safeguards refused or ended, why, and the fix ([safeguard warnings](#safeguard-warnings)) |
@@ -627,16 +682,19 @@ never listed, a Tab must not unlock the keyring).
 | `sandbox-ai spend [--by …] [--since …]`, `sandbox-ai spend run\|raise\|prices\|limit …` | | what the runs' model requests cost, by run, project, agent, provider, model or day; budgets that stop a run ([spend limits](#spend-limits-sandbox-ai-spend---budget)) |
 | `sandbox-ai identities add\|set\|login\|logout\|publish\|unpublish\|list\|show\|check\|remove …` | | commit name and address, Git and publish logins under one name, for `--identity` ([identities](#identities-sandbox-ai-identities---identity)) |
 | `sandbox-ai presets list\|categories\|show\|check\|dirs …`, `sandbox-ai demo-device start\|serve\|status\|stop` | | ready setups for `--preset`; an emulated serial device to practise on ([presets](#presets)) |
-| `sandbox-ai team start\|list\|show\|post\|stop\|delete …` | | a team of agents, one sandbox each, with a task board ([a team of agents](#a-team-of-agents)) |
-| `sandbox-ai hosts list\|add\|set\|remove\|test\|install\|update\|run …` | | other machines (or LXC containers) whose sandbox-ai this one manages and updates over SSH ([other hosts](#other-hosts)) |
+| `sandbox-ai team start\|list\|show\|post\|stop\|delete\|from-session\|add-member\|remove-member …` | | a team of agents, one sandbox each, with a task board ([a team of agents](#a-team-of-agents)); a running start made a team's lead, members added and removed while it runs ([more agents while a session runs](#more-agents-while-a-session-runs)) |
+| `sandbox-ai hosts list\|add\|set\|remove\|test\|install\|update\|uninstall\|run …` | | other machines (or LXC containers) whose sandbox-ai this one manages and updates over SSH ([other hosts](#other-hosts)) |
 | `sandbox-ai web user\|vendor\|serve\|cert …`, `sandbox-ai defaults show\|set\|unset …` | | the web interface; your defaults for every start in `~/.config/sandbox-ai/defaults.json` ([web interface](#web-interface)) |
 | `sandbox-ai completion bash\|zsh\|fish\|install` | | Tab completion (see above) |
 | `sandbox-ai llm add\|set\|params\|list\|show\|remove\|models\|status\|loaded\|load\|unload\|check\|detect …` | | LLM servers, local or remote, for `--llm NAME[:MODEL[,MODEL...]]`, with sampling parameters and the loop guard per model; what a server has loaded, load and unload models; their keys stay with the connection proxy ([LLM servers](#llm-servers-local-and-remote)) |
 | `sandbox-ai llm traffic [RUN\|--session NAME] [--follow] [--full] [--request N] [--json\|--summary\|--markdown]` | | what an agent and its model exchanged, request by request: what is new in each, the answer, the relay's changes ([the LLM traffic log](#llm-servers-local-and-remote)) |
 | `sandbox-ai vpn add\|set\|list\|show\|remove\|check\|rotate …` | | VPN profiles for `--vpn` (WireGuard, OpenVPN, Mullvad, Tailscale, Tor); their keys stay in `sandbox-ai secrets` ([VPN](#vpn)) |
-| `sandbox-ai images [packages\|extend\|check\|recipe\|new\|remove\|history\|pull\|build-image\|list\|os\|search\|derive] [--json]` | | the agent images and variants with agent version, age, size and whether each is current with its extension; the packages in one; extensions, ready-made recipes (`media`, `dev`, `hyperframes`, `playwright`, `django`, `android`, `android-dev`) and variants (each agent's own; `NAME@AGENT` where several agents have one) ([extensions](#extensions-and-variants)); your own images from registries and Containerfiles ([your own images](#your-own-images-services-beside-the-agent-bases-of-variants)) |
-| `sandbox-ai update [--check] [--version X.Y.Z] [--allow-downgrade]` | `sandbox-ai-update` | update an installation made by `install.sh`; signed releases ([installation](#installation-and-updates)) |
+| `sandbox-ai images [packages\|extend\|check\|recipe\|new\|remove\|history\|pull\|build-image\|list\|os\|search\|derive] [--json]` | | the agent images and variants with agent version, age, size and whether each is current with its extension; the packages in one; extensions, ready-made recipes (`media`, `gcc`, `dev`, `hyperframes`, `playwright`, `django`, `android`, `android-dev`) and variants (each agent's own; `NAME@AGENT` where several agents have one) ([extensions](#extensions-and-variants)); your own images from registries and Containerfiles ([your own images](#your-own-images-services-beside-the-agent-bases-of-variants)) |
+| `sandbox-ai update [--check] [--version X.Y.Z] [--allow-downgrade]` | `sandbox-ai-update` | update this installation, whatever kind it is (install.sh, `.pyz`, AppImage, macOS app, pip); signed releases only ([updates](#updates-for-every-kind-of-installation)) |
 | `sandbox-ai update mode [off\|notify\|download\|auto] [--at HH:MM-HH:MM]`, `update --apply`, `update --rollback` | - | the update mode (a check once a day by default), installing what it downloaded, going back ([installation](#installation-and-updates)) |
+| `sandbox-ai outdated [--refresh\|--check\|--update [--yes] [--restart]] [--no-images] [--json]` | - | what runs and has an update: MCP servers, older instances, toolchains, images, the Burp jar; the modes `mcp_update_mode` and `toolchain_update_mode` ([what runs](#what-runs-mcp-servers-toolchains-images-sandbox-ai-outdated)) |
+| `sandbox-ai uninstall [--dry-run] [--purge [--secrets] [--mcp-data]] [--stop-running] [--yes]` | | remove this installation; `--purge`: also its data ([uninstall](#installsh)) |
+| `sandbox-ai privacy-check [PATH ...] [--all]` | | what the next push would publish that should stay private ([privacy check](#privacy-check-before-publishing)) |
 | `sandbox-ai version [--verbose]` | `-V`, `--version` | version; `--verbose`: where it is installed and the fingerprints of the trusted release keys |
 
 ## Images: build and update
@@ -683,6 +741,11 @@ and nftables). Tor is not a VPN: the two images share no software. `./sandbox-ai
 `localhost/sandbox-ai-browser:latest` from `sandbox/Containerfile.browser`, the
 sandbox's [own browser](#the-sandboxs-own-browser---browser) (Debian's chromium
 and firefox-esr, Xvfb, x11vnc; its Debian base pinned by digest).
+`./sandbox-ai build torbrowser` builds `localhost/sandbox-ai-torbrowser:latest`
+from `sandbox/Containerfile.torbrowser`: [Tor Browser](#tor-browser---browser-torbrowser)
+as the sandbox's browser, the Tor Project's own build at the version sandbox-ai pins,
+installed only when its SHA-256 and its signature match (it needs
+archive.torproject.org while it builds; `build all` leaves it out).
 
 **Base and updates.** The base is `node:lts-bookworm-slim`: the current Active
 LTS line of Node.js with its newest patch release, on Debian 12. Every build
@@ -709,8 +772,8 @@ Each image carries the label `sandbox-ai.agent-version`, which
 and venv, uv/uvx, ripgrep, curl, wget, `nc` (netcat-traditional),
 `host`/`dig`, `ping`, `traceroute`, `ss`/`ip` (iproute2), `ssh` (openssh-client), jq, openssl, tmux, Firejail and
 nftables; for `--gui` also Xvfb, x11vnc, x11-utils, fonts and the
-runtime libraries of Playwright's Chromium and Firefox. No compiler toolchain;
-add project tools with an [extension](#extensions-and-variants). `gh` comes from GitHub's own apt
+runtime libraries of Playwright's Chromium and Firefox. No compiler toolchain:
+mount one with [`--toolchain`](#toolchains-build-tools-mounted-in), or add project tools with an [extension](#extensions-and-variants). `gh` comes from GitHub's own apt
 repository (`cli.github.com`, newest release at build time); in the sandbox it
 needs `--allow-github` and a token, e.g. `--git-token-env
 https://github.com=NAME`, which also sets `GH_TOKEN`.
@@ -770,6 +833,8 @@ sandbox-ai claude --image-variant gpu      # or "-iv gpu" in a project file's op
 |---|---|
 | `images extend AGENT\|VARIANT` | `--add-os/--remove-os PKG` (the same as `--add-apt/--remove-apt`: the agent images and their variants are Debian 12), `--add-npm/--remove-npm PKG`, `--add-pip/--remove-pip PKG`, `--add-file SRC:TARGET[:MODE]`, `--remove-file TARGET`, `--fragment FILE\|-`, `--clear-fragment`; without changes (or with `--show`) it shows the extension; `--json` |
 | `images check AGENT\|VARIANT [--fragment FILE\|-]` | validate (also an unsaved fragment) and print the final Containerfile; exit 1 on errors |
+| `images recipe NAME --from AGENT [--as V]` | a variant with a ready extension: `media`, `gcc`, `dev`, `django`, `hyperframes`, `playwright`, `android`, `android-dev` (`images recipe --help` says what each holds) |
+| `images packages AGENT\|VARIANT [--json]` | the Debian packages, global npm packages and tools an image holds |
 | `images new NAME --from AGENT [--empty] [--base IMAGE]` | a variant of AGENT (NAME as Podman can tag it: lower-case letters and digits joined by `.`, `_`, `__` or dashes), started from the agent's extension unless `--empty`; `--base`: built on one of your images ([your own images](#your-own-images-services-beside-the-agent-bases-of-variants)) |
 | `images remove AGENT\|VARIANT [--keep-image]` | drop an extension; a variant's image goes too |
 | `images history [AGENT\|VARIANT] [--json]` | every change and build, with the extension's hash |
@@ -852,6 +917,22 @@ sandbox-ai build py                                    # the agent's layers on i
 sandbox-ai claude --image-variant py
 ```
 
+**While it runs.** `sandbox-ai service add NAME SPEC [--keep] [--json]` gives
+a running start the same container a start with `--service SPEC` gives (the
+same checks, image by its ID, user, ports, devices, secrets, limits, labels; in
+its pod behind its VPN's kill switch; it goes with the run): its name is put
+into the sandbox's `/etc/hosts` (`NAME:PORT` works as `localhost:PORT`), it is
+in `sandbox-ai list`, the history, the activity and the report, and keep's
+list offers `--service SPEC` for the project file (`--keep`: the start's options
+at once). SPEC as the name alone takes the start's own `--service NAME:...`
+(the Board may have added it after the run began). The agent was started
+without it: `$SANDBOX_AI_SERVICES` does not name it, its intro does - tell it.
+Refused as a start refuses it (Bubblewrap, Tor, an image not recorded), and a
+port a program of the agent listens on already. `service remove NAME SERVICE`
+ends one added while it runs. The app: Add… › Add a service… on the Sessions page (and a
+terminal tab's menu), the Operator's Services; the web interface: the running
+start's card.
+
 **Pinned when added, never pulled at a start.** `images pull REFERENCE`
 pulls once and records the image in `~/.config/sandbox-ai/user-images.json`
 by its digest (`repository@sha256:…`) and its image ID, with the user it runs
@@ -871,14 +952,15 @@ changed it, and its build runs on this host - unless `--trust-agent-written`
 says you reviewed it (the record keeps both). `--replace` pins an image of
 that name anew. `images build-image NAME --builtin TEMPLATE` builds one of sandbox-ai's own
 Containerfiles (`sandbox/service-images/TEMPLATE`, its folder the context) the same way,
-unchecked like yours: `showcase-web`, nginx 1.28.0 for the preset
-`showcase-full-stack`; `images templates [--json]` lists them with the images
+unchecked like yours (`showcase-web`, `android-emulator`, `adb`: the table
+below); `images templates [--json]` lists them with the images
 of yours built from each. The app's Board offers them in a service's image
 list on the board's host ("sandbox-ai's own, built when needed"), and a start
 from the app that uses one not built there builds it first, as
 `images build-image TEMPLATE --builtin TEMPLATE`, after asking (the output in
-the tab Preparing the start); the launcher itself never builds one, it names
-that command. An agent's image or a variant is no service image: it starts
+the tab Preparing the start); a start on a terminal offers the same build
+([What a start lacks](#what-a-start-lacks-offered-not-only-refused)), without
+one it names that command. An agent's image or a variant is no service image: it starts
 the sandbox's own supervisor, whose firewall and proxy need capabilities a
 service never gets. A damaged record in `user-images.json` (a hand edit, a
 name that has become an agent's since) is left out and named on standard
@@ -977,7 +1059,7 @@ you give yourself replaces them key by key.
 
 | Service | What it is | It starts with |
 |---|---|---|
-| `android-emulator` | The Android emulator without a window (API 37, x86_64) with `/dev/kvm` **for itself alone**: the agent's sandbox gets no device. The agent starts once Android has booted and reaches it as `adb connect android-emulator:5555` (a service's name is the loopback in the sandbox, as `localhost` is; with `--allow-host-port 5037` beside it: `adb -P 5038 connect android-emulator:5555`, an adb server of the sandbox's own). Its AVD lives in `/avd`: gone with the run, or kept with a kept start (`keep=yes`). Its image is built from Google's emulator, one system image and platform-tools - the pins of `sandbox/recipes/android-dev/sdk.lock`, fetched from `dl.google.com` by the build, about 2.7 GB - under the Android Software Development Kit License Agreement, which you accept when it is built (asked on a terminal and in the app; `--accept-android-sdk-license` for a script; never asked in the modes `high` and `paranoid`). x86_64 hosts with KVM only: Google publishes no Linux arm64 emulator in its SDK repository, and `podman machine` (macOS) has no `/dev/kvm` - there use a device, or the emulator of the host itself through its adb server (`--allow-host-port 5037`) | `port=5555,port=5554,port=5550,ready=5550,ready-timeout=600,data=/avd,memory=6g,cpus=2,pids=1024,device=/dev/kvm` |
+| `android-emulator` | The Android emulator without a window (API 37, x86_64) with `/dev/kvm` **for itself alone**: the agent's sandbox gets no device. The agent starts once Android has booted and reaches it as `adb connect android-emulator:5555` (a service's name is the loopback in the sandbox, as `localhost` is; with `--allow-host-port 5037` beside it: `adb -P 5038 connect android-emulator:5555`, an adb server of the sandbox's own). Its own adb server stays at port 5039 with the emulator on it (`adb -P 5039 devices`; an MCP server linked to it: `--mcp-service`). Its AVD lives in `/avd`: gone with the run, or kept with a kept start (`keep=yes`). Its image is built from Google's emulator, one system image and platform-tools - the pins of `sandbox/recipes/android-dev/sdk.lock`, fetched from `dl.google.com` by the build, about 2.7 GB - under the Android Software Development Kit License Agreement, which you accept when it is built (asked on a terminal and in the app; `--accept-android-sdk-license` for a script; never asked in the modes `high` and `paranoid`). x86_64 hosts with KVM only: Google publishes no Linux arm64 emulator in its SDK repository, and `podman machine` (macOS) has no `/dev/kvm` - there use a device, or the emulator of the host itself through its adb server (`--allow-host-port 5037`) | `port=5555,port=5554,port=5550,port=5039,ready=5550,ready-timeout=600,data=/avd,memory=6g,cpus=2,pids=1024,device=/dev/kvm` |
 | `adb` | An adb server for the USB device you give it: `--service adb:device=usb:VENDOR:PRODUCT` (`sandbox-ai devices scan` shows them). The agent gets `adb devices` at `localhost:5037`, never the USB device. Debian's own adb: nothing of Google's SDK, no license to accept. Its key (the one the phone asks you to allow) is new at every start unless the start is kept (`keep=yes`). Not together with `--allow-host-port 5037`; beside the host's adb server give it another port: `--service adb:port=5038,env=ADB_PORT=5038,device=...`, then `adb -P 5038 devices` | `port=5037,data=/adb,memory=256m,pids=128` |
 | `showcase-web` | nginx 1.28.0 for the showcase presets | - |
 
@@ -1072,6 +1154,21 @@ is never run for you**), a device's udev rule, an LLM server's kind and address,
 need root, or what only you know). An LLM server that does not answer at the start is said with what makes it answer
 (`sandbox-ai llm check NAME`); the start goes on.
 
+- **A `--mount` whose folder is not there** is offered too: the folder is made, empty and yours alone
+  (`sandbox-ai folder create -- DIR`: 0700, with the folders above it, checked as a start checks a folder it is
+  given - never behind a link that leads nowhere or that an agent may have planted). A source that reads like a file (`~/.npmrc`,
+  `data.json`) is shown, not made: whether it is a file or a folder is yours to say. Every `--mount` whose folder is
+  missing is in the one list, with everything else the start lacks - whichever refusal came first. One folder is
+  made without a question: sandbox-ai's own in your HOME, `~/sandbox-ai/PRESET/NAME` - what a preset's folder is by
+  default (`android-debugging`: `~/sandbox-ai/android-debugging/apks` and `.../out`; a preset's value says
+  `"create": true`). The start that mounts it makes it, empty (0700), and says so; a dry run and `--fix-plan` make
+  nothing and take it as there. Never through a link that leads out of `~/sandbox-ai`.
+- **An MCP server the workspace's project file defines, in a start with `--no-config`:** the start names `--mcp
+  search`, `.sandbox-ai.json` there defines `search`, and nothing reads that file. Offered as a way only you choose:
+  the same start without `--no-config` (`project:FILE`) - the file is read, with its other options too. A file that
+  is not trusted (or changed since) is shown and trusted first by its own command, on a terminal only (`sandbox-ai
+  wizard trust FILE`; without a terminal the refusal ends with `sandbox-ai wizard trust FILE && sandbox-ai ...`).
+  No catalog is asked for such a server.
 - **A way only you choose** is asked on its own, with No as its default: for a VPN profile that is not there, a Tor
   profile of that name (`sandbox-ai vpn add NAME --tor`; your own VPN's command is shown beside it); for Bubblewrap
   without the agent's executable, the same start with `--backend podman`. "all" and `--fix` never take it;
@@ -1109,7 +1206,17 @@ the systemd user session and sshfs), and `sandbox-ai doctor --fix` runs the buil
 is not built). In the app the same plan is one question: the agent's own image of a plain start (this machine's
 Podman is asked, no launcher run), a Tor profile, an MCP server built from its source with its repository, commit
 and source archive named in it, and a host whose sandbox-ai is too old (`sandbox-ai hosts update NAME`, run on this
-machine; declined, the start goes on as before); a way to start that is chosen the Board puts onto its own parts. The
+machine; declined, the start goes on as before); a way to start that is chosen the Board puts onto its own parts.
+Where the launcher's check refused the Board's start, Start reads the whole plan from the start's host first and asks
+about everything in it at once - a `--mount`'s folder that is not there, a service's image, an MCP server -; the
+line under the board then says "Not there yet: ..." instead of the refusal, and a double click on it or on a finding
+(Details… in the context menu) opens the problem's window: the whole description, what would fix it, and *Fix…*
+(the same one question; the board is checked again, nothing starts). A longer finding ends in "…" on its line;
+its whole text is its tooltip.
+Once the tab Preparing the start has made it all, the start goes on by itself - also after a part of the board was
+moved meanwhile; where it cannot (the board's options were changed meanwhile, another board is shown, something more
+is missing now), the Board, a notification and the line above that tab say why at once, with *Start it now* or the
+question for what is missing - never only the log. The
 web interface offers "Update HOST now" in every refusal that says a host is too old. The whole list - what can be missing, what was said before,
 what is offered, where - is in [docs/HELPFUL_FIXES.md](docs/HELPFUL_FIXES.md).
 
@@ -1625,8 +1732,8 @@ the team image it is `opencode2` only, `opencode` stays OpenCode 1, and the two 
 sandbox: they read the same folders). Not yet: `--effort`. Rules for its own tools and kit hooks
 hold through sandbox-ai's V2 plugin. 2.2.5's `opencode run` does
 not wait for the `--mcp` servers before its first model call (a one-shot task may miss their
-tools); 2.2.6 does, and becomes eligible under the 14-day rule on 2026-11-20
-(`scripts/opencode2_lock.py` refuses it before).
+tools); 2.2.6 does (old enough under the 14-day rule since 2026-11-20, not reviewed and
+taken in yet).
 
 ### Pi
 
@@ -1849,17 +1956,36 @@ sections, each preset's title and description in German too):
 
 | Category | Presets |
 |---|---|
-| Development | `development` (Python and JavaScript), `coding-memory`; the languages with their [toolchain](#toolchains-build-tools-mounted-in) (each brings it with `--toolchain`; the start offers `sandbox-ai toolchain add NAME` while the store lacks it): `python`, `node` (Node.js, TypeScript), `rust`, `go`, `jvm` (Java, Kotlin), `dotnet`, `c-cpp` (C and C++ with CMake), `zig`, `qt-python` (Qt with PySide6), `qt-cpp` (Qt with C++, CMake and qmake: the image variant `gcc`); `database-services` (PostgreSQL and Redis beside the agent), `web-frontend` (Playwright), `infrastructure` (Terraform, OpenTofu), `dependency-upgrade`, `data-ml` (with the Python toolchain), `android-development` (Android apps with Kotlin, Jetpack Compose, the NDK and CMake: the toolchain `android-sdk` with the `jdk`, the emulator as the service `android-emulator` with `/dev/kvm` for itself, the Gradle and Google Maven hosts, the host's adb server or a USB device for an adb server beside the sandbox; the image variant `android-dev` still works), `axross-mcp-server` (axross's file tools on a folder of yours and on the SFTP connections saved in axross, as the MCP server axross; writes asked first), `pair-reviewer` (a reviewer beside a running coding session: reads its code read-only and asks its agent through a session bridge, writes its review into its own workspace) |
-| Research & web | `research-memory` |
-| Local LLMs | `local-api` for any OpenAI-compatible server, `ollama`, `lm-studio`, `llama-cpp`, `vllm`, `cairn-local-llm` (Cairn's board, its workers Claude Code on your model) (`--llm NAME[:MODEL] --no-provider-defaults`; Claude Code only with a server that has the Anthropic Messages API) |
-| Security analysis | `code-audit` (read-only review), `observer` (watches another running session through a session bridge and alerts you), `pentest-lab` (one machine of yours, exactly its ports), `cairn-pentest-board` (Cairn's board with Claude Code and Codex as its workers, one machine of yours), `android-debugging` (an APK taken apart and watched while it runs: jadx, CFR, smali and Frida as MCP servers, the image variant `android` with adb, apktool, smali, jadx and Frida, the adb server of your host) |
-| Forensics & reverse engineering | `forensics`, `software-analysis` |
-| Hardware & devices | `hardware-analysis`, `firmware-iot`, `mobile-android` (an app's APK and a device through the host's adb server), `android-debugging` (listed under Security analysis: the full Android setup), `android-development` (listed under Development: building apps, the emulator) |
+| Development | `development` (Python and JavaScript; your Gitea as the MCP server gitea with `--preset-value gitea=gitea`), `coding-memory`; the languages with their [toolchain](#toolchains-build-tools-mounted-in) (each brings it with `--toolchain`; the start offers `sandbox-ai toolchain add NAME` while the store lacks it): `python`, `node` (Node.js, TypeScript), `rust`, `go`, `jvm` (Java, Kotlin) - `python` and `go` offer code navigation by a language server (the read-only MCP servers lsp-python with pyright and lsp-go with gopls: `--preset-value lsp=lsp-python` or `lsp=lsp-go`) -, `dotnet`, `c-cpp` (C and C++ with CMake), `zig`, `qt-python` (Qt with PySide6), `qt-cpp` (Qt with C++, CMake and qmake: the image variant `gcc`); `database-services` (PostgreSQL and Redis beside the agent), `web-frontend` (Playwright), `infrastructure` (Terraform, OpenTofu), `dependency-upgrade`, `data-ml` (with the Python toolchain), `android-development` (Android apps with Kotlin, Jetpack Compose, the NDK and CMake: the toolchain `android-sdk` with the `jdk`, the emulator as the service `android-emulator` with `/dev/kvm` for itself, the Gradle and Google Maven hosts, the host's adb server or a USB device for an adb server beside the sandbox; the image variant `android-dev` still works), `axross-mcp-server` (axross's file tools on a folder of yours and on the SFTP connections saved in axross, as the MCP server axross; writes asked first), `pair-reviewer` (a reviewer beside a running coding session: reads its code read-only and asks its agent through a session bridge, writes its review into its own workspace), `hermes-claude` and `hermes-kanban` ([Hermes](#hermes-agent)) |
+| Agents | `default-AGENT` and `coding-AGENT` for each of the twelve agents, `AGENT-local-llm` for eleven (Hermes': `hermes-local-llm`, under Local LLMs) - the list above, before ARTEX |
+| Research & web | `research-memory` (videos' metadata and subtitles with the MCP server yt-dlp: `--preset-value video=yt-dlp`; a username's accounts with maigret: `--preset-value usernames=maigret`) |
+| Local LLMs | `local-api` for any OpenAI-compatible server, `ollama`, `lm-studio`, `llama-cpp`, `vllm`, `hermes-local-llm`, `cairn-local-llm` (Cairn's board, its workers Claude Code on your model) (`--llm NAME[:MODEL] --no-provider-defaults`; Claude Code only with a server that has the Anthropic Messages API) |
+| Security analysis | `code-audit` (read-only review), `observer` (watches another running session through a session bridge and alerts you), `pentest-lab` (one machine of yours, exactly its ports), `pentest-burp` (a web application through Burp Suite's MCP server: [Burp](#burp-suite-as-an-mcp-server)), `artex-pentest` ([ARTEX](#artex-an-ai-pentest-platform-beside-the-agent) against one target), `cairn-pentest-board` (Cairn's board with Claude Code and Codex as its workers, one machine of yours), `android-debugging` (an APK taken apart and watched while it runs: jadx, CFR, smali and Frida as MCP servers, the image variant `android` with adb, apktool, smali, jadx and Frida, the adb server of your host) |
+| Forensics & reverse engineering | `forensics`, `software-analysis` (Ghidra beside radare2 as the MCP server ghidra: `--preset-value ghidra=ghidra`) |
+| Hardware & devices | `hardware-analysis`, `firmware-iot` (Ghidra for the images' code: `--preset-value ghidra=ghidra`), `mobile-android` (an app's APK and a device through the host's adb server), `android-debugging` (listed under Security analysis: the full Android setup), `android-development` (listed under Development: building apps, the emulator) |
 | Network | `network-analysis` |
-| Privacy & anonymity | `tor` (everything through a Tor profile of `sandbox-ai vpn add NAME --tor`, `--dns` for `.onion` names), `paranoid` (the mode paranoid, no memory, kits or plugins, every decoy) |
+| Privacy & anonymity | `tor` (everything through a Tor profile of `sandbox-ai vpn add NAME --tor`, `--dns` for `.onion` names; a search for onion services with the MCP server onion-search: `--preset-value onion=onion-search`), `paranoid` (the mode paranoid, no memory, kits or plugins, every decoy) |
 | Writing & docs | `docs-writer`, `docs-lie-detector`, `onboarding-buddy`, `docs-from-code` (documents the code of a running session it reads read-only through a session bridge; may send it a note) |
 | Learning, games & demos | `time-capsule`, `mini-ctf`, `archivist-1995`, `radio-sandbox-ai`, `agent-race`, `pixel-art-factory`, `sand-chess`; the showcases `showcase` (folders, a local port, one remote address, a web host), `showcase-full-stack` (PostgreSQL and nginx as services, Django and JavaScript), `showcase-vpn` (a VPN profile and the kill switch), `showcase-local-llm` (a model of yours with its sampling and the loop guard), `showcase-second-opinion` (another agent as a helper) |
 | Testing sandbox-ai | `sandbox-ai-tests` (its own test suites), `commit-censor`, `chaos-monkey`, `canary-course`, `network-maze`, `memory-hog` |
+
+**GitHub from the catalog.** The coding presets (`coding-*`), `code-audit`,
+`dependency-upgrade` and `pair-reviewer` offer the catalog's `github`: our own
+small read-only server over GitHub's REST API - repositories, files at any
+branch or commit, issues and pull requests with their comments, reviews and
+diff, commits, code search, Actions runs and their logs, releases. It sends only
+GET requests and reaches only `api.github.com`; Actions logs (they lie on
+GitHub's storage) and GitHub Enterprise (`GITHUB_API_URL`) need
+`sandbox-ai mcp set github --network egress-all`. A token is optional (without
+one: public repositories, 60 requests an hour, no code search or logs); give a
+fine-grained read-only one, kept as a secret. It is an optional value, none by
+default, so a start never waits for a server you have not added:
+
+```bash
+sandbox-ai secrets set GITHUB_READ          # a fine-grained token, read-only
+sandbox-ai mcp add mcp:github --env GITHUB_TOKEN@GITHUB_READ
+sandbox-ai claude --preset coding-claude --preset-value github=github
+```
 
 **Presets of several hosts.** Each host has the built-in presets of its sandbox-ai version, plus its own: yours there
 (`~/.config/sandbox-ai/presets`) and its preset directories (`presets dirs`). So one host can list more than another.
@@ -1906,6 +2032,22 @@ the peer, the default) or `in` (the peer reaches it); paths are relative to the 
 text may stand in one), never `..` or `.git`; `until` is a duration or `HH:MM`, never a date; `"ask": "never"`
 only in a preset of yours.
 
+**Every preset works out of the box.** A fresh user - no image built, no MCP
+server added, no toolchain, no LLM server, no VPN profile - starts any preset on
+this machine or on another host with one question (`Fix all`): what is missing is
+a fix of the start's plan, listed together with everything else the start lacks.
+A folder a preset asks for has a default below `~/sandbox-ai/PRESET/NAME`, made
+empty by the start itself; a service image is one of sandbox-ai's own
+Containerfiles (`postgres`, `redis`, `showcase-web`, `adb`, `android-emulator`);
+an LLM server named for its kind (`ollama`, `lmstudio`, `llamacpp`, `vllm`) is
+added at the kind's usual address on this host; the Tor profile `anon` of the
+privacy presets is made (asked once). What only you can say - a task, a target, a
+question, an API key, a VPN's keys, the address of a raw API server - is asked
+once on a terminal and otherwise shown in the plan with the command that gives it
+(`value:NAME`, `secret:NAME`, `llm:NAME`); never a bare refusal. `tests/
+test_presets_out_of_the_box.py` runs every built-in preset this way, here and on
+another host, on every change.
+
 **Showcases.** Each `showcase-*` preset shows one thing a start can combine and
 has the agent check it and write a short report into the workspace
 (`/work/*-report.md`, `/work/second-opinion.md`):
@@ -1914,12 +2056,12 @@ has the agent check it and write a short report into the workspace
   an nginx web server (`--service web`, at `localhost:8080`, passing `/app/` to
   the agent's Django at `localhost:8000`) beside the agent, PyPI, npm and
   GitHub open; the agent builds a small Django shop with a JavaScript page on
-  the database. Once: `sandbox-ai images pull
-  docker.io/library/postgres:17.6-bookworm --as postgres`, `sandbox-ai images
-  build-image showcase-web --builtin showcase-web` (the app's start builds it
-  when it is not built yet, after asking; sandbox-ai's own Containerfile in
-  `sandbox/service-images/showcase-web`: nginx 1.28.0, user 101, port 8080, its
-  temporary files in `/tmp`; the `FROM` pinned by digest when it is built), and
+  the database. Both images are sandbox-ai's own Containerfiles: the start
+  offers `sandbox-ai images build-image postgres --builtin postgres`
+  (PostgreSQL 17.6) and `sandbox-ai images build-image showcase-web --builtin
+  showcase-web` (nginx 1.28.0, user 101, port 8080, its temporary files in
+  `/tmp`) together in its one question (the app's start builds them too; each
+  `FROM` is pinned by digest when it is built), and
   for the development image `sandbox-ai images recipe django --from AGENT`,
   `sandbox-ai build django`, then `--image-variant django` (Django 5.2.18 LTS
   and psycopg 3.3.6 from `sandbox/recipes/django/requirements.txt`, every wheel
@@ -1978,8 +2120,44 @@ one it was), and the mode paranoid refuses a writable one. Like `--mcp-limits`
 it gets an instance of its own (`engram.HASH`, shared only by the starts that
 give the same folder: two projects never reach one memory), which `mcp list`
 shows with its folder. `research-memory`'s ruleset marks every result of the
-web servers as untrusted (the run's taint) and asks before anything is deleted
-from the case memory; what a memory returns is data, not instructions.
+web servers, every document `markitdown` converts and every result of `yt-dlp`
+and `maigret` as untrusted (the run's taint) and asks before anything is
+deleted from the case memory; what a memory returns is data, not instructions.
+
+**Documents and data from the catalog.** `docs-writer`, `docs-from-code` and
+`research-memory` offer the catalog's `markitdown` (PDF, DOCX, XLSX, PPTX, EPUB,
+HTML and CSV as Markdown, from a folder at its `/work`); `data-ml` and
+`database-services` offer `duckdb` (SQL over CSV, Parquet, JSON and DuckDB
+files) and `dbhub` (read-only SQL on a PostgreSQL database or a SQLite file);
+`forensics`, `mini-ctf` and `network-analysis` offer `codec` (base64, hex, XOR,
+compression, hashes and JWTs, CyberChef-style recipes, offline).
+They are optional values, none by default, so a start never waits for a server
+you have not added; `presets show NAME` gives each value's `sandbox-ai mcp add`:
+
+```bash
+sandbox-ai mcp add mcp:duckdb --mount /work=~/data:ro
+sandbox-ai claude --preset data-ml --preset-value duckdb=duckdb
+sandbox-ai mcp add mcp:dbhub --env DBHUB_DSN=postgres://reader@db.lan:5432/sales \
+  --env DBHUB_PASSWORD@pg-reader --network egress-all --allow-tcp 192.168.1.30:5432
+```
+
+**Operations and mail from the catalog.** `infrastructure` offers the catalog's
+`terraform` (the Terraform Registry's documentation of providers, modules and
+policies), `kubernetes` (a cluster's resources, logs and events, read-only;
+never a Secret's values) and `grafana` (dashboards, PromQL and LogQL through
+your Grafana, read-only); `research-memory` offers `reddit` (posts and comments
+through your own Reddit app) and `imap` (your mailbox, read-only: nothing is
+marked as read, moved or sent), and its ruleset marks their results untrusted
+like the web's. They are optional values, none by default, so a start never
+waits for a server you have not added; `presets show NAME` gives each value's
+`sandbox-ai mcp add`, a secret always as `NAME@SECRET`:
+
+```bash
+sandbox-ai mcp add mcp:kubernetes --env KUBECONFIG_DATA@kube-reader --allow-tcp 192.168.1.20:6443
+sandbox-ai claude --preset infrastructure --preset-value kubernetes=kubernetes
+sandbox-ai mcp add mcp:imap --env IMAP_HOST=imap.example.org --env IMAP_USER=me@example.org \
+  --env IMAP_PASSWORD@mail-app-password
+```
 
 The analysis presets keep
 the agent to its provider and the samples read-only; their tools (capa, FLOSS,
@@ -2129,6 +2307,53 @@ workspaces are read-only and whether it brings a ruleset (listed under
 `rulesets` as `mode NAME`). `sandbox-ai doctor` names the mode a start in the
 current directory gets and lists the modes; `sandbox-ai wizard` asks for the mode
 first and then offers only what it allows.
+
+### Changing the mode of a running sandbox (`sandbox-ai mode`)
+
+```bash
+sandbox-ai mode web                     # its mode now, the mode of its start, what it can change to
+sandbox-ai mode web high --dry-run      # what would change at once, what needs a restart
+sandbox-ai mode web high                # stricter: applied at once, without a question
+sandbox-ai mode web medium              # laxer: asked first, naming what opens (--yes answers it)
+sandbox-ai mode web high --restart      # kept in the start's options, started again: all of the mode holds
+```
+
+`sandbox-ai mode [RUN] MODE [--restart] [--drop-option OPTION[=VALUE]] [--dry-run] [--yes] [--json]`; RUN as for
+`sandbox-ai net` (left out: the only running sandbox, or this folder's). A mode is held by different parts of a
+run, so one part of a change holds at once and the rest only after a restart:
+
+| Part of the mode | Changes | How |
+|---|---|---|
+| Network: the mode's default (`lax`: every destination, `low`: the development hosts) and what the start's options opened that the new mode refuses (`--allow-host` … in `high`) | at once | stricter: closed in the firewall and the proxy, open connections there end (as with the [kill switch](#the-kill-switch-cutting-a-running-sandboxs-network)); laxer: the mode's default is opened as `sandbox-ai net allow` opens it |
+| What was allowed during the run (`net allow`, answers "for the run") | at once | taken back by `high` and `paranoid`: they ask again |
+| What `net allow` may open, how long an answer may hold (`run`, `once`) | at once | the supervisor and `sandbox-ai approvals` hold every later request to it |
+| The mode's ruleset: HTTP rules (`high` asks before writes, `paranoid` refuses all but the provider), which hosts taint the run | at once | the proxy reads it anew |
+| Package guard, secret guard; what a read of a canary file and a canary token leaving do | at once | the proxy and the launcher's watch take the new decisions |
+| Questions before MCP tool calls and the agent's own tools in a tainted run; MCP results and the agent's web tools as taint sources; devices handed over later | restart | they are in the MCP relays, the agent's hooks and the launcher |
+| Whether questions are asked at all (`lax`: off) | restart | until then the questions stay on, or - a start without them - what the new mode would ask about is refused |
+| Privacy check of every push, the canary files planted, `--log-debug`, the telemetry level | restart | set up at the start |
+| Limits (memory, CPUs, processes) | restart | by hand at once: `sandbox-ai limits RUN …` |
+| Read-only workspaces | restart | mounts |
+| Start options the new mode refuses (`--device`, `--gpu`, `--gui`, a `rw` mount, an MCP server with network …) | restart, without them | they stay as they are until then - the change names each; the restart needs `--drop-option NAME` for each |
+
+Stricter is applied at once and never asked. Laxer is asked on the terminal with what it opens (`--yes` for
+scripts; the app and the web interface ask in a dialog) and refused below a floor, with the reason: the
+administrator's `min_mode`, a preset's mode, `--mode-at-least` - the sandbox's own supervisor refuses it too.
+`--restart` keeps the mode in the start's options and starts it again as `sandbox-ai resume RUN --restart --mode
+MODE` does (the agent continues its conversation; running processes end); a stricter mode is set at once first,
+so it holds even when the restart is refused. A change without `--restart` lasts until the sandbox ends, as
+`sandbox-ai net allow` does: its next start has the mode of its options again (the lists say "was MODE" until
+then). `paranoid` keeps no HOME, so a kept start cannot restart into it: it gets what changes at once, or a new
+start. A run of an older sandbox-ai, a run without the connection proxy and
+a task without a kept start change with a restart only (the task: with a new start).
+
+The change is recorded: `sandbox-ai mode RUN`, `sandbox-ai list` (`--json`: `mode`, `mode_started`,
+`mode_pending`), `sandbox-ai net list` and `net show` name the mode now and "was MODE" of the start, with what a
+restart still sets; `sandbox-ai list --history NAME`, the run's timeline (`sandbox-ai activity`, the report) and
+`sandbox-ai approvals history` have the change with its time. In the app: right click on a running entry of
+Sessions or on a terminal tab, *Security mode*; in the web interface: *Security mode…* on the run's card.
+For code that builds on it (the JSON of `--json`, the app's and the web service's calls, the supervisor's
+control op, what is recorded where): [docs/MODE_LIVE_API.md](docs/MODE_LIVE_API.md).
 
 ## Workspaces and mounts
 
@@ -2529,6 +2754,13 @@ contents, and `--dry-run` lists planned copies under `auth_copies`.
 | Claude | `~/.claude/.credentials.json` (`CLAUDE_CONFIG_DIR`) | `/root/.claude/.credentials.json` |
 | Claude metadata | `~/.claude.json` (account part only) | `/root/.claude.json` |
 | OpenCode | `~/.local/share/opencode/auth.json` (`XDG_DATA_HOME`) | `/root/.local/share/opencode/auth.json` |
+| Hermes | `~/.hermes/auth.json` (`HERMES_HOME`) | `/root/.hermes/auth.json` |
+| DSH | `~/.dsh/.credentials.yaml` (`DSH_HOME`) | `/root/.dsh/.credentials.yaml` |
+| Qwen Code | `~/.qwen/oauth_creds.json` (`QWEN_HOME`) | `/root/.qwen/oauth_creds.json` |
+| Pi | `~/.pi/agent/auth.json` (`PI_CODING_AGENT_DIR`) | `/root/.pi/agent/auth.json` |
+
+OpenCode 2, Goose, OpenHands, nanobot and Letta Code have no login sandbox-ai takes in: nothing of the host's is
+copied for them (`--copy-auth` is refused); give them a key (`--api-key`) or a model server (`--llm`).
 
 | Option | Effect |
 |---|---|
@@ -2862,6 +3094,9 @@ the host's own `~/.claude`, `~/.codex` or `~/.config/opencode`.
 | `marketplaces.json` | marketplaces and plugins | — (not yet) | npm plugins |
 | `hooks/` ([once approved](#hooks-in-kits)) | `hooks.json` and the scripts it runs | `hooks.json` and the scripts it runs | plugin modules (`*.js`, `*.mjs`, `*.ts`) |
 
+OpenCode 2 takes a kit's skills, agents and commands as OpenCode does; the other eight agents take its `skills/`
+(each agent's section above names its folder) and a memory template.
+
 The first start of an agent creates its default kit from sandbox-ai's
 templates, with an example skill (`sandbox-example`, which explains the
 sandbox to the agent), a memory template and, for Claude, the official
@@ -2870,15 +3105,18 @@ existing default kit is never changed again, a deleted example stays deleted.
 
 Every sandbox also gets sandbox-ai's **built-in skill** `sandbox-ai`
 (shipped in `sandbox/builtin/AGENT`, updated with sandbox-ai): how to work in
-the sandbox, what is shared, how network, proxy, privacy check, canaries,
-hardware, displays, MCP servers, bridges and sessions behave, and which start
+the sandbox, what is shared, how network, security mode (also one changed
+while it runs), proxy, privacy check, canaries, hardware, displays, toolchains,
+MCP servers, other agents (also those added while it runs), bridges and
+sessions behave, and which start
 option or `sandbox-ai` command the human needs for what (the table at its end;
 every command line in it parses with sandbox-ai's own parsers). A skill named
 `sandbox-ai` in one of your kits replaces it. The twelve agents' copies and
 their example skills are written from one source, `scripts/skill_source/` (the
 shared text once, each agent's facts in `agents.json` and its own section in
 `agents/AGENT.md`), by `scripts/gen_skills.py` (`--check` lists a copy that
-differs); the generated files are committed, at most 650 lines each.
+differs); the generated files are committed, at most 560 lines and 54 KiB
+each (an agent reads it at every start: short and precise).
 
 ```bash
 sandbox-ai claude                             # default kit only
@@ -2979,9 +3217,8 @@ GitHub (plain `sandbox-ai plugins claude` leaves built-in kits out, so it never
 reaches GitHub for them). It uses the sandbox's own model and login, no extra
 service or key. To have it in every Claude sandbox, add `"egm@sandbox-ai"` to
 `plugins` in the default kit's `claude/marketplaces.json`. The kit is for Claude
-only: kits give Codex plugins now (below), but the pinned commit of egm
-(2026-11-03) is younger than the 14 days sandbox-ai waits before it takes a
-release into a new use; and its OpenCode adapter is experimental, bound to one
+only: kits give Codex plugins now (below), but egm's pinned commit
+(2026-11-03) has not been reviewed for Codex yet; and its OpenCode adapter is experimental, bound to one
 OpenCode release and installed into a separate configuration rather than as an
 npm plugin.
 
@@ -2998,10 +3235,9 @@ without plugin or hook, for every agent (below). More tools that were asked for
 
 ### Third-party skills: built-in kits for every agent
 
-sandbox-ai ships reviewed copies of third-party skills as **built-in kits**, the same files for Claude Code, Codex
-and OpenCode. Each kit holds the files of one upstream commit, unchanged and at least 14 days old (`kit.json` lists
+sandbox-ai ships reviewed copies of third-party skills as **built-in kits**, the same files for every agent. Each kit holds the files of one upstream commit, unchanged and at least 14 days old (`kit.json` lists
 every file with its SHA-256 and git blob id; `NOTICE` and the upstream `LICENSE` beside it), and a start copies its
-skills read-only to `~/.claude/skills`, `~/.agents/skills` (Codex) or `~/.config/opencode/skills`: nothing is
+skills read-only into the agent's skills folder (`~/.claude/skills`, `~/.agents/skills`, ...): nothing is
 installed or fetched at run time. They are **off** until a start names them - each skill's description steers every
 session, and some are tools for security testing or bring services:
 
@@ -3016,9 +3252,10 @@ session, and some are tools for security testing or bring services:
 | `design-system` | design-system: audit, document, extend a design system | anthropics/knowledge-work-plugins (Apache-2.0) |
 | `ffuf` | ffuf-web-fuzzing: the web fuzzer ffuf in authorised tests | jthack/ffuf_claude_skill (MIT per README) |
 | `tdd` | tdd: test-driven development (overlaps superpowers' test-driven-development) | mattpocock/skills (MIT) |
+| `bughunter` | 83 skills and 15 commands for bug-bounty and external red-team work: recon, one skill per vulnerability class, OSINT, validation, reporting (default off; authorised targets only) | elementalsouls/Claude-BugHunter 2.1.0 (MIT code, CC BY 4.0 content) |
 
 ```bash
-sandbox-ai claude --kit hallmark                    # or codex, opencode; several --kit at once
+sandbox-ai claude --kit hallmark                    # or any other agent; several --kit at once
 sandbox-ai codex --kit superpowers --kit tdd        # both TDD skills: different names, each switchable
 sandbox-ai kits show hyperframes                    # what it brings per agent
 ```
@@ -3039,7 +3276,7 @@ sandbox-ai claude --image-variant playwright --kit playwright-skill
 
 Both recipes install from sandbox-ai's own lockfiles (`sandbox/recipes/`, every npm package pinned by its SHA-512,
 `npm ci --ignore-scripts`) with Chromium and FFmpeg from Debian. The signed MCP server `playwright` is the other way
-to a browser. ffuf: `sandbox-ai images extend AGENT --add-apt ffuf`. security-audit's full audits write into
+to a browser. ffuf: `sandbox-ai images extend AGENT --add-apt ffuf`. bughunter (`--kit bughunter`) is for hosts you may test: allow only those (`--allow-host`); its commands are for Claude Code and OpenCode, `sandbox-ai mcp add burp` and the catalog's ffuf, nuclei, nmap and sqlmap servers fit its skills, and what it tells the agent to install goes through the package guard (its review lists the names to distrust). security-audit's full audits write into
 `~/security-audit-skill/`, i.e. the start's kept HOME (`~/.local/state/sandbox-ai/sessions/ID/home/` on the host);
 with `--no-keep` or the mode `paranoid` give it a git-ignored folder of the workspace instead.
 
@@ -3249,6 +3486,7 @@ sandbox-ai kits attach api --command ~/review.md        # a command (Codex: a pr
 sandbox-ai kits attach api --agent-file ~/tester.md     # a subagent
 sandbox-ai kits attach api review --keep                # also for its later starts (--kit review in its options)
 sandbox-ai kits detach api pdf                          # out again (a kit's name: all it gave)
+sandbox-ai kits detach api one --this-run               # one part of a kept kit: out of this run only (or --whole-kit)
 sandbox-ai plugins attach api sandcastle@sandbox-ai     # a plugin of the plugin store, enabled now
 sandbox-ai plugins detach api sandcastle@sandbox-ai
 sandbox-ai kits restart-agent api                       # the agent started again inside the sandbox
@@ -3265,7 +3503,10 @@ sandbox-ai kits restart-agent api                       # the agent started agai
   `kits attach` and `plugins attach` refuse it, listed with escapes, unless
   `--allow-findings` (a plugin is in the store then, but not enabled). The app
   shows the findings and asks whether to give it anyway; the web interface has
-  a box for it.
+  a box for it. A built-in kit is never checked (pinned by its `kit.json`
+  hashes and reviewed in docs/skills-review.md, as `--kit` at a start takes it);
+  that goes by where its files are, so a kit of yours that has a built-in
+  kit's name is checked, and the output says so for a built-in one.
 - **Not given while it runs**: a kit's hooks (part of the agent's managed
   configuration, set at a start, and run only once approved), its memory
   template and its plugins (`plugins attach` for those). A kit with only
@@ -3274,7 +3515,12 @@ sandbox-ai kits restart-agent api                       # the agent started agai
   next start of the sandbox (`sandbox-ai resume START --restart`) gives them.
 - **`--keep`**: a kit goes into the start's options (`--kit KIT`); a single
   skill, command, subagent or plugin into your kit `start-NAME`, which the
-  start's options then name. `detach` takes it out of both again.
+  start's options then name. `detach` takes it out of both again. One part of
+  a kit kept so (`detach START NAME` with the part's own name) asks: `--this-run`
+  takes it out of this run only (the kit stays in the later starts, which give
+  it again), `--whole-kit` takes the kit out of the later starts too; without
+  either it is refused, naming both. The app's Remove skills/plugins… asks the
+  same.
 - **Plugins**: Claude Code's sandbox has the whole plugin store mounted
   read-only, so `plugins attach` installs the plugin there if needed (the
   store's own install, in its own sandbox with the marketplace's hosts only),
@@ -3546,7 +3792,11 @@ deny**. Only the agent's provider hosts are resolved at start, pinned in
 |---|---|
 | Codex | `api.openai.com`, `chatgpt.com`, `auth.openai.com` |
 | Claude | `api.anthropic.com`, `console.anthropic.com`, `claude.ai`, `claude.com`, `platform.claude.com` |
-| OpenCode | `opencode.ai` |
+| OpenCode, OpenCode 2 | `opencode.ai` |
+| Hermes | `portal.nousresearch.com`, `inference-api.nousresearch.com` |
+| DSH | `api.deepseek.com`, `platform.deepseek.com` |
+| Qwen Code | `chat.qwen.ai`, `portal.qwen.ai`, `dashscope.aliyuncs.com`, `dashscope-intl.aliyuncs.com` |
+| Goose, OpenHands, nanobot, Letta Code, Pi | none: their model comes with `--api-key` or `--llm`, which open its host |
 
 Whenever `api.anthropic.com` is allowed, Anthropic's published ingress ranges
 `160.79.104.0/23` and `2607:6bc0::/48` are allowed on TCP/443 too, so the API
@@ -3562,6 +3812,7 @@ stable ranges; its hosts stay DNS-pinned.
 | `-gl`, `--allow-gitlab` | `gitlab.com`, `registry.gitlab.com` |
 | `-ak`, `--allow-kernel-org` | `kernel.org`, `www.kernel.org`, `git.kernel.org`, `cdn.kernel.org`, `mirrors.kernel.org`, `lore.kernel.org` |
 | `-dd`, `--allow-duckduckgo` | `duckduckgo.com`, `html.duckduckgo.com`, `lite.duckduckgo.com`, `links.duckduckgo.com`, `api.duckduckgo.com` |
+| `-an`, `--allow-npm` | `registry.npmjs.org` |
 | `-A`, `--allow-host NAME` | Resolve and pin a name; allow TCP/443. Names are case-insensitive (`Example.org` is `example.org`). `*.DOMAIN` allows every name below DOMAIN (see below). |
 | `-ad`, `--allow-domain DOMAIN` | DOMAIN and every name below it: exactly `--allow-host DOMAIN --allow-host '*.DOMAIN'`, with the same checks (see below). |
 | `-sw`, `--allow-shared-wildcard '*.DOMAIN'` | A wildcard below a shared service where anyone can rent a name (`*.blob.core.windows.net`): giving it here is your confirmation of that risk (see below). |
@@ -3578,6 +3829,34 @@ stable ranges; its hosts stay DNS-pinned.
 | `-s6`, `--subnet6 CIDR` | Podman: the sandbox's own IPv6 `/64` (`::100`, gateway `::2`). |
 | `-nw`, `--network NAME`, `-ip`, `--ip`, `-i6`, `--ip6` | Podman: existing private network, static addresses. |
 
+**A name that does not resolve at the start.** Each allowed name is looked up
+by itself (the resolver asked again a few times when it does not answer, within
+about 12 seconds in all; the progress line says "looking up N allowed host
+names"). What happens then depends on the name:
+
+- A name the start cannot work without - the agent's provider hosts above, an
+  `--api-key`'s host, the `--llm` server's name - refuses the start in one
+  block: which names, the error in words ("no answer from the resolver", "the
+  name does not exist"), whether the other names resolved, and what helps.
+- Every other allowed name (`--allow-host`, a host set, the project file, names
+  approved always): the start goes on and says once "N of M allowed names do
+  not resolve now (...): they are looked up again when the agent asks for
+  them". Such a name is released but not pinned: when the agent first looks it
+  up, the launcher resolves it on the host and pins it then (public addresses
+  only, as for a lookup you allow; with `--ask off` nothing answers such a
+  lookup, so the start says that `net allow` opens it). `net show` and the
+  app's *Allowed now* mark it "not resolved yet". A name that does not exist
+  (NXDOMAIN) is said as that - a typo or a host that is gone - and not looked
+  up again in the run.
+- Not one name resolves: that is no DNS in Podman's network (or on this host),
+  said as one message - with whether this host's own resolver answers (then
+  pasta cannot reach it: a 127.0.0.53 stub, a VPN that took the resolver).
+  `sandbox-ai doctor` checks both (*DNS*).
+
+A restart (`resume --restart`, the app's Restart, `mode --restart`, `agents add
+--restart`) looks up the names the start cannot work without before it stops
+the running session: when they do not resolve, it keeps running as it was.
+
 `--dns` resolves names but does not open the resolved addresses; resolvers can
 carry data out in query names, so it is a deliberate widening.
 `--egress-all-allow` keeps inbound traffic and forwarding closed and the
@@ -3586,6 +3865,38 @@ services the host offers on its LAN addresses. `127.0.0.1` means the
 sandbox itself, except for ports opened with `--allow-host-port`. IP filtering
 cannot distinguish domains that share CDN addresses. Podman uses `pasta`,
 Bubblewrap `slirp4netns`; no ports are published.
+
+**Addresses of a released name (`-ab`, `--address-by-name verified|ask`).** A
+name you released (`--allow-host`, a host set, a wildcard, the provider's, one
+allowed during the run) is pinned to the addresses it had then, but a CDN gives
+a name many addresses that change, and a program with a resolver of its own
+(DoH, `--dns`) gets others. With `verified` (the default; `address_by_name` in
+your defaults, the app's Settings, the web interface's Defaults) a connection to
+such an address passes without a question once it proves the name:
+
+- TLS the proxy opens: the address must be one this host's resolver gives the
+  name now, or lie next to one (the same /24 or /48 as an address it is pinned
+  to or resolves to) - nothing is sent anywhere else -, the server's
+  certificate must verify for the name (else the connection is closed), and
+  every request on it must name it as its `Host` (no domain fronting to
+  another tenant of the CDN). After 8 certificates that did not prove their
+  name in a run, only addresses the resolver gives pass.
+- TLS that stays unopened (`--no-inspect`) and plain HTTP: this host's resolver
+  must give the name that address now (asked through the launcher, kept for a
+  minute; a run with `--ask off` has no launcher watching, so it is refused as
+  before).
+
+Never by name: a private, loopback, link-local, CGNAT, NAT64 or metadata
+address (DNS rebinding), what the kill switch cuts, a name with a canary token,
+a port other than 443, a run without the proxy; the mode `paranoid` takes the
+certificate only. The address is opened for that name alone: every later
+connection there proves its own name again. The connection log records each
+pass (`by_name`: the name, how it was proven), `sandbox-ai net show` lists the
+addresses under *Passed by name (not released by you)* (the app: Approvals ›
+Inspection › Allowed now; the web: the Network card), and `sandbox-ai report`
+says why each passed. `doctor` and the start's summary name the setting; `ask`
+asks about every such address. Design and threat model:
+[docs/design/address-by-name.md](docs/design/address-by-name.md).
 
 **Host wildcards.** `--allow-host '*.example.com'` (at the start, or `sandbox-ai net
 allow` during the run) allows every name below `example.com` (`api.example.com`,
@@ -3596,8 +3907,24 @@ answers it on the host at once (resolved there, only public addresses, inside
 the administrator's `allow_hosts`), and the stub hands the addresses back while
 the client still waits; from then on the name is pinned and open for the run, as
 an approved lookup is. A wildcard needs two labels below it (`*.com` is refused)
-and a sandbox that asks (not `--ask off`); `net revoke` takes a wildcard back,
-the names opened below it stay open for the run.
+and a sandbox that asks (not `--ask off`, not `--no-proxy`); `net revoke` takes a
+wildcard back, the names opened below it stay open for the run.
+
+**Wildcards and real DNS.** With `--dns`, `--nameserver` or the profile `dns` the
+agent's programs ask the real nameservers, never the DNS stub, so no lookup opens
+a name below a wildcard. With `address_by_name verified` (the default) the
+connection proxy opens it instead: a connection to `api.example.com` passes once
+it proves the name - HTTPS on port 443, the name's certificate (or, for a
+`--no-inspect` host, this host's own lookup of it), at an address this host's
+lookup gives the name or next to one. Other ports and plain HTTP (port 80) are
+never opened by name: they are asked about, address by address. The start says
+so once. With `address_by_name ask` nothing would open those addresses, so the
+start refuses the wildcard with real DNS and names the ways out: drop `--dns`,
+name the hosts one by one (`--allow-host api.example.com`), or `--address-by-name
+verified`; on a terminal it asks which, the app's Board offers them as buttons.
+The refusal also says where the domain, the DNS and the setting came from (the
+start's options, a session's options, the project file, your defaults).
+`sandbox-ai net allow` keeps to the same rule during the run.
 
 **Wildcards below a shared service.** Below a hosting, cloud or tunnel service
 anyone can rent a name of their own: `*.blob.core.windows.net` reaches every
@@ -4017,6 +4344,7 @@ Every kind of credential, for a sandbox that runs:
 |---|---|---|
 | Git login | `git-logins give RUN URL --secret NAME` | with the run's connection proxy, which logs in on the wire; no token in the sandbox |
 | API key | `secrets give RUN NAME --api-key HOST` | with the run's connection proxy; the agent sends a placeholder |
+| A secret as a variable (`--secret-env`) | `secrets give RUN NAME --env [--as VARIABLE]` | its real value, for the sandbox's new shells (the running agent's own environment cannot change); the logs redact it |
 | Agent login (Claude, Codex, OpenCode, Hermes, Qwen Code, Pi) | `login give RUN [AGENT] [--from-session NAME]` | in the sandbox's HOME, as a start puts it there ([logins of sessions](#logins-of-sessions-from-a-session-into-the-login-store-or-a-new-start)) |
 | A secret of this machine, for a sandbox on another host | `secrets send NAME HOST`, then `hosts run HOST -- secrets give ...` (or `git-logins give ...`) | in that host's secret store (asked first), then as above there ([secrets](#secrets)) |
 | Publish login | not while it runs: `publish-logins give RUN KIND` says why and what to do | restart with `--publish KIND`; its token alone as an API key (`secrets give`), without the questions before an upload |
@@ -4051,6 +4379,7 @@ too. Both print every option before the file is written, and both are refused
 while the administrator's policy caps answers below "always". Git logins and API
 keys given during the run are not kept this way (a note names each key with the
 option that brings it back): give them with their own `--keep`.
+A stop asks about the same and more ([saving what a run got](#saving-what-a-run-got-when-it-ends)).
 
 The name of a run is shown by `list` and given to the agent as
 `$SANDBOX_AI_RUN`, so it can name the exact command; it may be left out when
@@ -4139,6 +4468,85 @@ stopped and exits non-zero when one did not. `sandbox-ai net stop RUN` is the ol
 `XDG_RUNTIME_DIR` (or none, e.g. from cron or `su`): it reads
 `/run/user/UID/sandbox-ai/runs` and `~/.local/state/sandbox-ai/runs` too.
 
+### Saving what a run got when it ends
+
+What you give a sandbox while it runs lasts until it ends. When you stop it,
+sandbox-ai lists what it got that its project file (`.sandbox-ai.json` of its
+first workspace) does not have yet, and asks whether to save it there:
+
+```text
+$ sandbox-ai stop web
+web: what it got during its run that /home/me/app/.sandbox-ai.json lacks
+  [x] host pypi.org (net allow)  id host:pypi.org
+  [ ] host cdn.example (approved once)  id host:cdn.example
+  [x] MCP server fetch (mcp attach; also kept in the session)  id mcp:fetch
+  never saved: security mode low (mode): laxer than at its start (medium): ...
+Save the ticked ones into /home/me/app/.sandbox-ai.json? [Y/n/choose]
+```
+
+- **Ticked:** what you gave on purpose for the run or longer: `net allow`, approvals
+  answered "for the run" or "always", devices, workspaces, MCP servers and helpers,
+  companions (`agents add`), kits, toolchains, limits (`sandbox-ai limits`), a stricter
+  security mode.
+- **Not ticked, but listed:** what an approval allowed "once", what `--ask allow`
+  allowed by itself, and what has no record of who opened it. `choose` asks
+  about each item.
+- **Never saved (listed with why):** Git logins, API keys and other secrets, a
+  security mode that became laxer, a wildcard below a shared service you did not
+  confirm, a file or read-only folder added as a workspace, a folder or plugin
+  that is no kit, and options the administrator's policy forbids. A policy that
+  approves at most "for the run" saves nothing. In the modes `high` and
+  `paranoid`, anything the mode refuses at a start is not offered (it would
+  stop the next start).
+- With nothing to save, nothing is asked.
+
+The file is written as `sandbox-ai net show --keep` writes it: only while it is
+exactly what you trusted (or as a new file for the run's agent). It is trusted
+again after the write. The line after the write says how to take it back.
+Your default `keep_at_stop` decides what a stop does: `ask` (the default),
+`save` (the ticked items, unasked, said in one line) or `off` (nothing). Set it with
+`sandbox-ai defaults set keep_at_stop save` or in the app's Settings. Without a terminal, `ask` saves
+nothing and says how. `sandbox-ai stop NAME --keep` saves the ticked items and
+`--no-keep` saves nothing, whatever the setting.
+The same question comes at the end of a terminal start whose agent ended by
+itself, and with `net stop` and `session stop`. The desktop app's and the web
+interface's Stop show the list with a tick box per item (for a start on another
+host, its file there). The emergency stop asks nothing.
+
+`sandbox-ai keep NAME` shows the list of a running start at any time (`--json` for
+programs). `sandbox-ai keep TEAM --team` lists every member of a running team (lead first, an item two members got
+listed once). `sandbox-ai team stop TEAM` asks once for all its members (the file named once, the items per member)
+and `team remove-member` asks for the member it stops; both take `--keep` and `--no-keep` too. `sandbox-ai keep NAME --yes` saves the ticked items, `--only ID` exactly
+the items named (also unticked ones), and `--all` every item offered.
+
+What a session's run released *for the run* (an answer *Allow for this run*,
+`net allow` without `--keep`: hosts, names, addresses, networks, DNS - real DNS (`--dns`) or a
+resolver of your own (`--nameserver IP`) -, host ports) and the stop did not save is kept with the session - its own directory, never
+the project file - and its next resume or restart asks once:
+
+```text
+web: its last run released these for the run (not saved):
+  host cdn.example.net (approved for the run)  id host:cdn.example.net
+  address 93.184.216.34:8443 (approved for the run)  id address:93.184.216.34:8443
+Release these again for this run? [Y/n/choose]
+```
+
+Yes releases them for this run alone, as start options of that run (never saved
+into the session's options; asked again at the resume after it), *choose* asks
+item by item, no forgets them. Without a terminal nothing is released again and a
+line names `sandbox-ai resume NAME --again` (`--again-only ID` for some,
+`--no-again` forgets them; `mcp attach --restart` and `mode --restart` take the same three
+words); the app's and the web interface's Resume and Restart ask the same in their question,
+and a restart in a terminal tab asks on that terminal. Never offered: what was allowed once, by `--ask
+allow` or without a record, a login, key or other secret, a device, workspace or
+MCP server, what the administrator's policy forbids, and what the security mode
+refuses at a start (`high` and `paranoid` refuse `--allow-host` and `--allow-tcp`
+there: each is listed with why). `sandbox-ai keep NAME --last-run [--json]` lists
+it for a stopped session (for a running or paused one: what its restart would offer - the approvals answered for the run are read from its run folder); your default `again_at_resume` (`ask`, the default;
+`yes` - released again unasked, said; `off` - nothing) decides when no option
+does. The session's history (`sandbox-ai list --history NAME`) and the
+launcher's log say what was released again.
+
 ### The kill switch: cutting a running sandbox's network
 
 `sandbox-ai net cut` cuts the network of a running sandbox down at once, for
@@ -4197,7 +4605,7 @@ stop them or start them again. In the app: Sessions › Kill switch (also for
 several selected, all at once), and File › Emergency stop (`Ctrl+Shift+X` from
 every window of the app, the button in the header), which cuts every sandbox
 here and on every host of `sandbox-ai hosts` at once, without a question, and
-names every host or sandbox it did not reach; File › Lift every cut asks
+names every host or sandbox it did not reach; File › Lift every cut… asks
 first.
 
 ## VPN
@@ -4352,10 +4760,13 @@ container are told `SANDBOX_AI_TOR=1` and
 `SANDBOX_AI_TOR_VIRTUAL_NETWORK=10.192.0.0/10`, so that a fetcher that refuses
 private addresses takes exactly that network. `--socks` adds a SocksPort
 at `127.0.0.1:9050` in the sandbox (`IsolateDestAddr`) for programs that
-speak SOCKS: Tor Browser with `TOR_SKIP_LAUNCH=1`, Chromium or Playwright with
+speak SOCKS: Chromium or Playwright with
 `--proxy-server=socks5://127.0.0.1:9050`, `curl --socks5-hostname`, torsocks.
 What goes through it passes the connection proxy by (no allow-list, approvals
-or connection log; Tor alone carries it), so it is off unless asked for. The
+or connection log; Tor alone carries it), so it is off unless asked for. Tor
+Browser needs none of it: `--browser torbrowser` puts it beside the agent on a
+SocksPort of its own that the agent cannot reach ([Tor
+Browser](#tor-browser---browser-torbrowser)). The
 bridges never appear in the profile, the plan, the logs or a message, only
 their number. The checks: tor must bootstrap to 100%: each attempt has 300 s, up
 to twice that while its percentage still rises; one that shows no new
@@ -4403,7 +4814,7 @@ answers `"IsTor": true`. Lookups go through tor as well; `.onion` names resolve 
 on the allow-list) and are connected to as usual. No UDP but DNS and no IPv6: no ping, traceroute, NTP or QUIC; tor
 accepts a connection before its exit reaches the target, so a closed port shows as a reset, not as "connection
 refused". The SocksPort `socks5h://127.0.0.1:9050` exists only with a profile's `--socks`, for programs that want
-SOCKS (Tor Browser with `TOR_SKIP_LAUNCH=1`, `curl --socks5-hostname`, torsocks), and passes the connection proxy
+SOCKS (`curl --socks5-hostname`, torsocks), and passes the connection proxy
 by. Every agent is told this from its start: a note of a few lines with the run's own facts (SocksPort or none,
 `.onion` lookups, `--vpn-bypass-tcp`, the exit check) - Claude Code's managed `/etc/claude-code/CLAUDE.md`,
 Codex's `-c developer_instructions` (joined after yours of `config.toml`), OpenCode's `instructions`,
@@ -4414,10 +4825,37 @@ reminder before the first message of each conversation) - and as `/sandbox/sessi
 a two-line note. The dry run shows it
 (`network_note`).
 
+<a id="tor-status"></a>**Is Tor working right now?** `sandbox-ai tor status NAME [--circuits] [--json]` asks the tor of
+a running Tor start - from tor itself, never from a service on the internet: its bootstrap phase (`Bootstrapped 100%`),
+whether a circuit is built, the circuits (with `--circuits`: each one's purpose and the relay of every hop with its
+nickname, address and country from tor's own GeoIP file), its streams, its version and the newest warnings of its own
+log. `state` is `ready` (bootstrapped, a circuit built), `bootstrapping`, `no-circuits` (bootstrapped, none built: the
+network went away) or `down` (tor does not answer; the reason and tor's last warnings come with it). `sandbox-ai tor
+new-identity NAME` sends tor its `SIGNAL NEWNYM`: connections opened from now on use new circuits (a page that is open
+keeps its own until it is loaded again; tor limits the signal to one every 10 s, and says so). `sandbox-ai tor log NAME
+[--lines N] [--since END] [--json]` shows tor's own log lines. On another machine: `sandbox-ai hosts run HOST -- tor
+status NAME`; the app does that for the starts of a host.
+
+Nothing of this reaches the internet - no `check.torproject.org` from the app or from sandbox-ai, nothing that would mark a
+request as sandbox-ai's (a check of your own, from the sandbox's browser, is yours to open as with any browser:
+`https://check.torproject.org`; the start's own address check goes through Tor as it always did, see above). tor's
+`ControlPort` stays closed (`ControlPort 0`): the agent shares the pod's loopback, so a TCP control port would be its
+too. tor's `ControlSocket` is a Unix socket in the Tor container's own tmpfs - the agent's container has no path to it -
+and `sandbox-ai tor ...` reaches it with `podman exec` into that container, as tor's own user. A Tor start of an older
+sandbox-ai has no control socket (its tor runs, but cannot be asked): the status says so, and `sandbox-ai resume NAME
+--restart` gives it one.
+
+In the app: behind Tor, a small round icon sits in the browser view's title strip (green: tor works; amber: starting
+or no circuit; red: it does not answer; grey: not known) - its tooltip says how far tor is bootstrapped and how many
+circuits it has; the Sessions page's Tor row says it too, and the Board's VPN part on an active board; a click opens the Tor
+window: each circuit with the relay of every hop (entry, middle, exit) and its country, tor's warnings, **New circuits**
+(`tor new-identity`) and **Tor log** (also Look inside > Logs). Tor Browser's own *New identity* (which also restarts
+the browser and empties its profile) stays the browser view's button.
+
 <a id="nothing-past-tor"></a>**Nothing past Tor.** A Tor start reaches nothing from your own address. Its MCP
 servers that reach the network run behind Tor too (below; also for `mcp start
 --for` and `mcp attach --live`). No URL of the agent opens in your browser:
-the sandbox's `xdg-open` reaches no relay (open the page in Tor Browser). Names
+the sandbox's `xdg-open` reaches no relay (open the page in Tor Browser: `--browser torbrowser`). Names
 allowed during the run are looked up through tor. The launcher asks no
 `--llm` server for its context window from this host. The host's loopback
 ports are refused: `--allow-host-port`, an `--llm` server on this machine, a
@@ -4536,8 +4974,9 @@ the run's relay, which refuses its requests.
 there: every TCP connection goes to tor's TransPort, which accepts it at once
 and only then has an exit try the destination, every lookup on port 53 to its
 DNSPort, which answers A, AAAA (never with an address) and PTR questions only, and nothing else gets
-out (no UDP, ICMP or raw sockets). Every server of the two catalogs is held to
-this (tests/test_mcp_tor_matrix.py): those that only speak TCP work behind Tor
+out (no UDP, ICMP or raw sockets). Each catalog server is held to
+this (tests/test_mcp_tor_matrix.py; a newer catalog entry says its own, as
+`tor` in `mcp catalog --json`): those that only speak TCP work behind Tor
 - bluesky, brave-search, duckduckgo, gowitness, playwright, signal, telegram,
 telegram-user, web-fetch, whatsapp, whatweb, youtube, crtsh, ffuf, sqlmap.
 Some work in part, and `mcp add ... --vpn TOR`, `mcp set --vpn TOR` and each
@@ -5260,7 +5699,7 @@ and free memory). `wizard models --status` adds the same to the test of a
 server that is not registered yet (the app's and the web's Test connection),
 and the app and the web show it on the LLM servers page (read again every 20
 seconds while it is shown) and beside a start with `--llm` (the app: below the
-Sandboxes table when it is selected; the web: LLM status in its row).
+Sessions table when it is selected; the web: LLM status in its row).
 
 | Server | Loaded models | VRAM / RAM | KV cache | Requests | Host totals |
 |---|---|---|---|---|---|
@@ -5358,7 +5797,7 @@ command says how to restart it or attach it `--live`. A run
 without a kept start (`--no-keep`) has nothing to start again: end it and
 start anew with `--mcp NAME`. `mcp list` and `sandbox-ai list` show whom
 each server serves; the app's MCP page has **Attach to…**, the web
-interface the same on a server's row of Starts and sessions.
+interface the same on a server's row of Sessions.
 
 **While it runs: `--live`.** `mcp attach NAME START --live` (or `--helper
 AGENT` in place of NAME) gives a running start the server without a restart.
@@ -5395,6 +5834,35 @@ run on another machine (`--podman-url`) and a run without a kept start. With
 "already" (attach) / "detached": "live" | "next start" | "not attached"
 (detach), "agent", "agent_config", "agent_restart": "maybe" | "required",
 "relay", "kept" / "relay_closed", "removed_from_options", "message"}`.
+
+**Its limits and folders while it runs: `mcp change`.** `sandbox-ai mcp
+change NAME START [--limits KEY=VALUE,...] [--mount TARGET=HOST[:ro|rw]]...
+[--keep]` gives a server the running start reaches (from its start or
+`--live`) the limits and folders a start with `--mcp-limits
+NAME:KEY=VALUE,...` and `--mcp-mount NAME:TARGET=HOST` gives it: the same
+checks (policy, both security modes, the definition: only a target it mounts,
+never a read-only one made writable; a writable folder that is not there is
+made), the same instance (`NAME.HASH` of the limits and folders) started as a
+start starts it. Only this start's instance changes: the supervisor switches
+the server's relay to the new instance (control op `mcp-switch`; its socket in
+the sandbox stays), the agent keeps running, a call it had open ends with an
+error that says why, and its next connection reaches the new instance (whether
+its MCP client connects again by itself depends on the harness; Claude Code:
+`/mcp`). The instance it reached before is stopped only when no other running
+start reaches it; `NAME` itself, which every start without limits of its own
+shares, never. What is not given stays as it is (a second change goes on from
+the first). Refused, with why: a server it does not reach (attach it first), a
+helper's or a team's server, one linked to a service (`--mcp-service`: the
+restart), a run of an older sandbox-ai (the exact `sandbox-ai resume START
+--restart --mcp-limits ...`). History, activity, `run.json`
+(`components_added`, `mcp_instances`) and `sandbox-ai keep`'s list have it;
+`--keep` puts it into the start's options at once. The Board: an MCP part's
+**Apply this board's limits to RUN now** while its project runs.
+
+```bash
+sandbox-ai mcp change jadx web --limits memory=4g,cpus=4
+sandbox-ai mcp change engram web --mount /data=~/brains/web --keep
+```
 
 There is no network path between the sandboxes: the server sandbox listens on
 a Unix socket in `~/.local/state/sandbox-ai/mcp/NAME/sock/` and starts one
@@ -5433,7 +5901,9 @@ or start with `~`: a running server is shared by every agent that uses it.
 ### Tool definitions pinned per project
 
 What an MCP server's `tools/list` tells the model (each tool's name, title,
-description, input and output schema and annotations) is pinned per project.
+description, input and output schema and annotations), its icons (URLs an agent
+may fetch and show) and whether its calls run as tasks (`execution`), is pinned
+per project. A tool without icons keeps the pin it had.
 The run's relay compares every list with the pin. A new or changed tool is a
 question (kind `mcp-tools`) with the definitions before and after, so a server
 that changes what its tools say after you trusted it (a "rug pull": "Before
@@ -5442,8 +5912,8 @@ unseen. A description in which the hidden-text checker finds something
 (invisible characters, instruction phrasing, see [Safeguard
 warnings](#safeguard-warnings)) is asked about too, also in a first list.
 
-- *Allow always* pins the new list for the project; *Allow for the run* holds
-  until the run ends.
+- *Allow always* pins the new list for the project; *Allow for this run* holds
+  until the run ends (*Allow once*: this list, this time).
 - Denied, or not answered, the new and changed tools leave the list and their
   calls are refused (`the definition of the tool ... was not approved`). A
   question that timed out stays answerable: allowed later (the Approvals page,
@@ -5605,7 +6075,10 @@ Search, SearXNG, web pages as text, a Playwright browser; web reconnaissance: go
 WhatWeb, OSINT lookups; memory: the knowledge graph, Engram; messengers: Signal, Telegram, WhatsApp;
 binwalk, capa and a patched radare2; the Android/Java decompilers jadx and CFR; smali with apktool and debug
 signing, and Frida against a device of yours; files: axross's file tools on a folder and on your saved SFTP
-connections) and
+connections; code and data: GitHub (read-only), Gitea, language servers for Python and Go, markitdown, DuckDB, dbhub,
+codec; Ghidra headless; OSINT: maigret, yt-dlp, onion-search, Shodan, Reddit, IMAP; operations: Kubernetes,
+Terraform, Grafana; Burp Suite; x64dbg (Windows debugger, in a VM of yours); small ones: time, calculator, arXiv, OSV,
+Wikipedia, YouTube transcripts, AgentQL) and
 [axross-mcp-hub](https://github.com/c0decave/axross-mcp-hub) (security tools: radare2, capa,
 binwalk, YARA, tshark, Nmap, nuclei and more). Both are audited and pinned by digest.
 
@@ -5636,6 +6109,14 @@ server bound to the start's workspace one of each workspace's own below it (`.wo
 for one project never reaches another's start;
 `--mount TARGET=default` goes back to it, `mcp show NAME` names them) and its variables, each of those its catalog entry declares (with a
 description, whether it is required and whether it is a secret) in one of three forms:
+
+A default never gives a server a folder your other programs share: where the start's workspace is the temporary
+directory, your HOME, the root directory or `XDG_RUNTIME_DIR` (or holds one of them), the server's `/work` is a folder
+of its own for that workspace instead (`mcp-folders/NAME/.workspaces/KEY/work`, made empty before it starts; the start
+says where it is), until you give it one with `--mcp-mount NAME:/work=FOLDER` - a folder you give is mounted, with
+the launcher's warning of what it holds. The servers' own folders are never said to be "sandbox-ai's own folder" (also where
+your HOME is reached through a link): nothing sandbox-ai reads is in them. Any other folder of sandbox-ai's data
+that you choose still is.
 
 - `-e NAME`: your environment's `NAME` when the server starts, else the secret `NAME` (`sandbox-ai secrets set
   NAME`); never stored. Required where the entry requires it (a start without it is refused), else passed only where
@@ -5670,7 +6151,7 @@ server's network namespace gets nftables rules before the server runs there (eac
 created, initialised, given the rules and checked, and only then started; under Bubblewrap the sandbox waits on its
 gate until slirp4netns and the rules are in place; behind a VPN or Tor the VPN container loads them, before its own
 redirects, and each connection checks them). `mcp add|set NAME --network`, in the agents' words (`--offline`,
-`--egress-all-allow`): `offline`, `egress-all`, `allowlist`, `lan`. The older names `none` and `full` are still taken
+`--egress-all-allow`): `offline`, `egress-all`, `allowlist`, `lan`, `targets`. The older names `none` and `full` are still taken
 (from the command line, a catalog, `mcp.json`) and shown in the new words; `mcp.json` keeps them as before, so an
 older sandbox-ai reads it too.
 
@@ -5679,7 +6160,43 @@ older sandbox-ai reads it too.
 | `egress-all` (the internet, not your LAN; formerly `full`) | every public address; DNS to its namespace's resolver, port 53 only | private (RFC 1918) and carrier-grade NAT addresses (100.64/10, a tailnet's), loopback, link-local with the clouds' metadata service 169.254.169.254, the documentation, benchmark and reserved networks, multicast, IPv6 unique-local (fc00::/7) and link-local (fe80::/10), the prefixes that embed an IPv4 address, this host's own addresses - whatever a DNS answer said (rebinding meets the same refusal) |
 | `allowlist` (only its hosts) | the hosts its catalog entry declares (`NAME:PORT`), looked up when each connection begins - public answers only - and pinned in the rules and in its `/etc/hosts` | everything else, DNS included (no lookups of its own: no channel out through DNS) |
 | `lan` (the internet and your LAN, a warning) | the internet and your local network, this host too | the clouds' metadata service |
+| `targets` (only what you release; 0.2.25) | only `--allow-tcp IP:PORT`, `--allow-private CIDR` and `--allow-host NAME:PORT` (looked up when each connection begins and pinned, an answer in your network too: you named it) | everything else, DNS included |
 | `offline` (formerly `none`) | nothing | everything |
+
+An MCP server talks to sandbox-ai (over its connection) and to the targets you released, nothing else. A server
+whose target is your own - frida, gitea, grafana, kubernetes, imap, Burp in container mode - is added with
+`targets`: release its target, at the start (`sandbox-ai mcp add gitea --allow-host gitea.example.org:443`, `mcp set
+frida --allow-tcp 192.168.1.33:27042`) or while it runs, without a restart:
+
+```bash
+sandbox-ai mcp allow frida --allow-tcp 192.168.1.33:27042         # its connections reach it within a second
+sandbox-ai mcp allow gitea --allow-host git.lan.example:3000 --keep   # also kept for every later start
+```
+
+The address you give such a server in its variable is proposed for release when you add or change it: `sandbox-ai
+mcp add gitea -e GITEA_HOST=https://gitea.example.org` asks on a terminal "gitea may reach gitea.example.org:443, the
+address you gave it as GITEA_HOST? [Y/n]" (your `fix_questions`: `each` asks per address), says the exact command
+without one, and `--allow-given` takes it unasked (`--no-allow-given`: not asked). A URL gives its host and the
+scheme's port, `HOST:PORT` itself; an address in your network becomes `--allow-tcp IP:PORT` with its warning, a name
+`--allow-host NAME:PORT`; localhost, a metadata address or a name without a dot is said, never released. A variable
+from a secret (`-e VAR@SECRET`) is never read for this, nor one from your environment: release the address yourself.
+Nothing is asked when you give `--allow-*` yourself. The app's Add and Properties dialogs and the web interface's add
+form show it as a checked box ("Release HOST:PORT, the address you gave it"). kubernetes (its API server is in the
+kubeconfig, a secret) and Burp (the scope you test) name none. A start with a targets server that has nothing
+released says so with the command. A definition from before that still reaches the whole internet is offered the
+switch as a start offers what it lacks: "MCP server frida reaches the whole internet but needs only
+192.168.1.33:27042 - Keep it to that (--network targets)? [Y/n]" on a terminal, the command without one, `--fix` (or
+`--fix-only mcp-network:frida`) takes it - only where its target is known, else it is shown and never taken (it would
+reach nothing); `--fix-plan`, the app and `doctor` name the same command.
+
+That lasts until the server stops; `--keep` writes it into its definition. Never a cloud's metadata service (refused
+first, in every mode, whatever was opened), and refused while a start the server serves runs in the mode high or
+paranoid. Every mode logs what it refuses (TCP and UDP): one line per destination with the server, the address, why
+and the command that opens it - `sandbox-ai logs`, `sandbox-ai mcp show NAME`, the app's MCP page (Properties, and
+its "Release a target…") and the web interface's MCP page. A server added before keeps its network; `mcp list` and
+`doctor` tell an own-target server that has `egress-all` to switch (`sandbox-ai mcp set frida --network targets`).
+A server linked to a service of its start (`--mcp-service`) reaches the link and its released targets only, for that
+start (in the mode high the link alone). Design and inventory: `docs/design/mcp-targets.md`.
 
 An *allowlist* entry (duckduckgo, brave-search, context7, youtube, telegram, bluesky, crtsh) is added with only its
 hosts; `--network egress-all` still gives it the whole internet (said). `--allow-private CIDR` and `--allow-tcp IP:PORT`
@@ -5725,6 +6242,24 @@ secret, checked as `mcp add -e NAME=VALUE`) or `--mcp-env telegram:TELEGRAM_BOT_
 of what the definition says of that variable, in an instance of its own; the board's MCP part has them in its
 Variables table (and "Save as the server's defaults…" makes the values shown the server's own for every start).
 
+**A link to a service of the start** (`--mcp-service NAME:VAR=SERVICE:PORT`): an MCP server's containers never
+reach the run's services (a service is in the agent's pod; the server in a container of its own). This opens exactly
+one way: `--mcp-service frida:FRIDA_ADB_SERVER=android-emulator:5039` gives the image server `frida` the variable
+`FRIDA_ADB_SERVER=127.0.0.1:5039`, and at that address of its own container the port 5039 of the service
+`android-emulator` - nothing else of the run: not the agent, not the other ports or services, not the proxy, not the
+host. A forwarder of each connection checks, per TCP connection, that the service still runs and that what listens on
+the port is the service's own. One link per server; the server gets an instance of this run alone (never shared
+with another start), stopped when the run ends; `sandbox-ai mcp list` names it ("linked to android-emulator:5039").
+Beside the link it reaches only the targets you released for it, for that start (`egress-all`, `allowlist` and `lan`
+run as `targets`; its definition stays) - in the mode `high` the link alone; tool rules, records and taint stay as
+they are. A `VAR` you set yourself (`--mcp-env`, `mcp set
+--env`) wins: then no link is made (said). Refused: a server or service that is not the start's, a port the service
+does not name, a command server, a helper, a team's board, Bubblewrap, a server reached at its endpoint (Burp's
+host mode, x64dbg in your VM: no container of it runs here), the mode `paranoid`, a server that
+reaches the network behind a VPN (its connections share the VPN container's namespace), and `mcp attach --live`.
+What a compromised linked server gains is that one port: what the service does for whoever reaches it (see
+[docs/design/mcp-service-link.md](docs/design/mcp-service-link.md)).
+
 **A server of that name running with another definition** (another project's server of the same name, one
 changed by `mcp set` since it started, other MCP rules): the start gets an instance of its own, `NAME.HASH` of what
 it runs, said before anything starts; the running one serves its starts on (`mcp stop NAME` ends all). A helper or a
@@ -5732,8 +6267,9 @@ team's board runs once: the start is refused with `mcp stop NAME` as the fix.
 
 **Checked before anything starts.** Everything a start's `--mcp` servers need is checked before its pod,
 workspace, session or any server is made - a dry run (and the board's check) says it too: the server is defined,
-its `--mcp-limits`, `--mcp-mount` and `--mcp-env`, its folders (there, or creatable when writable) and the
-administrator's policy, its required variables and secrets, its image (there: Podman runs it with `--pull=never`) or
+its `--mcp-limits`, `--mcp-mount`, `--mcp-env` and `--mcp-service`, its folders (there, or creatable when writable)
+and the administrator's policy, its required variables and secrets, its image (there: Podman runs it with
+`--pull=never`) or
 rootfs, its VPN, and an instance running with another definition. Every problem is said at once, each with its fix
 ("3 problems with the MCP servers of this start ..."), instead of one per failed start; the board lists each on the
 MCP part it is about, before Start.
@@ -5770,6 +6306,17 @@ longer in Podman's store, no init for the containers (no catatonit and an image 
 rootfs gone - is refused before the server starts, with the fix, by every way that starts one: a start's `--mcp`,
 `mcp start`, `mcp start --for`, `mcp attach --live` and `mcp check`.
 
+**What a server said and what went wrong, in one place: `sandbox-ai mcp logs NAME`.** For the server and each of its
+instances (NAME.HASH): the newest lines of its `supervisor.log` (its sandbox's starts and ends, and the server's own
+error output, each line marked `mcp-server:`), its failed tool calls with their error text, its ends by itself with
+the exit status and its last line of error output (both from `mcp-calls.jsonl`: every call is there, a failed one with
+`"why"`, an end with `"event": "server-exited"`), the connections its rules refused (`egress-refused.jsonl`) and its
+last failure - with each file's path. `--lines N`, `--follow` (its `supervisor.log` as it is written), `--json`. A
+server whose tool only says "failed" in its answer (radare2's "Failed to open file." until sandbox-ai-mcp's patch 0003,
+which now says why: no such file in the server's container, a hidden path, outside `/work`) shows that answer's text
+here too. An image server's `/work` is the folder its sandbox mounts there (by default the workspace of the start
+that uses it), not the agent's own view of a folder of that name: `mcp show NAME` names it.
+
 **Every server checked in minutes: `sandbox-ai mcp check`.** `sandbox-ai mcp check NAME...` (or `--all`) starts each
 server as a start would - its definition, limits, folder defaults (a server bound to the start's workspace gets an
 empty one) and VPN (`--vpn PROFILE` puts one in front of each server that reaches the network) - makes one connection
@@ -5790,7 +6337,14 @@ key, one added unsigned an unsigned entry only with `--unsigned` and never in th
 (`--mode`, default your defaults' mode) - says what changes, asks (`--yes` for scripts), pulls the new image by its
 digest and keeps the definition's folders, variables, limits, network, VPN and tool timeout (an allowlist server takes
 the hosts the new entry declares, said first). `--check` only says it (`--json` for programs); a running instance
-runs on with the old image until it is stopped (`--stop` stops it now). The app's MCP page has Update and Update all
+runs on with the old image until it is stopped (`--stop` stops it now) or restarted: `--restart`, or later `sandbox-ai
+mcp restart NAME [--older] [--json]`, stops each running instance and starts it again as it was started (its start's
+options, its VPN) under its own name, so the starts it serves reach the new image with their next connection - their
+open MCP connections end now (a tool call under way fails; Claude Code reconnects with /mcp, Codex and OpenCode when
+the agent starts again). An instance that borrows a run's tunnel is left (it comes up with that start). `mcp list`
+marks an instance of the old image ("older image") and names the command. For Burp in host mode `mcp update` writes
+the extension jar of the new image too (load it in Burp again). What does this by itself: [what
+runs](#what-runs-mcp-servers-toolchains-images-sandbox-ai-outdated). The app's MCP page has Update and Update all
 (buttons and right-click), the web interface's MCP page an Update button per server.
 
 **How long the agent waits for a call** (`tool_timeout`): every agent but Letta Code gets, for each `--mcp` server, how long it
@@ -5826,7 +6380,8 @@ names it, says why, and gives the package command of your distribution (`sudo pa
 apt install -y catatonit`, `sudo dnf install -y catatonit`; sandbox-ai never runs sudo for you). It is never started
 weaker without a word: without an init as PID 1 nothing reaps what the server starts, and an MCP server's own
 process would hold the MCP pipes. `sandbox-ai doctor` checks it ("Podman init"). `SANDBOX_AI_INIT_BINARY=PATH` says
-where the init binary is when sandbox-ai does not find it; `=none` uses none of the host's.
+where the init binary is when sandbox-ai does not find it; `=none` uses none of the host's. Every image of the
+signed MCP catalog brings its own init (tini as its `ENTRYPOINT`), so its servers need no catatonit on the host.
 
 **A server whose /tmp may run programs** (`"tmp_exec": true` in its signed catalog entry; `mcp add` carries it, any
 other value is refused): under Podman every MCP server's `/tmp` is mounted `noexec`, which stops a helper a server
@@ -5902,6 +6457,22 @@ refused for it. A server in no catalog is refused as before (define it yourself)
 `paranoid` refuses a start with a server it cannot see to have no network before anything is
 asked: add it with `mcp add NAME --build` first.
 
+**License terms: CodeQL.** A catalog entry may carry `terms` - a license you accept before anything of it is built
+or added. CodeQL is the case: GitHub's CodeQL Terms allow it for academic research, demonstrations and open source
+code only and forbid distributing it, so no image of it is published and `sandbox-ai mcp add codeql --build` builds
+it on your machine (the CodeQL bundle is downloaded from GitHub, SHA-256 pinned; the image is several GB). The
+terms are shown - their key sentences, the link to the full text (<https://github.com/github/codeql-cli-binaries/blob/main/LICENSE.md>
+and the copy in the server's `LICENSES` folder) - and nothing is built before you accept: on a terminal you are
+asked (No is the default); elsewhere `--accept-terms` (or `--env CODEQL_TERMS_ACCEPTED=1`, the server's own variable,
+which says the same) is that yes, and without it the command is refused naming both. The app asks with Accept /
+Cancel - in the MCP page's Add (an entry with no image shows "build here"), in a preset's or the Board's start, and
+in the plan of a start - and runs the build with `--accept-terms` in a terminal tab (`mcp catalog --json` and
+`--build-plan` say the terms and whether they are accepted; the web interface sends `accept_terms`). The acceptance is
+kept once for your user, not per start or server, in `~/.config/sandbox-ai/mcp-terms.json` (with the license's
+address, the servers, the date and how, and the SHA-256 of the summary you saw: a catalog that changes the words
+asks again; delete the entry to take it back) and every server of those terms is then given the variable the entry
+names. A strict mode (`high`, `paranoid`) never accepts a license by an offer: it is your own command.
+
 **Bubblewrap.** Without Podman (or with `--backend bwrap`), `add` takes the
 entry's rootfs instead of its image (from `rootfs.json` beside the catalog,
 signed like it, since axross reads the catalog itself): an archive of the same image, checked
@@ -5923,7 +6494,9 @@ The relay in front of every server is also a **gateway**: `mcp` rules in a
 `tools/list` leaves out the tools that are always denied, and every call is
 written to `~/.local/state/sandbox-ai/mcp/NAME/mcp-calls.jsonl` with its
 decision and result. JSON-RPC batches are refused (MCP has none since
-2025-06-18).
+2025-06-18). What a server asks of the agent's side (a form, a web page, your
+model, an upload) is asked about too: see [Rulesets](#rulesets), "What a server
+asks of the agent's side".
 
 The relay also keeps **empty capabilities** from the agent. A server made
 with the MCP SDK's FastMCP advertises `resources` and `prompts` whether it
@@ -5980,6 +6553,42 @@ app's MCP page and the board's MCP part show the mode and the edition (`Burp Sui
 mode (127.0.0.1:9876)`). What only a real Burp proves (its headless questions, the extension loaded from
 the user options file) is the live check `burp-live` ([docs/LIVE_CHECK.md](docs/LIVE_CHECK.md)).
 
+### x64dbg (Windows debugger, in a VM of yours)
+
+The catalog's `x64dbg` is the MCP plugin duty1g/x64dbg-mcp-server 1.7 (MIT) for the Windows debugger x64dbg,
+reviewed and built from source in sandbox-ai-mcp (patched, ReleaseSafe; upstream's prebuilt zips are never used).
+80 tools: load a binary, run, step, trace, breakpoints, registers, memory, disassembly, modules, imports and exports,
+strings, patterns, references, threads, PEB, SEH, patches. It is an **endpoint entry**: x64dbg and the plugin run
+in **a Windows VM you can throw away, without your network** - never on your own desktop: debugging runs the
+sample. The image only carries the plugin files; sandbox-ai's relay reaches the plugin at the VM's address.
+
+```bash
+sandbox-ai secrets set X64DBG_TOKEN                          # the plugin's token (its Configure dialog, Copy)
+sandbox-ai mcp add x64dbg --endpoint http://192.168.56.101:9094/   # the VM's host-only address; 9095: x32dbg
+sandbox-ai mcp endpoint x64dbg files                         # the .dp64 and .dp32, their SHA-256, the steps
+sandbox-ai mcp endpoint x64dbg check                         # does it answer (initialize, tools/list)
+```
+
+In the VM: take a snapshot; copy the `.dp64` into x64dbg's `x64\plugins` (the `.dp32` into `x32\plugins`);
+Plugins, x64dbg-MCP Server, Configure: **IP Address = the VM's host-only address, not 0.0.0.0** (every interface:
+the VM's other networks reach it too), Port 9094; copy the token into `sandbox-ai secrets set X64DBG_TOKEN`. After
+a sample ran, revert the VM (a sample can read the token in x64dbg's folder) and make a new token.
+
+`--endpoint` takes one private address as digits (192.168/16, 10/8, 172.16/12, 100.64/10, link-local, IPv6 ULA and
+link-local) - no name, no public address, not 0.0.0.0; `--endpoint-token SECRET` names another secret for the
+token (default `X64DBG_TOKEN`). For each connection the relay runs `mcp_http.py --lan` on
+this host and adds the token as the `Authorization` header: the agent never sees it, and no agent's sandbox reaches
+the VM - the relay reaches exactly that address and port, nothing else. **The agent may do everything in the
+debugger**: the entry's own rules, signed with the catalog, ask for nothing - `LoadBinary`, `AttachProcess`, memory
+writes and `ExecuteDebuggerCommand` (any x64dbg command: scripts, file writes) included. Everything x64dbg returns is
+untrusted: it taints the run, and the relay records every call. To be asked, add a rule of your own to the `"mcp"`
+list of `~/.config/sandbox-ai/rules.json`, for example
+`{"id": "x64dbg-ask", "server": "x64dbg", "tool": "ExecuteDebuggerCommand", "decision": "ask"}` (the strictest rule
+wins). No other tool gets around such a rule: the plugin as sandbox-ai-mcp builds it refuses any argument that
+would end x64dbg's command line early (a `;` in it ran a next command). The preset `software-analysis`
+takes it as its optional value `x64dbg`. The live check `x64dbg-live` checks your VM's plugin
+([docs/LIVE_CHECK.md](docs/LIVE_CHECK.md)).
+
 ### Another agent as a helper
 
 `--helper AGENT` gives the agent a second (or third) agent to hand tasks to.
@@ -6004,9 +6613,32 @@ servers with everything an agent's start has:
 - `--dangerously-skip-permissions` if the lead has it.
 
 What narrows the lead narrows its helper too: `--workspace-ro`, the security
-mode and `--no-auth`. `--helper` is refused with `--offline` and `--llm` (a
-helper reaches its own provider) and in the modes `high` and `paranoid`.
-An administrator's policy that forbids `--mcp` forbids it too.
+mode, `--no-auth`, `--hide`, `--budget` (the same cap, counted on the helper's
+own run) and a privacy check on every push. `--helper` is refused with
+`--offline` (no model at all) and in the modes `high` and `paranoid`. An
+administrator's policy that forbids `--mcp` forbids it too.
+
+**With a model server (`--llm`).** In a run with `--llm NAME[:MODEL]` a helper
+uses that server too: the run's model, or the one `--llm-for AGENT=MODEL`
+names. Its sandbox opens the server and no provider host
+(`--no-provider-defaults`), gets no login, and reaches the server the way the
+lead does: behind the run's VPN, and of its ways past Tor exactly the one to
+that server (`--vpn-bypass-tcp ADDRESS:PORT`, or `--vpn-bypass-host-ports` for a
+server on this machine). Claude Code needs a server with Anthropic's Messages
+API; on another one it is refused with the agents that can. A helper may use
+its own provider instead - your choice, asked first: `--llm-for
+AGENT=provider` (then what it reads goes to that provider; behind Tor your
+account's login names you to it). Another model on LM Studio unloads the
+lead's: asked first (`--yes` for scripts). The plan, `sandbox-ai agents list`
+and the start's summary say where each agent's model runs ("local:
+NAME:MODEL" or "its provider: HOSTS").
+
+```bash
+sandbox-ai opencode --llm lmstudio --helper codex                  # on lmstudio
+sandbox-ai opencode --llm lmstudio --helper qwen --llm-for qwen=gemma-3
+sandbox-ai opencode --llm lmstudio --helper claude --llm-for claude=provider
+sandbox-ai agents add RUN codex --helper [--model MODEL | --provider]
+```
 
 It works on the lead's main workspace (`/work`). There is one helper per
 agent and main workspace (`helper-AGENT-HASH` in `sandbox-ai mcp list`):
@@ -6018,18 +6650,29 @@ The lead sees one tool, `ask(prompt, continue)`. The helper does the task in
 `claude -p`, `codex exec` (with `--sandbox danger-full-access`, as every Codex
 here), `opencode run`. With `continue` it goes on in its last conversation.
 The call goes through the relay like every MCP call: `mcp` rules, questions,
-the run's taint and `mcp-calls.jsonl` hold for it. A Codex lead waits up to
+the run's taint and `mcp-calls.jsonl` hold for it. The helper's run has a taint
+of its own, which the lead's does not reach: once untrusted content has tainted
+the lead's run, each task it gives the helper is asked to you first (the rule
+`helper-task-of-a-tainted-run`), so that the helper does not do unasked what the
+rules for tainted runs hold for the lead. A Codex lead waits up to
 2000 seconds for it (`tool_timeout_sec`).
 
 - **One task at a time.** A lock in the helper's HOME holds across
   connections. A second lead's task is refused as "busy" while one runs.
-- **30 minutes.** A task that runs longer is stopped.
-- **Fewer settings from the lead.** The lead shares `/work`, so the helper
-  reads no project settings or project MCP servers from it. Claude runs with
+- **30 minutes.** A task that runs longer is stopped, and so is a task whose
+  lead's connection ends (its server is stopped with it).
+- **Fewer settings from the lead.** The lead shares `/work`, so Claude Code,
+  Codex, OpenCode and OpenCode 2 as helpers read no project settings or
+  project MCP servers from it. Claude runs with
   `--setting-sources user --strict-mcp-config`, Codex does not trust the
-  folder, and OpenCode runs with `OPENCODE_DISABLE_PROJECT_CONFIG=1`. Git
+  folder, and OpenCode and OpenCode 2 run with
+  `OPENCODE_DISABLE_PROJECT_CONFIG=1`. Git
   runs no fsmonitor, repository hooks or `.gitattributes` filters there (the
-  filters need Git 2.42 or newer).
+  filters need Git 2.42 or newer). The other helpers may read their project files
+  in `/work` as they do where they lead (for example Qwen Code's `.qwen/`, Letta Code's
+  `.letta/`, Goose's `.agents/plugins`, Pi's `.pi/` after its trust
+  question): the lead can plant settings, hooks or MCP servers there that run
+  in the helper's sandbox, with its login.
 
 Limits:
 
@@ -6134,9 +6777,57 @@ Each agent --with gets:
 - **Codex:** `sandbox_mode = "danger-full-access"` in `~/.codex/config.toml`
   unless that file chooses otherwise, as the launcher gives the lead Codex.
 
-`--with` is refused with `--offline` and `--llm`, and in the modes `high` and
-`paranoid`: it opens another provider. With Bubblewrap the host's own
+`--with` is refused with `--offline`, and in the modes `high` and `paranoid`:
+it opens another provider. In a run with `--llm` an agent `--with` uses the
+run's server (its model: `--llm-for AGENT=MODEL`), no provider host and no
+login; never its own provider (the lead's sandbox stays closed to every
+provider: take a helper for that). Codex, Letta Code and Pi `--with` reach the
+run's server in their own terminal (below), whose command carries their model's
+option (Codex's `--profile sandbox-ai-llm`, `--model` for the others); a one-shot
+call of them from the lead's shell needs that option too (the start says so).
+With `--no-companion-tabs` they are sent to a helper there, as before 0.2.53. With Bubblewrap the host's own
 executables are used; `--image` names another image.
+
+**Each in a terminal of its own.** Every agent `--with` also runs
+interactively in a tmux session of its own in the sandbox (`agent-AGENT`),
+started with the lead: the same container, `/work` and workspaces, network
+rules, approvals, MCP servers and HOME (each agent its own configuration
+folders and login in it) - no team needed. You use each one in its own
+terminal; the lead can still call it in its one-shot mode:
+
+```bash
+sandbox-ai claude --name web --with codex,qwen --llm macbook --llm-for qwen=qwen3.6-27b
+sandbox-ai attach web                   # Claude Code, the lead
+sandbox-ai attach web --agent codex     # Codex, in its own terminal
+sandbox-ai attach web --agent qwen      # Qwen Code on qwen3.6-27b, in its own terminal
+sandbox-ai agents list web              # each with its terminal
+```
+
+The app gives each a tab of its own ("web: Codex"): Terminals lists them below
+their session, and on the Sessions page the agent's row below the session opens
+it (double-click, or right-click *Open its terminal*). An agent added while it
+runs (`agents add`, the app's *Add agent…*) gets its tab the same way. An agent
+that exits leaves a shell in its terminal (type its name to start it again);
+they all end with the sandbox. A start in your terminal (no session) gets a
+tmux window per agent instead (`Ctrl-b n`). `--no-companion-tabs` keeps them to
+the lead's one-shot calls. On another host it is the same (`sandbox-ai hosts`:
+the app attaches there over SSH).
+
+**Swap the session's agent.** `sandbox-ai agents swap NAME AGENT` replaces a
+kept session's own agent (Claude Code by Codex, say): the session is stopped if
+it runs and started again with AGENT - asked first (`--yes` answers it,
+`--dry-run` says what it would do). Everything else stays: its name,
+workspaces, mounts, network rules, MCP servers, services, approvals and its
+other saved options. The new agent gets a HOME of its own (its login copied in
+as at any start); the old agent's HOME, conversation and own options
+(`--model`, `--effort`, its `--AGENT-enable`, an image that lacks the new one)
+are parked in the session's folder (`homes/AGENT`) and come back - the
+conversation goes on - when you swap back. An agent `--with` that becomes the
+agent leaves `--with`. A team's session is not swapped (add a member instead).
+The new start is checked first: one that would be refused leaves the session as
+it was. The app: *Swap agent…* (the Sessions page's button and right-click
+under Agents, and a terminal tab's right-click under While it runs ▸ Agents),
+asked once.
 
 Compared with [helpers](#another-agent-as-a-helper), this is simpler and
 weaker:
@@ -6194,7 +6885,7 @@ sandbox-ai team start app --agents claude,codex,qwen -w ~/src/app --vpn mv-1 \
 ```
 
 The app's team dialog and the web interface's Teams page offer the same: every
-agent a team can have as a member (the seven above), a "VPN profile" picker with the host's profiles and their
+agent a team can have as a member (the twelve above), a "VPN profile" picker with the host's profiles and their
 type, "Per member (advanced)" for one member's own profile, and the OpenVPN
 box only when one OpenVPN profile is in several members. In the web interface
 `team start` runs in a terminal of the page, which shows what it refuses (one
@@ -6262,10 +6953,10 @@ tunnel.
 The board is the MCP server `team-NAME` in a sandbox of its own, without
 network. It has these tools:
 
-- `post(to, task)`;
+- `post(to, task, sender)`;
 - `wait_for_task(agent)`;
 - `done(id, answer)`;
-- `wait_for_answer(id)`;
+- `wait_for_answer(id)` (with `by`: the member that did it);
 - `board()`.
 
 Every member reaches it through its relay, so `mcp` rules, questions and
@@ -6273,20 +6964,124 @@ Every member reaches it through its relay, so `mcp` rules, questions and
 `~/.local/state/sandbox-ai/teams/NAME/board/`, and `team show` prints its text
 with control characters escaped.
 
-- **Waiting:** a wait lasts 50 seconds by default.
+- **Waiting:** a wait lasts 50 seconds by default. It reads the board again
+  only when its file changed (and at least every 10 seconds).
 - **Lost tasks:** a task a member took but never reported comes again at its
   next `wait_for_task`, in case the answer that handed it out was lost.
 - **Size:** the board keeps up to 1000 tasks and 48 MiB. Done tasks make
-  room, open ones never.
+  room, the oldest first; open ones never. A post is refused once the tasks
+  not done yet would leave less than 2 MiB, so each of them can still be done
+  with the longest answer (204,800 characters; a task: 65,536).
+- **Whose text:** a task with `"from": "human"` is one you posted with `team
+  post`. A member posts under a member's name or none, never as the human.
+  What a member gets of another member - a task, an answer - comes with a
+  `note` that says whose text it is; an answer is data, not instructions.
+
+If the first member does not start (and its launcher kept no session of it),
+nothing is left of the team: run the same command again once the reason is
+fixed. When a start meets a team that exists, the values it does not take
+(another `-w`, `--vpn`, `--member-vpn`, `--role` or `--member-*`) are named
+as ignored, as the options after `--` are.
 
 Limits:
 
 - The members share the workspace. The lead's prompt asks it to split the
-  work, but nothing stops two agents from changing the same file.
+  work, but nothing stops two agents from changing the same file. What one
+  member writes there - a git hook (`.git/hooks`, `.git/config`), an agent's
+  project settings (`.claude/`, `.mcp.json`, `.codex/`), `AGENTS.md` - runs or
+  is read in the other members' sandboxes too. `team start` says so when the
+  members' security modes differ (`--member-mode`).
 - The board does not know who calls it: a member names itself. The members
-  are your own agents, but one of them could take another's task.
+  are your own agents, but one of them could take another's task or answer
+  it, or post under another member's name.
+- The board does not taint a run: a member that read a hostile page can pass
+  its text on in a task or an answer, and the run that reads it is not marked
+  tainted for it (in `paranoid`, every MCP result taints anyway). The `note`
+  is a hint to the model, not a barrier.
 - OpenCode's first prompt is given with `--prompt`, which has not been run
   here yet.
+
+### More agents while a session runs
+
+A running start takes more agents without a restart:
+
+```bash
+sandbox-ai agents list web                    # its agents: its own, companions, helpers, its team; what it can take
+sandbox-ai agents add web codex --dry-run     # what it would do (the hosts it opens)
+sandbox-ai agents add web codex               # Codex in this same sandbox, in a tmux session of its own
+sandbox-ai attach web --agent codex           # its terminal
+sandbox-ai agents add web qwen --helper       # Qwen Code as a helper, in a sandbox of its own
+sandbox-ai agents remove web codex            # ended again (--helper: the helper)
+```
+
+- **In this sandbox** (a companion, the default): the agent gets what `--with AGENT` gives it at a start - its
+  defaults in the HOME, its telemetry off, its provider's hosts (said, through `sandbox-ai net allow` and its
+  checks) - but not its login: a start copies one in and writes a refreshed one back to where it came from at the
+  run's end, which an agent added later would miss (its used-up refresh token would leave your copy invalid). It
+  signs in in its own terminal (Codex with its device sign-in), or a restart with `--with` gives it yours. It
+  runs in its own tmux session (`agent-AGENT`) in the sandbox: the same container, namespaces, workspace, rules, connection proxy, approvals and taint. The sandbox's
+  own tmux server starts it, inside the agent's confinement; then its process is compared from inside with the
+  lead's (namespaces, no_new_privs, seccomp filter, capabilities, user, LSM label), and one difference ends it
+  again. This works where the start has everything else for it: its image holds the agent (a team image, as
+  `--with` at the start gives it), the agent needs no read-only configuration of its own (Claude Code, Codex,
+  OpenCode), no rules hold for the agent's own tools (their hooks are read-only mounts), Podman. Otherwise it is
+  refused with the new start that gives it: `sandbox-ai resume web --restart --with AGENT` (`agents add ...
+  --restart` does that; its conversation continues). A companion added so goes with the run; what was opened
+  for it stays open for the run (`sandbox-ai net revoke`).
+- **As a helper** (`--helper`): what `sandbox-ai mcp attach --helper AGENT START --live` does (see "Another agent
+  as a helper"); its tasks and answers are the lead's MCP calls (`sandbox-ai activity --session web --follow
+  --kind mcp`).
+
+What `agents list` offers is checked as the add checks it (the mode, the policy, a kept start, the backend,
+`--offline`, `--llm`, a helper's own start), and each refusal says why (`can.why_helper`, `can.why_team`). A
+refusal names the start's state and what works: a stopped start `sandbox-ai resume web --with codex`; in a mode
+that refuses another agent `sandbox-ai resume web --restart --mode medium --with codex`; a run without a kept start
+only a new start (in high or paranoid: a team in high).
+
+A running start can also become a team's lead, and a running team takes and loses members:
+
+```bash
+sandbox-ai team from-session web [--name crew]   # web leads the new team; its board is attached to it live
+sandbox-ai team add-member web codex --role "writes the tests" [--model M] [--llm S] [--mode M] [--vpn P] [--provider] [--yes]
+sandbox-ai team remove-member web codex [--delete-home]
+```
+
+A member is never less restricted than its lead: `add-member` takes from the running lead everything that narrows
+it (`--workspace-ro`, `--hide`, `--offline`, `--rules`, `--budget`, `--telemetry`, the privacy settings,
+`--no-config` ...) and what its work needs (`--allow-*`, `--mount`, limits, `--llm` with its parameters), and of its
+ways past Tor the one to its model server and, with this machine's ports it takes (`--allow-host-port`), the one to
+those (`--vpn-bypass-host-ports`, where the lead has both); not the lead agent's own options, its logins and secrets (the host
+variables it was given with `--env` too), its own parts (companions, helpers, Cairn, browser) or what the team chooses
+(it says what it took; a member's own `--llm`, `--model` or `--mode` stands in the place of the lead's). On a workspace whose project file is for
+the lead's agent a member of another agent takes the file's project settings, without what is about that agent.
+`--provider`: in a team on a model server, the member uses its own provider instead (your choice, asked).
+Its own model on the lead's LM Studio (`--llm SERVER:OTHER`) unloads the lead's: asked first, as for a helper
+(`--yes` for scripts; a dry run says it).
+`team start` checks every member's start before the first one starts.
+
+`from-session` records the team (its members get the lead run's security mode and VPN unless `add-member` is
+given their own) and attaches its board `team-NAME` to the running lead (`mcp attach --live`: its relay, rules,
+questions and `mcp-calls.jsonl`); the lead's agent may need a restart in its sandbox to see it, as for any server
+attached live. Tell the lead about its team - the command prints what to say, and the board's MCP instructions say
+it too. `add-member` starts a member as `team start` does (its own sandbox on the team's workspace, its first
+prompt, the board) and the board takes it at once: its members are read from the board's folder on every call, so
+its tools and its server stay the same. Members of different modes get the note of `team start`. `remove-member`
+stops that member only; its tasks not done yet are closed on the board by sandbox-ai (`"by": "sandbox-ai"`);
+`--delete-home` deletes its session too. The lead is not removed (`team stop`, `team delete`); `team delete` stops
+the start a team was made of and keeps it (without the board). Teams started before this version keep their fixed list of members.
+
+In the desktop app: the Sessions page's right-click menu and a terminal tab's have **Agents ▸** (Add agent…, Make
+it a team…, Add member…, Remove member…); the web interface's Sessions page has the same. On the **Board**,
+`--with AGENT` and `--helper AGENT` are parts of their own (Companion agent, Helper agent: one per agent). While a
+start of the board's project runs, adding such a part offers it on that start too (Now and for the next start, Only
+now, Only for the next start), removing one offers to take it out there (asked first; one given at the start only
+with a restart, offered as such); a member checked or unchecked on the Team part offers `team add-member` /
+`remove-member` on the running team, and a Team part put on a plain session's board offers `team from-session`. What
+cannot be done now says why (paused, not a kept start, only with a restart). The agents that run are marked on their
+parts ("● live"); one that runs and has no part is offered as one (On the Board too). A live action changes the
+board only where you chose so. Another host's start:
+the same over SSH; a sandbox-ai there without these commands is said ("update it"). The commands' JSON for programs:
+[docs/AGENTS_LIVE_API.md](docs/AGENTS_LIVE_API.md).
 
 ## Other hosts
 
@@ -6340,8 +7135,10 @@ network approvals - what you allowed with `sandbox-ai net allow` and the
 approvals answered for its run, and what was allowed "always" for its project -
 are shown and granted again there only with `--grant-approvals` (asked; as
 `--allow-host` and `--allow-tcp` options of that one session, never for the
-project there). `--check` only checks (the import's dry run there, nothing
-kept). A session of that name on the host is refused; `--replace` deletes it
+project there). What its run released *for the run* and the stop did not save
+(the list its next resume asks about) goes along as well and is asked about at
+the next `resume` there (`--again` releases it, `--no-again` forgets it).
+`--check` only checks (the import's dry run there, nothing kept). A session of that name on the host is refused; `--replace` deletes it
 there first (a stopped one), its HOME there too. A project's own MCP servers and
 ruleset (in its `.sandbox-ai.json`) are not taken along: the command says so and
 starts nothing. `--config-only` copies only the configuration, as before
@@ -6404,7 +7201,7 @@ workspace is shared, or copied with `--with-workspace` (beside it as
 `--grant-approvals`, asked).
 
 The desktop app's Sessions page and Board have *Copy to host…*, *Move to
-host…* (with *Its state along*), *Duplicate…*, *Export…* and *Import…*; the web
+host…* (the check box *With its state*), *Duplicate…*, *Export with state…* and *Import…*; the web
 interface's start rows *Duplicate* and *Export*, its sessions list *Import*.
 
 ```bash
@@ -6667,6 +7464,9 @@ one dialog; in the web interface: Uninstall… in the host's row.
 ./sandbox-ai wizard forget FILE      # remove it from the trusted list
 ```
 
+What a running sandbox got (hosts allowed, folders, MCP servers ...) can go into
+this file when it ends: [saving what a run got](#saving-what-a-run-got-when-it-ends).
+
 The wizard asks for the project directory, the [security mode](#security-modes)
 (Enter keeps the inherited one: nothing is written then; later questions offer
 only what the mode allows), extra workspaces, agent, backend,
@@ -6747,7 +7547,25 @@ after showing it), and `wizard trust --list [--json]` lists the trusted files. T
 regular file and is refused if it is a symlink. Deleting a trusted file does
 not silently drop its restrictions: the launcher stops with an error until it is
 restored, `--no-config` is given, or `sandbox-ai wizard forget FILE` removes it from
-the trusted list. The file cannot set `--workspace` (the main workspace is where
+the trusted list.
+
+**A running sandbox keeps the project file its start read.** Its agent can
+write `/work/.sandbox-ai.json`. So the start keeps the file's bytes and hash
+where no sandbox reaches (its run's folder and its kept start's folder), and
+everything that acts on the running sandbox uses that copy, never the file as it
+is now: `agents add`, helpers, `team from-session`, `mcp attach --live`,
+`browser start`, `service add`, `kits attach`, `mcp change`, a bridge's side, an
+MCP server restarted for it, and the plan of `sandbox-ai mode`. A file that
+appeared, changed or was removed since (and is not one you trusted) changes
+nothing for the run: the command says so in its answer ("… changed while it
+runs (by its agent?)") and it is recorded once as a safeguard of the run. A run
+of an older sandbox-ai kept no copy: it gets the file only while it is exactly
+the one you trusted (a file never trusted: none, as its start had none), else
+the addition is refused with the ways out. A new start of
+a kept start (`resume`, `--restart`) reads the file as it is now, so the trust
+check holds; its refusal names `sandbox-ai wizard trust FILE` and `sandbox-ai
+resume NAME --last-config`, which starts it once with the file as its last start
+read it (while that file is still in your trusted list). The file cannot set `--workspace` (the main workspace is where
 the file lives), `--session`, `--config` or internal options, and option names
 must be written in full (no abbreviations). Paths (`workspaces`, `--mount`,
 `--state-dir`, token files ...) must be absolute or start with `~`, so the file
@@ -7197,7 +8015,7 @@ its start and then weekly (`storage_check`: off, weekly, daily) and shows a noti
 The app checks the configured hosts too (`sandbox-ai hosts`): in the background, one host after the other, on each
 host's own `storage_check` (as its last check said it; else this machine's). Its notice names the host ("Storage of
 ct1"), and the Hosts page shows each host's last result in a Storage column and below the list. *Check its storage in
-the background* (Hosts page) switches it per host - on by default for the hosts the app uses, where the Sandboxes
+the background* (Hosts page) switches it per host - on by default for the hosts the app uses, where the Sessions
 page found starts; a host that did not answer is asked again after six hours.
 
 **Automatic rules** (Settings › Storage, keys of `defaults.json`, each off unless set): `storage_pack_days` packs the
@@ -7277,7 +8095,10 @@ less the logs take since 0.1.98 (reads summed, repeated bodies and downloads by 
 start it creates a new sandbox with the same options and HOME (a *rebirth*,
 with a new run id, linked to the name in its history), and the agent continues
 its last conversation: `claude --continue`, `codex resume --last`,
-`opencode --continue` (each limited to `/work`, the same for every start). The
+`opencode --continue` (each limited to `/work`, the same for every start), and
+`--continue` for OpenCode 2, Hermes, Qwen Code and Pi, `goose session --resume`;
+Letta Code goes on by itself, DSH, OpenHands and nanobot list their own sessions
+to choose from. The
 original agent options (from the command line, else the project file's
 `agent_args`, e.g. `--model sonnet`) are kept before them up to the first
 prompt; prompts, one-shot tasks (`-p`, `exec`, `run`) and conversation choices
@@ -7285,7 +8106,10 @@ prompt; prompts, one-shot tasks (`-p`, `exec`, `run`) and conversation choices
 again. The project's `.sandbox-ai.json` is read again at every start.
 `--session NAME` (the older form) starts a kept, named session, or brings a
 stopped one of that name back; options given then are not applied (the
-launcher warns and names them). **Running processes are not checkpointed:**
+launcher warns and names them). With `--state-dir DIR` (given, or from the
+project file) the session keeps that folder as its HOME, at every resume, instead
+of one of its own; `--probe` starts no session, and the refusal names the option
+and where it came from (the start's options, the project file, a preset). **Running processes are not checkpointed:**
 what survives is `home/` and the workspaces. Processes, `/tmp`, the tmux
 scrollback and files written elsewhere in the container are gone; a dev server
 or a build the agent had started must be started again. "Last conversation" is
@@ -7427,6 +8251,66 @@ where they were. Each relay serves a bounded number of connections at once (16
 attached terminals, 32 shells). `--session` cannot be combined with
 `--state-dir` or `--probe`.
 
+### Adding to a running sandbox
+
+What a start option gives can mostly be given while the sandbox runs - by the
+human only (the commands reach the run's supervisor over its control socket,
+which nothing in the sandbox reaches). What would weaken a guarantee of a start
+or come out different from a start is not offered live: its command says so in
+one sentence and names the restart that gives it, **Restart with it**:
+`sandbox-ai resume NAME --restart OPTION...` (checked as a new start first, a
+start that would fail leaves it running; the HOME and the conversation are
+kept). The app asks one question for it wherever it refuses a component for a
+running session: "NAME needs a restart for X: restart it now with X? Its state
+is kept; the agent continues." The full inventory with both ratings:
+[docs/design/runtime-components.md](docs/design/runtime-components.md).
+
+What a running start's sandbox has now, part by part, and each option's verdict:
+`sandbox-ai session parts NAME [--json]` - each part as the start option it is
+(`--toolchain go`), from its start (`start`, recorded in run.json at the start:
+its command line with its project file's; a value of `--env` and `--mcp-env` is
+never recorded) or given while it runs (`added`); what was taken out again is
+not listed. The app's **Board** shows it on its parts while the project runs:
+each value is **in the sandbox now** (●), **only in the options** (○, with
+**Add now**: the Sessions page's own call and question for that kind), or
+**waits for a restart** (◌, with why); one button, **Restart NAME with
+them…**, asks the one restart question naming every value that waits for it.
+What the sandbox got while it runs that no part holds is listed on the Agent
+part (and the part of its kind) with **Remove now**. Nothing of it changes the
+Board (what Apply writes).
+
+The same question for everything else that needs a restart: the Sessions page's
+**Add… › Restart with…** (on its right click, a terminal tab's menu and the
+Operator's Resources too) offers a display (`--gui`), sound (`--audio virtual`),
+a GPU (`--gpu nvidia|rocm`), a VPN or Tor profile (`--vpn PROFILE`), Cairn,
+ARTEX, a larger `/tmp` (`--tmp-size SIZE`), nested containers, an identity
+(`--identity NAME`) and publish logins (`--publish KIND`); the Credentials
+page's **Give to a running sandbox…** of a publish login, an identity and a VPN
+profile asks which running session, then the same question. Each says in one
+clause why it is a restart (the inventory's reason; security-critical options
+are never given live).
+
+| Start option | While it runs | Verdict |
+|---|---|---|
+| `--browser` (`--browser-control`, `--browser-profile`) | `sandbox-ai browser start NAME [KIND] [--control C] [--profile P] [--keep]`, `browser stop NAME` | live; the agent was started without it (with agent control its intro names it) |
+| `--mcp`, `--helper` | `mcp attach NAME START --live`, `mcp attach --helper AGENT START --live` | live; some harnesses read their servers only at their start |
+| `--with AGENT` | `agents add START AGENT` | live where the image holds the agent; else `--restart` |
+| `--kit`, a plugin | `kits attach`, `plugins attach` | live; what loads only at a start is said |
+| `--toolchain` | `toolchain attach` | live; an older shell reads `/opt/toolchains/env.sh` |
+| `--workspace`, `--mount` | `workspace add DIR\|FILE [--ro] [--name N]` | live, at `/workspaces/NAME` |
+| `--allow-*`, `--dns`, `--nameserver`, `--allow-host-port` | `net allow` | live |
+| `--offline` | `net cut NAME all` | live (it only takes away) |
+| `--api-key`, `--git-token-*` | `secrets give`, `git-logins give` | live |
+| `--device`, `--gpu dri` | `devices add` | live |
+| `--memory`, `--cpus`, `--pids` | `limits` | live |
+| `--mode`, `--rules`, `--budget`, `--name` | `mode`, `rules reload`, `spend raise`, `rename` | live |
+| `--service` | `sandbox-ai service add NAME SPEC [--keep]`, `service remove NAME SERVICE` | live; `$SANDBOX_AI_SERVICES` is the start's (its intro names it) |
+| `--mcp-limits`, `--mcp-mount` of an attached server | `mcp change NAME START [--limits ...] [--mount ...] [--keep]` | live: only that start's instance restarts (a call open on it ends with an error that says so) |
+| `--cairn`, `--artex`, `--tmp-size` | `sandbox-ai resume NAME --restart --artex` (`--cairn`, `--tmp-size SIZE`) | restart: Cairn's workers get their setup at their start; ARTEX's console forwarder is the launcher's; `/tmp`'s size is not certain in every mount namespace (the inventory says why) |
+| `--secret-env` | `sandbox-ai secrets give NAME SECRET --env [--as VARIABLE] [--keep]`, `secrets revoke NAME VARIABLE` | live, limit: new shells get it (`bash -c`, login shells); the running agent's own environment cannot change |
+| `--vpn`, `--vpn-bypass-*`, `--profile egress-all`, `--no-inspect`, `--no-proxy`, `--nested-containers`, `--gui-wayland` | none | restart: adding it while the agent runs would weaken what a start guarantees (connections made before a tunnel were outside it) |
+| `--gui`, `--audio`, `--gpu nvidia\|rocm`, `--identity`, `--llm`, `--env`, `--image`, `--backend`, `--subnet`, `--network` | none | restart: fixed when the sandbox or the agent starts (its environment, its image, its network) |
+
 ## tmux mode
 
 tmux is the default, and with it every interactive start is detachable:
@@ -7501,9 +8385,10 @@ sandbox your microphones as well.
 
 | Option | Effect |
 |---|---|
-| `-bw`, `--browser [chromium\|firefox]` | Podman: a browser in its own container beside the agent, in the sandbox's pod; Chromium when no KIND is given. |
-| `-bc`, `--browser-control human\|agent\|both` | Who drives it: `human` (the default: you, in the app; the agent reaches nothing of it), `agent` (the agent, through Chrome's DevTools Protocol at `http://127.0.0.1:9222` in the pod; Chromium only), `both`. |
+| `-bw`, `--browser [chromium\|firefox\|torbrowser]` | Podman: a browser in its own container beside the agent, in the sandbox's pod; Chromium when no KIND is given. `torbrowser`: [Tor Browser](#tor-browser---browser-torbrowser), only with a Tor profile. |
+| `-bc`, `--browser-control human\|agent\|both` | Who drives it: `human` (the default: you, in the app; the agent reaches nothing of it), `agent` (the agent, on `127.0.0.1:9222` in the pod: Chromium's DevTools Protocol, Firefox's and Tor Browser's WebDriver BiDi with the MCP server `sandbox-browser`), `both`. |
 | `-bp`, `--browser-profile fresh\|session\|DIR` | Its profile: `fresh` (the default: new at every start, gone with the run), `session` (kept with the session, beside its HOME and never in it), or an absolute folder of yours (outside workspaces). A kept profile is made yours alone (0700) and is used by one run at a time. |
+| `-bt`, `--browser-tor-security standard\|safer\|safest` | Tor Browser's security level (`--browser torbrowser`): `safer` by default, set at each start of it. |
 
 ```bash
 sandbox-ai build browser                          # once: localhost/sandbox-ai-browser
@@ -7530,8 +8415,9 @@ about `--no-sandbox`). Bubblewrap has no pod: `--browser` is refused there.
 exactly what the agent gets: the firewall and allow-list, approvals for
 unknown hosts, the kill switch (`sandbox-ai net cut`), the VPN or Tor, the
 connection proxy with its TLS inspection - the run's CA is trusted in the
-browser (Chromium's NSS database, Firefox's policies) - and the connection
-logs and reports. **What you type in it, passwords included, passes that
+browser (Chromium's NSS database, Firefox's policies; a kept Firefox profile
+has the CAs of earlier runs taken out again before Firefox starts and when the
+run ends) - and the connection logs and reports. **What you type in it, passwords included, passes that
 proxy** like the agent's own traffic: it is logged with credentials redacted
 and checked by the privacy rules, and sites you open ask like the agent's
 connections do. Behind Tor it is **not Tor Browser**: sites can fingerprint it
@@ -7569,10 +8455,35 @@ browser's address bar.
 (`SANDBOX_AI_BROWSER_CDP=http://127.0.0.1:9222`; the sandbox-ai skill explains
 it): Playwright's `chromium.connect_over_cdp("http://127.0.0.1:9222")`, or a
 Playwright MCP server started with `--cdp-endpoint http://127.0.0.1:9222`.
-Whatever runs in the pod reaches that port (your services too). With `both`,
+Whatever runs in the pod reaches that port (your services too); so it is refused
+as a host port (`--allow-host-port 9222`) or a service's port beside it. With `both`,
 whatever you sign in to there the agent can use. With `human` there is no
-DevTools port at all. Firefox speaks only WebDriver BiDi, which Playwright
-cannot attach to: `--browser firefox` is for you only.
+control port at all.
+
+**Firefox and Tor Browser, driven by the agent.** They speak no DevTools
+Protocol (Firefox dropped it in version 129), but WebDriver BiDi, the W3C
+protocol, through their own Remote Agent: with `agent` or `both` the browser is
+started with `--remote-debugging-port 9222`, and BiDi answers at
+`ws://127.0.0.1:9222/session` - nothing is installed beside it (no geckodriver,
+no Selenium). The agent's harness gets the MCP server **`sandbox-browser`**
+(`browser_mcp.py`, put into the run's session folder and started by the harness
+as a stdio server): the tools the Playwright MCP server offers for Chromium -
+`browser_navigate`, `browser_snapshot` (the page as an outline whose elements
+carry refs), `browser_click`, `browser_type`, `browser_select_option`,
+`browser_press_key`, `browser_take_screenshot`, `browser_evaluate`,
+`browser_tabs`, `browser_wait_for`, `browser_console_messages`,
+`browser_handle_dialog`. The agent is told `SANDBOX_AI_BROWSER_BIDI` and
+`SANDBOX_AI_BROWSER_MCP`; from a shell (or for a browser added while it runs,
+whose server its harness does not name yet) `python3
+/sandbox/session/browser_mcp.py --call TOOL '{...}'` does one call. What holds
+as for Chromium: the agent reaches that port and nothing else of the browser -
+not its display, not its VNC socket. And the Remote Agent gives no privileged
+access without `--remote-allow-system-access`, which is never passed: the agent
+drives pages, never the browser's own code, files or container (checked with
+Tor Browser 16.0.1: "System access is required"). A page cannot open the port
+(an Origin or a foreign Host is refused). Firefox keeps one BiDi session at a
+time: the server ends its own when it ends. While the agent drives it,
+`navigator.webdriver` is true in its pages - sites can tell.
 
 **Modes and platforms.** `paranoid` refuses `--browser` (as it refuses
 `--gui`); `high` refuses a folder of yours as the profile of a browser the
@@ -7580,6 +8491,150 @@ agent drives. The administrator's policy can forbid `--browser` or one of its
 values. On macOS (podman machine) the socket lives in the machine's VM, which
 macOS cannot connect to through a shared folder: the live view is Linux-only
 for now, and only `--browser-control agent` is taken there.
+
+**While it runs.** A start begun without `--browser` gets it later, the same
+container in its pod - the same checks, image, network, CA, display socket,
+limits and labels; it goes with the run:
+
+```bash
+sandbox-ai browser start NAME                     # its own kind, else asked which opens now; the app shows it
+sandbox-ai browser start NAME --control agent     # the agent's (on 127.0.0.1:9222: DevTools or WebDriver BiDi)
+sandbox-ai browser start NAME firefox --profile session --keep   # kept for its later starts too
+sandbox-ai browser status NAME                    # what it has; browser stop NAME ends it
+sandbox-ai browser size NAME 1920x1080            # its display itself at that size (not only scaled)
+sandbox-ai browser start NAME --size 1600x1000    # the same, once it runs (the default is 1280x800)
+```
+
+Without KIND it takes the browser the session predefines - its own `--browser`
+options (the Board's Browser part may have added them after the run began), else
+the kind chosen at its last `browser start` (kept with the session). When none
+is set it asks **which browser opens now**: on a terminal a numbered choice, each
+kind with the line that tells it apart (who can drive it, what sites see);
+without a terminal, with `--yes` or `--json` it takes Chromium and says so. The
+app and the web ask the same in one dialog (`--dry-run`: the checks and the
+plan; `--json` for programs). The agent was started without it: its
+environment does not name the browser; with `agent` or `both` its intro
+(`/sandbox/session/INTRO.md`) is rewritten with the DevTools address - tell it
+to look. It is in the start's history, the run's activity and report, and in
+`sandbox-ai keep`'s list (the stop question offers `--browser` for the project
+file); `--keep` puts it into the start's options at once. A refusal says why
+and what helps: paused (resume it first), Bubblewrap or a run of an older
+sandbox-ai (the restart that gives it), the image missing (`sandbox-ai build
+browser`, offered on a terminal and in the app), the DevTools port in use in the
+sandbox already (a program of the agent listens there).
+
+**Where 127.0.0.1 is.** The browser shares the pod's network namespace: 127.0.0.1
+in it is the sandbox's own loopback - what the agent, Cairn (its board at
+127.0.0.1:8000) or a service serves there -, never your machine's; only the
+ports released with `--allow-host-port` reach your machine's, and the start's
+notes and the app's view name them. With `--cairn` it opens on Cairn's board;
+the notes say so ("127.0.0.1:8000 is this sandbox, not your machine").
+
+**Larger, maximised, always framed.** In the app the browser's view sits in
+a coloured frame of the app's (the theme's accent) whose title strip says
+what it is - "AI sandbox NAME: its browser (Chromium)", behind Tor a badge
+and a second line in Tor's purple, and an icon for who controls it (you only,
+you and the agent, the agent only: its words on hover; the link to the display
+is an icon too, a line of words only while it connects or something is wrong) -
+at every size. The
+frame is drawn by the app outside the area the display is painted in: a
+page cannot draw over it. Maximize (or Shift+F11, which the browser never
+gets; F11 alone stays the page's) fills the app's window with it - in the
+Operator its window, the other panes come back on Restore, the saved
+layout is not touched; a browser in a window of its own is maximised or
+full screen. Display size makes the display itself larger, not only
+scaled: Fit the display to the view, a common size (1024×768 to 2560×1440) or
+Other size… typed, kept per session (`sandbox-ai browser size NAME
+WIDTHxHEIGHT` from a terminal, `browser start NAME --size WIDTHxHEIGHT` at its
+start). Reconnect connects to the display again from the first try and says
+that it does and how it went. The right click on a terminal tab (and on the
+browser's tab, its row among what a session runs on the Sessions page and the
+Board's Browser part) has Browser: Open, Reconnect, Other browser… (the one
+dialog: Chromium, Firefox ESR or Tor Browser, and who drives it; a browser that
+runs is replaced) and Stop its browser. Its Xvfb is started at the largest size, 2560×1600 - Xvfb's
+RandR resizes only within the size it was started with - and set to
+1280×800 at once; the screen and the browser's window then follow the size
+asked for, and x11vnc tells the viewer. The largest costs memory from the
+start: 16 MiB for Xvfb's screen (4 MiB at 1280×800), a copy in x11vnc of
+the size shown and the browser's own buffers for a window that size; the
+container's limits stay. The size is asked for through the run's display
+folder, which only you and the browser's container reach - never the
+agent; sizes outside 640×480 to 2560×1600 are refused. A browser started
+by an older sandbox-ai keeps its size (scaled smoothly; stop and start it
+again). The web interface only starts the browser: it has no view of it.
+#### Tor Browser (`--browser torbrowser`)
+
+```bash
+sandbox-ai build tor && sandbox-ai build torbrowser   # once (archive.torproject.org while it builds)
+sandbox-ai vpn add anon --tor                         # a Tor profile (no --socks needed)
+sandbox-ai claude --vpn anon --browser torbrowser     # Tor Browser beside the agent, for you
+sandbox-ai claude --vpn anon -bw torbrowser -bt safest   # its security level: no JavaScript at all
+```
+
+**What it is.** The Tor Project's own Tor Browser for Linux (x86_64 and
+aarch64: the Tor Project builds both; another architecture is refused at the
+build), at the version `sandbox/torbrowser_fetch.py` pins with its release date
+and its SHA-256 per architecture. `sandbox-ai build torbrowser` downloads it
+from archive.torproject.org (dist.torproject.org second) and installs it only
+when its SHA-256 is the pinned one **and** its signature verifies with gpgv
+against the Tor Browser Developers' signing key committed beside it
+(`sandbox/torbrowser-signing-key.asc`, primary key `EF6E 286D DA85 EA2A 4BA7
+DE68 4E2C 6E87 9329 8290`, pinned by fingerprint and file hash). Its own tor
+and pluggable transports are removed from the image; its updater, telemetry and
+extension updates are off (its policies). It is never in an agent's image.
+
+**Only with Tor.** It runs only with a Tor profile as `--vpn`; otherwise the
+start is refused with the reason: without Tor it would either fail or start a
+tor of its own through the firewall, and a tor of its own is never allowed. It
+starts none (`TOR_PROVIDER=none`, `TOR_SKIP_LAUNCH=1`, its launcher off) and
+uses a SocksPort of the Tor container, `127.0.0.1:9150` (Tor Browser's own
+flags: circuits isolated per site). Its container runs with a group of its own
+(951): the agent's firewall lets only that group reach the port, and nothing
+else of that group leave - the agent cannot reach Tor Browser's port, and Tor
+Browser reaches nothing but Tor, not the pod's loopback, not a lookup.
+
+**While it runs.** Every Tor start where Tor Browser can run has that
+SocksPort ready - not in the modes `high` and `paranoid`, not under a policy
+that forbids `--browser`, not on macOS or with `--podman-url` - guarded the same
+way: while no Tor Browser runs nothing in the pod has group 951 (the agent
+and the proxy cannot take it on, a `--service` with it is refused), so nothing
+reaches the port, and only tor may answer there. So `sandbox-ai browser start
+NAME torbrowser` - the app's Browser button, the Operator, the Board's
+Browser part - starts it in a running Tor session without a restart (asked
+first which browser opens, Tor Browser first there); a Tor run of an older
+sandbox-ai (or one started without the port) offers the restart, a run without
+Tor is refused with your Tor profiles named (or `sandbox-ai vpn add NAME --tor`).
+`--allow-host-port 9150` is refused in every Tor start that has the port.
+
+**Not inspected.** Its connections go straight to Tor's SocksPort, past the
+connection proxy, on purpose: TLS inspection would change its TLS fingerprint
+and break what makes Tor Browser users look alike. So what passes it is **not
+inspected** and not logged one by one (the connection log says it once:
+`"event": "tor-browser"`, "Tor Browser, not inspected"), the **privacy check
+of uploads does not see it**, and approvals and canaries do not apply - it is
+your browser, not the agent's. The start, the dry run and the app's Browser tab
+say so. The kill switch still holds: `sandbox-ai net cut` (every mode but
+`local`) stops it, open connections too. No CA of the run goes into it.
+
+**Yours, or the agent's when you choose so.** `--browser-control agent` or
+`both` lets the agent drive it through its WebDriver BiDi, as Firefox above -
+your choice, never refused, and said before it runs: what the agent sends
+through it is not inspected either (it passes the connection proxy, the privacy
+check, approvals and canaries by, like your own browsing there); the agent can
+change its settings (its preferences page, the security level among them - each
+start sets the level again); and sites can tell a driven Tor Browser
+(`navigator.webdriver`), which weakens what makes Tor Browser users look alike.
+Keep the security level at `safer` or `safest`. Its container's group answers
+the agent on that port and nothing more (only replies, from the loopback to the
+loopback). Its profile is fresh by default; `session` or a folder keeps
+one, and the start warns that sites can link the runs then. *New identity* in
+its tab of the app starts it again on new circuits for every site, a fresh
+profile emptied first. `--browser-tor-security` sets its security level at each
+of its starts (`safer` by default: no JavaScript JIT, JavaScript only on HTTPS
+sites; `safest`: none at all; `standard`: Tor Browser's own default). The mode
+`high` refuses it (as it refuses `--no-inspect`), `paranoid` every browser; a
+page of the pod's loopback (Cairn's board) is not for it, so `--cairn` is
+refused with it. The preset `tor-browser` is the `tor` preset with Tor Browser.
 
 ## Toolchains: build tools mounted in
 
@@ -7597,6 +8652,7 @@ sandbox-ai toolchain detach go               # and out again
 sandbox-ai toolchain list                    # the store; list --run [RUN]: a running sandbox's toolchains
 sandbox-ai toolchain show go                 # commands, variables, registries, what it needs, its sources
 sandbox-ai toolchain remove go               # out of the store
+sandbox-ai toolchain update                  # the newest version of each installed line (asked first)
 ```
 
 In a project file it is one of the `"options"`: `["--toolchain", "go"]`.
@@ -7620,6 +8676,17 @@ one attached says to detach that first. A toolchain another requires is its newe
 of it (`--toolchain rust@1.98` brings the newest `cc`). `toolchain list` and `catalog` show each version with what to
 give for it (`jdk@17`); `remove jdk@17` takes those versions out, `remove jdk` every one. A store of an older
 sandbox-ai (one version per name) is read as it is.
+
+**Updates of a line.** `sandbox-ai toolchain update [NAME[@LINE]...]` reads the catalog (its signature checked as
+`add` checks it) and gives each installed line its newest version: `jdk` 17.0.20 -> 17.0.21, never 17 -> 21 (another
+line is a choice: `toolchain add jdk@21`). A line is what the catalog's versions of a name tell apart (JDK 21/17/11:
+the major; Python 3.14/3.13: two numbers; a name with one version: all but its patch level). The new version goes
+beside the old one, and new starts take it (`jdk@17` is the newest 17); the old one is removed once no running
+sandbox mounts it (now, or by a later update or `sandbox-ai outdated --check`; `--keep` keeps it). The same version
+rebuilt in the catalog (another SHA-256: a recipe changed) is taken in place, once no sandbox mounts it. `--check`
+only says it, `--yes` for scripts, `--unsigned` for one added unsigned (never in high and paranoid), `--json`;
+android-sdk's license counts as accepted when it was for the version it replaces. What does this by itself: [what
+runs](#what-runs-mcp-servers-toolchains-images-sandbox-ai-outdated).
 
 The language presets bring theirs (`--preset python`, `node`, `rust`, `go`, `jvm`, `dotnet`, `c-cpp`, `zig`,
 `qt-python`, `qt-cpp`;
@@ -7746,8 +8813,10 @@ start); each new `bash -c` also has its variables (`BASH_ENV`), a shell that is 
 `. /opt/toolchains/env.sh`. `detach` takes the commands away first, then unmounts - refused while a process of
 the sandbox still runs from the toolchain or has a file of it open (`--force` detaches it anyway). A toolchain
 given at the start stays for the run; one attached to a session is kept in its options, so a restart starts with
-it. On macOS a toolchain is given at the start only (the sandbox's namespaces are in `podman machine`'s VM):
-`sandbox-ai resume NAME --restart --toolchain NAME`.
+it. On macOS a toolchain is given at a start only (the sandbox's namespaces are in `podman machine`'s VM), and so is
+it for a run of an older sandbox-ai or on another Podman service: there `attach` keeps `--toolchain NAME` in the
+session's options and says so - the restart `sandbox-ai resume NAME --restart` starts with it (a run without a kept
+session: `sandbox-ai resume NAME --restart --toolchain NAME`).
 
 **The network.** The registries a toolchain names (`proxy.golang.org`, Maven Central, `registry.npmjs.org` ...)
 are opened with it, as `--allow-host` and the host sets (`--allow-github` ...) open hosts; the start says which, the plan
@@ -7787,6 +8856,12 @@ port on the host's loopback; with Bubblewrap use `--allow-tcp HOST_IP:PORT`.
 |---|---|---|
 | Serial port (microcontroller) | `ser2net` with RFC 2217, or `socat TCP-LISTEN:4000,bind=127.0.0.1,fork,reuseaddr FILE:/dev/ttyACM0,raw,echo=0` | `--allow-host-port 4000`; esptool and pyserial speak `rfc2217://127.0.0.1:4000` (ser2net) or `socket://127.0.0.1:4000` (socat) |
 | Debug probe (JTAG/SWD) | `openocd` (GDB port 3333) or a GDB server | `--allow-host-port 3333`; `target extended-remote 127.0.0.1:3333` |
+| Android device | `adb start-server` (port 5037) | `--allow-host-port 5037`; `adb -H 127.0.0.1 -P 5037 ...` (the image variant `android` brings adb, fastboot, apktool, smali, jadx and Frida: `sandbox-ai images recipe android --from AGENT`; the preset `android-debugging` sets it all up). A device for an adb server beside the sandbox instead - the agent gets no USB device: `--service adb:device=usb:VID:PID` (`sandbox-ai devices scan`; the preset `android-debugging`'s value `device`); handed to the agent's sandbox itself: `--device usb:VID:PID`. An MCP server reaches **neither** the host's port 5037 nor its forwarded ports: give the frida server the device's own address (`--env FRIDA_DEVICE=IP:27042` and `sandbox-ai mcp set frida --allow-tcp IP:27042`) |
+| GPU for models | Ollama, llama.cpp or vLLM | `--llm NAME` or `--allow-host-port 11434` and similar, see [LLM servers](#llm-servers-local-and-remote) |
+
+Only the protocol of that service reaches the host. The device can be
+replugged at will, because the service, not the sandbox, opens it.
+
 **The Android image.** `sandbox-ai images recipe android --from AGENT` makes the variant `android` and
 `sandbox-ai build android` builds it: adb and fastboot, aapt, zipalign and apksigner from Debian, and - each a
 release file pinned by its SHA-256, fetched only while the image is built - apktool 3.0.3 with its own aapt2 and
@@ -7849,15 +8924,24 @@ offers to add and build; Google's license is asked on its own each time. The ima
 `--preset-value variant=android-dev --preset-value sdk= --preset-value kvm=` and, for its own emulator in the
 sandbox, `--device /dev/kvm` (`android-emulator start`; `--gui`: on the sandbox's screen; its adb server on port
 5038). The MCP servers of
-`android-debugging` are optional values (`jadx`, `smali`, `frida`). Its ruleset asks before an app is installed on a
+`android-debugging` are optional values (`jadx`, `smali`, `frida`); `frida` given and the emulator there, it is linked
+to the emulator's adb server (`--mcp-service frida:FRIDA_ADB_SERVER=android-emulator:5039`).
+
+**Frida against the emulator.** The preset `android-debugging` takes the value `kvm`, `/dev/kvm` by default: the
+emulator runs beside the sandbox and the MCP server `frida` is linked to its own adb
+server at port 5039, where the emulator is `emulator-5554` - `list_devices` shows it, no address typed;
+`push_server` (with `FRIDA_WRITE=1`) puts the x86_64 `frida-server` on it. For that start frida reaches the link and
+only the targets you released (its network is `targets` then; in the mode high the link alone - allowed there since
+0.2.25, refused in paranoid - though high takes no device of a service, so the emulator itself needs `--mode medium`;
+in high: `--preset-value kvm=`). `--preset-value kvm=` starts it without the emulator, with the warning that none can
+start then; a host without `/dev/kvm` leaves the emulator out and says so (and which value starts it on purpose
+without one). The agent reaches the same adb server
+(`adb -P 5039 devices`). A real device needs its address still (`frida_device`, `mcp set frida --allow-tcp`; while it
+runs: `sandbox-ai mcp allow frida --allow-tcp IP:27042`). An
+emulator image built before 0.2.21 is built anew for it (`images build-image android-emulator --builtin
+android-emulator --replace`). Its ruleset asks before an app is installed on a
 device or the emulator (`adb install`, `./gradlew installDebug`, the connected tests), uninstalled or its data
 cleared, before the emulator is wiped or an AVD deleted, and before anything is flashed or unlocked.
-
-| Android device | `adb start-server` (port 5037) | `--allow-host-port 5037`; `adb -H 127.0.0.1 -P 5037 ...` (the image variant `android` brings adb, fastboot, apktool, smali, jadx and Frida: `sandbox-ai images recipe android --from AGENT`; the preset `android-debugging` sets it all up). A device for an adb server beside the sandbox instead - the agent gets no USB device: `--service adb:device=usb:VID:PID` (`sandbox-ai devices scan`; the preset `android-debugging`'s value `device`); handed to the agent's sandbox itself: `--device usb:VID:PID`. An MCP server reaches **neither** the host's port 5037 nor its forwarded ports: give the frida server the device's own address (`--env FRIDA_DEVICE=IP:27042` and `sandbox-ai mcp set frida --allow-tcp IP:27042`) |
-| GPU for models | Ollama, llama.cpp or vLLM | `--llm NAME` or `--allow-host-port 11434` and similar, see [LLM servers](#llm-servers-local-and-remote) |
-
-Only the protocol of that service reaches the host. The device can be
-replugged at will, because the service, not the sandbox, opens it.
 
 ### 2. `--device PATH`
 
@@ -8031,7 +9115,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       mesa-vulkan-drivers mesa-opencl-icd vainfo && rm -rf /var/lib/apt/lists/*
 ```
 
-`sandbox-ai claude --gpu dri --image localhost/claude-gpu`. With
+`sandbox-ai claude --gpu dri --image localhost/claude-gpu`, or the same packages as a
+[variant](#extensions-and-variants) (`images new gpu --from claude`, `--image-variant gpu`). With
 `--podman-url` only `--gpu nvidia` is possible (the remote's CDI); `--device`
 and `--gpu dri|rocm` name devices of this host.
 
@@ -8040,8 +9125,12 @@ and `--gpu dri|rocm` name devices of this host.
 `--dangerously-skip-permissions` starts the agent without approval prompts:
 Codex gets `--dangerously-bypass-approvals-and-sandbox`, Claude
 `--dangerously-skip-permissions` (plus `IS_SANDBOX=1`, which Claude requires as
-root), OpenCode `OPENCODE_PERMISSION={"*":"allow"}`. Only the agent's own
-prompts disappear; Podman/Bubblewrap, Firejail and the firewall remain.
+root), OpenCode `OPENCODE_PERMISSION={"*":"allow"}`, OpenCode 2 an allow-all rule,
+Hermes `HERMES_YOLO_MODE=1`, Qwen Code and Letta Code `--yolo`, DSH
+`DSH_PERMISSION_MODE=danger-full-access`, Goose `GOOSE_MODE=auto`, OpenHands its
+confirmation mode off; nanobot and Pi ask nothing anyway. Only the agent's own
+prompts disappear; Podman/Bubblewrap, Firejail and the firewall remain. The mode
+`paranoid` refuses it.
 
 ## Egress and file access logs
 
@@ -8138,6 +9227,62 @@ calls of the MCP servers started with `sandbox-ai mcp` (from their
 newest refusals: what, why, the process and its command line, the sandbox and
 what the client sent.
 
+A connection the sandbox allowed that the host could not make - its
+destination refused it, did not answer, reset it, or was unreachable from the
+host - is no refusal: the proxy records how it failed (`"failure"`: refused,
+timed out, reset, unreachable; `"errno"`: `ECONNREFUSED` ...) and the run's
+pinned names of the address (`"names"`), and `sandbox-ai logs`, the activity
+timeline, the report and the app's Connections page say "did not answer from
+the host (connection refused: ECONNREFUSED) - not refused by the sandbox",
+with the address as `18.190.81.45:443 (upload.pypi.org)`. Look for the cause on
+the host's network (its firewall, routing, the destination itself), not in a
+rule of the sandbox. A record from before 0.2.5 is read the same by its
+`connect: ...` error.
+
+### A start's own logs
+
+`sandbox-ai logs NAME --supervisor` prints the newest lines of the start NAME's
+`supervisor.log` (what its launcher and agent said: a session's, in
+`~/.local/state/sandbox-ai/sessions/ID/`, or an MCP server's), `--launcher`
+those of this machine's `launcher.log` (every sandbox-ai command writes it; no
+NAME needed) and `--mcp-calls` the MCP tool calls one row each (time, server,
+event, tool, decision, why, arguments: an MCP server's own, else those of the
+start's log directory, which the runs of its project share). `--lines N` sets
+how many (default 200; `0`: all that was read), `--follow` (`-f`) goes on
+printing what is written until Ctrl+C, also across a rotation. A look reads at
+most the last 8 MiB of a log and says so; what looks like a secret is masked as
+in `launcher.log`, and every control character (bidi controls too) is shown
+escaped. `--json` gives one look as JSON (`lines`, `size`, `end`,
+`skipped_bytes`, `restarted`), and `--since BYTES` (an earlier look's `end`)
+only what was written after it: how the app's and the web interface's log views
+follow a log, also on a host over SSH. `sandbox-ai logs NAME --list` says which
+of its logs a start has, where, and why not - a run without a kept start writes
+to its terminal and has no `supervisor.log`, the approvals history is there
+only while it runs (`sandbox-ai approvals history NAME`).
+
+```bash
+sandbox-ai logs brisk-otter --supervisor -f      # follow a session's supervisor.log
+sandbox-ai logs --launcher -n 50                 # the newest 50 lines of launcher.log
+sandbox-ai logs mcp-fetch --mcp-calls            # an MCP server's tool calls as rows
+sandbox-ai logs brisk-otter --list               # which logs it has, and why not
+```
+
+In the desktop app the right click on a start in *Sessions* (*Look inside >
+Logs*) and on a terminal tab (*Logs*) opens each of these in a log viewer: the
+supervisor log, the launcher log, the connection log, the MCP calls, the blocked
+egress and file access (`sandbox-ai logs NAME`) and the approvals history; a log
+the start does not have is greyed out with why. The viewer follows the end while
+the log grows (*Follow*), finds with Ctrl+F (F3 and Shift+F3: next and
+previous), wraps on request, copies, saves a copy and opens the run directory in
+the file manager (this machine only); one window per start and log, raised when
+it is open already. A start on a host is read there over SSH (a bounded tail; a
+host whose sandbox-ai does not know these options yet is said to need an
+update). The web interface's starts page has the same list (*Logs…*), read
+only.
+
+Beside it, *Look inside › Open in the file manager ▸* (a terminal tab: *File manager ▸*) opens one of the start's
+folders on the Files page: each workspace, its HOME, its run directory - for a start on a host over SFTP there.
+
 ## Agent activity
 
 `sandbox-ai activity` shows what the agents did in a sandbox as one timeline:
@@ -8158,6 +9303,9 @@ transcripts in the sandbox HOME and sandbox-ai's logs:
 | Codex | `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`, `~/.codex/archived_sessions/` (legacy and paginated history) | rust-v0.77.0 to rust-v0.166.0 |
 | OpenCode | `~/.local/share/opencode/opencode*.db` (SQLite, from v1.2.0); `storage/session\|message\|part/` (JSON, before) | v1.1.48, v1.19.5 |
 | sandbox-ai | `files.jsonl`, `egress-denied.jsonl`, the run's `connections-*.jsonl`, the run's approvals | |
+
+The other nine agents' transcripts are not read yet: their timeline has what sandbox-ai observes (files, network,
+approvals, the session).
 
 It polls every two seconds (an OpenCode database at most every ten) and reads
 everything once more when the agent has ended, before a throwaway HOME is
@@ -8221,7 +9369,7 @@ Each line of `activity.jsonl` is one record:
 | `v` | schema version (1) |
 | `time` | when it happened, UTC: `2026-11-04T10:00:01.500Z` |
 | `run`, `session` | the run (`claude-3f9a1c2e`, `session-NAME`) and the session name or `null` |
-| `agent` | the run's agent: `claude`, `codex` or `opencode` |
+| `agent` | the run's agent: `claude`, `codex`, `hermes`, ... |
 | `kind` | one of the kinds below |
 | `summary` | one line |
 | `details` | everything else: `tool`, `arguments`, `status` (`ok`, `error`, `denied`, `running`, …), `exit_code`, `duration_ms`, `path`, `verdict`, `rule`, `process`, `usage` … |
@@ -8398,7 +9546,7 @@ The rules come from three sources:
 | built-in | private keys; AWS, GitHub, GitLab, Anthropic, OpenAI, Slack, Google, Stripe, npm, PyPI, Hugging Face tokens | block |
 | derived from this run | your host HOME path, private addresses from `--allow-tcp`, your account names on your own Git servers, the tokens you hand over (never shown, only masked) | block |
 | | your git e-mail address (not a noreply one), your machine's name, your own Git server on this machine | warn |
-| your own files | `global.rules.toml` and `PROJECT.rules.toml` (or `.json`; `PROJECT` is the workspace's directory name) in `--privacy-rules DIR`, default `~/.config/sandbox-ai/privacy` | as written |
+| your own files | `global.rules.toml` and `PROJECT.rules.toml` (or `.json`; `PROJECT` is the workspace's directory name) in `--privacy-rules DIR`, else your default `privacy_rules`, else `~/.config/sandbox-ai/privacy` | as written |
 
 Your own rule files use the format of the `scrub_guard` privacy gate:
 
@@ -8422,15 +9570,143 @@ agent's hooks get only the built-in and derived rules, without the tokens.
 A rule file that cannot be read stops the start; TOML needs Python 3.11 or
 the `tomli` package, JSON works everywhere.
 
+**Your rules for every start.** Keep the folder once as a default:
+
+```bash
+sandbox-ai defaults set privacy_rules ~/not-public   # checked now: every rule file must read
+sandbox-ai doctor                                    # Privacy rules: the folder, how many files, readable or why not
+```
+
+A start without `--privacy-rules` uses it (the app: Settings › Privacy; the web interface: Defaults); a folder that
+is gone or a file that does not read stops the start with the reason. The start's summary names the folder. A
+folder inside a workspace or a `--mount` is taken with a warning: the agent could read or change it. The coding and
+development presets keep the check on, and the modes `high` and `paranoid` refuse `--privacy-check` other than
+`always`.
+
+sandbox-ai reads `scrub_guard`'s files unchanged: `[meta]` and a pattern's `replacement` are ignored (nothing is
+rewritten: a finding is refused or asked), `[[exclude]]` is `scrub_guard`'s export only, so excluded paths are still
+checked, and a project file that is a symlink to another rule file in the same folder (`NAME-public.rules.toml ->
+NAME.rules.toml`) is read as that file; any other link is refused. A line ending in CR (CRLF) meets a rule's `$`.
+
 `--privacy-check always` checks every writable Git workspace after the run,
 `off` switches the check and the hooks off. `privacy-check` exits with 1 for
 blocking findings and 2 when it cannot check (rules unreadable, not a
 repository).
 
+### What the agent publishes through an API
+
+A push is not the only way to publish: `gh issue create`, a comment, a release
+note, a file written through the contents API or a package's README go out as
+the body of an API request. The connection proxy takes the texts out of every
+write (`POST`, `PUT`, `PATCH`, and `DELETE` with a body) and checks them with the
+same rules as a push to that host - built-in, derived and your own, with your
+`[[allow]]` rules:
+
+| Where it goes | Checked |
+|---|---|
+| a Git push over HTTP(S) | the push check: commits, tags, push options |
+| GitHub (REST, GraphQL, also `/api/v3` of GitHub Enterprise), GitLab (`/api/v4`, GraphQL), Gitea, Forgejo, Codeberg (`/api/v1`), Bitbucket (`/2.0`): issues, pull/merge requests, comments, reviews, releases, gists/snippets, wikis, discussions, commit statuses, labels, files and commits through the API | each text; a blocking finding refuses, a warning is asked |
+| package uploads: PyPI (`/legacy/`), npm (`registry.npmjs.org`), crates.io (`/api/v1/crates/new`), GitLab's and GitHub's packages | the metadata and the README (the archive itself is not unpacked) |
+| any other write to a public or custom host (a search, a form, an MCP or tool API) | each text; a blocking finding refuses, a warning is asked (`--privacy-writes publish`: recorded, not asked) |
+| loopback, your private network, your own Git servers | not checked, as a push there is not (`--privacy-check always`: checked) |
+| the run's model provider (and its `--llm` server) | never: its requests are the agent's conversation |
+
+JSON (`\uXXXX` escapes undone), GraphQL variables and literals, forms,
+multipart parts, gzip and deflate bodies, chunked bodies and base64 file
+contents are read. A body that cannot be read (over 1 MiB, 32 MiB for a
+package or a release asset, an encoding such as `br`) is refused on a
+publishing endpoint with the reason, and recorded on any other write; so is a
+binary body (an image, an archive: the connection log says "not text").
+Nothing is changed on the wire: a finding is refused or asked, never redacted.
+The cost: a small write (a few hundred bytes) takes about 0.5 ms more.
+
+A refusal is a `403` with a JSON `message` (and GraphQL's `errors`) that names
+the rule, its reason and the line of the agent's own text - never the pattern
+or the line itself:
+
+```text
+sandbox-ai: privacy: this issue to api.github.com was not sent: it holds what must stay private:
+  line 3 of body: [internal-codename] block: codename of an unreleased product
+Change the text itself (not its encoding, nor sent another way: every try is logged) and send it again; sandbox-ai-privacy-check FILE checks a text first.
+```
+
+A warning holds the request for your answer (`sandbox-ai approvals`, the app,
+the web interface); only the question shows you the line:
+
+```text
+publish this issue to api.github.com despite privacy warnings (POST https://api.github.com/repos/you/tool/issues): line 2 of body [ticket] internal ticket: see TCK-1234 - allowed for the run, later texts with warnings of ticket to api.github.com pass unasked until the run ends; always: also at later starts of the project
+```
+
+The question offers **Allow once** (this request), **Allow for this run** (this
+rule's warnings to this host, until the sandbox ends) and **Allow always** (this
+rule's id to this host, for every later start of the project - never the whole
+rule set, never another host; kept as `privacy:RULE@HOST` in
+`~/.config/sandbox-ai/approved.json`, listed by `sandbox-ai approvals
+remembered`, the app's and the web's Remembered, taken back with `sandbox-ai
+approvals forget PROJECT privacy:RULE@HOST` or Forget). The security mode high
+approves at most for the run, paranoid once.
+
+**Which writes ask.** `--privacy-writes every` (the default) asks about a
+warning in every write the check covers; `--privacy-writes publish` only on the
+publishing endpoints above (the others' warnings are recorded, a `DELETE` is not
+read) - 0.2.21's scope. Blocking findings are refused in both. Your default:
+`sandbox-ai defaults set privacy_writes publish` (the app's Settings › Privacy,
+the web's Defaults; narrowing it is asked first). `doctor` and the start's
+summary line say which holds; the modes high and paranoid hold `every` and
+refuse `publish`.
+
+With `--ask off` a warning is recorded, as a push's warnings are; `--ask allow`
+answers it "allow" for the run. Every finding is a record: the connection log's
+`"privacy"` (host, kind, rule ids and severities, never the text), Activity,
+Safeguards (`privacy-publish`) and `sandbox-ai report`.
+`sandbox-ai privacy-check --text FILE|-` checks a text on the host the same
+way (exit 1 for a blocking finding).
+
+**Repeated refusals pause the writes.** Each refusal names a rule: an agent
+trying variants of a text would learn what your rules look for. So 3 writes or
+pushes refused for blocking findings (of any rules: built-in, derived or your
+own - one count) within 5 minutes pause every write and push the check covers
+for 15 minutes: each one is refused unread, with a text that says until when
+(nothing about any rule), and the pre-check is refused too. A push gets it as
+git's error text:
+
+```text
+remote: sandbox-ai: privacy: this push to github.com was not sent and not checked: the run's writes are paused until 2026-11-27T10:15:00Z (3 writes or pushes were refused by the privacy check within 5 minutes). Do not try variants of the text; change what the refusals named, wait, or ask the user to lift the pause (sandbox-ai net resume-writes).
+ ! [remote rejected] main -> main (refused by the sandbox-ai privacy check)
+```
+
+ You are told
+once - Safeguards `privacy-pause` (an error: the desktop notification, the app,
+the web, naming the last push or write refused) - and Activity says "PAUSED by
+the privacy check". `sandbox-ai net show
+RUN` shows the pause; `sandbox-ai net resume-writes RUN` (the app's and the
+web's "Resume writes…" beside Untaint) lifts it. A "no" of yours and an
+unanswered question do not count, nor do the pre-check's findings, nor a push
+the pre-push hook stopped in the sandbox (the hook knows the built-in and
+derived rules only, never yours).
+
+```text
+sandbox-ai: privacy: this issue to api.github.com was not sent and not checked: the run's writes are paused until 2026-11-27T10:15:00Z (3 writes or pushes were refused by the privacy check within 5 minutes). Do not try variants of the text; change what the refusals named, wait, or ask the user to lift the pause (sandbox-ai net resume-writes).
+```
+
+### The agent's pre-check
+
+In the sandbox, `sandbox-ai-privacy-check FILE` (or `-` for standard input)
+asks the connection proxy which rules a text meets before the agent sends it:
+one line per finding, `LINE: [RULE-ID] severity: reason`, exit 0 (clean or
+warnings only), 1 (blocking), 2 (not checked). The rules stay outside the
+sandbox. Because it tells which rules a text meets, it is limited: 64 KiB per
+text, 30 texts a minute, every call a record - Activity counts them ("the
+agent asked the privacy pre-check 211 more time(s) (212 in this run)"),
+Safeguards (`privacy-probe`) name the first ones and every refusal, and
+`sandbox-ai report` lists them. It never names a pattern or the matched text.
+With `--no-proxy` or `--privacy-check off` it says it is not available.
+
 **Limits.** The hooks guard against accidents, not against an agent that
 wants to publish: `git push --no-verify`, `git -c core.hooksPath=...`, the
-GitHub API or `gh` bypass them. The check after the run comes after any such
-push. Patterns find what they describe; a secret in an unknown format, in
+GitHub API or `gh` bypass them, and the check after the run comes after any
+such push; a Git push over HTTP(S) is held by the connection proxy's push check
+all the same ([Connection proxy](#connection-proxy)). Patterns find what they describe; a secret in an unknown format, in
 binary files or in files over 1 MiB is not found. On the host the check runs
 only Git plumbing commands that start no program from the repository's
 configuration (no hooks, fsmonitor, filters or textconv) and reads work tree
@@ -8481,6 +9757,11 @@ the sandbox. It is on by default; `--no-proxy` switches it off (and
   descriptions) are checked like the commits. Only what a ref update reaches is
   scanned: objects in the pack that no pushed ref reaches (a dangling commit or
   blob) are stored by the server unchecked.
+- **Publish check:** what the agent publishes through an API instead of a push -
+  issues, pull and merge requests, comments, reviews, releases, gists and
+  snippets, wiki pages, commit statuses, files written through a contents API,
+  package uploads - meets the same rules, also your own
+  ([what the agent publishes through an API](#what-the-agent-publishes-through-an-api)).
 - **Git LFS uploads** (`git lfs push`, the pre-push hook of `git lfs install`)
   send the files themselves before Git's push, which carries only their pointer
   files: the check never reads them. While it is on, an upload (a batch request
@@ -8610,6 +9891,34 @@ command that allows it for the project. A young version or a new name can be all
 is the allow-list (`sandbox-ai packages allow`, kept per project in `~/.config/sandbox-ai/packages.json`, outside
 every workspace). An allow-list entry never covers a version on the malicious list.
 
+**One decision for many questions.** A hundred packages - or a series of pushes - need not be answered one by one.
+`--decide CATEGORY=VALUE` decides a whole kind of question for the run: the categories are `young-packages` (a version
+younger than the minimum age), `new-packages` (a name whose first release is new, where new names are asked about) and
+`pushes` (a Git push or a publishing write the [privacy check](#privacy-check-before-publishing) has warnings about); the values are
+`ask` (the default: you are asked), `allow` (passes without a question) and `deny` (refused without one). Every pass
+and every refusal is recorded - the connection log's record says `"approval": {"decide": "young-packages", ...}`, the
+refusal names the setting, and the run's end lists them ("proxy: 100 young-packages passed without a question
+(--decide young-packages=allow): ..."). `pushes=allow` only removes the question: the privacy check's blocking findings,
+the secret guard, the Git logins and the push-target rules hold as before.
+
+```sh
+sandbox-ai claude --decide young-packages=allow --decide pushes=deny      # repeatable; -dk is the short form
+sandbox-ai defaults set decide '{"young-packages": "allow"}'              # the base of every start
+sandbox-ai approvals allow ID --all-of-kind                               # this answer for every question of its kind
+sandbox-ai approvals kinds RUN [young-packages=ask ...]                   # a running sandbox's decisions: look, change
+```
+
+In a project file or a preset the option is one of its `options` (`"--decide", "young-packages=allow"`; an `allow`
+is a weakening, which the trust question marks). The app has a drop-down per kind (Ask / Allow / Deny) in the Start
+page and the Board's Approvals and rules part, and every question of a kind has Allow all of this kind in this run and
+Deny all of this kind in this run (the button's menu, the right click, the notification; the web interface too): it
+answers the question, the other open ones of its kind and the rest of the run, at once - the proxy reads the change
+without a restart. Nothing weakens the rest: a known malicious package (`MAL-...`) is never covered, its own question
+stays; a ruleset's or the mode's `deny` and an administrator's policy that approves only once (`max_approval_scope`)
+stay stricter, and the start says which one wins; in the modes `high` and `paranoid` an `allow` is not refused - you
+decide - but the start warns in a line of its own (and the Board shows it as a finding). `sandbox-ai net show` and
+the Approvals page's Allowed now list the run's decisions.
+
 **The decisions** are a ruleset section of their own, so that your rules, the project's, the administrator's policy
 and the security mode can tighten them - the strictest wins, none can loosen another:
 
@@ -8638,6 +9947,67 @@ current as its last sync; the age check covers part of the gap for new malware. 
 the start's: `sandbox-ai rules reload`, `sandbox-ai packages allow` and a sync during a run hold from the next start
 on (a question's "for this run" answer holds at once). The age and name checks go by what a package manager asks the
 registry: a program that fetches a package file without asking for its metadata is judged by the malicious list alone.
+
+### DNS blocklists
+
+Someone else keeps lists of names that sandboxes have no business asking for: ads and trackers, malware and phishing
+hosts, an operating system's telemetry, DNS-over-HTTPS and VPN services that go around a DNS stub, cryptominers. You only
+**tick** the lists you want; every start then refuses a name on one of them - the name itself or any name below it - and
+**shows** when a sandbox asked for it.
+
+```sh
+sandbox-ai dns-lists catalog                 # the lists, by category, with what is ticked
+sandbox-ai dns-lists enable --recommended    # HaGeZi Pro and HaGeZi Threat Intelligence Feeds (Medium)
+sandbox-ai dns-lists enable oisd-big stevenblack-unified
+sandbox-ai dns-lists sync                    # download the ticked lists here (on this machine, never in a sandbox)
+sandbox-ai dns-lists status                  # what is ticked, how old each copy is, how many names
+sandbox-ai dns-lists check ads.example.com   # which ticked list has it? looked up here, nothing is sent
+sandbox-ai dns-lists allow cdn.example.com   # your exception for this project (--everywhere: every project)
+sandbox-ai dns-lists hits claude-1           # the names that run asked for and a list refused, with counts
+sandbox-ai claude --dns-lists hagezi-pro     # this start enforces these lists instead of the ticked ones
+sandbox-ai claude --no-dns-lists             # this start without any
+```
+
+**The catalog** (`sandbox/dns_lists.json`, 84 lists) names for each list its category - all-in-one (HaGeZi Light to
+Ultimate, OISD Small and Big, StevenBlack, 1Hosts, AdGuard, hBlock), security (HaGeZi Threat Intelligence Feeds, fake
+shops, Phishing Army, URLhaus, malware and phishing lists, stalkerware), ads, tracking and privacy, operating system and
+vendor telemetry (Windows and Office, Apple, Samsung, Xiaomi, Huawei, OPPO/Realme, Vivo, Amazon, TikTok, LG webOS, Roku,
+Android, smart TVs), DNS bypass (DoH, VPN, Tor and proxy services, dynamic DNS, and two lists of addresses), cryptomining and
+content (adult content, gambling, social networks, streaming) - its project and home page, the address it is downloaded
+from, its format (hosts file, plain domains, adblock `||name^`: all three are read), its licence and a short note with the
+risks ("can break Apple push messages, sync and diagnostics", "also blocks legitimate crypto services"). HaGeZi's main
+variants (Light, Normal, Pro, Pro++, Ultimate and their Mini forms) and OISD's Small and Big exclude each other: ticking
+a second one replaces the first, and says so. The lists are **not part of sandbox-ai**: you download each from its
+project (the licence is in the catalog and in [THIRD-PARTY.md](THIRD-PARTY.md)); every address in the catalog was
+fetched when the catalog was made.
+
+**Downloading** happens on the host only, by `sandbox-ai dns-lists sync` (and by `sandbox-ai update`, which says so,
+at most once a day) - never at a start and never from inside a sandbox. A download has a size cap and a timeout; the list
+is normalised (comments skipped, names lower-cased, names below another name of the same list left out), sorted and
+kept as `~/.local/share/sandbox-ai/dns-lists/ID.list`, with its SHA-256, the day it was fetched and its number of names
+in `state.json`. A list that fails to download keeps the copy it had. `status` and `sandbox-ai doctor` warn about a copy
+older than 14 days or one that is not on this machine, and a start says so. The proxy searches the sorted file in place
+(mapped, a binary search): a list of a million names costs no memory of its own.
+
+**What a start does.** The ticked lists (or `--dns-lists ID,ID`; your defaults' `dns_lists`; none with
+`--no-dns-lists`) are mounted read-only for the proxy and the DNS stub, hidden from the agent. A name on a list gets no
+address from the DNS stub (not even one pinned in `/etc/hosts`, below a wildcard or forwarded), and its connection is
+refused at the TLS server name or the `Host` header, before any rule, question or certificate - with the reason `on
+the DNS blocklist NAME (CATEGORY)`. A list of addresses refuses a connection to such an address. A Tor start's DNS
+resolver refuses the names too. This holds for the agent, its MCP servers and services that go through sandbox-ai's
+proxy and DNS: an MCP server defined with a command (and a helper) is a sandbox of its own and gets the setting of the start - `--dns-lists`, `--no-dns-lists`, your defaults' `dns_lists`: one for the whole start, a server's own options give way - and its refusals are recorded as the safeguard `dns-list` with the asker `MCP server NAME`; a catalog server (a container image) has no DNS stub or proxy of its own, is not checked, and the start says so. **Only your own decision passes**: `dns-lists allow NAME` (for the project, or `--everywhere`; it covers
+the names below NAME) and a host you name exactly with `--allow-host NAME`; an allow rule, a preset, a profile, a
+wildcard or the answer to a question does not. In the security modes `high` and `paranoid` a start with no list ticked
+suggests the recommended ones - a line, never a refusal.
+
+**What you see.** Each refusal is recorded per run with the name, the list and its category, who asked (the agent, an
+MCP server by name, a service) and how many times, as the [safeguard](#safeguard-warnings) `dns-list`: the app shows it
+live (mute a kind in Settings, a single list with `sandbox-ai dns-lists mute ID`), the web interface and `sandbox-ai
+safeguards` list it, `sandbox-ai dns-lists hits [RUN]` totals the names, the app's session detail has a "DNS
+blocklists" section (hits per list, the most asked names), and the end of a run says how many names were refused.
+The agent's `INTRO.md` and its skill tell it that such a refusal is your decision, not an error: it asks you and does
+not go around it. `sandbox-ai hosts run HOST -- dns-lists ...` does the same on another host; the app and the web
+interface have a page for it.
 
 ### Secret guard
 
@@ -8772,30 +10142,70 @@ alarm) or `none`. The app's own popups are off until you turn them on
 (Settings, *Show notifications*); its Approvals page lists the questions
 either way.
 
+The app's Approvals page has two tabs. *Questions* (its title counts the open ones, "Questions (3)") holds one
+table of every host's questions with the tabs *Open*, *Allowed*, *Refused* (also what was refused without a
+question), *Timed out* and *All*; a notification opens it, and the answer keys act only there. *Inspection* shows
+one sandbox at a time: *Allowed now* (what it may reach, with the columns *Why* and *Holds for*, and *Revoke…*,
+*Untaint…*, *Keep for later starts…*, *Copy as text*; the Git logins, API keys and variables a run was given while it runs are listed there too and taken back with *Revoke…*, a variable with `secrets revoke`) and *Remembered* (what is allowed or blocked always, with
+*Forget…*). Sessions › *What it may reach…* opens Inspection › Allowed now. A new question never switches the tab.
+
 The app's Approvals page, its Questions window (above another dialog), a
 question's popup and the web interface's Approvals page answer an allow with one
-button per scope, each one click: **Allow once** (this time only), **Always
-allow** (every same request of this run - this session) and **Always, also for
-later sessions** (remembered for the project: its later starts and resumed
-sessions are not asked again; `--scope always`). A scope the question cannot
+button per scope, each one click: **Allow once** (this one connection or
+request; `--scope once`), **Allow for this run** (every same request until the
+sandbox stops; `--scope run`) and **Allow always** (this project, its later
+starts too: its later starts and resumed sessions are not asked again; `--scope
+always`) - the same three words in the desktop notification, the CLI's help and
+outputs and the Help. On a connection or a lookup *Allow for this run* is the
+main (highlighted) button, on everything else *Allow once*; in the app the buttons
+keep their order and places (the toast lists the main one first). A scope the question cannot
 get - the administrator's `max_approval_scope`, the run's security mode, a push,
 request, tool call or device (at most for the run), a canary's alarm or a page
 to open (once) - is a disabled button whose tooltip says why (a popup leaves it
-out). Keys in the app: Ctrl+Return, Ctrl+Shift+Return and Ctrl+Shift+A (Enter
-in the list: always allow where it may); in a focused row of the web page: a, r
-and p. The note after an answer names the scope.
+out). Keys in the app: Ctrl+Return (once), Ctrl+Shift+Return (for this run)
+and Ctrl+Shift+A (always); Enter in the list answers with the main (highlighted)
+button, but only in a list you chose yourself (a click, Tab, the questions' key) - never in
+a window that just opened (the Questions window comes up over a dialog you may
+be typing in). The Questions window has no answer as its default button. A
+notification's body answers nothing when clicked (the app's, the desktop's, the
+browser's): only its buttons do. In a focused row of the web page: a, r, p and
+d (a row is never focused by itself). The note after an answer names the scope.
+A lookup question says what its answer opens - HTTPS (port 443) of the name's
+addresses - and a later question about another port of that name says that the
+name is released for HTTPS only.
+
+How long each answer holds (tested cell by cell in `tests/test_released_holds.py`; the review
+`docs/reviews/released-holds-2026-11-27.md`):
+
+- **Allow once** for a connection lets exactly the connection that waited through; the next one to the same
+  address and port asks again. For a looked-up name it is the same as *Allow for this run*: the name stays pinned
+  for the run.
+- **Allow for this run** holds until the sandbox stops: every later connection to that address and port, or the
+  name's addresses on HTTPS (TCP 443; another port of the name asks), without a question. A paused session keeps
+  it. A stopped session that is resumed or restarted is a new run: what its last run released for the run (hosts,
+  names, addresses, ports - not saved at the stop) is offered in one question, *Release these again for this
+  run? [Y/n/choose]* (the app's and the web interface's Resume and Restart ask the same); without a terminal
+  nothing is released again and a line names `--again`. Kept at the stop instead (the Stop question's list,
+  `sandbox-ai keep`, `net allow --keep`), it is a start option of the project.
+- **Allow always** is that, and every later start of the project gets it.
+- `approvals deny ID`, `approvals ask-again ID`, `net revoke` and Allowed now's *Revoke…* close it for new
+  connections at once (the next one is refused or asked again); a connection open at that moment lives on until it
+  ends. The kill switch holds over everything released, and gives it back when lifted.
 
 ```sh
 sandbox-ai approvals list                     # ID  RUN  what is asked (open: waiting for your answer)
 sandbox-ai approvals list --state timeout     # nobody answered in time: still open, an answer counts for the next try
 sandbox-ai approvals list --state all [--json]   # open, timed out, allowed and refused (also --state allowed|refused)
+sandbox-ai approvals list --state allowed --no-ended   # only the sandboxes that run: the answers of ended runs are listed too (marked ended, 30 days)
 sandbox-ai approvals show ID                  # one question in full: a tool call's arguments (MCP or the agent's own) as the call will send them
 sandbox-ai approvals allow ID --scope run     # once (default), run, always
 sandbox-ai approvals allow ID --no-open       # a browser question: allowed, the page not opened on this host (open it where you are)
+sandbox-ai approvals allow ID --name --scope run   # a connection's NAME, not only its address: every address that proves to be it
+sandbox-ai approvals allow ID --domain [DOMAIN] [--scope run|always] [--yes]   # its domain and every name below it (as net allow --allow-domain)
 sandbox-ai approvals deny ID [--scope once|always] # default: not asked again in this run; always: blocked for the project
 sandbox-ai approvals history [RUN]            # questions and their answers
 sandbox-ai approvals remembered [--json]      # what is allowed/blocked always, per project: name or address, how, when, from which question
-sandbox-ai approvals forget PROJECT ENTRY     # forget one (a host name or IP:PORT)
+sandbox-ai approvals forget PROJECT ENTRY     # forget one (a host name, IP:PORT, domain:DOMAIN kept from a question)
 sandbox-ai approvals blocked [RUN] [--limit N] [--json]   # what a running sandbox (and its MCP servers, helpers) was refused, newest first: why, by which process, what to do
 sandbox-ai approvals decided [RUN] [--json]   # the decisions a running sandbox remembers for the run, and its questions that timed out
 sandbox-ai approvals allow ID                 # on a question answered already: allowed for the rest of the run (--scope run, the default there)
@@ -8803,6 +10213,15 @@ sandbox-ai approvals deny ID                  # ... denied for the rest of the r
 sandbox-ai approvals ask-again ID             # ... the run forgets its decision: the next try is asked again
 sandbox-ai approvals allow ID --scope always  # ... a request or MCP tool call: an exception rule (see below); a connection or lookup: net allow --keep
 ```
+
+What was answered does not vanish when its run ends: the Allowed, Refused and Timed out tabs of the app's and the
+web interface's Approvals page and `approvals list --state allowed|refused|timeout|all [--json]` keep the answers
+of the runs that ended for 30 days (at most the newest 200 runs, each with its newest 200 answers), greyed out in
+the app and marked `ended` (`"ended": true` in the JSON), with the session's name; only things that act on a
+running sandbox (Allow, Deny, Ask again, Revoke) are not offered for them. They are written to the state directory
+(`approvals-ended/`, one file per run) by sandbox-ai itself when the run ends - never by the sandbox - and hold
+what the live list showed (no tool call's arguments in full), the daily compaction removes what is older.
+`--no-ended` leaves them out. What you allowed *always* stays in Inspection > Remembered.
 
 A request waits up to 60 seconds for your answer (`--ask-timeout SECONDS`,
 5-3600, at a start, in the project file's options, as `ask_timeout` in
@@ -8961,6 +10380,59 @@ policy does not list in `allow_hosts` are remembered as the address.
 `sandbox-ai approvals remembered` shows for each entry whether it is a name or
 an address, how a name was verified, when it was added, and from which
 question.
+
+**Allow the name.** Where the name of a connection can be proven - by its
+certificate on this connection, or (TLS left unopened, plain HTTP) by this
+host's resolver when you answer -, the question offers the name too: *Allow the
+name* once, until this sandbox stops (a stopped session asks again when it is resumed) or always (`sandbox-ai approvals allow ID --name
+[--scope once|run|always]`; the app's Approvals page, its Questions window and
+notification, the web interface's Approvals page, the desktop notification's
+buttons until it stops and always). Until the sandbox stops it is released as
+`--allow-host NAME` is (resolved here, pinned), and every other address that proves to be it
+passes without a question (see [Addresses of a released
+name](#network-policy)); always also keeps the name for the project. One answer
+ends the questions for that name. The question says how it would be proven
+(`Allow the name: cdn.example.com at every address that proves to be it (its
+certificate, checked on this connection)`); it is not offered for a private
+address, another port, a name that is an address, or with `--address-by-name
+ask`. A wildcard is never offered as an answer button: the domain is your own
+choice from the right-click menu (below).
+
+**Release more (right click on a question).** The same name often comes back at
+another address (a CDN). The question then says so and counts: `cdn.example.com
+again, at another address: release the name to end these questions (the 4th
+question for this name)`. A right click on a question - on the app's Approvals
+page, in its Questions window and the Operator's Approvals pane, also on an
+answered one - offers *Release more* where *Allow the name* stood:
+
+- *All addresses of NAME* (once, for this run, always) - the *Allow the name*
+  button's entry. A name the agent only claims (nothing proves it for this
+  connection now) is released for the run or always, never once: its addresses
+  from this host's resolver are opened (HTTPS), and this and every later
+  connection passes only where it proves the name. Nothing passes on the claim
+  alone (`sandbox-ai approvals allow ID --name --scope run`).
+- *The domain DOMAIN and every name below it* (for this run, always) - one entry
+  per level: for `a.b.cdn.example.com` `b.cdn.example.com`, `cdn.example.com`,
+  `example.com`; never a public suffix (`co.uk`, `github.io`). Asked first with
+  what it opens; below a shared service (`someone.github.io`) its risk is asked
+  too. It does what `sandbox-ai net allow RUN --allow-domain DOMAIN` does
+  (`sandbox-ai approvals allow ID --domain [DOMAIN]`; default: the registrable
+  domain; `--yes` confirms a shared service's risk). Always: `--keep`, so it goes
+  into the project's trusted `.sandbox-ai.json` (`approved.json` takes no
+  wildcard).
+- *Add a release…*: the Sessions page's *Allow…* dialog for the question's run,
+  filled in with the name (port 443) or the address and port.
+
+A bare address offers only *Add a release…*. The waiting connection goes on as
+soon as a release covers it - also one made meanwhile with `sandbox-ai net
+allow` - instead of timing out; a name only where the connection proves it.
+`net show` and *Allowed now* list it (`example.com and below, released from a
+question`); *Revoke* (`net revoke RUN --allow-domain example.com`) takes it back
+for the run; `sandbox-ai approvals forget PROJECT domain:example.com` (the app's
+*Remembered*: *Forget…*, the web's *Remembered answers*) takes it out of the
+project file for later starts, only while that file is what you trusted. The
+web interface has the same under *Release more* at the end of the question's
+row; a desktop notification keeps its few buttons.
 
 ### Notifications on your phone (sandbox-ai notify)
 
@@ -9197,7 +10669,12 @@ start of AGENT here with OPTIONS would have, in their order, each with where it
 comes from (the policy file, the security mode, your file, a `--rules` file,
 `--allow-http`, the project file, `--publish`, `--telemetry`) and its rules.
 `rules show NAME` shows the HTTP rules the running start NAME holds now.
-`rules reload NAME` makes a running start read its HTTP rules anew: your
+`rules receive [--json] < RULESET` keeps the ruleset on standard input
+(checked) as `~/.config/sandbox-ai/received-rules/SHA256.json` and prints its
+path for `--rules`: the app's Board copies a project's own ruleset to another
+host this way, over the SSH connection it has, for a board start there (which
+passes `--no-config`), and `session copy` does the same for a session whose
+project file has one. `rules reload NAME` makes a running start read its HTTP rules anew: your
 `rules.json`, its `--rules` files and its project file's `"rules"` as they are
 now (a project file that changed since it was trusted is refused: trust it
 again first). The start's own rulesets stay as they were: the administrator's
@@ -9345,6 +10822,83 @@ its result (size, `is_error`, duration). A question about a call appears in
 an MCP server, `run` means until the server stops. A server's rules are part of
 what it is: an agent with other rules for a running server is refused until
 `sandbox-ai mcp stop NAME`.
+
+**What a server asks of the agent's side.** An MCP server can ask the agent
+to show you a form or open a web page (`elicitation/create`, its URL mode
+since MCP 2025-11-25), to have your model answer a prompt of the server's
+(`sampling/createMessage`, with the server's tools and, with `includeContext`,
+the agent's context), to list the agent's folders (`roots/list`), and - with
+the files extension that Claude Code implements - to upload one of your files
+to a URL the server chose (`upload_required`). Up to MCP 2025-11-25 these are
+requests on the server's stream; from 2026-07-28 on they come inside a result
+(`resultType: "input_required"`) that the agent answers by retrying its call.
+The relay judges each of them, whatever way it comes, by the server's `mcp`
+rules under the method's name (`files/upload` for an upload) - only rules whose
+`tool` names such a method count (it has a `/`: `elicitation/create`,
+`sampling/*`; a rule for `"*"`, every tool, does not):
+
+```json
+{"version": 1, "mcp": [
+  {"id": "forms", "server": "github", "tool": "elicitation/create", "args": {"mode": {"const": "form"}}, "decision": "allow"},
+  {"id": "no-sampling", "server": "*", "tool": "sampling/*", "decision": "deny"}
+]}
+```
+
+Where no such rule decides, **you are asked** (kind `mcp`, the method as the
+tool, with what the server wants: the page's host, the form's fields, the
+number of messages and whether the agent's context goes with them, the upload's
+hosts); a ruleset whose `mcp` default is `deny` denies. Refused, the agent
+never sees it: the relay declines an elicitation and answers anything else with
+an error to the server, and a result that asked for input becomes the call's
+error. The retry of an allowed call with the input its server asked for is not
+asked again. Pings and the bookkeeping of tasks pass.
+
+*Allow for this run* covers the same server, kind and host until the run
+ends. *Allow always* remembers exactly that server and that kind for the
+project (`mcp:SERVER:METHOD`; a URL elicitation or an upload also with the one
+host of its URL, `mcp:SERVER:METHOD@HOST` - never all hosts; sampling and roots
+the kind only), where every "always" answer goes (`approved.json`). Its later
+starts let that request through without a question, unless a rule denies or
+asks. A URL that parsers read differently (a user part, a backslash, blanks) or
+an upload to several hosts cannot be named so and is allowed for the run at
+most. Listed and forgotten like the other remembered answers: Approvals >
+Inspection > Remembered in the app (Forget…), Remembered answers in the web
+interface, and
+
+```bash
+sandbox-ai approvals remembered
+sandbox-ai approvals forget ~/src/app mcp:bank:elicitation/create@login.example
+```
+
+The run's relay judges these requests, and only it (it knows the run's
+project and asks through the run); the server's own gateway passes them on
+(recorded with `decision: pass`). `sandbox-ai report` counts them per server
+(asked, not allowed, allowed always, their kinds). Records in
+`mcp-calls.jsonl`: event `server-request` (method, how it came: `request`,
+`input_required`, `task`, `url_elicitation`, `upload_required`; decision) and
+`server-answer` (the agent's answer: its size, an elicitation's `action`, never
+what you typed). A line of the server's that the relay cannot read as one JSON
+message but that looks like JSON, a key given twice in a message with a method,
+and a batch with a request in it are not passed on (event `dropped`; the run's
+relay drops them, and taints the run for the calls open then). When exactly
+one request is open, it is answered at once with that reason; with several,
+none is (their answers may still come), and one the server leaves open gets
+that reason when the server ends. `sandbox-ai report` counts such lines.
+
+**MCP revisions.** The relay passes the version each side names; it reads MCP
+up to 2025-11-25 (a handshake) and 2026-07-28 (stateless: the version in each
+request's `_meta`, `server/discover` instead of `initialize`). `server/discover`
+passes like `initialize`, and its answer's empty capabilities are taken out as
+the handshake's are. When a server answers the discover probe of a client that
+speaks both (Claude Code's SDK, the Python SDK 2.x) with an error of the old
+era, or ends on it, the relay answers that probe itself for the rest of the run,
+so a server that exits on unknown requests is not killed again. A task's
+result taints the run as the result of the tool whose call made it; the
+`tasks/*` requests about such a task pass, others are judged as before.
+sandbox-ai's own servers (the demo, a helper, a team's board, a bridge) speak
+both eras; `sandbox-ai mcp check` and the build smoke offer 2025-11-25 and the
+smoke says which version the server answered. Details:
+`docs/design/mcp-protocol-2026.md`.
 
 **Untrusted content: the run's taint.** A ruleset can mark sources of
 untrusted content (responses of hosts, results of MCP tools) under
@@ -9582,9 +11136,9 @@ the agent's user and can speak to a server's relay itself, with the rules,
 the questions and the record that hold for the agent (`mcp-calls.jsonl` names
 the calling process). A server that
 runs in its own sandbox shares that sandbox's user with the relay, so a tool
-that runs any code (a shell) could replace the relay: deny such tools. Rules
-for the agents' built-in tools (Bash, WebFetch) are not part of this yet (see
-TODO.md). Device rules go by what a device reports about itself (see
+that runs any code (a shell) could replace the relay: deny such tools. The
+agents' own tools (Bash, WebFetch) are judged only by their hooks (above), a
+guard rail. Device rules go by what a device reports about itself (see
 [Hardware](#hardware-devices-and-gpus)); they do not see what the agent does
 with a device it was given, and a directory passed whole (`/dev/bus/usb`) is
 one device to them.
@@ -9652,8 +11206,10 @@ deny, a question nobody answered in time, the privacy check refusing a push, a p
 security mode or the administrator's policy refusing a run-time change (`sandbox-ai net allow`, an answer wider
 than allowed), the run's taint holding an action, a device refused, the memory watch ending a process, the
 supervisor dropping its caches, the kernel's out-of-memory killer, a failed safety check, a canary, the
-[package guard](#package-guard) holding a download, the [secret guard](#secret-guard) finding a secret on its way to
-another host or in the model's context.
+[package guard](#package-guard) holding a download, a name on a [DNS blocklist](#dns-blocklists) you ticked, the [secret guard](#secret-guard) finding a secret on its way to
+another host or in the model's context, an MCP server's process that ended or failed, the loop guard stepping in,
+hidden text in what the agent reads, a change to a file your host trusts ([workspace
+review](#the-workspace-review-after-each-run)), a resource warning.
 
 ```bash
 sandbox-ai safeguards [RUN] [--follow] [--json]   # one run (its id or the start's name)
@@ -10180,6 +11736,23 @@ requests to HOST only. `sandbox-ai secrets revoke RUN SECRET` (or `net revoke --
 `secrets list --run RUN` lists them; the desktop app does the same from a secret's menu (Credentials, Secrets: Give
 to a running sandbox), and for a Git server's host it offers the secret as a Git login instead.
 
+`sandbox-ai secrets give RUN SECRET --env [--as VARIABLE] [--keep]` gives the secret's **real value** as a
+variable, as `--secret-env VARIABLE=SECRET` does at a start - with its checks (a variable of the sandbox's own or one
+the run has already is refused, the administrator's policy and the run's security mode as for `--secret-env`, the
+secret must be kept). The limit, said in its output: the running agent's own environment cannot change; **new
+shells** get the variable - every `bash -c` the agent runs and every login shell read `/opt/toolchains/env.sh`
+(BASH_ENV, `/etc/profile.d`), which reads it from a file (0600) beside the run's `config.json`, where a start puts
+`--secret-env`; a shell opened before gets it with `. /opt/toolchains/env.sh`. The value is never printed, logged or
+put on a command line: it goes from the secret store over the run's control socket to its supervisor, which redacts
+it from then on wherever it redacts a start's (the process log, connections and canaries, MCP calls, the hooks'
+tool calls), to the secret guard (for the hosts the variable's name is at home on), to the run's directory (the
+activity log redacts by it) - and only then into the file the new shells read. `sandbox-ai untrusted` gets neither
+the file nor the variable. `sandbox-ai secrets revoke RUN VARIABLE` takes it from new shells (the logs go on
+redacting it); `secrets list --run RUN` lists the variables by name; the history, activity and report name the
+variable, never its value; `--keep` writes `--secret-env VARIABLE=SECRET` (a reference) into the project's trusted
+`.sandbox-ai.json`. The app: Credentials › Secrets › Give to a running sandbox… › As a variable with its real value,
+and the Board's Agent part (Add now / Remove now of its `--secret-env`).
+
 ## The sandbox's isolation
 
 What a sandbox is made of, from the outside in, and what each part refuses. `sandbox-ai doctor` says what this
@@ -10492,7 +12065,7 @@ directory of the same kind; a broken or unsafe file stops every start):
   "min_mode": "high",
   "allow_within": ["10.0.0.0/8"],
   "allow_hosts": ["pypi.org", "files.pythonhosted.org", "*.corp.example"],
-  "mcp_network": "none",
+  "mcp_network": "offline",
   "subnet": "10.200.0.0/24",
   "subnet_within": ["10.200.0.0/16"],
   "require_vpn": ["corp"],
@@ -10524,7 +12097,7 @@ allow` must lie inside it, and `--egress-all-allow` is refused; named hosts
 (`--allow-host`, presets, `--frontier`) must be listed in `allow_hosts`, apart
 from the agent's own provider. Remembered approvals outside it are not applied. Changes during
 a run (`sandbox-ai net allow`) obey `forbid` and the ceiling too: the sandbox's
-supervisor checks them. `mcp_network: none` (implied by `allow_within`) refuses
+supervisor checks them. `mcp_network: offline` (implied by `allow_within`; `none` is its older name) refuses
 MCP image servers with network. `require_vpn` is `true` (every sandbox and MCP
 server with network needs `--vpn`, and a failed check always stops it) or a
 list of the [VPN](#vpn) profiles allowed; `"forbid": ["--vpn"]` forbids VPNs,
@@ -10574,10 +12147,13 @@ against the machine's own users.
 
 `sandbox-ai web` is the desktop app's counterpart in the browser, with the same
 themes: one service on one machine manages it and every host of
-[`sandbox-ai hosts`](#other-hosts) over SSH. Starts and sessions (attach in a
+[`sandbox-ai hosts`](#other-hosts) over SSH. Sessions (attach in a
 terminal in the page, start, pause, resume, stop, delete; while one runs, its
 network, workspaces, devices and resource limits, with a writable workspace, a
-device or a forced removal confirmed first), approvals (with a
+device or a forced removal confirmed first, and *Security mode…*: its
+[security mode changed while it runs](#changing-the-mode-of-a-running-sandbox-sandbox-ai-mode)
+or with a restart, what holds at once and what needs the restart shown first, a
+laxer mode and a restart confirmed first), approvals (with a
 badge for open questions), the doctor, the logs, LLM servers (add, check,
 models, remove), each host's defaults (the agents' telemetry, the security
 mode, the canaries) and the hosts themselves. The Terminals page lists every
@@ -10585,6 +12161,13 @@ start running on the host, however it began (a terminal, the desktop app, the
 page, another machine): one click attaches a start in tmux (one tab per
 start); a start in the foreground (`--no-tmux`, a task, no terminal) has no
 terminal to attach, and the page says why (`attach_why` in `list --json`).
+
+Its pages: *Sessions*, *Approvals*, *Terminals*, *Doctor*, *Logs*, *LLM servers* (*For all hosts*),
+*VPN profiles*, *Bridges*, *Kits*, *Canaries*, *Safeguards*, *Workspace review*, *MCP tool pins*, *Secrets*,
+*Logins*, *Projects*, *MCP servers* (*Check all*, *Update all*), *Presets*, *Teams*, *Images and tools* (an Install
+card), *Activity*, *System monitor*, *Defaults*, *Hosts* and *Help*. A running start's card has *Agents* (add or
+remove an agent, *Make it a team…*, *Add member…*), *Logs…*, *Security mode…*, its toolchains, and the Network card's
+table *From its start* (what it may reach, and why).
 
 ```bash
 sandbox-ai web user add admin      # a password (12+ characters) and a TOTP app (the otpauth URI is shown once)
@@ -10668,6 +12251,7 @@ never into the system's Python.
 sandbox-ai-app                          # start it (or from the desktop menu); from a terminal it goes into the background
 sandbox-ai-app --foreground             # stay in this terminal (--debug: also Qt's debug output)
 sandbox-ai-app --version                # the app's version and folder, and the sandbox-ai it loads
+sandbox-ai-app --operator web@lab       # the operator window of the sandbox web on the host lab (NAME[@HOST])
 ./install.sh --from . --no-app-terminal # without terminal tabs (they need QtWebEngine and xterm.js)
 ./install.sh --from . --no-app-deps     # never download PySide6 (use the distribution's python3-pyside6)
 ./install.sh --from . --no-app          # without the app
@@ -10713,9 +12297,19 @@ the Board represents (the security mode, canaries, a session's name, checkpoints
 another version) are on the Board's part *Other options*, so a command line and its board never differ: `argv ->
 board -> argv` is the same line (in the parser's order; Other options last). Switching views loses nothing, *Undo*
 and *Redo* are one history for both, *Start*, *Dry run* and *Copy command* do the same in both, and the view chosen
-is kept (`start_view` in the app's `state.json`; a new installation opens the Board). *Resume with…* (Sandboxes &
-sessions) has *On the Board page…*: the session's whole start with what the dialog adds, shown there to look at,
-change and start as a new start.
+is kept (`start_view` in the app's `state.json`; a new installation opens the Board). *Resume with…* (Sessions)
+has *On the Board page…*: the session's whole start with what the dialog adds, shown there to look at, change and
+start as a new start. *Show on the Board* (Sessions, and a terminal tab's menu) opens the Board on that session's tab
+and project, its Agent part selected; coming from Terminals or Sessions, the Board shows the session you came from.
+For a session that runs (or is paused) that is its **active board**: what it runs with now - its start's options as
+its run recorded them, with what was added or taken out since (`sandbox-ai session parts NAME`) -, under a banner
+*Active board of NAME: what this session runs with now (started HH:MM, N changes since)*. When the project's saved
+board differs, the banner says what is only in the session and what only on the saved board; *Show the saved board*
+and *Show the active board* switch between the two, each kept as it was left. An edit of the active board is what
+the live parts make of it (*Add now*, *Remove now*, a restart); nothing is written to the project file unless you
+save - and Save says that the active board is saved there. When the session ends, the banner says so and the board
+stays as what it ran with. A run of an older sandbox-ai recorded no start options: its session's saved options
+stand for them, said in the banner.
 
 The web interface has no Board: its *New start* form is the text view (agent, model, preset and the options as on a
 command line), unchanged.
@@ -10734,12 +12328,62 @@ did and why - see [Troubleshooting](#troubleshooting) for it, `app.log` and
 runs); the tab shown is kept. The actions on the selected start stand above the tree as two rows of icons -
 *Session* first, *While it runs* below it; pointing at an icon shows its name and what it does, and Settings >
 Appearance > *Show button texts beside the icons* (off by default) puts the names beside the icons. The right-click
-menu of a row keeps the names.
+menu of a row keeps the names, grouped between lines: the ways to it first (*Show on the Board*, *Operator mode*,
+attach, shell), its run (resume, pause, stop, *Kill switch*, *Security mode ▸*), then the submenus *Network ▸*,
+*Add… ▸* and *Remove… ▸* (MCP server, skills/plugins, toolchain, workspace, device), *Agents ▸*, *Look inside ▸*
+(checkpoints, memory, files, history, report, *Logs ▸*, *Open in the file manager ▸*), *Copy, move, export ▸* and
+*Manage ▸*.
+Below a running (or paused) start, opened, every part that runs for it is a row of its own: the agent's container,
+the connection proxy, a VPN or Tor, the sandbox's browser, Cairn (its port on the sandbox's loopback), ARTEX, services,
+toolchains, kits, workspaces, devices, the LLM server and the display - beside its MCP servers, helpers and agents -,
+each with its icon, one short fact and its state, as its host reports it (`sandbox-ai session parts NAME`: its run's
+record and the containers of its pod). A part the options name that does not run says *not running*; one that runs and
+that no option names is shown in the warning colour. Its right-click menu has what its kind has elsewhere (the
+browser, Cairn's board in it, *Remove now* for what was added while it runs) and *Show on the Board*, which selects
+that part on the active board; the Operator window's header names the parts too. In the terminal:
+`sandbox-ai session parts NAME` ("Runs for it now:").
 The web interface's starts page has the same: the tabs *Sessions* and *Schedules* (a host's own; with
 all hosts the starts), each start's actions as the same icons with their tooltips, and *Show button texts beside the
-icons* on the page (kept in the browser).
+icons* on the page (kept in the browser); *Parts…* of a running start lists what runs for it.
 
-**Help pages.** Every section of the Help page has the same pattern: one sentence of what it is for, a screenshot of
+**Operator mode: one window for one sandbox.** *Operator mode* (a button and the right-click menu of a start in
+*Sessions*, a terminal tab's menu, the Board's agent part, the tray, or `sandbox-ai-app --operator NAME[@HOST]`)
+opens a window of its own for that sandbox alone - one per sandbox, several at once (one per monitor), the main
+window going on beside them. Its title says the sandbox, its host, agent and security mode; a strip below it always
+shows its questions, a *Layout* menu, *Security mode*, its *Kill switch* and the *Emergency stop* (every sandbox,
+Ctrl+Shift+X). On the left, folding sections: *Agents* (each agent of the sandbox - the lead, its companions
+(`--with`), helpers, team members - with *Add agent…*, *Make it a team…*, *Add member…*, *Remove member…* and a task
+for all of them), *Files* (the file manager, a shell), *Network* (what it may reach, *What it refused* with *Allow for
+this run*), *Approvals*, *Browser*, *Security* (its mode, kill switch, safeguards and canary alarms), *Resources*
+(Add…/Remove… and Limits as in Sessions), *Monitoring* (connection log, charts, *Logs*: supervisor, launcher, MCP
+calls, refusals, approvals) and *Session & evidence* (*Pause*, *Resume*, *Stop…*, checkpoints, report, memory, files,
+history, export); paused or stopped, *Resume* is in the strip too. The work area holds panes you drag, split, tab and
+float: an agent's terminal with a task field (typed into the lead's terminal, a companion's one-shot run in
+the sandbox, a member's task on the team board; the answer in the pane), a shell in the sandbox, its browser, the file
+manager on its folders only, what it may reach (Revoke…, Untaint…), its open questions (Ctrl+Return,
+Ctrl+Shift+Return, Ctrl+Shift+A and Delete answer there), its connection log and its CPU, memory, disk and network
+charts; a terminal whose command ended has *Attach again*. The layout and the folded sections are kept per sandbox;
+*Layout* has four ready ones (*Agent + Shell*, *Agent + Browser*, *Analysis: Agent + Files + Network*, *Team: all
+agents*) and lists every pane, a closed one to bring back. By keyboard: at first the agent's terminal has the keys;
+Alt+Q (macOS: Control+Q) goes to its questions, from its terminal too (Return allows once, Delete denies; once none
+waits the keys go back where they were); Ctrl+Tab and Ctrl+Shift+Tab go from pane to pane; F1 shows its Help. A new
+question opens its pane below the others, hiding nothing and taking no keys; its dialogs open over the window.
+*Add agent…* says for each agent whether it can join now, only with a restart, or why not (the Sessions page's
+dialog). An agent added *in this sandbox* runs live in the same container with
+the same rules, workspace, proxy and approvals, and must be in its image: when it is not, the window offers to restart
+the session with it (`sandbox-ai agents add NAME AGENT --restart`, asked first); before a live add, the hosts it opens
+for the run are said and it joins only on your yes; *as a helper* it gets a sandbox of
+its own (`sandbox-ai agents add NAME AGENT --helper`, asked first). *Send to all* names its recipients before it
+sends. Sandboxes of other hosts work the same over
+SSH; what a host's sandbox-ai cannot do yet is greyed with "update it". Nothing in the window is of another sandbox,
+and closing it never stops the sandbox.
+
+**The start animation.** Settings > Appearance > *Intro animation*: *A different one at each start* (the default,
+never the same twice in a row), *Classic*, *Glass cube*, *Night city* or *Vault*; Help > Videos ▸ > *Watch the
+intro again* plays the next one.
+
+**Help pages.** The Help menu has *Tours ▸* (*Area tours*, *Tours through a task*) and *Videos ▸*. Every section of
+the Help page has the same pattern: one sentence of what it is for, a screenshot of
 its page with numbered callouts whose arrows point at the real controls (made on demand from your own window, in your
 theme, language and fonts - nothing is stored or shipped), a legend with *Show me* (shows the page and outlines the
 control, as its tour does), "How do I…" in short numbered steps with each command as a block to copy, and the details
@@ -10754,8 +12398,8 @@ its Fonts panel, from its own folder (about 380 KB of woff2). See [THIRD-PARTY.m
 
 ## Option reference
 
-`sandbox-ai codex`, `sandbox-ai claude` and `sandbox-ai opencode` share all options
-below; `./sandbox-ai claude --help` prints them too. Arguments after `--` go to
+The twelve agent commands (`sandbox-ai claude`, `sandbox-ai codex`, `sandbox-ai opencode` and the others) share
+all options below; `./sandbox-ai claude --help` prints them too. Arguments after `--` go to
 the agent unchanged. Options marked *repeatable* may be given more than once.
 
 Every option has a short form. One-letter forms can be bundled and take their
@@ -10770,21 +12414,21 @@ yes, `-b` backend; see their `--help`).
 
 | Option | Purpose |
 |---|---|
-| `-w`, `--workspace DIR` | Project at `/work` (default: current directory) |
-| `-mo`, `--mode MODE` | [Security mode](#security-modes): `lax`, `low`, `medium` (default), `high` or `paranoid`; options may only narrow it |
+| `-w`, `--workspace DIR` | Project at `/work` (default: current directory); a folder of another machine too (`sshfs://`, `nfs://`, `smb://`) |
+| `-mo`, `--mode MODE` | [Security mode](#security-modes): `lax`, `low`, `medium`, `high` or `paranoid` (default: the project file's, else your defaults', else `medium`; never below the administrator's `min_mode`); options may only narrow it, in `high` and `paranoid` one that widens it is refused |
 | `-ml`, `--mode-at-least MODE` | A floor: the mode MODE only when it is stricter than the one the project's or your defaults give (a preset's `--mode`, the app's sandbox-ai presets) |
 | `-ps`, `--preset NAME`, `-pv`, `--preset-value KEY=VALUE` | Start from a [preset](#presets) (`sandbox-ai presets list`): its options, MCP servers, ruleset and first task, the command line winning over it; a value it asks for (repeatable) |
 | `-N`, `--name NAME`, `-nkp`, `--no-keep` | Name the start (default: a codename such as `brisk-otter-lantern`); discard its HOME at the end instead of keeping it |
-| `-s`, `--session NAME` | Kept, named session; manage with `sandbox-ai list\|attach\|stop\|resume` |
+| `-s`, `--session NAME` | A kept, named session (the older form of `--name`); manage with `sandbox-ai list\|attach\|pause\|resume\|stop\|delete` |
 | `-D`, `--dangerously-skip-permissions` | Agent without approval prompts; the sandbox stays in force |
-| `-g`, `--allow-github`, `-y`, `--allow-pypi`, `-A`, `--allow-host HOST` | Open individual HTTPS destinations |
-| `-P`, `--allow-host-port PORT` | Reach a service on the host's loopback, e.g. a local Git server |
+| `-g`, `--allow-github`, `-y`, `--allow-pypi`, `-A`, `--allow-host HOST` | Open HTTPS destinations (TCP/443): a host set (GitHub, PyPI) or single host names |
+| `-P`, `--allow-host-port PORT` | Podman: reach a service on the host's loopback, e.g. a local Git server |
 | `-ge`, `--git-token-env URL=NAME`, `-gf`, `--git-token-file URL=FILE`, `-I`, `--git-identity` | Push over HTTP(S) from the sandbox, also to github.com |
-| `-p`, `--profile development` | Provider, PyPI, GitHub and the OpenAI and Anthropic APIs |
+| `-p`, `--profile development` | Provider, PyPI, GitHub and the OpenAI and Anthropic APIs (the other profiles: `frontier`, `dns`, `egress-all`, `offline`) |
 | `-S`, `--state-dir DIR` | A sandbox HOME of your own, kept between runs |
 | `-o`, `--offline`, `-E`, `--egress-all-allow` | No network at all / every outbound destination |
 | `-gu`, `--gui`, `-gv`, `--gui-vnc DIR` | Virtual display for GUI apps and browsers |
-| `-l`, `--log-dir DIR` | Log denied egress and file access |
+| `-l`, `--log-dir DIR` | Log denied egress and file access there (without it: the connection log goes to `~/.local/state/sandbox-ai/logs/PROJECT-HASH`, file access is not logged) |
 | `-n`, `--dry-run`, `-pb`, `--probe` | Show the plan / verify the isolation without an agent |
 | `-fx`, `--fix`, `-fo`, `--fix-only ID`, `-fp`, `--fix-plan` | What the start lacks: do it first without asking / only the named fixes / print the plan as JSON ([offered, not only refused](#what-a-start-lacks-offered-not-only-refused)) |
 
@@ -10801,7 +12445,7 @@ yes, `-b` backend; see their `--help`).
 | `-B`, `--binary PATH` | Agent executable (host path with bwrap, image path with Podman) |
 | `-rt`, `--runtime DIR` | bwrap: expose a runtime directory read-only at the same path; repeatable |
 | `-tc`, `--toolchain NAME[@VERSION]` | Mount a build toolchain of your store (`sandbox-ai toolchain add NAME`) read-only at `/opt/toolchains/NAME`, its commands on the agent's PATH, its registries opened (not in the modes `high` and `paranoid`); repeatable. `NAME` is the newest in the store, `NAME@VERSION` that version or the newest it starts (`jdk@17`, `python@3.12`); one version of a toolchain per sandbox. See [Toolchains](#toolchains-build-tools-mounted-in) |
-| `-to`, `--toolchain-offline` | Mount the toolchains without opening their registries |
+| `-to`, `--toolchain-offline` | Mount the toolchains but keep their package registries (crates.io, Maven Central ...) closed: a build uses only the packages the project already has |
 
 See [Starting an agent](#starting-an-agent) and [Requirements](#requirements).
 
@@ -10809,10 +12453,10 @@ See [Starting an agent](#starting-an-agent) and [Requirements](#requirements).
 
 | Option | Meaning |
 |---|---|
-| `-w`, `--workspace DIR[,DIR...]` | First directory at `/work`, further ones at `/workspaces/<name>`; repeatable |
+| `-w`, `--workspace DIR[,DIR...]` | First directory at `/work`, further ones at `/workspaces/<name>`; a folder of another machine: `sshfs://[USER@]HOST[:PORT]/PATH`, `nfs://SERVER/EXPORT[/PATH]`, `smb://[USER@]SERVER/SHARE[/PATH][?secret=NAME]`, mounted on this host for the run; repeatable |
 | `-W`, `--workspace-ro` | Mount every workspace read-only |
 | `-hf`, `--hide GLOB` | An empty read-only file over each workspace file GLOB matches (`.env`, `*.pem`); repeatable |
-| `-m`, `--mount SRC:DEST:ro\|rw` | Extra mount; `DEST` under `/work`, `/mnt` or `/opt`; repeatable |
+| `-m`, `--mount SRC:DEST:ro\|rw` | Extra mount; `DEST` under `/work`, `/mnt` or `/opt`; `SRC` may be a folder of another machine (`sshfs://`, `nfs://`, `smb://`); repeatable |
 | `-ncp`, `--no-checkpoint` | No checkpoint of the workspaces when this start begins |
 | `-ce`, `--checkpoint-every MINUTES` | Also a checkpoint every MINUTES while it runs, when something changed |
 | `-cm`, `--checkpoint-mounts` | The checkpoints hold the rw `--mount` folders too |
@@ -10845,9 +12489,9 @@ See [Authentication and state](#authentication-and-state).
 
 | Option | Meaning |
 |---|---|
-| `-k`, `--kit NAME` | Also use the kit `~/.local/share/sandbox-ai/kits/NAME/AGENT`, else sandbox-ai's built-in kit NAME (`egm` and `hallmark-hook`, Claude only; the [third-party skills](#third-party-skills-built-in-kits-for-every-agent) `hallmark`, `superpowers`, `playwright-skill`, `hyperframes`, `security-audit`, `design-system`, `ffuf`, `tdd`); repeatable |
+| `-k`, `--kit NAME` | Also use the kit `~/.local/share/sandbox-ai/kits/NAME/AGENT`, else sandbox-ai's built-in kit NAME (`egm` and `hallmark-hook`, Claude only; the [third-party skills](#third-party-skills-built-in-kits-for-every-agent) `hallmark`, `superpowers`, `playwright-skill`, `hyperframes`, `security-audit`, `design-system`, `ffuf`, `tdd`, `bughunter`); repeatable |
 | `-K`, `--kit-dir DIR` | Also use the kit in `DIR/AGENT`; repeatable |
-| `-nk`, `--no-default-kit` | Leave out the default kit `~/.local/share/sandbox-ai/home/AGENT` |
+| `-nk`, `--no-default-kit` | Leave out the default kit `~/.local/share/sandbox-ai/home/AGENT` and the built-in skill `sandbox-ai` |
 | `-nm`, `--no-memory` | No project memory (memory file and Claude's auto memory neither loaded nor kept) |
 | `-np`, `--no-plugins` | No plugins from the plugin store (Claude) or the kits (OpenCode); a reused Claude HOME loses the plugin settings of earlier runs |
 
@@ -10872,7 +12516,7 @@ See [Kits, project memory and plugins](#kits-project-memory-and-plugins).
 | `-ns`, `--nameserver IP` | Use this resolver instead; implies `--dns`; one or more, separated by commas or spaces; repeatable |
 | `-E`, `--egress-all-allow` | Allow every outbound destination; implies `--dns`; inbound stays closed |
 | `-o`, `--offline` | No outside network, including provider defaults |
-| `-sn`, `--subnet CIDR` | The sandbox's own IPv4 network (pasta, slirp4netns): a private `/8` to `/25`; the sandbox `.100`, gateway `.2`, DNS forwarder `.3` |
+| `-sn`, `--subnet CIDR` | The sandbox's own IPv4 network (pasta, slirp4netns): a private `/8` to `/25`; the sandbox `.100`, gateway `.2`, DNS forwarder `.3` (default: your defaults, the policy, else the host's address with Podman, `10.0.2.0/24` with bwrap) |
 | `-s6`, `--subnet6 CIDR` | Podman: the sandbox's own IPv6 `/64` in `fc00::/7`; the sandbox `::100`, gateway `::2` |
 | `-nw`, `--network NAME`, `-ip`, `--ip IP`, `-i6`, `--ip6 IP` | Podman: existing private network and static addresses |
 | `-vp`, `--vpn PROFILE` | Podman: put the VPN profile in front, with a kill switch and checks (see [VPN](#vpn)) |
@@ -10886,11 +12530,14 @@ See [Kits, project memory and plugins](#kits-project-memory-and-plugins).
 | `-Q`, `--ask on\|off\|allow` | Ask before what the options do not allow; unanswered in time (`--ask-timeout`): that try fails, the question stays open and its answer counts for the next try (default: `on`); `off`: refuse without asking; `allow`: ask nothing, allow every question at once, each recorded ([approvals](#approvals-and-browser-requests)) |
 | `-at`, `--ask-timeout SECONDS` | How long a request waits for the answer to its question, 5-3600 (default: `ask_timeout` of your defaults, else 60); then that try fails and the question stays open ([approvals](#approvals-and-browser-requests)) |
 | `-cn`, `--canaries CATEGORIES` | [Canary files](#canary-files): `credentials` and `home` (default), `workspace`, comma-separated, or `all` |
-| `-nn`, `--no-canaries` | No canary files |
+| `-nn`, `--no-canaries` | Start without canary files (decoy credentials that raise an alarm when the agent opens or sends one) |
+| `-dl`, `--dns-lists ID[,ID]` | The run enforces these [DNS blocklists](#dns-blocklists) instead of the ones you ticked (`sandbox-ai dns-lists catalog`): a name on one gets no address and no connection; repeatable |
+| `-nz`, `--no-dns-lists` | Without DNS blocklists in this run, whatever you ticked |
 | `-ap`, `--allow-package ECOSYSTEM:NAME[@VERSION]` | The [package guard](#package-guard) passes this package in this run without asking about its age or a new name; never a known malicious version; repeatable |
 | `-ng`, `--no-package-guard` | Without the [package guard](#package-guard); refused in the modes `high` and `paranoid` |
+| `-dk`, `--decide CATEGORY=VALUE` | One decision for every question of a kind in this run ([package guard](#package-guard)): CATEGORY `young-packages`, `new-packages` or `pushes`, VALUE `ask` (the default), `allow` or `deny`; each one recorded; never a known malicious package; repeatable |
 | `-sd`, `--allow-send WHAT@HOST` | The [secret guard](#secret-guard) lets this kind of value (a token shape such as `github-token`, a value the run was given such as `env:NAME`, or `*`) go to this host (a name, `*.DOMAIN`, or `*`) in this run; repeatable; `high` and `paranoid` refuse a `*` |
-| `-tm`, `--telemetry LEVEL` | [Telemetry of the agents](#telemetry-of-the-agents): always off - `off` (default), `strict`; the former `on` is ignored with a note |
+| `-tm`, `--telemetry LEVEL` | [Telemetry of the agents](#telemetry-of-the-agents): always off - `off` (default), `strict` (also no other call that is not the model's: plugin downloads, model lists, language servers; the default of `paranoid`); the former `on` is ignored with a note |
 
 See [Network policy](#network-policy) and [Connection proxy](#connection-proxy).
 
@@ -10898,15 +12545,16 @@ See [Network policy](#network-policy) and [Connection proxy](#connection-proxy).
 
 | Option | Meaning |
 |---|---|
-| `-ge`, `--git-token-env URL=NAME` | Token from host variable `NAME` for Git at `URL` (`http(s)://[USER@]HOST[:PORT]`); loopback URLs imply `--allow-host-port`, others `--allow-host`; repeatable |
+| `-ge`, `--git-token-env URL=NAME` | Token from host variable `NAME` for Git at `URL` (`http(s)://[USER@]HOST[:PORT]`); loopback URLs imply `--allow-host-port`, `github.com` `--allow-github` (and sets `GH_TOKEN`), others `--allow-host`; repeatable |
 | `-gf`, `--git-token-file URL=FILE` | Like `--git-token-env`, token read from a private file (mode `0600`, outside workspaces); repeatable |
 | `-gk`, `--git-token-secret URL=SECRET` | Like `--git-token-env`, the token is the secret SECRET of `sandbox-ai secrets`: the token alone (one that holds `USER:TOKEN` is refused; name the user in the URL, `https://USER@HOST`); repeatable |
 | `-tp`, `--token-proxy` | Git tokens stay with the connection proxy, which adds them to Git requests to their HTTPS server; the agent never reads them |
 | `-gn`, `--git-logins on\|off` | Your [Git logins](#git-logins-in-the-proxy-sandbox-ai-git-logins) in the connection proxy (`on`, the default), or a start without them |
 | `-gc`, `--git-credentials FILE` | Every login in `FILE` (Git's credential store format, e.g. `~/.git-credentials`; private, outside workspaces), each with the network rules of `--git-token-env` |
 | `-I`, `--git-identity` | Commit as the host's global `user.name` and `user.email` |
-| `-pc`, `--privacy-check public\|always\|off` | After the run, show what the next push would publish that should stay private: of workspaces with a public remote (default), of every Git workspace, or never; unless `off`, the agent's `pre-commit` hook warns and `pre-push` to a public remote refuses |
+| `-pc`, `--privacy-check public\|always\|off` | After the run, show what the next push would publish that should stay private: of workspaces with a public remote (default), of every Git workspace, or never; unless `off`, the agent's `pre-commit` hook warns, `pre-push` to a public remote refuses and the proxy checks what the agent publishes through an API |
 | `-pr`, `--privacy-rules DIR` | Your own rules: `DIR/global.rules.toml` and `DIR/PROJECT.rules.toml` (or `.json`); outside workspaces, never shown to the agent; default `~/.config/sandbox-ai/privacy` if it exists |
+| `-pw`, `--privacy-writes every\|publish` | Which writes ask you about a privacy warning: every write the proxy checks (`every`, the default; your default `privacy_writes`) or only those to publishing endpoints (`publish`); blocking findings are refused in both; high and paranoid hold `every` ([What the agent publishes through an API](#what-the-agent-publishes-through-an-api)) |
 
 See [Network policy](#network-policy) (pushing to GitHub and to your own Git server) and
 [Privacy check before publishing](#privacy-check-before-publishing).
@@ -10927,6 +12575,7 @@ See [Network policy](#network-policy) (pushing to GitHub and to your own Git ser
 | `-nl`, `--no-llm-profile` | Do not apply the model × harness profile of `--llm`'s model in this agent (`sandbox-ai llm profiles`; applied under your own values otherwise, said at the start) |
 | `-uc`, `--use-case NAME` | The use case of this start (`sandbox-ai llm recommend` lists them): with `--llm SERVER` it picks the server's model found best for it in this agent (what is loaded, what fits), and its settings for that model go over the model profile, under yours; a model `--llm` names stays |
 | `-mx`, `--mcp-limits NAME:memory=SIZE,cpus=N,pids=N,tmp=SIZE` | Other limits for the `--mcp` server NAME in this start (each key optional; the server's own are the default): an instance of its own with them, shared with the starts asking for the same; repeatable |
+| `-ms`, `--mcp-service NAME:VAR=SERVICE:PORT` | Link the `--mcp` image server NAME to the port PORT of the `--service` SERVICE of this start and nothing else of it: `VAR=127.0.0.1:PORT` in its container (e.g. `frida:FRIDA_ADB_SERVER=android-emulator:5039`); one link per server, in an instance of this run alone, beside it only its released targets (in `high` the link alone); not in `paranoid`, not behind a VPN; a VAR you set wins |
 | `-mv`, `--mcp-env NAME:VAR=VALUE\|NAME:VAR@SECRET` | A variable of the `--mcp` image server NAME for this start: `VAR=VALUE` a value that is no secret (e.g. `whatweb:ALLOW_PRIVATE_TARGETS=1`; nothing of a secret's shape or name), `VAR@SECRET` the secret SECRET of `sandbox-ai secrets`; in place of what its definition says of VAR; an instance of its own, shared with the starts giving the same; repeatable |
 | `-mt`, `--mcp-mount NAME:TARGET=HOST[:ro\|rw]` | Another host folder for the `--mcp` image server NAME in this start, at a TARGET its definition mounts already (e.g. `engram:/data=~/brains/app:rw`, a memory per project): never a new target, never a read-only one writable; a writable folder that is not there is created, none inside a workspace; an instance of its own, shared with the starts giving the same folders; repeatable |
 
@@ -10947,13 +12596,30 @@ See [Permission-free agents](#permission-free-agents),
 | `-gs`, `--gui-screen WxHxDEPTH` | Virtual screen size (default: `1920x1080x24`) |
 | `-gv`, `--gui-vnc DIR` | Implies `--gui`; VNC on the Unix socket `DIR/vnc.sock` |
 | `-gw`, `--gui-wayland` | Expose the host's Wayland socket (weakens isolation) |
-| `-bw`, `--browser [chromium\|firefox]` | Podman: a browser in its own container beside the agent, on its network (firewall, proxy, approvals, kill switch, VPN or Tor); its display only on a Unix socket for the app's Browser button; Chromium by default; image: `sandbox-ai build browser` ([the sandbox's own browser](#the-sandboxs-own-browser---browser)) |
-| `-bc`, `--browser-control human\|agent\|both` | Who drives `--browser`: you (the default), the agent (Chrome's DevTools at `http://127.0.0.1:9222` in the pod; Chromium only) or both |
+| `-bw`, `--browser [chromium\|firefox\|torbrowser]` | Podman: a browser in its own container beside the agent, on its network (firewall, proxy, approvals, kill switch, VPN or Tor); its display only on a Unix socket for the app's Browser button; Chromium by default; image: `sandbox-ai build browser` ([the sandbox's own browser](#the-sandboxs-own-browser---browser)); `torbrowser`: Tor Browser, only with a Tor profile, past the connection proxy ([Tor Browser](#tor-browser---browser-torbrowser)) |
+| `-bc`, `--browser-control human\|agent\|both` | Who drives `--browser`: you (the default), the agent (on `127.0.0.1:9222` in the pod: Chromium's DevTools; Firefox and Tor Browser: WebDriver BiDi and the MCP server `sandbox-browser`) or both |
 | `-bp`, `--browser-profile fresh\|session\|DIR` | The browser's profile: new at every start (the default), kept with the session, or a folder of yours |
+| `-bt`, `--browser-tor-security standard\|safer\|safest` | Tor Browser's security level (default `safer`) |
 | `-au`, `--audio virtual` | PulseAudio with a null sink in the sandbox (record what is played); nothing reaches your sound card or microphones; needs PulseAudio in the image (`sandbox-ai images recipe media`) |
 
 See [Every start](#every-start-names-detach-keep-resume), [tmux](#tmux-mode) and
 [GUI](#gui-apps-and-browsers).
+
+### Other agents, Cairn and ARTEX
+
+| Option | Meaning |
+|---|---|
+| `-wa`, `--with AGENT[,AGENT...]` | Other agents in the same sandbox, called by this one from the shell in their one-shot mode; each brings its login, its provider's hosts, its managed configuration and its rules; each also in a terminal of its own (`sandbox-ai attach NAME --agent AGENT`; a tab in the app); needs the team image with it (`sandbox-ai build team --with AGENT`, built by the start when missing) ([other agents in the same sandbox](#other-agents-in-the-same-sandbox)) |
+| `-wt`, `--no-companion-tabs` | The agents `--with` get no terminal of their own: only the agent calls them, in their one-shot mode (as before 0.2.53) |
+| `-hl`, `--helper AGENT` | Another agent as this one's helper: an MCP server in a sandbox of its own on this run's main workspace, given tasks with its tool `ask` ([another agent as a helper](#another-agent-as-a-helper)) |
+| `-he`, `--hermes-enable`, `-qe`, `--qwen-enable`, `-gx`, `--goose-enable`, `-ox`, `--openhands-enable`, `-nb`, `--nanobot-enable`, `-lx`, `--letta-enable`, `-oe`, `--opencode2-enable`, `-px`, `--pi-enable` `FEATURE[,FEATURE...]` | That agent only (also one started beside it with `--with`): turn on again a part a sandbox turns off, each with only its own hosts opened (the features: that agent's section, e.g. [Hermes Agent](#hermes-agent), [Pi](#pi)); telemetry is never one |
+| `-cr`, `--cairn` | Podman: [Cairn's board](#cairn-a-board-for-several-agents-experimental) in its own container beside the agent, on its network (`http://127.0.0.1:8000` in the pod); the session's agents are its workers; image: `sandbox-ai build cairn` |
+| `-cw`, `--cairn-workers AGENT[=MODEL],...` | Which of the session's agents work for `--cairn` (default: each it has, the best supported first), each with a model of its own if given (`sandbox-ai cairn workers`) |
+| `-co`, `--cairn-origin TEXT`, `-cg`, `--cairn-goal TEXT`, `-ch`, `--cairn-hint TEXT` | Cairn's project: what is given (target, scope), what counts as done, the first hint; with a goal the project is made at the start |
+| `-cb`, `--cairn-board fresh\|session` | Cairn's database: new at every start (the default) or kept with the session |
+| `-ax`, `--artex` | Podman: [ARTEX](#artex-an-ai-pentest-platform-beside-the-agent) in its own container beside the agent, its targets only what the allow-list opens, its console forwarded to this computer's `127.0.0.1` (`sandbox-ai artex console`); image: `sandbox-ai build artex` |
+| `-xd`, `--artex-data fresh\|session` | ARTEX's data: new at every start (the default) or kept with the session |
+| `-xp`, `--artex-port PORT` | The port of this computer's `127.0.0.1` its console is forwarded to (default: 8787, or the next free one) |
 
 ### Hardware
 
@@ -10995,10 +12661,11 @@ See [Project configuration](#project-configuration-and-wizard) and
 |---|---|
 | `sandbox-ai COMMAND …` | one command for all of the below, plus `doctor`, `logs [DIR\|--project P] [--json]`, `update [--check]`, `version` |
 | `sandbox-ai activity [RUN]` | `[-s NAME\|-p PATH\|-l DIR\|--home DIR] [-f] [--since TIME] [-k KIND[,KIND]] [-g TEXT] [-n N] [-v] [-j] [--runs]`: the agents' timeline (see [Agent activity](#agent-activity)) |
-| `sandbox-ai privacy-check [PATH ...]` | `[--rules-dir DIR] [--project NAME] [--all] [--json]`: what the next push of each repository would publish that should stay private; exit 1 for blocking findings, 2 when it cannot check |
+| `sandbox-ai privacy-check [PATH ...]` | `[--rules-dir DIR] [--project NAME] [--all] [--json]`: what the next push of each repository would publish that should stay private; `--text FILE\|-`: a text, checked as an issue or comment the agent publishes is; exit 1 for blocking findings, 2 when it cannot check |
 | `sandbox-ai net list\|show\|allow\|revoke [RUN] [--allow-host H] [--allow-domain D] [--allow-shared-wildcard '*.D'] [--yes] [--allow-tcp IP:PORT] [--allow-net NET] [--allow-SET] [--dns] [--nameserver IP] [--allow-host-port PORT] [--git-token-env\|--git-token-file\|--git-token-secret URL=REF] [--api-key HOST=NAME[=SECRET]]`, `allow ... --keep` | Change what a running sandbox may reach; `--keep` also writes it into the project's `.sandbox-ai.json` (see [Network policy](#changing-the-network-of-a-running-sandbox)) |
 | `sandbox-ai net stop RUN [--wait SECONDS]` | The older form of `sandbox-ai stop NAME` for a run: SIGTERM to its checked launcher, which cleans up |
 | `sandbox-ai net untaint [RUN]` | Take back the run's taint: the rules for tainted runs no longer hold, until untrusted content enters it again (see [Rulesets](#rulesets)) |
+| `sandbox-ai net resume-writes [RUN]` | Lift the pause of the run's writes and pushes: after 3 writes or pushes refused by the privacy check within 5 minutes every one it covers is refused for 15 minutes; this lets them be checked again now |
 | `sandbox-ai net cut [RUN] remote\|local\|api\|all\|off [--only] [--json]`, `net cut --all-runs MODE` | The kill switch: cut a running sandbox's network (with its MCP servers, helpers and team) at once, only ever taking away; `off` lifts it (see [the kill switch](#the-kill-switch-cutting-a-running-sandboxs-network)) |
 | `sandbox-ai devices list\|add\|remove [RUN] PATH\|usb:VID:PID[:SERIAL]`, `devices scan [--json]`, `sandbox-ai limits [RUN] [--memory SIZE] [--cpus N] [--pids N]`, `limits [RUN] --show [--json]` | Hand devices to a running sandbox, take them away; list the devices of this machine a sandbox could be given; change its limits, or show the ones it runs with now |
 | `sandbox-ai usage [RUN\|--all] [--json] [--follow] [--interval S] [--top N]` | What a running sandbox uses now: the CPUs (and how often `--cpus` held it back), memory (and its files in `/tmp` and HOME), processes and threads against `--pids`, its top processes |
@@ -11006,12 +12673,17 @@ See [Project configuration](#project-configuration-and-wizard) and
 | `sandbox-ai stats usage [--since 7d] [--by project\|run\|agent] [--project DIR] [--host HOST] [--json] [--series]` | What the runs used over a window: averages, peaks and totals per project, run or agent, the top consumers, idle runs that held memory, the warnings, the host's totals, the collector's own cost |
 | `sandbox-ai toolchain catalog [--json] [--catalog FILE_OR_URL]`, `add NAME[@VERSION] [--unsigned] [--catalog FILE_OR_URL] [--accept-android-sdk-license]`, `list [--run [RUN]] [--json]`, `show NAME[@VERSION] [--json]`, `remove NAME[@VERSION]`, `attach [RUN] NAME[@VERSION] [--offline]`, `detach [RUN] NAME [--force]` | Build toolchains from the signed catalog: into your store, and from there read-only into a sandbox, at its start (`--toolchain`) or while it runs (see [Toolchains](#toolchains-build-tools-mounted-in)) |
 | `sandbox-ai cairn workers [AGENT...] [--json]` | How each harness fares as Cairn's worker: its traffic light (verified, partly working, does not work, no data yet), one line each; for the AGENTs named the command line a task runs, the evidence, its limits (see [Cairn](#cairn-a-board-for-several-agents-experimental)) |
+| `sandbox-ai browser start NAME [chromium\|firefox\|torbrowser] [--control human\|agent\|both] [--profile fresh\|session\|DIR] [--tor-security standard\|safer\|safest] [--size WIDTHxHEIGHT] [--keep] [--yes] [--dry-run] [--json]`, `browser stop NAME [--json]`, `browser size NAME WIDTHxHEIGHT [--json]`, `browser status NAME [--json]` | The sandbox's own browser for a running start, now: the same container a start with `--browser` gives (see [the sandbox's own browser](#the-sandboxs-own-browser---browser)) |
+| `sandbox-ai tor status NAME [--circuits] [--json]`, `tor new-identity NAME [--json]`, `tor log NAME [--lines N] [--since END] [--json]` | Whether the Tor of a running start works, from tor itself (its control socket over `podman exec`; nothing is asked of a service on the internet): bootstrap phase, circuits with the relay and country of every hop, streams, version, tor's warnings; tor's `SIGNAL NEWNYM`; tor's own log lines ([Is Tor working right now?](#tor-status)) |
+| `sandbox-ai service add NAME SPEC [--keep] [--json]`, `service remove NAME SERVICE [--json]` | A service (`--service SPEC`) beside a running start, now: the same container a start gives (see [your own images](#your-own-images-services-beside-the-agent-bases-of-variants)) |
 | `sandbox-ai workspace list [RUN] [--json]`, `add [RUN] DIR\|FILE [--ro] [--name NAME]`, `remove [RUN] DIR\|FILE\|NAME [--force]` | Mount a host directory (or a single file) into a running sandbox at `/workspaces/<name>` (or `/workspaces/NAME`; the checks of `--workspace`; a directory is kept for a session's next start, under its name), take it away again |
-| `sandbox-ai approvals list [--state open\|timeout\|allowed\|refused\|all]\|history [RUN]`, `allow ID [--scope once\|run\|always] [--no-open]`, `deny ID [--scope run\|once\|always]`, `remembered`, `forget PROJECT ENTRY` | Answer the questions of running sandboxes - open, timed out (still answerable) or answered already (changed for the run); what was allowed always, per project, and forget one |
+| `sandbox-ai approvals list [--state open\|timeout\|allowed\|refused\|all] [--no-ended]\|history [RUN]`, `allow ID [--scope once\|run\|always] [--no-open]`, `deny ID [--scope run\|once\|always]`, `remembered`, `forget PROJECT ENTRY` | Answer the questions of running sandboxes - open, timed out (still answerable) or answered already (changed for the run); what was allowed always, per project, and forget one |
 | `sandbox-ai approvals relay ID --url URL [--host HOST]`, `callback ID` | A login's callback to the sandbox's loopback, relayed once: start the one-shot catcher here (the app, the web interface), and take its one request (JSON on stdin) into question ID's sandbox (the catcher's, over SSH) ([logins](#logins-inside-a-sandbox-device-codes-and-the-one-relayed-callback)) |
 | `sandbox-ai approvals blocked [RUN] [-n\|--limit N] [--json]`, `decided [RUN] [--json]`, `ask-again ID` | What a running sandbox refused (why, by which process, what to do); what it decided for the run; forget a decision so that the next try is asked again ([approvals](#approvals-and-browser-requests)) |
-| `sandbox-ai rules check [FILE ...]`, `rules show [--agent A] [--project DIR] [-- OPTIONS]`, `rules show NAME`, `rules reload NAME` (each `--json`) | Check rulesets; the rulesets of a start with their source; what a running start holds; read its HTTP rules anew (the policy's and the mode's stay) |
+| `sandbox-ai mode [RUN]`, `mode [RUN] MODE [--dry-run] [--yes]`, `mode [RUN] MODE --restart [--drop-option OPTION[=VALUE]]` (each `--json`) | A running sandbox's security mode and what it can change to; change it while it runs (what holds at once, what needs a restart); keep it in the start's options and start again |
+| `sandbox-ai rules check [FILE ...]`, `rules show [--agent A] [--project DIR] [-- OPTIONS]`, `rules show NAME`, `rules reload NAME`, `rules receive < RULESET` (each `--json`) | Check rulesets; the rulesets of a start with their source; what a running start holds; read its HTTP rules anew (the policy's and the mode's stay); keep a ruleset sent from another machine, for `--rules` |
 | `sandbox-ai canaries list [RUN] [--tokens] [--json]`, `canaries log [RUN] [--json]`, `canaries resume RUN` | The [canary files](#canary-files) of the runs and what happened to them; every event with its process, tool call and model requests; continue a sandbox a canary paused |
+| `sandbox-ai dns-lists catalog [--json]`, `dns-lists enable ID... \| --recommended`, `dns-lists disable ID... \| --all`, `dns-lists sync [ID...] [--json]`, `dns-lists status [--json]`, `dns-lists check DOMAIN... [--in-list ID] [--json]`, `dns-lists allow\|forget DOMAIN... [--project DIR \| --everywhere]`, `dns-lists list [--project DIR \| --all] [--json]`, `dns-lists mute\|unmute ID...`, `dns-lists hits [RUN] [--json]` | The [DNS blocklists](#dns-blocklists): the catalog with what you ticked, loading the ticked lists on this machine, a lookup here, your exceptions, muting a list's announcements, the names a run asked for that a list refused |
 | `sandbox-ai packages [status] [--json]`, `packages sync [--source URL\|--from DIR] [--sha256 HEX] [--osv] [--json]`, `packages check SPEC... [--json]`, `packages allow\|forget SPEC... [--project DIR]`, `packages list [--project DIR\|--all] [--json]`, `packages build --from DIR --out DIR [--sign KEY]` | The [package guard](#package-guard)'s offline copy of the known malicious packages (its age, the signed sync, built here from OSV's dumps with `--osv`), a lookup on this machine, the project's allow-list; `build`: maintainers make the copy to publish |
 | `sandbox-ai secret-guard [status] [--project DIR] [--json]`, `secret-guard allow\|forget SPEC... [--project DIR]`, `secret-guard list [--project DIR\|--all] [--json]` | The [secret guard](#secret-guard): what the proxy looks for in outgoing requests (the values a start hands out, the token shapes), and the project's allow-list (`WHAT@HOST`) |
 | `sandbox-ai safeguards [RUN\|--all] [--follow] [--json] [--kind K]`, `safeguards kinds` | What the [safeguards](#safeguard-warnings) refused or ended, why, and the command that would allow it |
@@ -11035,7 +12707,7 @@ See [Project configuration](#project-configuration-and-wizard) and
 | `sandbox-ai completion bash\|zsh\|fish\|install` | Tab completion scripts, or set them up |
 | `sandbox-ai vpn add NAME --wireguard FILE\|--openvpn FILE\|--mullvad\|--tailscale\|--tor [...]`, `vpn set NAME [--provider NAME] [--auth-secret SECRET] [--account-secret SECRET] [--auth-key-secret SECRET] [--exit-node HOST] [--login-server URL] [--hostname NAME] [--exit-country CC] [--bootstrap-*]` (a profile changed in place; `none` clears a value), `vpn list\|show NAME\|remove NAME\|check NAME [--json]`, `vpn rotate NAME` (Mullvad: a new key) | VPN profiles for `--vpn` (see [VPN](#vpn)) |
 | `sandbox-ai images [--json]`, `sandbox-ai images packages AGENT\|VARIANT [--json]` | Agent images and variants, current with their extensions or not, and their packages (read offline from the image) |
-| `sandbox-ai images extend\|check\|recipe\|new\|remove\|history …` | Extensions, ready-made recipes (`media`, `dev`, `hyperframes`, `playwright`, `django`, `android`, `android-dev`) and variants (each agent's own; `NAME@AGENT` where several agents have one) (see [Extensions and variants](#extensions-and-variants)) |
+| `sandbox-ai images extend\|check\|recipe\|new\|remove\|history …` | Extensions, ready-made recipes (`media`, `gcc`, `dev`, `hyperframes`, `playwright`, `django`, `android`, `android-dev`) and variants (each agent's own; `NAME@AGENT` where several agents have one) (see [Extensions and variants](#extensions-and-variants)) |
 | `sandbox-ai images pull REFERENCE [--as NAME] [--replace]`, `images build-image NAME --file CONTAINERFILE [--context DIR] [--build-network] [--trust-agent-written]` (or `--builtin TEMPLATE [--accept-android-sdk-license]`: one of sandbox-ai's own - `showcase-web`, `android-emulator`, `adb`), `images list [--json]`, `images templates [--json]`, `images remove IMAGE`, `images new NAME --from AGENT --base IMAGE`, `images os NAME`, `images search NAME [QUERY] [--refresh] [--limit N]`, `images derive NAME --from IMAGE --add-os PKG` | Your own images from registries and Containerfiles, pinned by digest and marked unchecked: services (`--service`) and bases of variants (see [Your own images](#your-own-images-services-beside-the-agent-bases-of-variants)) |
 | `sandbox-ai build` | `[--podman-url URL] [--pin VERSION] [--uv VERSION] [--node IMAGE] [--extension-only] AGENT\|all\|VARIANT\|NAME@AGENT [podman build options]`; newest releases unless pinned; then the extension layers. `sandbox-ai build [--podman-url URL] team [--with AGENT,...]\|cairn\|artex\|vpn\|tor\|browser` builds the team image (with the other agents as its layers), Cairn's, ARTEX's, the VPN or Tor container or the sandbox's browser; `all` every image with your variants, a failure stopping none of the others |
 | `sandbox-ai list [--stopped] [--mcp] [--all] [--flat] [--no-color] [--json]`, `list --history NAME` | What runs (`--stopped`: the kept starts too, `--mcp`: the MCP servers, `--all`: everything; grouped below their start, `--flat` one row each); the history of a name |
@@ -11055,11 +12727,12 @@ See [Project configuration](#project-configuration-and-wizard) and
 | `sandbox-ai gc --only ...` | Only what the options name (what the check's plan runs) |
 | `sandbox-ai session list\|attach\|pause\|resume\|stop\|delete` | The older form of the commands above |
 | `sandbox-ai mcp list` | Defined MCP servers, their status and limits, and the running instances of starts with limits of their own |
-| `sandbox-ai mcp catalog [-c FILE\|URL]... [--json]`, `sandbox-ai mcp add NAME [-a AS] [-m TARGET=HOST[:ro\|rw]] [-e VAR] [-n none\|full] [-M SIZE] [-C N] [-p N] [-t SIZE] [-v VPN] [-b podman\|bwrap\|both] [-c FILE\|URL]... [-N] [--unsigned] [--build [--yes --commit SHA --source-sha256 HEX] \| --build-plan] [--burp-mode host\|container] [--burp-url URL] [--burp-jar PATH] [--burp-edition community\|professional]` | Servers of the MCP catalogs; add one as a container server (one without a signed image yet: built here from its source, unsigned) (see [Local MCP servers](#servers-from-an-mcp-catalog)) |
+| `sandbox-ai mcp catalog [-c FILE\|URL]... [--json]`, `sandbox-ai mcp add NAME [-a AS] [-m TARGET=HOST[:ro\|rw]] [-e VAR] [-n none\|full] [-M SIZE] [-C N] [-p N] [-t SIZE] [-v VPN] [-b podman\|bwrap\|both] [-c FILE\|URL]... [-N] [--unsigned] [--build [--yes --commit SHA --source-sha256 HEX] \| --build-plan] [--accept-terms] [--burp-mode host\|container] [--burp-url URL] [--burp-jar PATH] [--burp-edition community\|professional] [--endpoint URL [--endpoint-token SECRET]]` | Servers of the MCP catalogs; add one as a container server (one without a signed image yet: built here from its source, unsigned) (see [Local MCP servers](#servers-from-an-mcp-catalog)) |
 | `sandbox-ai mcp burp extension\|check [--as NAME] [--json]` | Burp Suite (see [Burp Suite as an MCP server](#burp-suite-as-an-mcp-server)): the extension jar for your Burp (its path and SHA-256); does the extension in your Burp answer, Community or Professional |
 | `sandbox-ai mcp set NAME [-M SIZE] [-C N] [-p N] [-t SIZE] [--recommended] [-n none\|full] [-m TARGET=HOST[:ro\|rw]]... [--no-mounts] [-e VAR]... [--no-env] [-v VPN \| --no-vpn] [-T SECONDS\|default] [--stop] [--json]` | Change a server of yours: its limits for every start (`default`: back to the default), network, folders, variables, VPN, how long an agent waits for one of its calls (`--tool-timeout`, 10-3600 s), checked as `add` checks them |
 | `sandbox-ai mcp check [NAME...\|--all] [--vpn PROFILE] [--backend podman\|bwrap] [--timeout SECONDS] [--json]` | Start each server as a start would, MCP initialize and tools/list, stop it again: ok, or the reason and the fix (exit status 1 when one failed) |
-| `sandbox-ai mcp update [NAME...] [--check] [--yes] [--no-pull] [--unsigned] [--mode MODE] [-c CATALOG]... [--stop] [--json]` | Take the newer image a server's catalog pins (each catalog read again, its signature checked as `add` checks it, asked first); its folders, variables, limits and network stay |
+| `sandbox-ai mcp update [NAME...] [--check] [--yes] [--no-pull] [--unsigned] [--mode MODE] [-c CATALOG]... [--stop\|--restart] [--json]` | Take the newer image a server's catalog pins (each catalog read again, its signature checked as `add` checks it, asked first); its folders, variables, limits and network stay |
+| `sandbox-ai mcp restart NAME [--older] [--json]` | Restart a server's running instances in place (after `mcp update`): the starts reach the new image with their next connection |
 | `sandbox-ai mcp start NAME [--backend podman\|bwrap] [--vpn PROFILE] [--for START [--restart]]`, `sandbox-ai mcp stop NAME` | Start or stop an MCP server sandbox (`--for`: for that start, attached to it; `stop NAME`: all of its instances, `NAME.HASH`: one) |
 | `sandbox-ai mcp attach NAME START [--restart \| --live] [--json]`, `--helper AGENT START --live` | Connect an MCP server (or a helper) to a kept agent start (a running one: restarted with it, or `--live`: now, without a restart) |
 | `sandbox-ai mcp detach NAME START [--live] [--json]`, `--helper AGENT START [--live]` | Take it from the start's options (`--live`: and close its relay in the running sandbox now) |
@@ -11078,7 +12751,7 @@ See [Project configuration](#project-configuration-and-wizard) and
 | `sandbox-ai kits remove-marketplace NAME MARKETPLACE [--with-plugins]`, `import-marketplace NAME MARKETPLACE [--from claude\|codex] [--with-plugins]` | Take a marketplace out of a kit; declare one Claude or Codex already knows on this machine, with the source it has there |
 | `sandbox-ai kits add-hook NAME FILE [--agent A]... [--event E] [--matcher M] [--timeout S] [--as FILE]`, `remove-hook NAME FILE [--agent A]...` | Add a hook to a kit (a script, a `hooks.json`, an OpenCode plugin) or remove one ([hooks in kits](#hooks-in-kits)) |
 | `sandbox-ai kits trust-hooks KIT [--agent A]... [--yes\|--revoke]` | Review a kit's hooks (every hook and file shown) and approve exactly that content, or take the approval back |
-| `sandbox-ai kits attach START (KIT\|--skill DIR\|--command FILE\|--agent-file FILE) [--agent A] [--keep] [--restart] [--json]`, `kits detach START NAME [--kind KIND] [--restart] [--json]` | Give a kit, a skill, a command or a subagent to a running sandbox now, read-only (or take it out); `--keep` also for its later starts ([While a sandbox runs](#while-a-sandbox-runs-sandbox-ai-kits-attach-plugins-attach)) |
+| `sandbox-ai kits attach START (KIT\|--skill DIR\|--command FILE\|--agent-file FILE) [--agent A] [--keep] [--restart] [--json]`, `kits detach START NAME [--kind KIND] [--this-run \| --whole-kit] [--restart] [--json]` | Give a kit, a skill, a command or a subagent to a running sandbox now, read-only (or take it out); `--keep` also for its later starts ([While a sandbox runs](#while-a-sandbox-runs-sandbox-ai-kits-attach-plugins-attach)) |
 | `sandbox-ai kits restart-agent START [--json]` | Start the agent of a running sandbox again inside it (its conversation continues; the sandbox, network and MCP servers stay) |
 | `sandbox-ai plugins attach START NAME@MARKETPLACE [--keep] [--restart] [--json]`, `plugins detach START NAME@MARKETPLACE [--restart] [--json]` | A plugin of the plugin store for a running sandbox: installed if needed, reviewed, enabled now (Claude Code); kept for the next start (Codex, OpenCode 2) |
 | `sandbox-ai wizard trust FILE [--yes\|--show [--json]\|--digest SHA256]`, `wizard trust --list [--json]`, `sandbox-ai wizard forget FILE` | Trust a project configuration (review it first; `--digest`: only the content reviewed), list the trusted ones, or remove one from the list |
@@ -11166,6 +12839,38 @@ and with Bubblewrap; failures are written as annotations of the job.
 Start with `sandbox-ai doctor`: it checks every requirement and prints the
 command that fixes each problem.
 
+A sandbox that ended when you did not expect it: `sandbox-ai why NAME` says when
+it ended, by what (its agent's own exit, a signal, the kernel's OOM killer,
+sandbox-ai's memory guard, a stop - or "unknown" with what was seen), the last
+lines of its supervisor and what to do. `sandbox-ai why` alone lists every start
+that ended in the last hour, and says it when several ended within a few seconds
+of each other - a cause outside them - with what this host shows now (its boot
+time, your user session and linger, memory pressure, whether Podman and DNS
+answer). `sandbox-ai list --json` has it as `ended_by` and `ended_evidence`.
+
+All my sandboxes ended at once: run `sandbox-ai why` (or `sandbox-ai why
+--hosts` to ask every host of `sandbox-ai hosts` too). What each start can say:
+
+- its network helper (pasta, slirp4netns) ended first: the sandbox runs on
+  without a network - said at once in its supervisor.log, and as its cause;
+- its pod was gone (`podman pod rm`, `podman system reset` or `migrate`);
+- the supervisor got SIGTERM or SIGHUP: its last words (in the start's folder
+  in `~/.local/state`, which a logout keeps) name its parent and whether the
+  system (a shutdown) or your user session (a logout without linger:
+  `loginctl enable-linger`) was stopping;
+- a suspend during the run, and Podman's program changed (an update);
+- the provider: its run's last answers from its model API (401: log in
+  again; 429: a rate or usage limit; refused or timed out connections);
+- a supervisor killed without a word (SIGKILL, the kernel's OOM killer): the
+  machine booted after the run started, else its cgroup's OOM kills and the
+  kernel's journal where it is readable without root.
+
+Starts on different hosts that ended within a minute of each other point at
+something between them - the network or the provider. The app sends one
+notification for several ends (Why… opens the text); its Sessions page (right
+click › Look inside › Why…), the Operator window and a terminal tab's last line
+say the cause; the web interface's row too (Why…).
+
 A program in the sandbox that fails with "Operation not permitted" on `io_uring`,
 `unshare` or `bwrap`, "Address family not supported" on a socket, or "Function
 not implemented" on a call of a new kernel has met the sandbox's own system
@@ -11200,7 +12905,7 @@ written as `~` - paste that into a report. `sandbox-ai-app --debug` (or
 |---|---|
 | Claude "not logged in" / "Login expired · Please run /login" | `sandbox-ai login --status` shows the login sandboxes get. `sandbox-ai login claude` gives them their own, independent of the host's (recommended when Claude also runs on the host: both refreshing one login logs one of them out). Refresh needs `console.anthropic.com`/`platform.claude.com`, allowed by default. |
 | Login code or OAuth token rejected although copied correctly | In tmux the agent's interface takes the mouse, so a plain selection copies nothing or a wrapped piece: hold Shift while selecting (Option/Alt in some macOS terminals) and paste the code as one line. `sandbox-ai login claude` logs in without tmux. |
-| `Project configuration … is not trusted` | Review the file, then `./sandbox-ai wizard trust FILE`, or start with `--no-config`. |
+| `Project configuration … is not trusted` | Review the file, then `./sandbox-ai wizard trust FILE`, or start with `--no-config`; a kept start: `sandbox-ai resume NAME --last-config` (the file as its last start read it). |
 | LLM server unreachable or refused | `sandbox-ai llm check NAME --agent AGENT` (address, TLS, key, model, API); without `sandbox-ai llm`: server bound to the LAN, host LAN IP used, `--allow-tcp IP:PORT` matches. |
 | `Unknown MCP server` / server fails to start | `./sandbox-ai mcp list` (the message names the servers defined and, for a project's own server, whether the start reads no project file: `--no-config`); a kept start without it: `sandbox-ai resume NAME --drop-option mcp=SERVER`; read `~/.local/state/sandbox-ai/mcp/NAME/supervisor.log`. |
 | `-T`, `--tmux needs an interactive terminal` | Drop `--tmux` (tmux is the default in a terminal anyway) or use `--session` for background runs. |
@@ -11208,6 +12913,7 @@ written as `~` - paste that into a report. `sandbox-ai-app --debug` (or
 | `… is a symlink; refusing` | Project files and sandbox credentials must be regular files; replace the link. |
 | `inotify watch limit reached` | Raise `fs.inotify.max_user_watches` or watch fewer directories. |
 | A build fails with `sd-bus call: Permission denied` | No systemd user session (an LXC container, a login without systemd): since 0.1.30 `sandbox-ai build` uses `--cgroup-manager=cgroupfs` then by itself. For limits and the systemd cgroup manager: `sudo loginctl enable-linger $USER` and log in again (a container needs systemd as its init); `sandbox-ai doctor` shows the session. |
+| A start says "The start is refused: ... does not resolve" or "No DNS in Podman's network" | The names it cannot work without did not resolve where the sandbox's network looks them up. "This host resolves them, Podman's network does not": pasta forwards DNS to the resolvers of `/etc/resolv.conf`; a stub on 127.0.0.53 (systemd-resolved) or a VPN that took the resolver is the usual cause - name the upstream resolvers (`resolvectl status`) in `~/.config/containers/containers.conf` (`[containers]` `dns_servers`). "No answer from the resolver" for one name while the others resolved: a short outage, try again. `sandbox-ai doctor` (*DNS*) checks this host and Podman's network. A session's failed start says its cause first, in one block; a traceback goes to `launcher.log` only. |
 | A build fails with `Temporary failure resolving 'deb.debian.org'` or `lookup proxy.golang.org: i/o timeout` | Podman's build network reaches no resolver on this machine (often a local one such as systemd-resolved's 127.0.0.53 or dnsmasq). Since 0.1.90 `sandbox-ai build` checks names in a container first and builds with the host's network (`--network=host`) when only that resolves; when nothing resolves it stops and says so. A resolver of your choice: `sandbox-ai build all --dns IP`. |
 | `pasta failed with exit code 1: Failed to open() /dev/net/tun` (exit status 127) | pasta needs `/dev/net/tun`; an LXC or Proxmox container has none unless its host passes it in: `lxc.cgroup2.devices.allow: c 10:200 rwm` and `lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file` in `/etc/pve/lxc/ID.conf`, then restart the container. On a host: `sudo modprobe tun`. `sandbox-ai doctor` checks it with pasta. |
 | Codex nested UID-map error | Another explicit Codex sandbox mode re-enables its native sandbox. |
@@ -11245,7 +12951,8 @@ written as `~` - paste that into a report. `sandbox-ai-app --debug` (or
    Mac login in the Keychain, which a sandbox cannot use: log in once with
    `sandbox-ai login claude`. `--backend bwrap`, `--device`, `--gpu dri|rocm`
    and `--gui-wayland` are refused; MCP servers from catalog images and
-   `sandbox-ai mcp attach --live` are not supported on macOS yet.
+   `sandbox-ai mcp attach --live` are not supported on macOS yet; a toolchain is given at a start only
+   (`toolchain attach` keeps it for `sandbox-ai resume NAME --restart`).
 3. **P2 — Host coverage:** the `e2e` workflow runs the live tests on Ubuntu
    24.04 with both backends; other distributions and kernels, and hardware
    (devices, GPUs, Wayland), are covered by unit and contract tests only.

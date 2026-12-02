@@ -59,19 +59,23 @@ from .host_choice import follow_hosts, follow_note, on_host
 from . import applog
 from . import backend, theme, widgets
 from . import llm_params as LP
-from . import llm_loaded_view as LLV
-from . import llm_params_view as LPV
-from . import llm_share_view as LSV
 from . import wizard_llm as WL
 from . import model_profile as MP
 from . import model_profile_view as MPV
 from .i18n import N_, tr
+from .lazy import lazy, lazy_module
 from .model_combo import searchable
 from .name_fields import NameField
 from .widgets import (
     ask_first, background, delete_key, explanation, fill, flow, multi_select, outcome, plain_label, report_each,
     row_key, run_each, safe_tooltip, selected_keys, set_enabled, several, show_text, table, warn,
 )
+
+# The LLM page's windows: loaded when the page first opens one (the Sessions page imports this module for its status
+# line alone, at the app's start).
+lazy_module(globals(), "LLV", ".llm_loaded_view")
+lazy_module(globals(), "LPV", ".llm_params_view")
+lazy_module(globals(), "LSV", ".llm_share_view")
 
 # As sandbox-ai llm checks them (llm.py: NAME, SECRET, MODEL_NAME, VPN_PROFILE, URL).
 NAME = WL.NAME
@@ -369,8 +373,8 @@ class LlmDialog(QDialog):
         if problem and name:
             text, status = problem, "bad"
         elif not problem and self.existing is None and name in self.taken and not self.replace.isChecked():
-            text, status = tr("A server named {name} is registered on this host already: check Replace below, or "
-                              "cancel and use Edit… in the list.", name=name), "warn"
+            text, status = tr("A server named {name} is registered on this host already: tick “Replace an LLM "
+                              "server of that name” below, or cancel and use Edit… in the list.", name=name), "warn"
         self.name_hint.setText(text)
         colored(self.name_hint, status)
         self.suggest_button.setText(tr("Use {name}", name=self.suggestion) if self.suggestion else "")
@@ -632,16 +636,15 @@ class LlmPage(QWidget):
         self.sort.setToolTip(tr("How Models sorts the list (sandbox-ai llm models --sort)"))
         self.show_button = QPushButton(tr("Show"))
         self.show_button.setAccessibleName(tr("Show"))
-        self.show_button.setToolTip(tr("sandbox-ai llm show: the endpoint with what the agents get (no key)"))
+        self.show_button.setToolTip(tr("Show the server's endpoint and what each agent gets, no key (sandbox-ai llm "
+                                       "show)"))
         self.show_button.clicked.connect(lambda _=False: self.show_server())
         self.params_button = QPushButton(tr("Advanced settings…"))
         self.params_button.setAccessibleName(tr("Advanced settings"))
-        self.params_button.setToolTip(tr("The server's defaults for every start (sandbox-ai llm set): sampling "
-                                         "(temperature, top_k, repeat_penalty …), max. output tokens, context length, "
-                                         "keeping the model loaded, LM Studio's load settings (Flash Attention, KV "
-                                         "cache), the agents' stream timeout - only what this kind of server takes -, "
-                                         "the loop guard and the other models: every model's, or the model selected "
-                                         "below. What only the server's own start sets (KV cache type …) is shown"))
+        self.params_button.setToolTip(tr("The server's defaults for every start (sandbox-ai llm set): sampling, "
+                                         "output tokens, context length, keeping the model loaded, LM Studio's load "
+                                         "settings, the loop guard - only what this kind of server takes - for every "
+                                         "model or the one selected below"))
         self.params_button.clicked.connect(lambda _=False: self.parameters())
         self.loaded_button = QPushButton(tr("Models on the server…"))
         self.loaded_button.setAccessibleName(tr("Models on the server"))
@@ -1567,7 +1570,7 @@ class LlmPage(QWidget):
             self.refresh()
 
 
-ShareDialog = LSV.ShareDialog  # (a name of this module: the tests stand in for its exec)
+lazy(globals(), "ShareDialog", ".llm_share_view")  # (a name of this module: the tests stand in for its exec)
 
 
 class ServerStatusLine(QLabel):

@@ -221,7 +221,7 @@ def test_many_parts_added_from_the_palette_never_cover_each_other(page, qapp):
         if known.single and page.board.first(kind) is None:
             page.add_node(kind, guided=True)
     pump(qapp)
-    assert len(page.board.nodes) >= 36 + len(B.KINDS) - 6
+    assert len(page.board.nodes) >= 36 + len(B.KINDS) - 8  # (the kinds of several parts are added above or not at all)
     assert overlapping(page) == []
     grid = page.grid()
     assert all(node.x % grid == 0 and node.y % grid == 0 for node in page.board.nodes), "on the grid"
@@ -892,7 +892,7 @@ def test_a_hosts_servers_that_could_not_be_read_are_said_and_asked_for_again(lab
 
     def notes():
         return [w.text() for w in page.inspector_holder.findChildren(QtWidgets.QLabel)
-                if "model servers" in w.text()]
+                if "LLM servers" in w.text()]
     assert any("lab could not be read" in text and "Connection timed out" in text for text in notes()), notes()
     asked = len([ran for ran in sai.ran if ran[1:3] == ("llm", "list")])
     page.inspect_timer.start()  # the part looked at again a moment later: not asked again at once

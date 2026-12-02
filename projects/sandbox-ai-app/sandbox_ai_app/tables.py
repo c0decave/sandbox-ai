@@ -283,12 +283,17 @@ def apply(view):
     view.fitting = True
     try:
         human = user_columns(view, titles)
+        if stretch in human:
+            # The long column dragged by the human (where it could be: a window too narrow for all, a view with
+            # stretch_interactive) is theirs too: kept as dragged; nothing takes the room left over then (it was
+            # fitted again at the next fill - user 2026-11-29: "wird immer wieder auf original gesetzt").
+            stretch = None
         laid_out = view.isVisible() and view.viewport().width() > 60
         # less the corner a (?) keeps free in the header (help_view.Corner.make_room)
         room = view.viewport().width() - header.viewportMargins().right() if laid_out else FALLBACK_WIDTH
         interactive = getattr(view, "stretch_interactive", False)
         fixed = {column: max(titles[column], header.sectionSize(column)) for column in human
-                 if column != stretch or interactive}
+                 if column != stretch or interactive}  # (stretch: None where the human sized it)
         measured = getattr(view, "fit_measured", None) or content
         kept, now = (sum(fixed.get(c, need.get(c, 0)) for c in titles) for need in (content, measured))
         if kept > room >= now and not getattr(view, "fit_steady", False):

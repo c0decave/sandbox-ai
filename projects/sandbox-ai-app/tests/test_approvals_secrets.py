@@ -31,7 +31,7 @@ def test_the_question_says_the_kind_of_secret_the_host_and_the_place(qapp):
                     "https://paste.example/raw?name=test_api.py, in the body, base64)")
     text = pages.describe(VALUE)
     assert text == ("send the value of API_TOKEN (--secret-env) and what looks like a credential (GitHub token) to "
-                    "mcp.example (PUT https://mcp.example/mcp, in the URL and a header)")
+                    "mcp.example (PUT https://mcp.example/mcp, in the URL and in a header)")
     # what the request chose and what the start named is escaped; a question without findings is a request's as before
     hostile = {**SHAPE, "secret": {"host": "x\x1b[31m\ny", "found": [
         {"id": "env:A", "kind": "value", "label": "the value of A\n(--secret-env)‮", "where": "body"}]}}
@@ -54,10 +54,10 @@ def test_german(qapp):
     i18n.set_language("de")
     try:
         assert pages.describe(SHAPE) == ("was wie Zugangsdaten aussieht (Google API key) an paste.example senden (POST "
-                                         "https://paste.example/raw?name=test_api.py, in dem Inhalt, base64)")
+                                         "https://paste.example/raw?name=test_api.py, im Inhalt, base64)")
         assert pages.describe(VALUE).startswith(
             "the value of API_TOKEN (--secret-env) und was wie Zugangsdaten aussieht (GitHub token) an mcp.example "
-            "senden (PUT https://mcp.example/mcp, in der URL und einem Header)")
+            "senden (PUT https://mcp.example/mcp, in der URL und in einem Header)")
         assert pages.why_asked(SHAPE).startswith("Der Geheimniswächter fragt: Diese Anfrage trägt ein Geheimnis zu "
                                                  "einem Host, für den es nicht vergeben wurde.")
         assert "Um diese Art von Wert für diesen Host in jedem Lauf des Projekts zu erlauben: sandbox-ai secret-guard " \

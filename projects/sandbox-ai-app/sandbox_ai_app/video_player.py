@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from . import l10n
 from . import videos as V
 from .i18n import tr
 from .widgets import background, plain_label, safe_tooltip
@@ -171,7 +172,7 @@ class VideoPlayer(QWidget):
         self.speed.setAccessibleName(tr("Speed"))
         self.speed.setToolTip(tr("Speed"))
         for value in SPEEDS:
-            self.speed.addItem(f"{value:g}×", value)
+            self.speed.addItem(f"{l10n.general(value)}×", value)
         self.speed.setCurrentIndex(SPEEDS.index(1.0))
         self.speed.currentIndexChanged.connect(lambda index: self.set_speed(SPEEDS[index]))
         controls.addWidget(self.speed)
@@ -617,9 +618,10 @@ class VideoDownload(QWidget):
         if total:
             self.bar.setRange(0, 1000)
             self.bar.setValue(int(done * 1000 / total))
-            self.bar.setFormat(tr("{done} of {total} MB", done=f"{done / 1e6:.1f}", total=f"{total / 1e6:.1f}"))
+            self.bar.setFormat(tr("{done} of {total} MB", done=l10n.decimal(done / 1e6, 1),
+                                  total=l10n.decimal(total / 1e6, 1)))
         elif done:
-            self.bar.setFormat(tr("{done} MB", done=f"{done / 1e6:.1f}"))
+            self.bar.setFormat(tr("{done} MB", done=l10n.decimal(done / 1e6, 1)))
 
     def finished(self, names, error):
         self.running = False
@@ -634,7 +636,7 @@ class VideoDownload(QWidget):
                 self.other = latest
                 self.other_button.setText(tr("Download the videos of {version}", version=latest))
                 self.other_button.setToolTip(safe_tooltip(tr(
-                    "The newest release published on {source}: its videos are checked as these would have been",
+                    "The newest release published on {source}: its videos are checked the same way",
                     source=V.source())))
                 self.other_button.show()
             return

@@ -15,7 +15,9 @@
                                                          with --nested-containers; hyperframes, playwright: the
                                                          CLIs of the built-in kits' skills, pinned by lockfiles;
                                                          android: adb, apktool, smali, jadx and Frida for the
-                                                         preset android-debugging)
+                                                         preset android-debugging; your own recipes: JSON files in
+                                                         ~/.config/sandbox-ai/images/recipes/ (NAME.json: a
+                                                         description, includes, apt, npm, pip, files, fragment)
   sandbox-ai images new NAME --from AGENT [--empty]      a variant: localhost/AGENT-sandbox-NAME, started with
                                                          --image-variant NAME; each agent has its own (the recipe
                                                          media for claude and for dsh); where a name is a variant
@@ -108,6 +110,10 @@ LABEL = "sandbox-ai.agent-version"
 HASH_LABEL = "sandbox-ai.extension-hash"
 BASE_LABEL = "sandbox-ai.base-id"
 EXTENSION_LABEL = "sandbox-ai.extension"
+# What sandbox-ai built the agent's image from (0.2.2 on): the SHA-256 of its Containerfile and the files that one
+# copies in (build_hash). Another value than this sandbox-ai's: its base, its pinned tools or its guards changed -
+# a rebuild is advised (sandbox-ai images, sandbox-ai outdated, doctor).
+BUILD_HASH_LABEL = "sandbox-ai.build-hash"
 AGENT_PACKAGES = {"claude": "@anthropic-ai/claude-code", "codex": "@openai/codex", "opencode": "opencode-ai"}
 NAME = r"[a-z0-9][a-z0-9_.-]{0,29}"
 RESERVED = {*AGENTS, "all", "base", "latest", "sandbox", "team", "vpn", "variants"}  # team, vpn: build targets
@@ -421,7 +427,7 @@ def variant_dir(name, agent):
 
 
 BUILD_TARGETS = ("codex", "claude", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi",
-                 "all", "team", "cairn", "artex", "vpn", "tor", "browser")  # what `sandbox-ai build NAME` means
+                 "all", "team", "cairn", "artex", "vpn", "tor", "browser", "torbrowser")  # what `sandbox-ai build NAME` means
 
 
 def build_command(name):
@@ -489,7 +495,7 @@ def variant_image(agent, name, adopt=False):
         return image_name(name, agent)
     others = [owner for other, owner in found if other == name]
     target = shown_target(name, agent, found + [(name, agent)])
-    if name in RECIPES:  # (images new would make an empty one: the recipe brings what the name promises)
+    if name in all_recipes():  # (images new would make an empty one: the recipe brings what the name promises)
         raise ValueError(f"--image-variant {name}: no such variant of {agent}"
                          + (f" (only of {', '.join(others)})" if others else "")
                          + f"; make it from its recipe and build it: sandbox-ai images recipe {name} --from {agent} "
@@ -1570,16 +1576,137 @@ RECIPES = {
                "fragment": DJANGO_FRAGMENT},
 }
 RECIPE_FILES = HERE / "recipes"  # the files the recipes copy into the image (part of sandbox-ai, read-only)
+USER_RECIPES = "recipes"  # config_root()/recipes/NAME.json: your own recipes (user_recipes_and_problems)
+USER_RECIPE_KEYS = ("description", "includes", "apt", "npm", "pip", "files", "fragment")
+
+
+def user_recipes_folder():
+    return config_root() / USER_RECIPES
+
+
+def read_user_recipe(path, known):
+    """(recipe, None) of the file PATH of your own recipes, or (None, why not): a JSON object of USER_RECIPE_KEYS -
+    "description" (what it is for), "includes" (recipes whose packages and files come first; KNOWN: the names there
+    are), "apt", "npm", "pip" (package names as images extend takes them), "files" ([{"source": an absolute path on
+    this host, "target": where it lands in the image, "mode": "0644"}]) and "fragment" (Containerfile lines, as images
+    extend --fragment). The files are read when a variant is made from it, not here."""
+    try:
+        text = read_limited(path, FRAGMENT_LIMIT + (64 << 10)).decode("utf-8")
+    except (ValueError, UnicodeDecodeError) as exc:
+        return None, str(exc)
+    try:
+        document = json.loads(text)
+    except (ValueError, RecursionError) as exc:
+        return None, f"not JSON ({exc.__class__.__name__ if isinstance(exc, RecursionError) else exc})"
+    if not isinstance(document, dict):
+        return None, "a recipe is a JSON object"
+    for key in document:
+        if key not in USER_RECIPE_KEYS:
+            return None, f"unknown key {key!r} (a recipe has {', '.join(USER_RECIPE_KEYS)})"
+    if not isinstance(document.get("description"), str) or not document["description"].strip():
+        return None, 'needs a description ("description": what the recipe is for)'
+    found = {"description": " ".join(document["description"].split())}
+    names = document.get("includes", [])
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        return None, '"includes" is a list of recipe names'
+    for name in names:
+        if name not in known:
+            return None, f"includes the recipe {name}, which is not there (recipes: {', '.join(sorted(known))})"
+    if names:
+        found["includes"] = list(names)
+    for kind in KINDS:
+        packages = document.get(kind, [])
+        if not isinstance(packages, list) or len(packages) > PACKAGE_LIMIT:
+            return None, f'"{kind}" is a list of at most {PACKAGE_LIMIT} packages'
+        for package in packages:
+            if not isinstance(package, str) or not re.fullmatch(PACKAGE_PATTERNS[kind], package):
+                return None, f"{kind} package {package!r}: {PACKAGE_HELP[kind]}"
+        if packages:
+            found[kind] = list(packages)
+    files = document.get("files", [])
+    if not isinstance(files, list) or len(files) > FILE_COUNT_LIMIT:
+        return None, f'"files" is a list of at most {FILE_COUNT_LIMIT} files'
+    for entry in files:
+        if not isinstance(entry, dict) or set(entry) - {"source", "target", "mode"}:
+            return None, 'a file is {"source": ..., "target": ..., "mode": "0644"}'
+        source, target, mode = entry.get("source"), entry.get("target"), entry.get("mode", "0644")
+        if not isinstance(source, str) or not os.path.isabs(source):
+            return None, f"file source {source!r}: an absolute path on this host"
+        if not isinstance(target, str) or not target.startswith("/") or ".." in target.split("/"):
+            return None, f"file target {target!r}: an absolute path in the image, without .."
+        if not isinstance(mode, str) or not re.fullmatch(r"0?[0-7]{3}", mode):
+            return None, f"file mode {mode!r}: like 0644 or 0755"
+        found.setdefault("files", []).append((source, target, mode if len(mode) == 4 else "0" + mode))
+    fragment = document.get("fragment", "")
+    if not isinstance(fragment, str) or len(fragment.encode()) > FRAGMENT_LIMIT:
+        return None, f'"fragment" is text of at most {FRAGMENT_LIMIT >> 10} KiB'
+    if fragment:
+        found["fragment"] = fragment
+    return found, None
+
+
+def user_recipes_and_problems():
+    """({name: recipe}, {name: why it is not one}) of your own recipes (user_recipes_folder: NAME.json each). One that
+    takes the name of one of sandbox-ai's own, or that includes a recipe of yours that is wrong, is a problem too; the
+    others stay (a wrong file never takes the good ones away)."""
+    found, problems, candidates = {}, {}, {}
+    try:
+        paths = sorted(path for path in user_recipes_folder().iterdir() if path.suffix == ".json")
+    except OSError:
+        return found, problems
+    for path in paths:
+        if not taggable(path.stem):
+            problems[path.stem] = f"{path.name}: not a name a variant can have ({NAME_RULE})"
+        elif path.stem in RECIPES:
+            problems[path.stem] = f"{path.name}: {path.stem} is the name of one of sandbox-ai's own recipes"
+        else:
+            candidates[path.stem] = path
+    known = set(RECIPES) | set(candidates)
+    for name, path in candidates.items():
+        recipe, why = read_user_recipe(path, known)
+        if recipe is None:
+            problems[name] = f"{path.name}: {why}"
+        else:
+            found[name] = recipe
+    changed = True
+    while changed:  # (a recipe that includes one of yours that is wrong is wrong as well, however deep)
+        changed = False
+        for name, recipe in list(found.items()):
+            broken = [other for other in recipe.get("includes", []) if other in problems]
+            if broken:
+                problems[name] = f"{name}.json: includes the recipe {broken[0]}, which is wrong ({problems[broken[0]]})"
+                del found[name]
+                changed = True
+    return found, problems
+
+
+def user_recipes():
+    return user_recipes_and_problems()[0]
+
+
+def user_recipe_problems():
+    return user_recipes_and_problems()[1]
+
+
+def all_recipes():
+    """RECIPES (sandbox-ai's own) and the recipes of yours (user_recipes_folder), by name."""
+    return {**RECIPES, **user_recipes()}
+
+
+def no_recipe(name, recipes):
+    """Why there is no recipe NAME among RECIPES: the problem of the file of yours that is meant, else the names."""
+    return user_recipe_problems().get(name) or f"no recipe {name!r}; recipes: {', '.join(sorted(recipes))}"
 
 
 def recipe_parts(name, seen=()):
     """RECIPES[NAME] with what it includes put first: {kind: [packages]} (each once, in order), "files" and the
     "fragment" (the included recipes' fragments, then its own)."""
-    if name not in RECIPES:
-        raise ValueError(f"no recipe {name!r}; recipes: {', '.join(sorted(RECIPES))}")
+    recipes = all_recipes()
+    if name not in recipes:
+        raise ValueError(no_recipe(name, recipes))
     if name in seen:
         raise ValueError(f"the recipe {name} includes itself")
-    wanted = RECIPES[name]
+    wanted = recipes[name]
     parts = {kind: [] for kind in KINDS}
     parts.update(files=[], fragment="")
     for included in [*wanted.get("includes", []), None]:
@@ -1595,10 +1722,16 @@ def recipe_parts(name, seen=()):
 @under_lock
 def recipe(name, agent, variant=None):
     """The variant VARIANT (default NAME) of AGENT with the recipe NAME's packages; build it with sandbox-ai build."""
+    recipes = all_recipes()
+    if name not in recipes:
+        raise ValueError(no_recipe(name, recipes))
     if name not in RECIPES:
-        raise ValueError(f"no recipe {name!r}; recipes: {', '.join(sorted(RECIPES))}")
+        check_location(user_recipes_folder(), "Your recipes in")
     variant = variant or name
     wanted = recipe_parts(name)
+    for source, _target, _mode in wanted.get("files", []):
+        if os.path.isabs(source):  # (a file of yours: not where a sandbox could have written it)
+            check_location(source, "The file your recipe copies in,")
     new_variant(variant, agent)
     variant = f"{variant}@{agent}"  # (the same name may be a variant of another agent too)
     fragment = None
@@ -1714,11 +1847,33 @@ def labels_of(data):
     return (data.get("Config") or {}).get("Labels") or data.get("Labels") or {}
 
 
+def build_hash(agent, root=None):
+    """The SHA-256 of what sandbox-ai builds AGENT's image from: its Containerfile and each file of this folder it
+    copies in (COPY without --from: a lock, the telemetry guard, a wrapper), each with its name."""
+    root = Path(root) if root else HERE
+    containerfile = root / f"Containerfile.{agent}"
+    text = containerfile.read_bytes()
+    digest = hashlib.sha256()
+    digest.update(f"Containerfile.{agent}\0".encode() + text + b"\0")
+    copied = []
+    for line in text.decode("utf-8", "replace").splitlines():
+        words = line.split()
+        if len(words) >= 3 and words[0].upper() == "COPY" and not any(w.startswith("--from") for w in words[1:]):
+            copied += [w for w in words[1:-1] if not w.startswith("--")]
+    for name in sorted(set(copied)):
+        path = root / name
+        if re.fullmatch(r"[A-Za-z0-9._-]+", name) and path.is_file():
+            digest.update(f"{name}\0".encode() + path.read_bytes() + b"\0")
+    return digest.hexdigest()
+
+
 def images(podman_url=None, run=subprocess.run):
     """[{agent, target, variant, image, present, id, created, size, agent_version, extended, extension_hash,
-    built_hash, status}] of the agents' images and the variants. STATUS: current, outdated (the extension
-    changed since the build), base-changed (the base image was rebuilt since), invalid (the extension has
-    errors), not-built."""
+    built_hash, status, build_hash}] of the agents' images and the variants. STATUS: current, outdated (the extension
+    changed since the build), base-changed (the base image was rebuilt since), rebuild (sandbox-ai's own Containerfile
+    of the agent or a file it copies in changed since the build: BUILD_HASH_LABEL), invalid (the extension has
+    errors), not-built. BUILD_HASH: "current", "changed", or None (built before 0.2.2: not known)."""
+    own = {}
     found, bases = [], {}
     for target, agent in targets():
         name = image_name(target, agent)
@@ -1743,6 +1898,14 @@ def images(podman_url=None, run=subprocess.run):
         row.update(present=True, id=str(data.get("Id", ""))[:12], created=str(data.get("Created", ""))[:19],
                    size=int(data.get("Size") or 0), agent_version=labels.get(LABEL),
                    built_hash=labels.get(HASH_LABEL))
+        if agent not in own:
+            try:
+                own[agent] = build_hash(agent)
+            except OSError:
+                own[agent] = None
+        built_from = labels.get(BUILD_HASH_LABEL)
+        row["build_hash"] = None if not built_from or not own[agent] else \
+            "current" if built_from == own[agent] else "changed"
         if broken:
             status = "invalid"
         elif row["built_hash"] != wanted:
@@ -1756,6 +1919,8 @@ def images(podman_url=None, run=subprocess.run):
                     bases[below] = str(base.get("Id", "")) if base else None
                 if bases[below] and bases[below] != labels[BASE_LABEL]:
                     status = "base-changed"
+        if status == "current" and row["build_hash"] == "changed":
+            status = "rebuild"
         row["status"] = status
         found.append(row)
     return found
@@ -2074,6 +2239,7 @@ def read_fragment(value, stdin=None):
 
 
 STATUS_TEXT = {"current": "current", "outdated": "extension changed: rebuild", "base-changed": "base rebuilt: rebuild",
+               "rebuild": "sandbox-ai's Containerfile changed: rebuild",
                "invalid": "extension has errors", "not-built": "not built"}
 
 
@@ -2138,8 +2304,11 @@ def main(argv, out=print, run=subprocess.run, stdin=None):
     checking.add_argument("-j", "--json", action="store_true", dest="json_sub", help="print the result as JSON (for programs)")
     cooked = sub.add_parser("recipe", help="a variant with a ready extension (images recipe --help lists them)",
                             description="A variant with a ready extension: " + "; ".join(
-                                f"{key}: {value['description']}" for key, value in RECIPES.items()))
-    cooked.add_argument("name", choices=sorted(RECIPES))
+                                f"{key}: {value['description']}" for key, value in all_recipes().items()) +
+                            f". Your own recipes: {user_recipes_folder()}/NAME.json (a JSON file: description, "
+                            "includes, apt, npm, pip, files, fragment)")
+    # (a file of yours that is wrong stays a choice: recipe() says what is wrong with it, not argparse's "invalid choice")
+    cooked.add_argument("name", choices=sorted({*all_recipes(), *user_recipe_problems()}))
     cooked.add_argument("--from", dest="agent", required=True, choices=AGENTS, help="the agent whose extension it starts from")
     cooked.add_argument("--as", dest="variant", metavar="VARIANT", help="the variant's name (default: the recipe's)")
     new = sub.add_parser("new", help="a new variant: localhost/AGENT-sandbox-NAME")
@@ -2228,6 +2397,8 @@ def main(argv, out=print, run=subprocess.run, stdin=None):
     prep.add_argument("target")
     plan = sub.add_parser("build-plan", help=argparse.SUPPRESS)  # for sandbox-ai build
     plan.add_argument("target")
+    hashed = sub.add_parser("build-hash", help=argparse.SUPPRESS)  # for sandbox-ai build: BUILD_HASH_LABEL's value
+    hashed.add_argument("agent", choices=AGENTS)
     layer = sub.add_parser("layer", help=argparse.SUPPRESS)  # for sandbox-ai build: the extension layers after the base
     layer.add_argument("target")
     layer.add_argument("--variants", action="store_true", help="build the layers of the variants, not of the agents")
@@ -2385,6 +2556,9 @@ def main(argv, out=print, run=subprocess.run, stdin=None):
                 extra = " ".join(entry.get("changes", [])) or (entry.get("hash") or "")[:12]
                 out(f"{entry.get('time', '?'):20} {entry.get('action', '?'):12} {entry.get('target', '?'):16} {extra}")
             return 0
+        if args.command == "build-hash":
+            out(build_hash(args.agent))
+            return 0
         if args.command == "build-plan":
             agent, kind, count = build_plan(args.target)
             out(f"{agent} {kind} {count}")
@@ -2402,7 +2576,8 @@ def main(argv, out=print, run=subprocess.run, stdin=None):
                     + ("; the extension has errors" if image["status"] == "invalid" else ""))
             else:
                 size = f"{image['size'] / 1e9:.1f} GB"
-                extension = STATUS_TEXT[image["status"]] if image["extended"] else "no extension"
+                extension = STATUS_TEXT[image["status"]] if image["extended"] or image["status"] == "rebuild" else \
+                    "no extension"
                 out(f"{label:18} {image['image']:44} {image['agent_version'] or '?':12} {image['created']}  "
                     f"{size:>7}  {extension}"
                     + (f"  on your image {image['base_image']} (UNCHECKED)" if image.get("base_image") else ""))

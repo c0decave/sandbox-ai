@@ -65,14 +65,14 @@ def test_builtin_rules_find_credentials_and_mask_them():
 
 def test_derived_rules_name_what_is_yours():
     context = {"homes": ["/home/ada"], "email": "ada@mail.example", "hostname": "host7",
-               "addresses": ["192.168.88.7", "127.0.0.1", "203.0.113.9"],
+               "addresses": ["192.168.50.7", "127.0.0.1", "203.0.113.9"],
                "servers": [{"host": "localhost", "port": 3080, "user": "ada42"},
                            {"host": "github.com", "port": 443, "user": "public-handle"},
                            {"host": "git.lan", "port": 443, "user": "oauth2"}],
                "tokens": [OWN_TOKEN]}
     derived = p.derived_rules(context)
     text = "\n".join(["/home/ada/src/x", "/home/adams/other", "mail ada@MAIL.example", "on host7.",
-                      "http://192.168.88.7:1234", "192.168.88.70", "127.0.0.1", "203.0.113.9",
+                      "http://192.168.50.7:1234", "192.168.50.70", "127.0.0.1", "203.0.113.9",
                       "http://localhost:3080/ada42/repo", "localhost:30801", "github.com/public-handle",
                       "git.lan/x", "oauth2", f"secret={OWN_TOKEN}"])
     found = {(f.where, f.pattern.id, f.pattern.severity) for f in p.scan_text(text, derived, "", str)}
@@ -146,8 +146,8 @@ def test_toml_without_a_reader_is_refused_not_skipped(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("url, public", [
     ("https://github.com/o/r.git", True), ("git@github.com:o/r.git", True), ("ssh://git@gitlab.com/o/r", True),
-    ("https://git.example.com/o/r", True), ("http://localhost:3000/o/r.git", False),
-    ("http://alice@127.0.0.1:3000/o/r", False), ("http://[::1]:3000/r", False), ("https://192.168.1.5/r", False),
+    ("https://git.example.com/o/r", True), ("http://localhost:8080/o/r.git", False),
+    ("http://alice@127.0.0.1:8080/o/r", False), ("http://[::1]:8080/r", False), ("https://192.168.1.5/r", False),
     ("git@nas.lan:r.git", False), ("gitea:r.git", False), ("file:///srv/r.git", False), ("/srv/r.git", False),
     ("../r.git", False), ("https://git.mine.example/r", False),
 ])
@@ -395,9 +395,9 @@ def test_push_verdict_checks_only_what_the_remote_lacks(tmp_path):
     verdict = p.push_verdict(config_for(repo), {"url": url, "commands": [[zero, second, "refs/heads/main"]]})
     assert not verdict["ok"] and "old.txt" in verdict["message"] and GH_TOKEN not in verdict["message"]
     # Own and private servers are not publications (mode public), unless the mode is always.
-    for own in ("https://git.home.example/x.git", "http://127.0.0.1:3000/x.git"):
+    for own in ("https://git.home.example/x.git", "http://127.0.0.1:8080/x.git"):
         assert p.push_verdict(config_for(repo), {"url": own, "commands": [[zero, second, "refs/heads/main"]]})["ok"]
-    assert not p.push_verdict(config_for(repo, "always"), {"url": "http://127.0.0.1:3000/x.git",
+    assert not p.push_verdict(config_for(repo, "always"), {"url": "http://127.0.0.1:8080/x.git",
                                                             "commands": [[zero, second, "refs/heads/main"]]})["ok"]
 
 

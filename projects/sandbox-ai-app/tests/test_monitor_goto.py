@@ -26,10 +26,12 @@ GO_TERMINALS, GO_SESSIONS = "Go to Terminals", "Go to Sessions"
 class FakeView(QtWidgets.QWidget):
     """A terminal tab without Chromium: what the Terminals page reads of a TerminalView."""
     exited = Signal(int)
+    attention, typed, quiet = Signal(str), Signal(), Signal()  # (the tab's "(?)": TerminalsPage.set_asks)
     made = []
 
     def __init__(self, argv, web=None, cwd=None, parent=None, env=None):
         super().__init__(parent)
+        self.asks, self.asks_tip, self.watch_screen, self.started_agent = False, None, False, None
         self.argv, self.tab_title, self.label = list(argv), " ".join(map(str, argv[:3])), None
         self.tab_tag = (env or {}).get(terminal.TAB_TAG)
         self.start_host = self.start_name = self.instance_key = None

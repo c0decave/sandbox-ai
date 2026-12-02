@@ -1384,8 +1384,9 @@ class RemoteRoot:
 
     # -- writing --
 
-    def write_file(self, relative, data, expected=None, in_place=False, mode=None):
-        """DATA as the file RELATIVE: written under a temporary name beside it and renamed over it (its permission
+    def write_file(self, relative, data, expected=None, in_place=False, mode=None, create_only=False):
+        """DATA as the file RELATIVE (CREATE_ONLY: a new file only, one that is there or appears before it is placed is
+        refused - files.Root.write_file): written under a temporary name beside it and renamed over it (its permission
         bits kept, never set-ID or sticky); refused (Changed; files.Gone when it is no longer there) when it is not the
         file EXPECTED (identity) any more, and refused when nobody may write it (no write bit: as a local save). Its
         owner and group stay: the new file is given to them; where the server refuses (it is another user's),
@@ -1400,6 +1401,8 @@ class RemoteRoot:
             info = self.sftp.lstat(path)
         except FileNotFoundError:
             info = None
+        if create_only and info is not None:
+            raise Refused(tr("{name} already exists there.", name=printable(name)))
         if info is not None:
             if stat.S_ISLNK(info.mode) or not stat.S_ISREG(info.mode):
                 raise Refused(tr("{name} is not a regular file.", name=printable(name)))
@@ -1421,8 +1424,8 @@ class RemoteRoot:
             and what another program - an agent of a host of sandbox-ai's - wrote meanwhile was replaced unasked."""
             if expected is not None:
                 self.unchanged_since(path, name, expected)
-        self.put(folder, name, lambda: next(chunks, b""), mode, replace=True, owner=owner, in_place=info is not None,
-                 before=unchanged)
+        self.put(folder, name, lambda: next(chunks, b""), mode, replace=not create_only, owner=owner,
+                 in_place=info is not None, before=unchanged)
         return self.saved_identity(path, data)
 
     def write_in_place(self, path, name, data, expected):
@@ -1545,6 +1548,12 @@ class RemoteRoot:
                 raise exc
             placed = True
             return written
+        except ConnectionLost as exc:
+            # (the connection ended: the temporary file cannot be removed - nothing can - and it stays there, as big as
+            # it was by then, under a name no one chose and a dot: said, or "The connection ended" was all there was)
+            raise type(exc)(f"{exc}\n" + tr("A temporary file may have been left there: {path} (it holds what was "
+                                           "sent so far and can be deleted).",
+                                           path=printable(temporary))) from None
         finally:
             if not placed:
                 try:

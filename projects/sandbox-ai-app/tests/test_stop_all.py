@@ -46,6 +46,9 @@ def fake(window, monkeypatch, wait):
 
 def test_stop_all_asks_with_the_list_then_stops_here_and_on_the_hosts(window, fake, wait, monkeypatch):
     page = window.sandboxes
+    # The window's first reads (this machine's starts, the hosts) landed before the starts below are set: the lists
+    # are read in the background now, and a read landing meanwhile replaced them (and dropped the host "box").
+    assert wait(lambda: page.reading is None and not page.hosts_reading, 15)
     page.instances = {i.key: i for i in (start("web"), start("held", "paused"), start("old", "stopped"),
                                          start("fetch", kind="mcp"))}
     page.remote = {"box": [start("far", host="box"), start("gone", "stopped", host="box")]}
@@ -57,7 +60,17 @@ def test_stop_all_asks_with_the_list_then_stops_here_and_on_the_hosts(window, fa
     menu = [text.strip() for text, _ in widgets.menu_entries(widgets.menu_of(page.table))]  # (Manage ▸)
     assert "Stop all…" in menu, "in the list's context menu too"
     monkeypatch.setattr(widgets, "AUTO_ANSWER", False)  # Cancel: nothing runs
-    assert page.stop_all() is False and fake == []
+    # (0.2.18: what each start got while it ran is read first - `keep NAME --json`, in the background -, then the one
+    # question: stop_all() is True for "asked", as the Hosts page's; False only when nothing runs, below)
+    assert page.stop_all() is True
+    assert wait(lambda: any(title == "Stop all" for title, _, _ in widgets.SHOWN), 15)
+    assert wait(lambda: not widgets.busy(page), 15)
+    # (the Board's own check of its board - a dry run, which starts nothing - may fall into this wait: not counted)
+    asked = [(host, args) for host, args in fake if "--dry-run" not in args]
+    assert all(args[:1] == ("keep",) and "--yes" not in args for _, args in asked), \
+        f"Cancel: only the lists were read, nothing saved or stopped: {fake}"
+    assert sorted(host for host, _ in asked) == ["box", "local", "local"], "each start's list on its own host"
+    fake.clear()
     title, text, _ = widgets.SHOWN[-1]
     assert title == "Stop all" and "Stop these 3 starts?" in text and "this machine: web, held" in text \
         and "box: far" in text

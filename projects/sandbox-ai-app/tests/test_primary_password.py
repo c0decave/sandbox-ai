@@ -249,3 +249,26 @@ def test_plain_files_chosen_for_the_host_keep_a_secret_without_asking(make, wait
     page.value.setText(VALUE)
     page.set_secret()
     assert wait(lambda: page.sai.calls == [("set", "NEW_ONE", VALUE, "local")])
+
+
+def test_a_secret_whose_password_step_fails_or_is_declined_stays_typed(make, wait, monkeypatch):
+    """The value was cleared once the question was answered, before the password was asked: a declined or wrong password
+    (or a new one that was too short) left the human to type the secret again. It is cleared when it is sent."""
+    page = make(LOCKED)
+    assert wait(lambda: page.remote_secrets.get("local") is not None)
+    page.name.setText("NEW_ONE")
+    page.value.setText(VALUE)
+    monkeypatch.setattr(widgets, "AUTO_SECRET", None)  # declined
+    page.set_secret()
+    wait(lambda: False, 0.2)
+    assert page.sai.calls == [] and page.value.text() == VALUE
+    monkeypatch.setattr(widgets, "AUTO_SECRET", "a wrong password")
+    page.set_secret()
+    assert wait(lambda: len(page.sai.calls) == 1)
+    wait(lambda: False, 0.3)
+    assert page.sai.calls == [("unlock", "a wrong password", "local")] and page.value.text() == VALUE
+    assert "wrong primary password" in page.message.text()
+    monkeypatch.setattr(widgets, "AUTO_SECRET", "the right password")
+    page.set_secret()
+    assert wait(lambda: page.sai.calls[-1][0] == "set")
+    assert page.value.text() == ""

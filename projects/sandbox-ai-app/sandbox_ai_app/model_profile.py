@@ -398,7 +398,7 @@ def support_details(found):
         if pair.get("evidence"):
             rows.append(tr("Measured: {evidence}", evidence=printable(str(pair["evidence"]))))
         if pair.get("runs") is not None and pair.get("solved") is not None:
-            rows.append(tr("{solved} of {runs} runs solved", solved=pair["solved"], runs=pair["runs"]))
+            rows.append(tr("Runs solved: {solved} of {runs}", solved=pair["solved"], runs=pair["runs"]))
         if pair.get("settings_text"):
             rows.append(tr("Recommended settings: {settings}", settings=printable(str(pair["settings_text"]))))
         if pair.get("speed"):

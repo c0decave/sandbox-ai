@@ -49,6 +49,7 @@ LLM_REFUSED = {**{name: "--mode high" for name in ("canary-course", "code-audit"
                "hermes-claude": "--helper", "showcase-second-opinion": "--helper",
                "sand-chess": "--with", "tor": "a Tor profile of the check's own",
                "showcase-vpn": "a Tor profile of the check's own",
+               "tor-browser": "a Tor profile of the check's own",
                **{name: "--model" for name in ("coding-letta", "coding-openhands", "coding-pi", "default-letta",
                                                "default-openhands", "default-pi")}}
 

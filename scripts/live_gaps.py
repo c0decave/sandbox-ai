@@ -27,6 +27,8 @@
                           [--burp-license-file FILE]]
                                               Burp Suite's MCP server: host mode (your Burp with the extension
                                               answers through sandbox-ai's relay), container mode (your jar)
+    scripts/live_check.sh --only x64dbg-live --x64dbg-url http://VM:9094/ --x64dbg-token-file FILE
+                                              x64dbg's MCP plugin in your Windows VM answers through the relay
     scripts/live_check.sh --dmg-old A --dmg-new B   on a Mac: also the update of sandbox-ai.app from disk image A to
                                               B and back (each a .dmg, or the folder of a downloaded release)
 
@@ -121,6 +123,39 @@ CHECKS = (
           "empty and read-only in the sandbox, the others readable, the host's files unchanged",
           ("sandbox", "image:codex"), (f"{GAPS}::test_live_hide_covers_a_workspace_added_while_it_runs",),
           source="knostic-gaps item 5"),
+    Check("mode-live",
+          "The security mode of a running session changed with sandbox-ai mode: started in medium with --allow-host "
+          "example.org it reaches the host; high is applied at once and the host is refused (the real firewall and "
+          "proxy), net allow is held to high; back to medium is refused unconfirmed and, confirmed, the host is "
+          "reachable again - the same sandbox throughout",
+          ("sandbox", "image:codex"), (f"{GAPS}::test_live_the_security_mode_changed_while_it_runs",),
+          network="HTTPS to example.org (its front page, read from inside the sandbox)",
+          source="mode-live (the user, 2026-11-24)"),
+    Check("companion-live",
+          "An agent added to a running session in its own sandbox (sandbox-ai agents add): Claude Code beside a Codex "
+          "session in the team image (built by the start when missing) runs in its own tmux session, started by the "
+          "sandbox's tmux inside Firejail; checked from inside against the lead (namespaces, no_new_privs, seccomp, "
+          "no capability), with the same connection proxy in its environment and the same network namespace as the "
+          "shell, where a host the run does not allow is refused; agents remove ends it",
+          ("podman", "image:codex"), (f"{GAPS}::test_live_a_companion_joins_a_running_session_under_its_rules",),
+          podman_only=True, timeout=2400, network="HTTPS to example.org (must be refused: not allowed for the run)",
+          source="agents-live (the user, 2026-11-25)"),
+    Check("team-live",
+          "A running session made a team's lead (sandbox-ai team from-session): its board attached live and reached "
+          "from inside the lead's sandbox through its relay; a member added (team add-member), the board taking it "
+          "at once, a task posted for it; the member removed (team remove-member): stopped, refused by the board, its "
+          "task closed by sandbox-ai; the team deleted, the lead's session kept",
+          ("podman", "image:codex"), (f"{GAPS}::test_live_a_running_session_becomes_a_team_and_members_come_and_go",),
+          podman_only=True, timeout=2400, source="agents-live (the user, 2026-11-25)"),
+    Check("derived-starts-live",
+          "A member of a team made of a running session is held as its lead (finding 1 of "
+          "docs/reviews/multi-agent-2026-11-28/check-2-code.md): a session started with --workspace-ro and --hide "
+          "SECRET.txt, made a team's lead (team from-session), a member added (team add-member claude) - in the "
+          "member's sandbox /work is read-only and SECRET.txt empty, as in the lead's. Fails until that finding is "
+          "fixed",
+          ("podman", "image:codex"), (f"{GAPS}::test_live_a_member_of_a_team_made_of_a_session_is_held_as_its_lead",),
+          optional=True, podman_only=True, timeout=2400,
+          source="docs/reviews/multi-agent-2026-11-28/check-2-code.md (finding 1)"),
     Check("untrusted-home",
           "--untrusted (Landlock) under the real kernel: inside a sandbox with a crowded HOME and a credential "
           "folder reached through a link; and on this host with your real HOME (only whether each credential "
@@ -149,6 +184,15 @@ CHECKS = (
                                         f"{GAPS}::test_live_the_apps_new_bridge_between_two_real_sessions"),
           timeout=1800,
           source="the user, 2026-11-21/22: New bridge in the app did nothing; check in depth that bridges work"),
+    Check("operator-live",
+          "The app's operator window of a real session, offscreen: opened from Sessions, its agents read (the "
+          "live-agents API when this sandbox-ai has it, else the stand-in), what it may reach read in its Network "
+          "pane, an agent its image does not hold refused into the sandbox with the restart with the team image "
+          "offered (declined: nothing added), with the API and a team image another agent added live and listed, and "
+          "its kill switch cutting this sandbox's internet and lifting it again; the session runs on after the "
+          "window closed",
+          ("sandbox", "image:codex"), (f"{GAPS}::test_live_the_operator_window_of_a_real_session",), timeout=1200,
+          source="operator mode (the user, 2026-11-24/25)"),
     Check("devices-scan",
           "sandbox-ai devices scan on this machine's real hardware: valid JSON, every listed node exists, every "
           "refusal has a reason; the text form works too",
@@ -200,6 +244,158 @@ CHECKS = (
                   "command-line tools; and the Android SDK of toolchain-live, 1.1 GB), deb.debian.org and docker.io "
                   "(the image's base and packages), github.com (the signed catalog, the jdk)",
           source="the user, 2026-11-24: Android as a service"),
+    Check("frida-emulator-live",
+          "--mcp-service on a real machine (Podman, /dev/kvm, x86_64): the preset android-debugging with "
+          "kvm=/dev/kvm links the MCP server frida to the emulator's adb server (android-emulator:5039) and nothing "
+          "else of the run - frida's list_devices shows emulator-5554 with no address typed, push_server puts the "
+          "x86_64 frida-server on it, list_processes answers, mcp list names the link, and the linked instance stops "
+          "with the run. Proves what no fake can: pasta's namespace, podman unshare entering both namespaces, the "
+          "forwarder's pidfd and /proc checks, frida reading ANDROID_ADB_SERVER_ADDRESS. Only with "
+          "--accept-android-sdk-license: the license is yours to accept",
+          ("sandbox", "image:codex", "linux", "podman", "kvm", "android-license"),
+          (f"{GAPS}::test_live_frida_reaches_the_emulator_of_its_start",), optional=True, timeout=3 * 3600,
+          network="HTTPS to dl.google.com (about 2.7 GB: the emulator's image), deb.debian.org and docker.io (its "
+                  "base and packages), raw.githubusercontent.com (the signed catalog) and ghcr.io (the images of "
+                  "jadx, cfr, smali and frida)",
+          source="the user, 2026-11-26: Frida as an MCP server against our Android container"),
+    Check("browser-runtime-live",
+          "The sandbox's own browser added to a running start (sandbox-ai browser start NAME --control both; the "
+          "user, 2026-11-27: the Operator could not start one for a session begun without --browser): a kept start "
+          "begun without it gets the browser's container in its pod while it runs - its label, a read-only root -, "
+          "the VNC socket `sandbox-ai list` names answers RFB, the agent (started without knowing) reaches its "
+          "DevTools, a page it opens outside the allow-list goes to the connection proxy (the run's CA trusted), "
+          "browser stop ends it, and the run's end keeps its output and removes its display folder. Proves what the "
+          "fake Podman cannot: the pod taking a container later, its user namespace, the CA, RFB",
+          ("sandbox", "image:claude", "linux", "podman"),
+          ("tests/test_browser_live.py::test_live_a_browser_added_to_a_running_start",), optional=True, timeout=3600,
+          network="deb.debian.org and docker.io once (the browser image's base and packages: sandbox-ai build "
+                  "browser); nothing else leaves this machine (the page the agent opens is a documentation address "
+                  "the proxy refuses)",
+          source="the user, 2026-11-27: components on the fly, at run time - the browser first"),
+    Check("browser-resize-live",
+          "The sandbox's browser larger, not only scaled (sandbox-ai browser size NAME 1920x1080; the user, "
+          "2026-11-28: enlarge or maximise it in the app, framed): the browser of a running start comes up at "
+          "1280x800, its display is resized by the image's real Xvfb (RandR within the largest size it was started "
+          "with), x11vnc tells the viewer (DesktopSize 1920x1080: what the app's view gets), Chromium's window fills "
+          "the new screen, a size beyond the largest is refused. Proves what this sandbox cannot run: the browser "
+          "image, Chromium's window, the display in its container",
+          ("sandbox", "image:claude", "linux", "podman"),
+          ("tests/test_browser_live.py::test_live_the_browsers_display_follows_the_size_asked_for",), optional=True,
+          timeout=3600, network="deb.debian.org and docker.io once (the browser image: sandbox-ai build browser); "
+                                "nothing else leaves this machine",
+          source="the user, 2026-11-28: the browser larger and maximised in the app, always framed"),
+    Check("browser-x-socket-live",
+          "The agent cannot take the sandbox's browser's display (review 2026-11-28, revtb 1: X clients try a "
+          "display's abstract socket name - the network namespace's, which the agent shares - before its file "
+          "socket): the agent holds @/tmp/.X11-unix/X42 first, sandbox-ai browser start NAME chromium starts no "
+          "display on it and browser status says why, nothing of the browser's container connects to the agent; once "
+          "it lets go, the next browser's runtime holds the name - the agent's connection is refused, its bind fails. "
+          "Proves what this sandbox cannot run: the browser image's Xvfb, x11vnc and Chromium in the pod",
+          ("sandbox", "image:claude", "linux", "podman"),
+          ("tests/test_browser_live.py::test_live_the_agent_cannot_take_the_browsers_display",), optional=True,
+          timeout=3600, network="deb.debian.org and docker.io once (the browser image: sandbox-ai build browser); "
+                                "nothing else leaves this machine",
+          source="review 2026-11-28 (Tor Browser at run time): the browser's X socket"),
+    Check("service-runtime-live",
+          "A service added to a running start (sandbox-ai service add NAME web:image=web,port=8080; the user, "
+          "2026-11-27: components at run time): a kept start begun without --service gets sandbox-ai's own "
+          "showcase-web (built once) in its pod while it runs, and the agent - under Firejail, started without "
+          "knowing - reaches it by its name at web:8080: the hosts file changed in place reaches its /etc/hosts; the "
+          "run's end keeps its output. Proves what the fake Podman cannot: the pod taking a container later, its user "
+          "namespace, the name through Firejail's mount namespace",
+          ("sandbox", "image:claude", "linux", "podman"),
+          ("tests/test_browser_live.py::test_live_a_service_added_to_a_running_start",), optional=True, timeout=3600,
+          network="docker.io once (nginx's image for showcase-web: images build-image web --builtin showcase-web); "
+                  "nothing else leaves this machine",
+          source="the user, 2026-11-27: components on the fly, at run time - services"),
+    Check("secret-env-runtime-live",
+          "A secret given as a variable while the start runs (sandbox-ai secrets give NAME SECRET --env; the user, "
+          "2026-11-27: components at run time): a kept start begun without --secret-env, and a new `bash -c` of its "
+          "agent - under Firejail, the image's bash reading /opt/toolchains/env.sh through BASH_ENV - has the real "
+          "value while the agent's own environment does not; nothing in the run's log folder holds the value. Proves "
+          "what no fake can: the session folder's file reaching the agent's shells through Firejail, the real "
+          "supervisor's redaction lists",
+          ("sandbox", "image:claude", "linux", "podman"),
+          ("tests/test_browser_live.py::test_live_a_secret_given_as_a_variable_while_it_runs",), optional=True,
+          timeout=3600, network="nothing leaves this machine",
+          source="the user, 2026-11-27: components on the fly, at run time - a secret as a variable"),
+    Check("mcp-change-live",
+          "An attached MCP server's limits changed while its start runs (sandbox-ai mcp change demo NAME --limits "
+          "memory=1g; the user, 2026-11-27: components at run time): a kept start with --mcp demo gets its own "
+          "instance demo.HASH, the run's supervisor switches the relay to it, and the agent - under Firejail, never "
+          "restarted - keeps calling through the same socket, answered by the new instance. Proves what no fake can: "
+          "a real server sandbox started for the start, the detached socket folder handed to a real supervisor",
+          ("sandbox", "image:claude", "linux", "podman"),
+          ("tests/test_browser_live.py::test_live_an_mcp_servers_limits_changed_while_its_start_runs",),
+          optional=True, timeout=3600, network="nothing leaves this machine (the built-in demo server)",
+          source="the user, 2026-11-27: components on the fly, at run time - an MCP server's limits and folders"),
+    Check("mcp-targets-live",
+          "An MCP server reaches only the targets you released (docs/design/mcp-targets.md), on a real machine "
+          "(Podman, nft): the signed catalog's web-fetch added with --network targets and nothing released - its "
+          "fetch of example.com is refused in its namespace and the refusal logged with the command that opens it "
+          "(mcp show, sandbox-ai logs); sandbox-ai mcp allow web-fetch --allow-host example.com:443 while it runs "
+          "opens it, the next fetch answers. Proves what no fake can: nft's dynamic sets filled from the packet path "
+          "in a rootless namespace, egress-watch under podman unshare nsenter, a release opened in that namespace",
+          ("sandbox", "image:codex", "linux", "podman"),
+          (f"{GAPS}::test_live_a_targets_server_is_refused_logged_and_released_while_it_runs",), optional=True,
+          timeout=3600,
+          network="HTTPS to raw.githubusercontent.com (the signed catalog), ghcr.io (web-fetch's image) and "
+                  "example.com (the target, from the server's container)",
+          source="the user, 2026-11-27: MCP servers talk only to us and the targets we released; everything else "
+                 "refused and logged"),
+    Check("address-by-name-live",
+          "An address released because its name is (docs/design/address-by-name.md), on a real machine: a real CDN "
+          "name (SAI_LIVE_CDN_NAME, default www.google.com) that is not released - a connection to one of its addresses "
+          "asks, the question offers the name (proven by its certificate), approvals allow ID --name --scope run "
+          "answers it; a second address of the name, which neither you nor the host's lookup pinned (SAI_LIVE_CDN_OTHER, "
+          "else one next to the first that serves the name), then passes without a question, listed in net show's "
+          "by_name. Proves what no fake can: a CDN's real front ends and certificates, the firewall opening an address "
+          "for a name, the name pinned for the run",
+          ("sandbox", "image:codex"),
+          (f"{GAPS}::test_live_a_released_name_covers_its_cdn_addresses_with_one_answer",), optional=True,
+          timeout=1800,
+          network="HTTPS to the CDN name (www.google.com by default), from this host (to find a second address that "
+                  "serves it) and from the sandbox",
+          source="the user, 2026-11-27: an address released because its name is; one answer for a CDN's name"),
+    Check("why-ended-live",
+          "Why a sandbox ended (sandbox-ai why), the causes no fake proves, with rootless Podman: pasta killed under a "
+          "running sandbox (found by its network namespace; said at once; the run's cause network-helper-gone), its "
+          "pod removed from outside (pod-gone), its supervisor sent SIGHUP (its last words in the start's folder), "
+          "its supervisor killed with SIGKILL (no end recorded: said so, with what is left)",
+          ("sandbox", "image:codex"), (f"{GAPS}::test_live_why_a_sandbox_ended",), optional=True, podman_only=True,
+          timeout=3600, source="the user, 2026-11-27: all sandboxes ended at once, here and over SSH - kA warum"),
+    Check("several-agents-live",
+          "Several agents in one start, with rootless Podman (docs/reviews/multi-agent-2026-11-28/check-1-matrix.md): "
+          "a helper's sandbox and the lead's --hide (finding 1: the helper's /work/.env must be the empty file the "
+          "lead's is), a companion added while it runs and one added with a restart really run and are listed "
+          "afterwards (what the app's 'added' and 'restarted with it' promise), a member added to a team made of the "
+          "running start keeps the lead's --hide (finding 3)",
+          ("podman", "image:claude", "image:codex"), (f"{GAPS}::test_live_several_agents",),
+          optional=True, podman_only=True, timeout=3600,
+          source="the user, 2026-11-28: no new agent joins a running sandbox; whether several start at all is unclear"),
+    Check("active-board-live",
+          "What runs for a session, with rootless Podman (sandbox-ai session parts NAME --json, which the app's "
+          "Sessions rows and its active board show): a session started with --cairn and the browser names the "
+          "agent's container, the proxy, Cairn (port 8000) and the browser, each running and named by its option; a "
+          "container put into its pod from outside is listed as named by no option. Proves what the fake Podman "
+          "cannot: a real pod's containers by their names and labels",
+          ("podman", "image:codex"), (f"{GAPS}::test_live_active_board",), optional=True, podman_only=True,
+          timeout=3600,
+          source="the user, 2026-11-28: Cairn ran in the session's browser at 127.0.0.1:8000 and the board did not "
+                 "show it"),
+    Check("releases-live",
+          "What you release holds as it was answered, probed from inside a real sandbox (its firewall, proxy and DNS; "
+          "docs/reviews/released-holds-2026-11-27.md): net allow --allow-tcp opens exactly that address and port "
+          "(another port, the name's IPv6 stay refused) until net revoke; a connection question allowed once lets "
+          "that connection through and the next asks again, allowed for the run every later one (another port asks), "
+          "denied for the run refuses unasked; an allowed lookup resolves inside and opens the name's addresses on "
+          "HTTPS; after a stop and a resume of the same session what was kept (--keep) is open and what was allowed "
+          "for the run is asked again. Prints the table",
+          ("sandbox", "image:codex"), (f"{GAPS}::test_live_releases_hold_as_answered",), optional=True,
+          timeout=3600,
+          network="TLS handshakes to example.org, example.net and example.com from inside the sandbox (nothing is "
+                  "sent over them); plain HTTP to example.org:80 is tried and must be refused before it leaves",
+          source="the user, 2026-11-27: are released IPs and names really released for the session?"),
     Check("update-live",
           "Signed updates from the real GitHub: the newest release's SHA256SUMS is signed by a key of this "
           "checkout's sandbox/release-signers and lists every kind's file (the bundle's SHA-256 checked); this "
@@ -310,6 +506,18 @@ CHECKS = (
                   "(ghcr.io), portswigger.net for a Professional licence's activation (once)",
           source="the user, 2026-11-24: \"Füge mal einen Burp-MCP hinzu ... die Pro-Variante von Burp zu nutzen, mit "
                  "Code\""),
+    Check("x64dbg-live",
+          "x64dbg as an MCP server (sandbox-ai mcp add x64dbg): the plugin of the signed image in x64dbg in your "
+          "Windows VM (--x64dbg-url, its host-only address; --x64dbg-token-file, its token - the check's own secret "
+          "store) answers: mcp add x64dbg writes the plugin files and checks the endpoint, mcp endpoint x64dbg check "
+          "names the plugin and its 80 tools, and through the server's real relay (mcp start, its socket, mcp_http.py "
+          "--lan on this host, the token in its Authorization header) initialize and tools/list answer and the "
+          "read-only GetDebugState is called; the token in no log line of the check",
+          ("x64dbg",), (f"{GAPS}::test_live_x64dbg_endpoint",),
+          optional=True, podman_only=True, timeout=3600,
+          network="the signed image (ghcr.io) for the plugin files; your VM's plugin at --x64dbg-url (its host-only "
+                  "network: nothing beyond)",
+          source="the user, 2026-11-26: \"check if there is a https://x64dbg.com/ mcp server, we shall add it\""),
     Check("live-suites",
           "Every other live suite that needs no login (scripts/live_check.py's: the proxy, push check, network "
           "changes, devices, MCP, limits, approvals, namespaces, an escape probe)",
@@ -475,14 +683,16 @@ def preset_plan(preset, given=None, llm=None, provider_login=False, folders=None
                 plan["skip"] = f"needs a model: --llm SERVER (its value {name}); or run: {plan['by_hand']}"
                 return plan
             values[name] = llm
+        elif kind == "vpn" and not spec.get("optional"):
+            # A Tor profile of the check's own (no key in it); yours are never copied - also where the preset's own
+            # default is the profile anon (made at a real start after a question), which the check's store does not have
+            values[name] = TOR_PROFILE
+            plan["vpn"] = TOR_PROFILE
         elif spec.get("optional") or spec.get("default") not in (None, "") or kind == "session":
             continue  # its default, or left out (an optional value)
         elif kind == "folder":
             values[name] = str(folders / name)
             made.append(str(folders / name))
-        elif kind == "vpn":  # a Tor profile of the check's own (no key in it); yours are never copied
-            values[name] = TOR_PROFILE
-            plan["vpn"] = TOR_PROFILE
         elif kind == "text":
             values[name] = SMOKE_TEXT
         else:
@@ -990,6 +1200,8 @@ def prerequisites(env, args, system=None, runner=run_command, proc="/proc", etc=
     found["artex"] = Found(False, "run it with --only artex-live (it asks first: it builds ARTEX's image when missing)")
     found["burp"] = Found(False, "run it with --only burp-live: your Burp with the extension (host mode) and/or "
                                  "--burp-jar JAR (container mode)")
+    found["x64dbg"] = Found(False, "run it with --only x64dbg-live --x64dbg-url http://VM-ADDRESS:9094/ "
+                                   "--x64dbg-token-file FILE: x64dbg with the plugin in your Windows VM")
     found["dmgs"] = Found(False, "give --dmg-old DMG --dmg-new DMG (two disk images of sandbox-ai.app, the old one "
                                  "0.1.154 or later: built here or downloaded with the release's SHA256SUMS and "
                                  "SHA256SUMS.sig)")
@@ -1577,8 +1789,9 @@ def parser():
                        help="mcp-live: the checkout of sandbox-ai-mcp whose servers/NAME/smoke.json and tools.json "
                             "it takes (default: projects/sandbox-ai-mcp of this checkout, else cloned from GitHub)")
     parse.add_argument("--accept-android-sdk-license", action="store_true",
-                       help="toolchain-live, android-emulator-live: you accept the Android Software Development Kit "
-                            "License Agreement (https://developer.android.com/studio/terms) for what these checks "
+                       help="toolchain-live, android-emulator-live, frida-emulator-live: you accept the Android "
+                            "Software Development Kit License Agreement (https://developer.android.com/studio/terms) "
+                            "for what these checks "
                             "fetch from Google (the Android SDK, the emulator); without it those parts are skipped")
     parse.add_argument("--burp-url", metavar="URL", help="burp-live: your Burp's MCP endpoint (default "
                                                          "http://127.0.0.1:9876/mcp)")
@@ -1589,6 +1802,12 @@ def parser():
     parse.add_argument("--burp-license-file", type=Path, metavar="FILE",
                        help="burp-live: a file with your Burp Suite Professional licence key, for container mode "
                             "(the check's own secret store; activated online once)")
+    parse.add_argument("--x64dbg-url", metavar="URL",
+                       help="x64dbg-live: the plugin's MCP endpoint in your Windows VM, http://ADDRESS:9094/ (the VM's "
+                            "host-only address)")
+    parse.add_argument("--x64dbg-token-file", type=Path, metavar="FILE",
+                       help="x64dbg-live: a file with the plugin's token (the check's own secret store, never its "
+                            "text in the report)")
     parse.add_argument("--device", metavar="PATH", help="the device of devices-live (default: one devices scan "
                                                         "offers: a serial port, camera, render node or /dev/kvm)")
     parse.add_argument("--dmg-old", metavar="DMG", help="macos-update: the disk image updated from (sandbox-ai.app "
@@ -1665,12 +1884,15 @@ def main(argv=None, out=print, stdin=None):
         found["device"] = prepare_device(args, env)
     if "burp-live" in names:
         found["burp"] = prepare_burp(args, env)
+    if "x64dbg-live" in names:
+        found["x64dbg"] = prepare_x64dbg(args, env)
     if found["macos"].ok:
         found["dmgs"] = prepare_dmgs(args, env)
         found["app"] = prepare_app(args, env)
     system_keys = ("macos", "podman-machine") if found["macos"].ok else ("linux", "userns", "subuid", "podman", "bwrap")
     for key in (*system_keys, "git", "pytest", *(f"image:{i}" for i in IMAGES if not found["macos"].ok),
-                *(key for key in ("device", "host", "llm", "model", "presets", "mcp", "artex", "burp", "dmgs", "app",
+                *(key for key in ("device", "host", "llm", "model", "presets", "mcp", "artex", "burp", "x64dbg", "dmgs",
+                                  "app",
                                   "kvm", "android-license")
                   if key in found
                   and key in needed(checks))):
@@ -1847,6 +2069,18 @@ def prepare_burp(args, env):
             return Found(False, f"--burp-license-file {args.burp_license_file}: no such file")
         env["SAI_LIVE_BURP_LICENSE_FILE"] = str(args.burp_license_file.resolve())
     return Found(True, "; ".join(said))
+
+
+def prepare_x64dbg(args, env):
+    """Found: x64dbg-live's VM - its endpoint (SAI_LIVE_X64DBG_URL) and the file with its token
+    (SAI_LIVE_X64DBG_TOKEN_FILE: the path, never the token)."""
+    if not args.x64dbg_url:
+        return Found(False, "give --x64dbg-url http://VM-ADDRESS:9094/ (x64dbg with the plugin in your Windows VM)")
+    if not args.x64dbg_token_file or not args.x64dbg_token_file.is_file():
+        return Found(False, "give --x64dbg-token-file FILE (the plugin's token: Plugins, Configure, Copy)")
+    env["SAI_LIVE_X64DBG_URL"] = args.x64dbg_url
+    env["SAI_LIVE_X64DBG_TOKEN_FILE"] = str(args.x64dbg_token_file.resolve())
+    return Found(True, f"x64dbg at {args.x64dbg_url}")
 
 
 def prepare_device(args, env, runner=run_command):

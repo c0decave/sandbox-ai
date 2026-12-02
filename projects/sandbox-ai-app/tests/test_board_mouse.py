@@ -136,7 +136,11 @@ def test_a_right_click_on_the_canvas_opens_its_menu_and_moves_nothing(page, qapp
     assert looks(page) == before, "a right click moves, snaps and selects nothing"
     assert len(page.menus) == 1
     menu = page.menus[0]
-    assert texts(menu) == ["Add a part here", "Paste", "New project…", "Select all", "Fit the board", "Zoom 100 %",
+    # (0.2.54: the page's buttons too - Open project folder…, New from preset…, Save, Change folder…, Apply…, Dry run,
+    # Clone - each greyed with its button's own state, as every list's right click offers its buttons' commands)
+    assert texts(menu) == ["Add a part here", "Paste", "New project…", "Open project folder…", "New from preset…",
+                           "Save", "Change folder…", "Apply…", "Dry run", "Clone",
+                           "Select all", "Fit the board", "Zoom 100 %",
                            "Arrange",
                            "Save as preset…", "Export…", "Import…", "Import a session with its state…", "Discard the changes not applied", "Undo", "Redo",
                            "What is this?"]

@@ -12,6 +12,15 @@ import sys
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def build_hash_label(agent):
+    """--label sandbox-ai.build-hash=HASH as `sandbox-ai build` adds it (0.2.3: an image built from an older
+    Containerfile is named by `sandbox-ai outdated`): the hash images.py gives for this agent's Containerfile and files."""
+    spec = importlib.util.spec_from_file_location("images_for_profiles_tests", ROOT / "sandbox" / "images.py")
+    images = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(images)
+    return ["--label", f"{images.BUILD_HASH_LABEL}={images.build_hash(agent)}"]
 SPEC = importlib.util.spec_from_file_location("agent_profiles", ROOT / "sandbox/agent_sandbox.py")
 s = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(s)
@@ -102,7 +111,7 @@ def test_builder_selects_one_recipe_and_image(agent, remote, fake_podman):
         *(["--remote", "--url", "unix:///tmp/test-engine.sock"] if remote else CGROUPS),
         "build", "--tag", f"localhost/{agent}-sandbox:latest", "--tag", f"localhost/{agent}-sandbox:base", "--file",
         str(ROOT / "sandbox" / f"Containerfile.{agent}"), "--pull=newer", "--label", "sandbox-ai.agent-version=1.2.3",
-        "--build-arg", version, str(ROOT / "sandbox")]
+        *build_hash_label(agent), "--build-arg", version, str(ROOT / "sandbox")]
     recipe = (ROOT / "sandbox" / f"Containerfile.{agent}").read_text()
     assert f'"{PACKAGES[agent]}@${{{agent.upper()}_VERSION}}"' in recipe
     assert f"RUN {agent} --version" in recipe
@@ -160,7 +169,7 @@ def test_builder_pins_latest_release_and_refreshes_base(agent, fake_podman, fake
         *CGROUPS, "build", "--tag", f"localhost/{agent}-sandbox:latest", "--tag", f"localhost/{agent}-sandbox:base",
         "--file", str(ROOT / "sandbox" / f"Containerfile.{agent}"), "--pull=newer",
         "--build-arg", f"{agent.upper()}_VERSION={version}", "--label", f"sandbox-ai.agent-version={version}",
-        str(ROOT / "sandbox")]
+        *build_hash_label(agent), str(ROOT / "sandbox")]
 
 
 def test_builder_all_builds_every_image(tmp_path, fake_npm, monkeypatch):

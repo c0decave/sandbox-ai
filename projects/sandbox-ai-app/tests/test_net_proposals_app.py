@@ -31,9 +31,9 @@ def test_mcp_networks_are_shown_in_the_agents_words_and_sent_as_every_host_knows
     box = mcp_fields.network_choice("full", ["a.example.com:443"])
     texts = [box.itemText(i) for i in range(box.count())]
     assert texts == ["egress-all (the internet, not your LAN)", "allowlist (only its hosts)",
-                     "lan (the internet and your LAN; a warning)", "offline"]
-    assert [box.itemData(i) for i in range(box.count())] == ["full", "allowlist", "lan", "none"], \
-        "sent as every sandbox-ai knows them"
+                     "lan (the internet and your LAN; a warning)", "targets (only what you release)", "offline"]
+    assert [box.itemData(i) for i in range(box.count())] == ["full", "allowlist", "lan", "targets", "none"], \
+        "sent as every sandbox-ai knows them (targets: 0.2.25 on; an older host refuses it, saying so)"
     assert box.currentData() == "full"
     # A host (or a catalog) that says it in the new words: read as the same.
     assert mcp_fields.network_choice("egress-all").currentData() == "full"

@@ -3,7 +3,8 @@
 
 Rules come from three places:
 
-  built-in   credential shapes: private keys, cloud, Git and API tokens
+  built-in   credential shapes: private keys, cloud, Git and API tokens (allowed: the whole lines of the built-in
+             kit bughunter's secret scanner rules, below its folder only - BUILTIN_ALLOWS)
   derived    what sandbox-ai knows is yours: the host HOME, your git e-mail address, the host name,
              private addresses from --allow-tcp, your own Git servers with their account names, and
              the tokens of --git-token-* and --git-credentials
@@ -18,6 +19,7 @@ files they add or change, author, committer and message), staged changes, tracke
 in the work tree and untracked files git does not ignore.
 
   sandbox-ai privacy-check [PATH ...] [--rules-dir DIR] [--all] [--json]
+  sandbox-ai privacy-check --text FILE|- [--rules-dir DIR] [--project NAME] [--json]
 
 Exit codes: 0 clean or warnings only, 1 blocking findings, 2 refused (unreadable rules, not a
 repository). A rule set that cannot be read is a refusal, never a pass. --json writes one object per
@@ -30,7 +32,6 @@ pre-commit and pre-push hooks with the built-in and derived rules; this file is 
 program from the repository's configuration (no fsmonitor, filters, textconv or hooks).
 """
 import argparse
-from dataclasses import dataclass, field
 import errno
 import fnmatch
 import hashlib
@@ -40,12 +41,12 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import socket
 import stat
 import subprocess
 import sys
 import threading
-from typing import Optional
 import urllib.parse
 
 HERE = Path(__file__).resolve().parent
@@ -70,21 +71,59 @@ class RulesUnavailable(ValueError):
 
 # --- rules -----------------------------------------------------------------------------------------
 
-@dataclass(frozen=True)
-class Pattern:
-    id: str
-    regex: re.Pattern
-    severity: str
-    reason: str
-    secret: bool = False  # the match is masked wherever a line is shown
+class Record:
+    """What @dataclass (eq) made of the five classes below - __eq__ of the fields in order, __repr__ of the fields that are
+    shown, no __hash__ (Frozen has one) - without importing dataclasses, which takes inspect, ast and dis with it: 4.7 ms
+    of every start and of every hook of a commit."""
+    FIELDS = ()  # the fields, in the order of __init__ (the dataclass's)
+    HIDDEN = ()  # the fields __repr__ leaves out
+
+    def values(self):
+        return tuple(getattr(self, name) for name in self.FIELDS)
+
+    def __eq__(self, other):
+        if other.__class__ is not self.__class__:
+            return NotImplemented
+        return self.values() == other.values()
+
+    def __repr__(self):
+        shown = ", ".join(f"{name}={getattr(self, name)!r}" for name in self.FIELDS if name not in self.HIDDEN)
+        return f"{self.__class__.__qualname__}({shown})"
 
 
-@dataclass(frozen=True)
-class Allow:
-    id: str
-    regex: re.Pattern
-    reason: str
-    path_glob: Optional[str] = None
+class Frozen(Record):
+    """A Record whose fields are set once, by __init__ (set_fields), and hashes by them (@dataclass(frozen=True))."""
+
+    def set_fields(self, **values):
+        for name, value in values.items():
+            object.__setattr__(self, name, value)
+
+    def __hash__(self):
+        return hash(self.values())
+
+    def __setattr__(self, name, value):
+        if name in self.FIELDS:
+            raise AttributeError(f"cannot assign to field {name!r}")
+        object.__setattr__(self, name, value)
+
+    def __delattr__(self, name):
+        if name in self.FIELDS:
+            raise AttributeError(f"cannot delete field {name!r}")
+        object.__delattr__(self, name)
+
+
+class Pattern(Frozen):
+    FIELDS = ("id", "regex", "severity", "reason", "secret")
+
+    def __init__(self, id, regex, severity, reason, secret=False):  # secret: the match is masked wherever a line is shown
+        self.set_fields(id=id, regex=regex, severity=severity, reason=reason, secret=secret)
+
+
+class Allow(Frozen):
+    FIELDS = ("id", "regex", "reason", "path_glob")
+
+    def __init__(self, id, regex, reason, path_glob=None):  # path_glob: a glob (text) or None
+        self.set_fields(id=id, regex=regex, reason=reason, path_glob=path_glob)
 
     def covers(self, path, line):
         if self.path_glob and not fnmatch.fnmatch(path, self.path_glob):
@@ -92,11 +131,13 @@ class Allow:
         return bool(self.regex.search(line))
 
 
-@dataclass
-class Rules:
-    patterns: list = field(default_factory=list)
-    allows: list = field(default_factory=list)
-    sources: list = field(default_factory=list)
+class Rules(Record):
+    FIELDS = ("patterns", "allows", "sources")
+
+    def __init__(self, patterns=None, allows=None, sources=None):
+        self.patterns = [] if patterns is None else patterns
+        self.allows = [] if allows is None else allows
+        self.sources = [] if sources is None else sources
 
     def add(self, other):
         self.patterns += other.patterns
@@ -154,10 +195,36 @@ def trusted_path(path, where):
     return [Finding(where, path, TRUSTED, path)] if TRUSTED_PATH.search(path) else []
 
 
+# What the built-in rules themselves allow: the built-in kit bughunter vendors a secret scanner, whose own rules ARE
+# these shapes (its regexes of private key headers, a table of them, a placeholder service-account key, the AWS
+# documentation's example key id). The hook in the sandbox knows only the built-in rules - your own rule files never
+# enter the sandbox -, so without these sandbox-ai's own repository could not be pushed from a sandbox (user
+# 2026-12-02). Each covers WHOLE lines (an allow skips its line for every rule: a token or key appended to one stays
+# blocked) and only below the kit's folder; a real key's header line, a real service-account key, the example id in any
+# other line stay blocked there too. tests/test_bughunter_privacy.py pins them. (Written so that no scanner takes these
+# lines for a key either: [ ] for a space, the example id in two pieces.)
+BUGHUNTER = "sandbox/builtin/kits/bughunter/**"
+BUILTIN_ALLOWS = [
+    ("bughunter-scanner-key-rules",
+     r'^\s*\("[A-Z_]+",\s*SEV_CRITICAL,\s*"private_key",\s*r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"\),\s*$',
+     "the kit bughunter's secret scanner: its rules for private key headers, no key"),
+    ("bughunter-scanner-key-table",
+     r"^\| \d+ \| [A-Za-z ]+ \| `-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----` \| \*\*CRITICAL\*\* \| "
+     r"private_key \|\s*$",
+     "the kit bughunter's table of its secret scanner's rules, no key"),
+    ("bughunter-placeholder-key", r'^\s*"private_key": "-----BEGIN PRIVATE[ ]KEY-----\.\.\.",?\s*$',
+     "a placeholder in the kit bughunter's service-account example (the key elided), no key"),
+    ("bughunter-aws-example-id", r'^\s*echo "AKIA' r'IOSFODNN7EXAMPLE" \| python3 secret_scan\.py\s*$',
+     "the AWS documentation's example key id, the kit bughunter's scanner's usage line"),
+]
+
+
 def builtin_rules():
     rules = Rules(sources=["built-in"])
     for id_, regex, severity, reason in BUILTIN:
         rules.patterns.append(Pattern(id_, re.compile(regex), severity, reason, secret=True))
+    for id_, regex, reason in BUILTIN_ALLOWS:
+        rules.allows.append(Allow(id_, re.compile(regex), reason, BUGHUNTER))
     rules.patterns.append(Pattern(HIDDEN_ID, _HIDDEN, WARN, HIDDEN_REASON))
     return rules
 
@@ -210,13 +277,38 @@ def _compile(entry, origin, kind):
         raise RulesUnavailable(f"{origin}: {kind} {entry['id']!r} has an uncompilable regex: {exc}") from None
 
 
-def read_rule_file(path):
-    """The rules in PATH (.toml or .json). Never follows a symlink; RulesUnavailable when unusable."""
+RULE_FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+
+
+def alias_target(path):
+    """The file a symlink PATH stands for, when it is an alias in the same folder (scrub_guard's way of giving a project
+    the rules of another: PROJECT-public.rules.toml -> PROJECT.rules.toml): a bare name there, itself no symlink.
+    RulesUnavailable for any other link (one out of the folder would let whoever made it choose the rules)."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+        target = os.readlink(path)
     except OSError as exc:
-        reason = "it is a symlink" if exc.errno == errno.ELOOP else exc.strerror
-        raise RulesUnavailable(f"{path}: cannot read: {reason}") from None
+        raise RulesUnavailable(f"{path}: cannot read: {exc.strerror}") from None
+    if "/" in target or target in ("", ".", "..") or not re.fullmatch(r"[^/]+\.rules\.(?:toml|json)", target):
+        raise RulesUnavailable(f"{path}: cannot read: it is a symlink out of its folder (only a link to another "
+                               "rule file in the same folder is read)")
+    return Path(path).with_name(target)
+
+
+def read_rule_file(path):
+    """The rules in PATH (.toml or .json). A symlink is followed only as an alias in the same folder (alias_target),
+    never further; RulesUnavailable when unusable."""
+    path = Path(path)
+    try:
+        fd = os.open(path, RULE_FILE_FLAGS)
+    except OSError as exc:
+        if exc.errno != errno.ELOOP:
+            raise RulesUnavailable(f"{path}: cannot read: {exc.strerror}") from None
+        target = alias_target(path)
+        try:
+            fd = os.open(target, RULE_FILE_FLAGS)
+        except OSError as again:
+            reason = "it links to a symlink" if again.errno == errno.ELOOP else again.strerror
+            raise RulesUnavailable(f"{path}: cannot read: {reason}") from None
     with os.fdopen(fd, "rb") as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
             raise RulesUnavailable(f"{path}: not a regular file")
@@ -256,6 +348,50 @@ def _toml_module():
 def default_rules_dir():
     config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     return config / "sandbox-ai" / "privacy"
+
+
+DEFAULTS_KEY = "privacy_rules"  # defaults.json: the rules folder of every start without --privacy-rules
+
+
+def defaults_rules_dir():
+    """The folder `sandbox-ai defaults set privacy_rules DIR` names, or None (no defaults file, no such key, or a file
+    that cannot be read: a start says that one's fault itself)."""
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    try:
+        document = json.loads((config / "sandbox-ai" / "defaults.json").read_text())
+    except (OSError, ValueError, RecursionError):
+        return None
+    value = document.get(DEFAULTS_KEY) if isinstance(document, dict) else None
+    return Path(os.path.normpath(Path(value).expanduser())) if isinstance(value, str) and value.strip() else None
+
+
+def chosen_rules_dir(given=None):
+    """(folder or None, where it comes from) of your own rules: GIVEN (--privacy-rules, --rules-dir), else the defaults'
+    privacy_rules, else the built-in folder when it exists."""
+    if given:
+        return Path(os.path.normpath(Path(given).expanduser().absolute())), "--privacy-rules"
+    configured = defaults_rules_dir()
+    if configured is not None:
+        return configured, f"defaults {DEFAULTS_KEY}"
+    default = default_rules_dir()
+    return (default, "the built-in default folder") if default.is_dir() else (None, "none")
+
+
+def rules_dir_status(rules_dir):
+    """(rule files, None) when every rule file in RULES_DIR reads (global and every project's), else (count, why)."""
+    rules_dir = Path(rules_dir).expanduser()
+    if not rules_dir.is_dir():
+        return 0, f"{rules_dir} does not exist" if not os.path.lexists(rules_dir) else f"{rules_dir} is not a folder"
+    try:
+        files = sorted(name for name in os.listdir(rules_dir) if re.fullmatch(r"[^/]+\.rules\.(?:toml|json)", name))
+    except OSError as exc:
+        return 0, f"{rules_dir}: {exc.strerror}"
+    for name in files:
+        try:
+            read_rule_file(rules_dir / name)
+        except RulesUnavailable as exc:
+            return len(files), str(exc)
+    return len(files), None
 
 
 def user_rules(rules_dir, project):
@@ -676,12 +812,11 @@ def read_in(root_fd, relative, limit):
 
 # --- scanning --------------------------------------------------------------------------------------
 
-@dataclass(frozen=True)
-class Finding:
-    where: str
-    path: str
-    pattern: Pattern
-    line: str
+class Finding(Frozen):
+    FIELDS = ("where", "path", "pattern", "line")
+
+    def __init__(self, where, path, pattern, line):
+        self.set_fields(where=where, path=path, pattern=pattern, line=line)
 
     def render(self, rules):
         return f"{self.where} [{self.pattern.id}] {self.pattern.severity}: {self.pattern.reason} | " \
@@ -711,7 +846,10 @@ def scan_text(text, rules, path, where, known=frozenset()):
     are skipped: they are published already, or reported where that version is checked."""
     findings = []
     for number, line in enumerate(text.split("\n"), 1):
-        if not line or line in known or any(allow.covers(path, line) for allow in rules.allows):
+        if not line or line in known:
+            continue
+        line = line[:-1] if line.endswith("\r") else line  # (a CRLF file: a rule's $ holds at the line's end there too)
+        if not line or any(allow.covers(path, line) for allow in rules.allows):
             continue
         for pattern in rules.patterns:
             if pattern.regex.search(line):
@@ -719,13 +857,15 @@ def scan_text(text, rules, path, where, known=frozenset()):
     return findings
 
 
-@dataclass
-class Report:
-    repo: str
-    findings: list = field(default_factory=list)
-    notes: list = field(default_factory=list)
-    scanned: int = 0
-    _seen: set = field(default_factory=set, repr=False)
+class Report(Record):
+    FIELDS, HIDDEN = ("repo", "findings", "notes", "scanned", "_seen"), ("_seen",)
+
+    def __init__(self, repo, findings=None, notes=None, scanned=0, _seen=None):
+        self.repo = repo
+        self.findings = [] if findings is None else findings
+        self.notes = [] if notes is None else notes
+        self.scanned = scanned
+        self._seen = set() if _seen is None else _seen
 
     def add(self, findings):
         for finding in findings:
@@ -1076,7 +1216,7 @@ def with_push_options(config, request, url, public, verdict):
         return verdict
     lines = [f"push options: {line}" for line in format_report(report, rules)]
     if report.blocking:
-        return {"ok": False, "canaries": canaries, "message": "\n".join(
+        return {"ok": False, "blocking": True, "canaries": canaries, "message": "\n".join(
             [f"this push to {remote_host(url)} would publish what must stay private in its push options:", *lines,
              "Leave these out of git push -o, or ask the user whether they are meant to be published."])}
     message = verdict.get("message", "")
@@ -1141,11 +1281,11 @@ def push_findings(config, request, url, public):
                                                    *incomplete, "Push it from the host after checking it with "
                                                    "`sandbox-ai privacy-check`, or ask the user."]),
                 "canaries": sorted(canaries)}
-    if blocking:
-        return {"ok": False, "message": "\n".join([f"this push to {remote_host(url)} would publish what must stay "
-                                                   "private:", *lines, "Remove these from the commits (rewrite "
-                                                   "them), or ask the user whether they are meant to be "
-                                                   "published."]), "canaries": sorted(canaries)}
+    if blocking:  # ("blocking": the proxy's throttle counts it, runtime.PrivacyThrottle)
+        return {"ok": False, "blocking": True, "message": "\n".join([
+            f"this push to {remote_host(url)} would publish what must stay private:", *lines,
+            "Remove these from the commits (rewrite them), or ask the user whether they are meant to be published."]),
+            "canaries": sorted(canaries)}
     return {"ok": True, "message": "\n".join(lines) if lines else "clean", "warnings": bool(lines),
             "canaries": sorted(canaries)}
 
@@ -1177,16 +1317,160 @@ def added_workspaces(config_path):
             ] if isinstance(entries, list) else []
 
 
-def serve(config_path, stdin=sys.stdin, stdout=sys.stdout):
-    """Answer push checks, one JSON request per line, until stdin closes."""
+# --- what is published through an API (the proxy's publish check, the agent's pre-check) ------------------------
+#
+# An issue, a comment, a release, a file written through the contents API, a package's README: text that is
+# published without a push. The proxy takes it out of the request (runtime.publish_texts) and sends it here, to the
+# process that has the rules; the answer names each finding's rule id, severity, reason and the line of the text -
+# and, for the human's question alone, the line itself (masked where a rule is secret). A destination is checked
+# exactly as a push to it would be (push_verdict): with mode "always" every one, else a public or custom host that is
+# none of your own Git servers.
+
+TEXT_FINDINGS = 50   # findings one answer names at most (the rest are counted)
+
+
+def text_rule_sets(config):
+    """[Rules] a published text is checked with: each workspace's (built-in, derived and your own for its project, as
+    its pushes are), each set once; without a workspace, "publish_rules" (built-in, derived and your global rules)."""
+    documents, sets = [], []
+    for workspace in config.get("workspaces", []):
+        document = workspace.get("rules") if isinstance(workspace, dict) else None
+        if isinstance(document, dict) and document not in documents:
+            documents.append(document)
+    if not documents and isinstance(config.get("publish_rules"), dict):
+        documents.append(config["publish_rules"])
+    for document in documents:
+        sets.append(parse_rules(document, "rules"))
+    if not sets:
+        sets.append(builtin_rules())
+    return sets
+
+
+def text_checked(config, host):
+    """A text on its way to HOST is checked: as a push to it would be (mode "always": every host)."""
+    host = str(host or "").lower().strip("[]").rstrip(".")
+    return bool(host) and (config.get("mode") == "always" or remote_is_public(f"https://{host}/",
+                                                                              config.get("own_hosts", [])))
+
+
+def scan_texts(pieces, rule_sets):
+    """Findings in PIECES ([{"label", "path", "text"}]: what a request publishes, each named by where it is in the
+    request) with each of RULE_SETS (a line is found when one set finds it, with that set's allows): [{"label",
+    "line", "id", "severity", "reason", "shown"}], each (label, line, id) once. Lines as scrub_guard counts them
+    (str.splitlines: CR, CRLF, LF and the Unicode separators)."""
+    found, seen = [], set()
+    for rules in rule_sets:
+        for piece in pieces:
+            label, path = str(piece.get("label") or "text"), str(piece.get("path") or "")
+            text = piece.get("text")
+            if not isinstance(text, str):
+                continue
+            for number, line in enumerate(text.splitlines(), 1):
+                if not line.strip() or any(allow.covers(path, line) for allow in rules.allows):
+                    continue
+                for pattern in rules.patterns:
+                    if (label, number, pattern.id) in seen or not pattern.regex.search(line):
+                        continue
+                    seen.add((label, number, pattern.id))
+                    found.append({"label": label, "line": number, "id": pattern.id, "severity": pattern.severity,
+                                  "reason": pattern.reason, "shown": shown(line, rules)})
+    return found
+
+
+def text_verdict(config, request):
+    """{"checked": bool, "findings": [...], "more": N} for REQUEST {"host", "texts": [pieces]} (scan_texts); "checked"
+    False when the destination is one a push to would not be checked (nothing is scanned then). Without "texts" it
+    answers only whether HOST is checked."""
+    host = request.get("host")
+    if request.get("precheck"):
+        checked = True  # the agent's own question: as a public destination is checked
+    else:
+        checked = text_checked(config, host)
+    if not checked or "texts" not in request:
+        return {"checked": checked, "findings": []}
+    pieces = [piece for piece in request.get("texts") or [] if isinstance(piece, dict)]
+    found = scan_texts(pieces, text_rule_sets(config))
+    found.sort(key=lambda f: (f["severity"] != BLOCK, f["label"], f["line"]))
+    return {"checked": True, "findings": found[:TEXT_FINDINGS], **({"more": len(found) - TEXT_FINDINGS}
+                                                                    if len(found) > TEXT_FINDINGS else {})}
+
+
+def answer_request(config, request):
+    """push_verdict for a push, text_verdict for a text ("texts", "host" or "precheck" in REQUEST)."""
+    if any(key in request for key in ("texts", "host", "precheck")) and "commands" not in request:
+        return text_verdict(config, request)
+    return push_verdict(config, request)
+
+
+def answered(config, request):
+    """answer_request's answer, or the refusal of a check that could not run."""
+    try:
+        return answer_request(config, request)
+    except Exception as exc:  # noqa: BLE001 - a check that cannot run refuses the push
+        return {"ok": False, "checked": True, "error": str(exc), "message": f"the privacy check failed: {exc}"}
+
+
+def ended_how(status):
+    """os.waitpid's STATUS as words: "SIGKILL", "exit 3"."""
+    if os.WIFSIGNALED(status):
+        number = os.WTERMSIG(status)
+        try:
+            return signal.Signals(number).name
+        except ValueError:
+            return f"signal {number}"
+    return f"exit {os.waitstatus_to_exitcode(status)}"
+
+
+def answered_apart(config, request):
+    """answered() in a child of its own: a check that is killed (the memory limit's SIGTERM, the OOM killer, both
+    meet the process that reads the pushed commits) refuses this one request, and the server - which the proxy cannot
+    start again - answers the next. Only a complete answer of a child that ended by itself is taken."""
+    read, write = os.pipe()
+    pid = os.fork()
+    if pid == 0:  # the child: its answer on the pipe, then gone (os._exit: nothing of the server's is flushed)
+        code = 1
+        try:
+            os.close(read)
+            with os.fdopen(write, "wb") as out:
+                out.write(json.dumps(answered(config, request)).encode())
+            code = 0
+        finally:
+            os._exit(code)
+    os.close(write)
+    with os.fdopen(read, "rb") as stream:
+        data = stream.read()
+    _, status = os.waitpid(pid, 0)
+    why = None
+    if os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0:
+        try:
+            answer = json.loads(data)
+            if isinstance(answer, dict):
+                return answer
+        except (ValueError, RecursionError):
+            pass
+        why = "it gave no complete answer"
+    why = why or f"it ended ({ended_how(status)}) before it answered"
+    if not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 0:
+        why += "; when a check keeps ending, the sandbox's memory is likely full"
+    return {"ok": False, "checked": True, "error": why,
+            "message": f"the privacy check of this request failed: {why}; nothing was published - try again"}
+
+
+def serve(config_path, stdin=sys.stdin, stdout=sys.stdout, apart=False):
+    """Answer push checks and text checks, one JSON request per line, until stdin closes. APART: each check in a
+    child of its own (answered_apart), as the proxy's checker runs."""
     config = json.loads(Path(config_path).read_text())
     started = [w.get("path") for w in config.get("workspaces", [])]
     for line in stdin:
         try:
             added = [w for w in added_workspaces(config_path) if w["path"] not in started]
-            answer = push_verdict(dict(config, workspaces=[*config.get("workspaces", []), *added]), json.loads(line))
+            config_now = dict(config, workspaces=[*config.get("workspaces", []), *added])
+            request = json.loads(line)
         except Exception as exc:  # noqa: BLE001 - a check that cannot run refuses the push
-            answer = {"ok": False, "message": f"the privacy check failed: {exc}"}
+            answer = {"ok": False, "checked": True, "error": str(exc),
+                      "message": f"the privacy check failed: {exc}"}
+        else:
+            answer = (answered_apart if apart else answered)(config_now, request)
         stdout.write(json.dumps(answer) + "\n")
         stdout.flush()
     return 0
@@ -1223,18 +1507,23 @@ def check_command(argv):
                                                  "should stay private.")
     parser.add_argument("paths", nargs="*", default=["."], metavar="PATH", help="Git repositories (default: .)")
     parser.add_argument("-r", "--rules-dir", type=Path, help="your own rules (default: --privacy-rules of the project, "
-                                                       f"else {default_rules_dir()} if it exists)")
+                                                       f"else the defaults' {DEFAULTS_KEY}, else {default_rules_dir()} "
+                                                       "if it exists)")
     parser.add_argument("-p", "--project", help="name of the project rule file (default: the directory name)")
     parser.add_argument("-a", "--all", action="store_true", help="every tracked and untracked file, also unchanged ones")
     parser.add_argument("-j", "--json", action="store_true", help="findings as JSON")
+    parser.add_argument("-t", "--text", metavar="FILE", help="check a text (FILE, or - for standard input) as an "
+                                                             "issue or comment the agent publishes would be checked")
     args = parser.parse_args(argv)
+    if args.text is not None:
+        return check_text_command(args)
     status, results = EXIT_CLEAN, []
     for value in args.paths:
         path = Path(value).expanduser().resolve()
         notes = []
         try:
             context, configured = project_context(path, notes)
-            rules_dir = args.rules_dir or configured or (default_rules_dir() if default_rules_dir().is_dir() else None)
+            rules_dir = args.rules_dir or configured or chosen_rules_dir()[0]
             rules = builtin_rules().add(derived_rules(context)).add(user_rules(rules_dir, args.project or path.name))
             report = scan_repository(path, rules, everything=args.all)
         except RulesUnavailable as exc:
@@ -1263,13 +1552,54 @@ def check_command(argv):
     return status
 
 
+TEXT_FILE_LIMIT = 4 << 20  # bytes of a text `privacy-check --text` reads
+
+
+def text_findings_lines(findings):
+    """FINDINGS (scan_texts) as the pre-check prints them: "LINE: [ID] severity: reason" (no matched text)."""
+    return [f"{f['line']}: [{f['id']}] {f['severity']}: {f['reason']}" for f in findings]
+
+
+def check_text_command(args):
+    """privacy-check --text FILE|-: the text checked as a published one is (scan_texts), with the built-in, derived and
+    your own rules (global, and --project's or the current directory's project file). Exit codes as for repositories;
+    the human's view shows each matching line too (masked where a rule is secret)."""
+    try:
+        if args.text == "-":
+            data = sys.stdin.buffer.read(TEXT_FILE_LIMIT + 1)
+        else:
+            with open(Path(args.text).expanduser(), "rb") as stream:
+                data = stream.read(TEXT_FILE_LIMIT + 1)
+        if len(data) > TEXT_FILE_LIMIT:
+            raise RulesUnavailable(f"the text is larger than {TEXT_FILE_LIMIT >> 20} MiB")
+        cwd = Path.cwd()
+        context, configured = project_context(cwd, [])
+        rules_dir = args.rules_dir or configured or chosen_rules_dir()[0]
+        rules = builtin_rules().add(derived_rules(context)).add(user_rules(rules_dir, args.project or cwd.name))
+    except (OSError, RulesUnavailable) as exc:
+        print(f"sandbox-ai privacy-check: REFUSED: {getattr(exc, 'strerror', None) or exc}", file=sys.stderr)
+        return EXIT_REFUSED
+    found = scan_texts([{"label": "text", "path": "", "text": data.decode("utf-8", "replace")}], [rules])
+    if args.json:
+        print(json.dumps({"text": args.text, "checked": True, "rules": rules.sources, "findings": [
+            {"line": f["line"], "id": f["id"], "severity": f["severity"], "reason": f["reason"], "shown": f["shown"]}
+            for f in found]}, indent=2))
+    else:
+        blocking = sum(f["severity"] == BLOCK for f in found)
+        print(f"{args.text}: {blocking} blocking, {len(found) - blocking} warning(s) "
+              f"(rules: {', '.join(rules.sources)})")
+        for line, finding in zip(text_findings_lines(found), found):
+            print(f"  {line} | {finding['shown']}")
+    return EXIT_FINDINGS if any(f["severity"] == BLOCK for f in found) else EXIT_CLEAN
+
+
 def main(argv):
     if argv[:1] == ["hook"] and len(argv) >= 2 and argv[1] in HOOK_NAMES:
         return run_hook(argv[1], argv[2:])
     if argv[:1] == ["check"]:
         return check_command(argv[1:])
     if argv[:1] == ["serve"] and len(argv) == 2:
-        return serve(argv[1])
+        return serve(argv[1], apart=True)
     return check_command(argv)
 
 

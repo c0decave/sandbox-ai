@@ -559,3 +559,28 @@ def test_a_small_layout_an_older_version_froze_is_fitted_again(qapp, tmp_path):
         not kept.data["tables"]["credentials-overview"]["sized"]
     view.deleteLater()
     again.close()
+
+
+def test_the_long_column_the_human_sized_is_kept_too(qapp, tmp_path, monkeypatch):
+    """The column that takes the rest (STRETCH) dragged by the human - in a window too narrow for all, where it can be
+    dragged - stays as dragged when the rows are filled again and the window changes; the room left over goes
+    nowhere then (user 2026-11-29: the Sessions table "wird immer wieder auf original gesetzt")."""
+    rows = CREDENTIALS[0][1]
+    view = widgets.table(["Kind", "Name", "Where / used by", "State"], stretch=2, compact=(0, 3))
+    state.State(tmp_path / "state.json", delay=10).table("credentials-overview", view)
+    view.resize(260, 300)
+    view.show()
+    fill(qapp, view, rows)
+    header = view.horizontalHeader()
+    monkeypatch.setattr(state, "dragging", lambda: True)
+    header.resizeSection(2, 333)  # the human
+    monkeypatch.setattr(state, "dragging", lambda: False)
+    assert view.user_columns == {2}
+    fill(qapp, view, rows)
+    assert header.sectionSize(2) == 333, "filled again"
+    for width in (900, 400, 1500):
+        view.resize(width, 300)
+        settle(qapp)
+        assert header.sectionSize(2) == 333, width
+        assert header.sectionResizeMode(2) == QtWidgets.QHeaderView.ResizeMode.Interactive, "it can be dragged again"
+    view.close()

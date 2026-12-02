@@ -1,0 +1,410 @@
+"""sandbox-ai mcp change: an attached MCP server's limits and folders for a running start (mcp_change.py), the
+supervisor's relay switch (control op mcp-switch, runtime.McpRelay.switch)."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import socket
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "sandbox" / file)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+s = load("agent_sandbox_mcp_change_test", "agent_sandbox.py")
+m = load("sandbox_mcp_for_change_test", "mcp.py")
+c = m.change_module()
+c._modules["mcp"] = m  # (the same module the tests patch)
+rt = s.RUNTIME
+DIGEST = "sha256:" + "a" * 64
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setattr(m, "PROC", tmp_path / "proc")
+    (tmp_path / "proc").mkdir()
+
+
+def fake_server(directory, answer=True):
+    """A running MCP server's socket in DIRECTORY: a request is answered with the directory's instance name (tools/list:
+    one tool), or never (ANSWER False: a call that stays open). (stop event, thread)."""
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    listener = rt.listen_unix(str(directory / "server.sock"))
+    listener.settimeout(0.2)
+    stop = threading.Event()
+
+    def serve():
+        while not stop.is_set():
+            try:
+                connection, _ = listener.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+
+            def reply(connection=connection):
+                with connection:
+                    for line in connection.makefile("rb"):
+                        request = json.loads(line)
+                        if "id" in request and answer:
+                            result = ({"tools": [{"name": "echo", "inputSchema": {"type": "object"}}],
+                                       "instance": directory.parent.name})
+                            connection.sendall((json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result})
+                                                + "\n").encode())
+            threading.Thread(target=reply, daemon=True).start()
+        listener.close()
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    return stop, thread
+
+
+def ask(path, method="tools/list", ident=5):
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(10)
+        client.connect(str(path))
+        client.sendall((json.dumps({"jsonrpc": "2.0", "id": ident, "method": method, "params": {}}) + "\n").encode())
+        line = client.makefile("rb").readline()
+        return json.loads(line) if line else None
+
+
+# --- the supervisor: the relay switched to another instance ----------------------------------------------------------
+
+def test_a_switched_relay_keeps_its_socket_ends_the_open_call_with_why_and_reaches_the_new_instance(tmp_path):
+    short = Path(tempfile.mkdtemp(prefix="sw-", dir="/tmp"))
+    stops = []
+    try:
+        old, new = short / "demo" / "sock", short / "demo.1a2b3c4d" / "sock"
+        stops += [fake_server(old, answer=False), fake_server(new)]
+        relays = rt.McpRelays(run_dir=short / "relays", upstream_dir=short / "up", log=short / "calls.jsonl",
+                              live=True)
+        relays.open("demo", {"server": "demo", "rules": []}, os.open(old, os.O_PATH | os.O_DIRECTORY))
+        relay_socket = relays.run_dir / "demo" / "server.sock"
+        answers = []
+        waiting = threading.Thread(target=lambda: answers.append(ask(relay_socket, "ping", 9)), daemon=True)
+        waiting.start()
+        deadline = time.monotonic() + 5
+        while not relays.relays["demo"].upstreams and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert relays.switch("demo", os.open(new, os.O_PATH | os.O_DIRECTORY)) is True
+        waiting.join(10)
+        error = answers[0]["error"]["message"]
+        assert answers[0]["id"] == 9 and "sandbox-ai mcp change" in error and "call it again" in error
+        assert relay_socket.exists(), "the agent's bridge connects where it did"
+        assert ask(relay_socket)["result"]["instance"] == "demo.1a2b3c4d", "the new instance from now on"
+        events = [json.loads(line).get("event") for line in (short / "calls.jsonl").read_text().splitlines()]
+        assert "switched" in events
+        assert relays.switch("nope", os.open(new, os.O_PATH | os.O_DIRECTORY)) is False
+        relays.detach("demo")
+    finally:
+        for stop, thread in stops:
+            stop.set()
+            thread.join(5)
+        import shutil
+        shutil.rmtree(short, ignore_errors=True)
+
+
+def test_a_starts_own_relay_reached_by_its_mount_is_switched_too(tmp_path):
+    """A server of the start's options: its relay reaches the socket mounted at UPSTREAM_DIR/NAME until a switch."""
+    short = Path(tempfile.mkdtemp(prefix="sw-", dir="/tmp"))
+    stops = []
+    try:
+        mounted, new = short / "up" / "demo", short / "demo.1a2b3c4d" / "sock"
+        stops += [fake_server(mounted), fake_server(new)]
+        relays = rt.McpRelays(run_dir=short / "relays", upstream_dir=short / "up", log=short / "calls.jsonl",
+                              live=True)
+        relays.open("demo", {"server": "demo", "rules": []})
+        relay_socket = relays.run_dir / "demo" / "server.sock"
+        assert ask(relay_socket)["result"]["instance"] == "up"
+        assert relays.switch("demo", os.open(new, os.O_PATH | os.O_DIRECTORY))
+        assert ask(relay_socket)["result"]["instance"] == "demo.1a2b3c4d"
+        relays.detach("demo")
+        # A run without the place for live relays (an older start) switches nothing.
+        older = rt.McpRelays(run_dir=short / "relays2", upstream_dir=short / "up", log=short / "c2.jsonl")
+        with pytest.raises(ValueError, match="restart it"):
+            older.switch("demo", os.open(new, os.O_PATH | os.O_DIRECTORY))
+    finally:
+        for stop, thread in stops:
+            stop.set()
+            thread.join(5)
+        import shutil
+        shutil.rmtree(short, ignore_errors=True)
+
+
+def test_the_control_op_holds_the_policy_and_the_mode_and_takes_only_a_detached_folder(tmp_path, monkeypatch):
+    relays = rt.McpRelays(run_dir=tmp_path / "relays", log=tmp_path / "calls.jsonl", live=True)
+    folder = tmp_path / "sock"
+    folder.mkdir()
+    request = {"op": "mcp-switch", "name": "demo", "options": ["--mcp-limits"]}
+    with pytest.raises(ValueError, match="--mcp-limits is not allowed by the administrator's policy"):
+        rt.mcp_control(request, relays, [os.open(folder, os.O_PATH | os.O_DIRECTORY)], forbid=["--mcp-limits"])
+    with pytest.raises(ValueError, match="--mcp-mount widens the security mode paranoid"):
+        rt.mcp_control({**request, "options": ["--mcp-mount"]}, relays, [os.open(folder, os.O_PATH | os.O_DIRECTORY)],
+                       mode={"name": "paranoid", "refuses": ["--mcp-mount"]})
+    with pytest.raises(ValueError, match="mcp-switch takes the server's socket directory as one descriptor"):
+        rt.mcp_control(request, relays, [])
+    with pytest.raises(ValueError, match="no detached copy"):
+        rt.mcp_control(request, relays, [os.open(folder, os.O_PATH | os.O_DIRECTORY)])
+    monkeypatch.setattr(rt, "detached_root", lambda fd: True)
+    assert rt.mcp_control(request, relays, [os.open(folder, os.O_PATH | os.O_DIRECTORY)])["switched"] is False
+
+
+# --- the host's command ------------------------------------------------------------------------------------------------
+
+def brain(tmp_path):
+    """An image server with one folder (/data, writable) besides the built-in demo (a command server)."""
+    default = tmp_path / "brains" / "default"
+    default.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "cfg/sandbox-ai").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "cfg/sandbox-ai/mcp.json").write_text(json.dumps({
+        "brain": {"image": f"ghcr.io/a/engram@{DIGEST}", "network": "none",
+                  "mounts": [{"target": "/data", "host": str(default), "mode": "rw"}]},
+        "ro": {"image": f"ghcr.io/a/ro@{DIGEST}", "network": "none",
+               "mounts": [{"target": "/data", "host": str(default), "mode": "ro"}]}}))
+
+
+@pytest.fixture
+def live(tmp_path, monkeypatch):
+    """A kept start "web" (claude) whose run is registered and running with a real supervisor on its control socket,
+    the server SERVER relayed to it; servers that "start" by listening on their instance's socket folder."""
+    short = Path(tempfile.mkdtemp(prefix="chg-", dir="/tmp"))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(short))
+    monkeypatch.setenv("XDG_STATE_HOME", str(short / "state"))
+    starts = m.starts_module()
+    sessions, net = starts.module("sessions"), m.net_module()
+    monkeypatch.setattr(sessions, "PROC", tmp_path / "proc")
+    monkeypatch.setattr(net, "USER_RUNTIME", tmp_path / "run-user")
+    monkeypatch.setattr(starts.module("net"), "USER_RUNTIME", tmp_path / "run-user")
+    monkeypatch.setattr(m.launcher(), "load_policy", lambda path=None: {})
+    brain(tmp_path)
+    folder = tmp_path / "projects" / "web"
+    folder.mkdir(parents=True)
+    stops, started, stopped, supervisors = [], [], [], []
+
+    def ensure_running(name, a, vpn=None):
+        instance, _definition, digest, _note = m.start_instance(name, a)
+        m.remember_instance(a, name, instance)
+        sock = s.mcp_socket_dir(instance)
+        if (sock / "server.sock").exists():
+            return "running"
+        m.save_state(instance, {"definition": digest})
+        stops.append(fake_server(sock))
+        started.append(instance)
+        return "started"
+    monkeypatch.setattr(m, "ensure_running", ensure_running)
+    monkeypatch.setattr(m, "status", lambda name: "running" if (s.mcp_socket_dir(name) / "server.sock").exists()
+                        else "stopped")
+    monkeypatch.setattr(m, "stop_locked", lambda name, timeout=30, quiet=False: stopped.append(name))
+    monkeypatch.setattr(m, "socket_dir_handle", lambda record, directory, identity: os.open(
+        directory, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC))
+    monkeypatch.setattr(rt, "detached_root", lambda fd: True)
+
+    def make(key="web", server="demo", options=(), record=None, forbid=(), mode=None, attach=True):
+        directory = sessions.session_dir(key)
+        for path in (directory, directory / "home", directory / "tmux"):
+            path.mkdir(parents=True, exist_ok=True)
+        pid = 4100 + len(supervisors)
+        entry = tmp_path / "proc" / str(pid)
+        entry.mkdir(parents=True)
+        (entry / "cmdline").write_bytes(b"\0".join(os.fsencode(str(part)) for part in [
+            "python3", "agent_sandbox.py", "--tmux-socket-dir", directory / "tmux"]) + b"\0")
+        (entry / "stat").write_text(f"{pid} (python3) S 1 1 1 0 -1\n")
+        sessions.save(key, {"agent": "claude", "options": ["--backend", "podman", "--mcp", server, *options],
+                            "agent_args": [], "backend": "podman", "workspace": str(folder), "cwd": str(folder),
+                            "created": "2026-11-01T10:00:00Z", "pod": f"agent-session-{key}", "pid": pid,
+                            "started": "2026-11-02T09:30:00Z"})
+        run = s.runs_dir() / f"session-{key}"
+        run.mkdir(parents=True)
+        log_dir = tmp_path / f"logs-{key}"
+        log_dir.mkdir()
+        relays = rt.McpRelays(run_dir=short / f"relays-{key}", log=short / f"calls-{key}.jsonl", live=True)
+        a = m.start_arguments(sessions.load(key))
+        linked = "--mcp-service" in options  # (its instance is the run's: here just a socket of the server's name)
+        instance = (server if linked else m.start_instance(server, a)[0]) if attach else None
+        if attach and linked:
+            stops.append(fake_server(s.mcp_socket_dir(server)))
+        elif attach:
+            ensure_running(server, a)
+        if attach:
+            relays.open(server, {"server": server, "rules": []},
+                        os.open(s.mcp_socket_dir(instance), os.O_PATH | os.O_DIRECTORY))
+        (run / "run.json").write_text(json.dumps({
+            "run": f"session-{key}", "agent": "claude", "kind": "agent", "backend": "podman", "workspace": str(folder),
+            "pid": os.getpid(), "start": key, "session": f"agent-session-{key}", "log_dir": str(log_dir),
+            "mcp_servers": [server] if attach else [], "mcp_live": True, "mcp_switch": True,
+            **({"mcp_instances": {server: instance}} if attach and instance != server else {}),
+            "mode": {"name": "medium", "refuses": []}, **(record or {})}))
+        stop = threading.Event()
+        network = rt.RuntimeNetwork({}, None, lambda script: None)
+        thread = threading.Thread(target=rt.control_server, args=(run / "control.sock", network, stop, list(forbid),
+                                                                  mode, None, relays), daemon=True)
+        thread.start()
+        deadline = time.monotonic() + 5
+        while not (run / "control.sock").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        supervisors.append((stop, thread, relays))
+        return run, relays
+    said = []
+    yield SimpleNamespace(make=make, said=said, out=said.append, started=started, stopped=stopped, sessions=sessions,
+                          folder=folder, short=short)
+    for stop, thread, relays in supervisors:
+        for name in relays.names():
+            relays.detach(name)
+        stop.set()
+        thread.join(5)
+    for stop, thread in stops:
+        stop.set()
+        thread.join(5)
+    import shutil
+    shutil.rmtree(short, ignore_errors=True)
+
+
+def start_plan(live, name, *option):
+    """The instance and definition a start of "web" with OPTION on its command line reaches (the launcher's parse,
+    as a start parses it)."""
+    a = s.parse_args(["claude", "--backend", "podman", "--mcp", name, "--workspace", str(live.folder), *option])
+    a.mcp_workspace = m.start_workspace(a)
+    instance, definition, _digest = m.start_definition(name, a)
+    return instance, definition
+
+
+def test_new_limits_restart_only_this_starts_instance_as_a_start_with_them_reaches_it(live):
+    run, relays = live.make()
+    assert ask(relays.run_dir / "demo" / "server.sock")["result"]["instance"] == "demo"
+    result = c.change("demo", "web", limits="memory=2g,pids=256", out=live.out)
+    instance, _ = start_plan(live, "demo", "--mcp-limits", "demo:memory=2g,pids=256")
+    assert instance.startswith("demo.") and result["instance"] == instance and result["changed"]
+    assert live.started[-1] == instance
+    assert ask(relays.run_dir / "demo" / "server.sock")["result"]["instance"] == instance, "the relay reaches it"
+    record = json.loads((run / "run.json").read_text())
+    assert record["mcp_instances"] == {"demo": instance} and record["mcp_servers"] == ["demo"]
+    assert record["components_added"][-1]["option"] == ["--mcp-limits", "demo:memory=2g,pids=256"]
+    assert live.stopped == [], "demo itself is every other start's: never stopped"
+    assert "--mcp-limits" not in live.sessions.load("web")["options"], "not kept without --keep"
+    assert "sandbox-ai keep web" in live.said[-1]
+    history = m.starts_module().history("web")
+    assert history[-1]["event"] == "component-change" and "memory=2g" in history[-1]["note"]
+    activity = (Path(record["log_dir"]) / "activity.jsonl").read_text()
+    assert "changed by the human while it runs" in activity
+    # The same again: nothing restarts.
+    again = c.change("demo", "web", limits="memory=2g", out=live.out)
+    assert not again["changed"] and again["instance"] == instance
+    # Other limits: another instance, and the one before (its own, no other start's) stopped.
+    third = c.change("demo", "web", limits="memory=4g", keep=True, out=live.out)
+    assert third["stopped_before"] and live.stopped == [instance]
+    assert third["option"] == ["--mcp-limits", "demo:memory=4g,pids=256"], "the later value over the earlier one"
+    options = live.sessions.load("web")["options"]
+    assert options[-2:] == ["--mcp-limits", "demo:memory=4g,pids=256"] and options.count("--mcp-limits") == 1
+
+
+def test_the_instance_before_serves_another_start_that_reaches_it(live):
+    live.make("one", options=("--mcp-limits", "demo:memory=2g"))
+    live.make("two", options=("--mcp-limits", "demo:memory=2g"))
+    shared = json.loads((s.runs_dir() / "session-one" / "run.json").read_text())["mcp_instances"]["demo"]
+    result = c.change("demo", "one", limits="memory=3g", out=live.out)
+    assert result["changed"] and not result["stopped_before"] and live.stopped == []
+    assert f"{shared}, serves its other starts on" in result["message"]
+
+
+def test_a_folder_of_its_own_as_a_start_with_mcp_mount_and_what_a_start_refuses(live, tmp_path):
+    run, relays = live.make(server="brain")
+    mine = tmp_path / "brains" / "web"
+    result = c.change("brain", "web", mounts=[f"/data={mine}"], out=live.out)
+    instance, definition = start_plan(live, "brain", "--mcp-mount", f"brain:/data={mine}")
+    assert result["instance"] == instance and mine.is_dir(), "a writable folder made, as at a start"
+    assert definition["mounts"][0]["host"] == str(mine)
+    assert ask(relays.run_dir / "brain" / "server.sock")["result"]["instance"] == instance
+    with pytest.raises(c.Refused, match="the server mounts /data, not /etc"):
+        c.change("brain", "web", mounts=[f"/etc={mine}"], out=live.out)
+    live.make("rox", server="ro")
+    with pytest.raises(c.Refused, match="mounts it read-only; a start does not make it writable"):
+        c.change("ro", "rox", mounts=[f"/data={mine}:rw"], out=live.out)
+    live.make("cmd")
+    with pytest.raises(c.Refused, match="defined with a command"):
+        c.change("demo", "cmd", mounts=[f"/data={mine}"], out=live.out)
+
+
+def test_every_refusal_says_why_and_changes_nothing(live, monkeypatch):
+    run, relays = live.make()
+    with pytest.raises(c.Refused, match="give what changes"):
+        c.change("demo", "web", out=live.out)
+    with pytest.raises(c.Refused, match="does not reach the MCP server web-search now: attach it first"):
+        c.change("web-search", "web", limits="memory=1g", out=live.out)
+    with pytest.raises(c.Refused, match="--mcp-limits demo"):
+        c.change("demo", "web", limits="memory=lots", out=live.out)
+    # An older run: the exact restart.
+    live.make("old", record={"mcp_switch": False})
+    with pytest.raises(c.Refused) as caught:
+        c.change("demo", "old", limits="memory=1g", out=live.out)
+    assert caught.value.code == "restart"
+    assert caught.value.restart == ["resume", "old", "--restart", "--mcp-limits", "demo:memory=1g"]
+    assert "sandbox-ai resume old --restart --mcp-limits demo:memory=1g" in str(caught.value)
+    # The administrator's policy, as at a start, and the supervisor's own.
+    monkeypatch.setattr(m.launcher(), "load_policy", lambda path=None: {"forbid": ["--mcp-limits"]})
+    with pytest.raises(c.Refused, match="--mcp-limits.*policy"):
+        c.change("demo", "web", limits="memory=1g", out=live.out)
+    monkeypatch.setattr(m.launcher(), "load_policy", lambda path=None: {})
+    live.make("guarded", forbid=["--mcp-limits"])
+    with pytest.raises(c.Refused, match="its supervisor: .*--mcp-limits is not allowed"):
+        c.change("demo", "guarded", limits="memory=1g", out=live.out)
+    record = json.loads((s.runs_dir() / "session-guarded" / "run.json").read_text())
+    assert "mcp_instances" not in record and "components_added" not in record
+    # A helper's server and a linked one.
+    with pytest.raises(c.Refused, match="a helper's: it takes no limits or folders"):
+        c.plan(SimpleNamespace(project_document=None, helper_definitions={"helper-x": {"helper": "codex"}}),
+               "helper-x")
+    live.make("linked", options=("--service", "redis", "--mcp-service", "demo:URL=redis:6379"))
+    with pytest.raises(c.Refused) as caught:
+        c.change("demo", "linked", limits="memory=1g", out=live.out)
+    assert caught.value.code == "restart" and "--mcp-service" in str(caught.value), str(caught.value)
+    assert json.loads((run / "run.json").read_text()).get("components_added") is None
+
+
+def test_the_command_and_its_json(live, capsys):
+    live.make()
+    said = []
+    assert c.main(["demo", "web", "--limits", "cpus=2", "--json"], out=said.append) == 0
+    data = json.loads(said[-1])
+    assert data["ok"] and data["changed"] and data["option"] == ["--mcp-limits", "demo:cpus=2"]
+    assert c.main(["demo", "nowhere", "--limits", "cpus=2", "--json"], out=said.append) == 1
+    assert json.loads(said[-1])["ok"] is False
+    assert m.cli(["change", "demo", "web", "--limits", "cpus=2"]) == 0
+    assert "already" in capsys.readouterr().out
+
+
+def test_keep_offers_the_change_for_the_project_file(live):
+    run, _ = live.make()
+    c.change("demo", "web", limits="memory=2g", out=live.out)
+    keep = m.starts_module().module("keep")
+    record = {**json.loads((run / "run.json").read_text()), "directory": str(run)}
+    items = [item for item in keep.extra_items({"name": "web"}, record) if item["kind"] == "mcp"]
+    assert any(item["option"] == ["--mcp-limits", "demo:memory=2g"] for item in items)
+
+
+def test_review24_an_instance_started_for_a_change_the_supervisor_refuses_is_stopped_again(live):
+    """Review 24h: the instance a change starts (ensure_running) before the supervisor's switch refuses it (its policy,
+    its mode, it does not answer) served nobody and ran on - it is stopped again (never one another start reaches)."""
+    live.make("guarded", forbid=["--mcp-limits"])
+    with pytest.raises(c.Refused, match="its supervisor: .*--mcp-limits is not allowed"):
+        c.change("demo", "guarded", limits="memory=1g", out=live.out)
+    started = live.started[-1]
+    assert started.startswith("demo.") and live.stopped == [started]
+    # One that another start reaches stays.
+    live.make("other", options=("--mcp-limits", "demo:memory=3g"))
+    shared = json.loads((s.runs_dir() / "session-other" / "run.json").read_text())["mcp_instances"]["demo"]
+    with pytest.raises(c.Refused, match="its supervisor"):
+        c.change("demo", "guarded", limits="memory=3g", out=live.out)
+    assert shared not in live.stopped

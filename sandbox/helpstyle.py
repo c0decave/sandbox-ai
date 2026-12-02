@@ -43,8 +43,26 @@ import shutil
 import sys
 import textwrap
 
+
+def _lazy_regex():
+    """LazyRegex (lazyre.py: a pattern compiled at its first use, not at import), the one copy of this process."""
+    import sys
+    loaded = sys.modules.get("sandbox_ai_lazyre")
+    if loaded is None:
+        import importlib.util
+        import os
+        spec = importlib.util.spec_from_file_location(
+            "sandbox_ai_lazyre", os.path.join(os.path.dirname(os.path.realpath(__file__)), "lazyre.py"))
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_lazyre", loaded)
+    return loaded.LazyRegex
+
+
+LazyRegex = _lazy_regex()
+
 WIDTH = 100  # the widest a help page gets, on any terminal
-PREFIX = re.compile(r"^sandbox-ai [a-z][\w-]*(?: / [a-z][\w-]*)?:\s+")  # "sandbox-ai net: ", "sandbox-ai devices / limits: "
+PREFIX = LazyRegex(r"^sandbox-ai [a-z][\w-]*(?: / [a-z][\w-]*)?:\s+")  # "sandbox-ai net: ", "sandbox-ai devices / limits: "
 HEADINGS = {"positional arguments": "Arguments", "optional arguments": "Options", "options": "Options"}
 MARK = "sandbox_ai_style"  # a formatter class with this attribute is one of these (also from another copy of the module)
 
@@ -152,8 +170,8 @@ def by_hand(paragraph):
         any(line[:1] in (" ", "\t") for line in lines[:1])
 
 
-GAP = re.compile(r"(\s*\S.*?\S)(\s{2,})(?=\S)")  # a hand-made table's first cell and the gap after it
-ITEM = re.compile(r"\s*(?:\d+\.|[-*\u2022])\s+(?=\S)")  # an item of a list: "  1. ", "- "
+GAP = LazyRegex(r"(\s*\S.*?\S)(\s{2,})(?=\S)")  # a hand-made table's first cell and the gap after it
+ITEM = LazyRegex(r"\s*(?:\d+\.|[-*\u2022])\s+(?=\S)")  # an item of a list: "  1. ", "- "
 GLUE = "\x00"  # a space inside [...] while a synopsis is wrapped: "[--add-os PKG]" stays on one line
 
 

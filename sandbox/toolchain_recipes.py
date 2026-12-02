@@ -32,6 +32,7 @@ Standard library only.
 """
 import contextlib
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -40,6 +41,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import time
 import zipfile
 
 MOUNT = "/opt/toolchains"
@@ -232,6 +234,9 @@ def accept(terms, what, command, accepted=False, mode=None, terminal=None, read=
     (the question on this terminal, answered yes). ValueError otherwise, naming COMMAND with the option: without a
     terminal, after a no, and in the security modes high and paranoid, which never ask (MODE)."""
     out(terms_text(terms, what) + ".")
+    if accepted == "earlier":  # (toolchain update: the same license, accepted for the version it replaces)
+        out("accepted when the version it replaces was added")
+        return "earlier"
     if accepted:
         out(f"accepted with {terms['option']}")
         return "option"
@@ -260,16 +265,52 @@ def accept(terms, what, command, accepted=False, mode=None, terminal=None, read=
 # --- a download ----------------------------------------------------------------------------------------------------
 
 
-def fetch(step, url, target, opener=None, progress=None):
+_rootfs = []
+
+
+def rootfs_module():
+    """sandbox/mcp_rootfs.py: the MCP review's one deadline for a download (fetch_seconds) and its redirect handler that
+    follows https only (https_opener), which the toolchains' downloads use too."""
+    if not _rootfs:
+        spec = importlib.util.spec_from_file_location("sandbox_mcp_rootfs_for_recipes",
+                                                      Path(__file__).resolve().parent / "mcp_rootfs.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        _rootfs.append(loaded)
+    return _rootfs[0]
+
+
+def open_download(url, timeout=120):
+    """The response for the https address URL (TIMEOUT: the socket's, for each read). A redirect goes on only to https:
+    one to plain http is a ValueError before that address is asked (the late look at the final address came after the
+    request had gone there)."""
+    import urllib.request
+    return rootfs_module().https_opener().open(urllib.request.Request(url), timeout=timeout)
+
+
+def download_seconds(source, limit):
+    """What the whole download from the open SOURCE may take: mcp_rootfs.fetch_seconds of the size it declares
+    (Content-Length, at most LIMIT), else of LIMIT - a server that sends a byte every few seconds held a download for as
+    long as it liked, the socket's timeout being that of each read."""
+    declared = (getattr(source, "headers", None) or {}).get("Content-Length")
+    return rootfs_module().fetch_seconds(min(int(declared), limit) if str(declared).isdigit() else limit)
+
+
+def next_piece(source, began, seconds, url):
+    """The next piece (at most 64 KiB, what has come: read1) of SOURCE; TimeoutError once SECONDS since BEGAN are over."""
+    if time.monotonic() - began > seconds:
+        raise TimeoutError(f"{url}: the download was not finished within {seconds:g} s")
+    return getattr(source, "read1", source.read)(1 << 16)
+
+
+def fetch(step, url, target, opener=None, progress=None, seconds=None):
     """The download of STEP from URL written to the file TARGET while it is measured and hashed (never held in
-    memory). ValueError - and no file - unless it has exactly the step's size and hashes."""
+    memory), within one deadline (SECONDS, else download_seconds of its declared size, at most the step's). ValueError -
+    and no file - unless it has exactly the step's size and hashes."""
     hashes = {key: hashlib.new(key) for key in ("sha256", "sha1") if key in step}
     size = 0
     if url.startswith("https://"):
-        if opener is None:
-            import urllib.request
-            opener = lambda u: urllib.request.urlopen(u, timeout=120)  # noqa: E731
-        source = opener(url)
+        source = (opener or open_download)(url)
         final = getattr(source, "geturl", lambda: url)()
         if not str(final).startswith("https://"):
             raise ValueError(f"{url}: redirected to {shown(final)}, which is not https: not downloaded")
@@ -280,8 +321,10 @@ def fetch(step, url, target, opener=None, progress=None):
     try:
         with source, open(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600),
                           "wb") as stream:
+            began = time.monotonic()
+            seconds = download_seconds(source, step["size"]) if seconds is None else seconds
             while True:
-                chunk = source.read(1 << 20)
+                chunk = next_piece(source, began, seconds, url)
                 if not chunk:
                     break
                 size += len(chunk)

@@ -10,31 +10,38 @@ to it. Pure Python and Qt: nothing here needs Node.js or a browser engine.
 """
 from __future__ import annotations
 
+import contextlib
 import functools
 import json
 import os
 import posixpath
 import re
 import time
+import weakref
 
 from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
-    QBrush, QShortcut, QColor, QContextMenuEvent, QCursor, QDrag, QFont, QFontMetricsF, QKeySequence, QPainter, QPainterPath,
+    QBrush, QShortcut, QColor, QContextMenuEvent, QCursor, QDrag, QFont, QFontMetrics, QFontMetricsF, QKeySequence, QPainter, QPainterPath,
     QPainterPathStroker, QPen, QPixmap, QPolygonF, QTextLayout, QTextOption, QTransform, QUndoCommand, QUndoGroup,
-    QUndoStack,
+    QUndoStack, QAction,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGraphicsEllipseItem,
     QGroupBox,
     QGraphicsItem, QGraphicsPathItem, QGraphicsRectItem, QGraphicsScene, QGraphicsSimpleTextItem, QGraphicsView,
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton,
-    QScrollArea, QSizePolicy, QSplitter, QStyledItemDelegate, QStyleOptionViewItem, QTableWidget, QTableWidgetItem,
+    QScrollArea, QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableWidget, QTableWidgetItem,
     QToolButton, QVBoxLayout, QWidget,
 )
 
+from . import l10n
 from . import applog, backend, board as B, board_icons, remote_chooser as RC, remote_folders as RF, widgets
 from .prerequisites import Prerequisites, busy_now
 from .session_start import SessionStart, TeamStart
+from .board_agents_live import BoardAgentsLive, wanted as agents_wanted
+from .board_live_parts import BoardLiveParts
+from .board_active import BoardActive
+from .board_problems import BoardProblems
 from . import help_view, labels as OL, project_trust as PT, rules_tools, tables, theme
 from .files import printable, printable_text
 from .host_choice import on_host
@@ -46,8 +53,8 @@ from . import mcp_fields as MF
 from . import list_fields as LF
 from . import device_picker as DP
 from .widgets import (
-    MONO, AsyncCommand, ElidedLabel, MoreHeader, StartControls, ask_first, background, confirm, disclosure, explanation,
-    fill, flow, inform, plain_label, safe_tooltip, set_enabled, table as tables_table, warn,
+    MONO, AsyncCommand, ElidedLabel, MoreHeader, StartControls, ask_first, background, choose, confirm, disclosure,
+    explanation, fill, flow, inform, plain_label, safe_tooltip, set_enabled, table as tables_table, warn,
 )
 
 NF_OPTIONS = ("--secret-env", "--api-key", "--git-token-secret")  # their lines name a secret (name_fields)
@@ -317,6 +324,38 @@ CLIP_LIMIT = 256 * 1024  # bytes of copied parts read back at most (the clipboar
 
 # The launcher's refusal of a model server in the local network behind Tor names the option that lets it in.
 BYPASS_OFFER = re.compile(r"--vpn-bypass-tcp ((?:\d{1,3}\.){3}\d{1,3}:\d{1,5})")
+# The ways out of a launcher's refusal (its fixes, backend.Refusal) shown as buttons under the board, at most these.
+WAY_BUTTONS = 3
+# The app's own words for the ways it knows (the launcher's fix ids); any other way keeps the launcher's title.
+WAY_LABELS = {
+    "option:without-real-dns": N_("Start without real DNS"),
+    "option:address-by-name-verified": N_("Open names their connection proves"),
+    "option:hosts-by-name": N_("Release the hosts one by one…"),
+}
+WAY_TIPS = {
+    "option:without-real-dns": N_("Takes --dns and --nameserver off the Network part: names below the domain are then "
+                                  "opened as the sandbox's own resolver answers them"),
+    "option:address-by-name-verified": N_("Sets address by name to verified (Connection proxy part): an address "
+                                          "nobody released opens for a name below the domain when the connection "
+                                          "proves that name - its certificate, or this host's own lookup"),
+    "option:hosts-by-name": N_("Shows the Network part's host field: name each host you need (api.example.com) "
+                               "instead of the whole domain"),
+}
+
+
+def way_label(way):
+    """The button's text of the way out WAY (a fix of backend.Refusal)."""
+    known = WAY_LABELS.get(way.get("id"))
+    return tr(known) if known else printable(way.get("title") or way.get("id") or "")[:60]
+
+
+def way_tip(way):
+    """What the way out WAY does, in the app's words where it knows it, else the launcher's (with its security)."""
+    known = WAY_TIPS.get(way.get("id"))
+    if known:
+        return tr(known)
+    return printable(" - ".join(part for part in (way.get("text") or way.get("title"), way.get("security")) if part))
+
 
 class Snapshot(QUndoCommand):
     """One change of the board: the state before and after it (redo restores after, undo before). GESTURE (a number,
@@ -557,6 +596,8 @@ class NodeItem(QGraphicsRectItem):
         if node.kind == "llm" and hasattr(self.page, "profile_badge"):
             badge = self.page.profile_badge()  # the model profile of its model in the board's agent
             detail = " · ".join(filter(None, [detail, badge]))
+        if hasattr(self.page, "live_agents_badge"):  # what of it runs in the start of the project now
+            detail = " · ".join(filter(None, [self.page.live_agents_badge(node), detail]))
         if why:
             detail = ("✘ " if level == "error" else "! ") + why[0]
         help_text = "\n".join([*(f"- {text}" for text in why), *([""] if why else []), tr(B.KINDS[node.kind].help)])
@@ -1082,8 +1123,26 @@ class PartsDelegate(QStyledItemDelegate):
         painter.drawPixmap(mark.topLeft(), help_view.mark_pixmap(mark.width(), hovered, option.font,
                                                                 painter.device().devicePixelRatioF()))
 
+    def title_room(self, option, index):
+        """How wide the title of INDEX may be in a row as wide as the list's view: the style's text rectangle, less
+        the (?) at the row's end."""
+        row = QStyleOptionViewItem(option)
+        row.rect = QRect(0, 0, self.parts.viewport().width(), max(option.rect.height(), help_view.SIZE + 6))
+        self.initStyleOption(row, index)
+        room = self.parts.style().subElementRect(QStyle.SubElement.SE_ItemViewItemText, row, self.parts).width()
+        mark = self.mark(row.rect)
+        return room - (row.rect.right() - mark.left() + 4 if not mark.isNull() else 0)
+
     def sizeHint(self, option, index):  # noqa: N802
+        """One line, or as many as the title needs at the list's width: a part's title longer than the room wraps
+        (Finnish "Työkalupakit, muisti, laajennukset" in a palette of 170 px), never cut."""
         hint = super().sizeHint(option, index)
+        title = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
+        metrics = QFontMetrics(option.font)
+        room = self.title_room(option, index)
+        if title and room > 0 and metrics.horizontalAdvance(title) > room:
+            lines = metrics.boundingRect(QRect(0, 0, room, 100000), int(Qt.TextFlag.TextWordWrap), title).height()
+            hint.setHeight(hint.height() + lines - metrics.height())
         hint.setHeight(max(hint.height(), help_view.SIZE + 6))
         return hint
 
@@ -1138,16 +1197,24 @@ class PartsList(QListWidget):
         self.setDefaultDropAction(Qt.DropAction.CopyAction)
         self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.setMouseTracking(True)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)  # long titles are elided
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)  # long titles wrap (PartsDelegate)
+        self.setWordWrap(True)
         self.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.setIconSize(QSize(board_icons.SIZE, board_icons.SIZE))
         self.setItemDelegate(PartsDelegate(self))
         help_view.on_shown_changed(self.help_shown)
 
     def help_shown(self, _shown):
-        """The (?) of each row follows the setting help_buttons: painted again with or without it."""
+        """The (?) of each row follows the setting help_buttons: painted again with or without it (and its rows laid
+        out again: a title wraps where the (?) takes its room)."""
         self.hovered = None
+        self.scheduleDelayedItemsLayout()
         self.viewport().update()
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self.scheduleDelayedItemsLayout()  # (a title wraps at the new width: now, not after QListView's 100 ms)
 
     def kind_of(self, row):
         item = self.item(row)
@@ -1247,6 +1314,10 @@ def summary(node, agent=None):
         return printable(" · ".join(parts))
     if node.kind == "workspace":
         return tr("read-only") if props.get("readonly") else tr("writable")
+    if node.kind == "companion":
+        return tr("in the same sandbox")
+    if node.kind == "helper":
+        return tr("a sandbox of its own, the agent's tool ask")
     if node.kind == "mount":
         return f"→ {props.get('dest', '')} ({props.get('mode', 'ro')})"
     if node.kind == "proxy":
@@ -1269,11 +1340,14 @@ def summary(node, agent=None):
         definition = props.get("definition")
         if B.PLACEHOLDER.search(str(props.get("name", ""))):
             return tr("to fill in")
+        # Its link to one port of a service of the start (--mcp-service), at a glance.
+        target = B.link_target(props.get("service_link"))
+        linked = f" · {tr('linked to {target}', target=':'.join(target))}" if target else ""
         if not isinstance(definition, dict):
-            return tr("registered server")
+            return printable(tr("registered server") + linked)
         reaches, hosts, vpn = B.server_network(definition)
         network = (", ".join(hosts) or tr("every destination")) if reaches else tr("no network")
-        return printable(tr("VPN {vpn} · {network}", vpn=vpn, network=network) if vpn else network)
+        return printable((tr("VPN {vpn} · {network}", vpn=vpn, network=network) if vpn else network) + linked)
     if node.kind == "service":  # its image and where the agent reaches it, unchecked
         if props.get("raw"):
             return tr("cannot be read")
@@ -1414,8 +1488,7 @@ class RulesEdit(QWidget):
         self.table.verticalHeader().setVisible(False)
         self.table.setMaximumHeight(150)
         for rule in rules or []:
-            parts = str(rule).split(None, 2)
-            self.add_row(*(parts + ["", "", ""])[:3])
+            self.add_row(*self.cells(rule))
         self.table.itemChanged.connect(lambda _: self.changed.emit(self.rules()))
         row = QHBoxLayout()
         add = QPushButton(tr("Add rule"))
@@ -1428,6 +1501,14 @@ class RulesEdit(QWidget):
         widgets.list_menu(self.table, lambda: [remove, None, add])
         layout.addWidget(self.table)
         layout.addLayout(row)
+
+    @staticmethod
+    def cells(rule):
+        """(host, methods, path) of the stored RULE ("host METHODS /path"; the methods may be cleared: "host  /path")."""
+        parts = str(rule).split(None, 2)
+        if len(parts) == 2 and parts[1].startswith("/"):
+            parts.insert(1, "")  # (host and path, the methods cleared: a method never begins with a /)
+        return tuple((parts + ["", "", ""])[:3])
 
     def add_row(self, host, methods, path, emit=False):
         self.table.blockSignals(True)
@@ -1464,6 +1545,13 @@ def fill_agent_combo(combo, sai, current="claude"):
         combo.clear()
         for agent in sai.agents:
             combo.addItem(agent, agent)
+        if current not in sai.agents:
+            # An agent that is none (empty: a project file, a saved board or a start record without one; or one this
+            # sandbox-ai has not): said as that, never shown as the first agent - the board would start "" while its
+            # part showed claude (user report 2026-11-29: "der agent wird durch etwas ersetzt was es nicht gibt ''").
+            combo.insertItem(0, tr("(no agent chosen)") if not str(current or "").strip()
+                             else tr("{agent} (not an agent of this sandbox-ai)", agent=printable(str(current))), "")
+            combo.setCurrentIndex(0)
     finally:
         combo.blockSignals(False)
     choose_agent(combo, current)
@@ -1480,7 +1568,7 @@ def choose_agent(combo, agent):
 def combo_agent(combo):
     """The agent chosen in COMBO (fill_agent_combo: its data)."""
     data = combo.currentData()
-    return data if isinstance(data, str) and data else combo.currentText()
+    return data if isinstance(data, str) else combo.currentText()  # ("" for "(no agent chosen)")
 
 
 class HostCombo(QComboBox):
@@ -1532,12 +1620,14 @@ class HostCombo(QComboBox):
         return True
 
 
-class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
+class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgentsLive, BoardLiveParts, BoardActive,
+                QWidget):
     """The board of one sandbox, its checks, and Apply / Dry run / Start."""
 
     PREREQUISITE_LOG = "board"
     opened = Signal(str)  # a project folder was opened
     server_properties = Signal(str, str)  # an MCP server's Properties (its defaults for every start): name, host
+    operator_wanted = Signal(str, str)  # the agent part's "Operator mode": (host, the board's project folder)
     # The same with a board's values filled in ({limits, variables}), for OK to make them the server's defaults
     server_defaults = Signal(str, str, object)
     images_wanted = Signal()  # a start refused for a service's image: the Images page, Your images
@@ -1586,6 +1676,8 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         # result or None, error or None) of the last answer) and the team's board as last read (team show --json)
         self.team_token, self.team_running, self.team_pending, self.team_verdict = 0, False, False, None
         self.team_board_token, self.team_shown, self.team_view = 0, None, None
+        self.live_agents_init()  # the running start's agents on their parts (board_agents_live)
+        self.live_parts_init()  # each part: in the running sandbox now, only in the options, or a restart
         self.llm_servers, self.llm_loading = None, False  # sandbox-ai llm list --json, for the agent's Model server
         # {host: its store and signed catalog (backend.host_toolchains)}, as last read for a toolchain field: what each
         # toolchain needs of the network (toolchain_needs_text); the launcher's plan of the board as last checked.
@@ -1617,15 +1709,15 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         self.list_kinds = {}  # the kind chosen in a part's list field (list_fields_row), per kind of part
         layout = QVBoxLayout(self)
         self.folder = plain_label(tr("No project folder"), word_wrap=False)
-        open_button = QPushButton(tr("Open project folder…"))
+        open_button = self.open_button = QPushButton(tr("Open project folder…"))
         # In the window, "Open project folder…" opens the folder in a tab of its own (open_request) - a folder of this
         # machine; with another host chosen, a folder of that host, opened on the board (open_project).
         self.open_request = None
         open_button.clicked.connect(lambda: self.open_request() if self.open_request and self.host() == LOCAL
                                     else self.open_project())
         new_button = self.gallery_button = QPushButton(tr("New from preset…"))
-        new_button.setToolTip(tr("Ready boards, simple and complex (MCP servers, VPNs, LLM servers, rules), and "
-                                 "your own"))
+        new_button.setToolTip(tr("Start from a ready board - simple, or with MCP servers, VPNs, LLM servers, rules - "
+                                 "or from a preset of yours"))
         new_button.clicked.connect(lambda: self.open_gallery())
         # Save: the board where it belongs (the preset of yours it came from, its project file, or a new preset).
         save = self.save_button = QPushButton(tr("Save"))
@@ -1773,6 +1865,10 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         title_row.addWidget(self.inspector_help, 0, Qt.AlignmentFlag.AlignVCenter)
         self.inspector_holder = QWidget()
         self.inspector = QFormLayout(self.inspector_holder)
+        # (what changes its rows later - More options, a list read in the background - sizes them again: todos
+        # 2026-11-26, the properties always big enough)
+        widgets.on_layout_change(self.inspector_holder, lambda: (
+            widgets.fit_labels(self.inspector_holder), self.fit_request is not None and self.fit_request()))
         scroll = self.inspector_scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(self.inspector_holder)
@@ -1786,11 +1882,9 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         self.score = plain_label(role="section")
         self.findings = QListWidget()
         self.findings.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.findings.itemDoubleClicked.connect(self.finding_clicked)
-        widgets.list_menu(self.findings, lambda: [(
-            tr("Show the part"), self.findings.currentItem() is not None and
-            self.findings.currentItem().data(Qt.ItemDataRole.UserRole) in self.items, tr("Not about a part"),
-            lambda: self.finding_clicked(self.findings.currentItem()))])
+        # A double click: the finding's window - its whole text, its part, what fixes it (board_problems).
+        self.findings.itemDoubleClicked.connect(self.finding_details)
+        widgets.list_menu(self.findings, self.finding_entries)
         findings_layout.addWidget(self.score)
         findings_layout.addWidget(self.findings, 1)
         self.findings_panel.hide()
@@ -1802,6 +1896,8 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         split.addWidget(self.view)
         split.addWidget(right)
         split.setSizes([170, 700, 380])
+        # Above the board: whether it is the active board of a running session (board_active), and what differs.
+        self.active_init(layout)
         layout.addWidget(split, 1)
         layout.addWidget(self.findings_panel)
         self.preview = QPlainTextEdit()
@@ -1814,22 +1910,30 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         # One line under the board (the page does not scroll): a long refusal is cut there, whole in the tooltip,
         # copied with its context menu or Ctrl+C, shown whole on a double click.
         self.verdict = ElidedLabel(role="secondary")
+        self.problems_init()
         verdict_row = QHBoxLayout()
         verdict_row.setContentsMargins(0, 0, 0, 0)
+        # The buttons of the verdict (Create now, Build now, Keep the key NAME…, Reach HOST past Tor…, the ways out
+        # whose titles are the launcher's) wrap in rows of their own beside the line: this page is not in a scroll
+        # area, so one row of all of them set the window's least width (2044 px with all shown) and Qt never shrinks
+        # a window back - it was wider than the screen from then on (user 2026-12-01).
+        self.verdict_buttons = QWidget()
+        verdict_flow = widgets.FlowLayout(self.verdict_buttons, line=True)
+        self.verdict.setMinimumWidth(120)
         verdict_row.addWidget(self.verdict, 1)
         # A model server of the local network refused behind Tor: the launcher names the --vpn-bypass-tcp it needs.
         self.bypass_target, self.bypass_state = None, None
         self.bypass_button = QPushButton()
         self.bypass_button.hide()
         self.bypass_button.clicked.connect(lambda: self.allow_past_tor())
-        verdict_row.addWidget(self.bypass_button)
+        verdict_flow.addWidget(self.bypass_button)
         # A workspace folder that is not there yet: made at once (else at Start or Apply, after a yes).
         self.create_button = QPushButton(tr("Create now"))
         self.create_button.setToolTip(tr("Create the board's workspace folders that do not exist yet (with the "
                                          "folders above them)"))
         self.create_button.hide()
         self.create_button.clicked.connect(lambda: self.create_missing())
-        verdict_row.addWidget(self.create_button)
+        verdict_flow.addWidget(self.create_button)
         # An image the start needs is not built on its host: built now in a terminal tab, then checked again.
         self.build_commands = []
         self.build_button = QPushButton(tr("Build now"))
@@ -1837,14 +1941,24 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
                                         "terminal tab, then check the board again"))
         self.build_button.hide()
         self.build_button.clicked.connect(lambda: self.build_missing())
-        verdict_row.addWidget(self.build_button)
+        verdict_flow.addWidget(self.build_button)
         # A key the start names is not kept yet (--api-key, a preset's ANTHROPIC_API_KEY ...): kept now, from a password
         # field (the launcher's `secrets set NAME`, the value on its standard input), then checked again.
         self.offered_keys, self.secret_state = [], None
         self.secret_button = QPushButton()
         self.secret_button.hide()
         self.secret_button.clicked.connect(lambda: self.keep_secret())
-        verdict_row.addWidget(self.secret_button)
+        verdict_flow.addWidget(self.secret_button)
+        # The ways out the launcher's refusal names itself (its fixes: start without --dns, the hosts one by one):
+        # one button each, the board changed as it says (take_way), then checked again.
+        self.ways, self.ways_state, self.way_buttons = [], None, []
+        for _ in range(WAY_BUTTONS):
+            button = QPushButton()
+            button.hide()
+            button.clicked.connect(lambda _=False, index=len(self.way_buttons): self.take_way(index))
+            verdict_flow.addWidget(button)
+            self.way_buttons.append(button)
+        verdict_row.addWidget(self.verdict_buttons)
         # What the start's preparation does now and how far (a bar for the whole, one per item; its line opens the
         # terminal tab where it runs), or what keeps a start from going on, with the buttons that make it.
         from .preparing import make_panel
@@ -1977,6 +2091,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         self.folder.setToolTip(safe_tooltip(self.directory) if self.directory else "")
 
     def set_board(self, board, directory):
+        self.active_left()  # (another board than a session's active one, unless it is that one: board_active)
         self.board, self.directory = board, (str(directory) if directory else None)
         self.remote_project = None  # (host, folder) of a board opened from another host's folder: set after load
         # The offer of the last verdict was the board's before: never applied to this one.
@@ -1984,6 +2099,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         self.bypass_button.hide()
         self.offered_keys, self.secret_state = [], None
         self.secret_button.hide()
+        self.show_ways([])
         self.show_folder()
         self.undo.clear()
         self.show_notice("")
@@ -1994,6 +2110,9 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         self.board.layout(self.grid())
         self.rebuild()
         self.centre_soon()
+        self.agents_live = None  # (another board: what ran the one before is not this one's)
+        if self.isVisible():
+            self.look_up_live_agents()
 
     def centre_soon(self):
         """The whole board in view once the view has its size (now, if it is shown; else when it is)."""
@@ -2020,7 +2139,11 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         return os.path.realpath(os.path.expanduser(str(directory))) if directory else ""
 
     def stash(self):
-        """Keep the board shown now (model, undo stack, zoom, selection) for its project."""
+        """Keep the board shown now (model, undo stack, zoom, selection) for its project - a session's active board by
+        its start instead (board_active): the project's saved board stays the one kept for it."""
+        if getattr(self, "active", None) is not None:
+            self.keep_active()
+            return
         center = self.view.mapToScene(self.view.viewport().rect().center())
         self.sessions[self.key_of(self.directory)] = {
             "board": self.board, "stack": self.undo, "directory": self.directory, "transform": self.view.transform(),
@@ -2056,6 +2179,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             self.open_project(directory, quiet=True)  # load() keeps the board shown until now
             return
         self.stash()
+        self.active_left()
         self.board, self.undo, self.directory = session["board"], session["stack"], session["directory"]
         self.remote_project = session.get("remote")  # (another host's folder it came from, if it did)
         self.undo_group.setActiveStack(self.undo)
@@ -2099,10 +2223,11 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         board of its own): nothing is unapplied, or the human agrees to drop it."""
         if not self.dirty():
             return True
-        where = printable(self.directory) if self.directory else tr("the new board")
-        return ask_first(self, "board-discard", tr("Changes not applied"),
-                         tr("The board of {path} has changes that are not applied. Drop them?", path=where),
-                         tr("Drop the changes"), reject=tr("Keep them"))
+        question = tr("The board of {path} has changes that are not applied. Drop them?",
+                      path=printable(self.directory)) if self.directory else \
+            tr("The new board has changes that are not applied. Drop them?")
+        return ask_first(self, "board-discard", tr("Changes not applied"), question, tr("Drop the changes"),
+                         reject=tr("Keep them"))
 
     def show_notice(self, text, role="secondary"):
         """A note about the board: into the log window (a warning or an error by ROLE, else information), once per
@@ -2124,7 +2249,9 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             board = B.Board.from_state(state)
             same = bool(self.items) and {node.id for node in board.nodes} == set(self.items) and \
                 sorted(board.edges) == sorted(getattr(edge, "ids", ()) for edge in self.edges)
+            board.lineage = self.board.lineage  # (a step of this board's Undo: the same board - identity_of)
             self.board = board
+            self.keep_lineage()
             if same:
                 self.update_in_place()
             else:
@@ -2142,17 +2269,23 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         self.refresh()
         self.inspect_timer.start()
 
-    def change(self, text, function, gesture=-1):
-        """Apply FUNCTION to the model as one undo step (GESTURE: Snapshot)."""
-        before = self.board.state()
+    def change(self, text, function, gesture=-1, live=True):
+        """Apply FUNCTION to the model as one undo step (GESTURE: Snapshot). LIVE: a part that stands for an agent
+        added or removed by it is offered on the start that runs the project now (board_agents_live)."""
+        before, agents = self.board.state(), agents_wanted(self.board)
+        lineage = self.board.lineage
         try:
             function()
         except ValueError as exc:
             warn(self, tr("Board"), printable_text(exc))
             return
+        self.board.lineage = lineage  # (an edit of this board, also one that made it anew: the same board)
+        self.keep_lineage()
         after = self.board.state()
         if after != before:
             self.undo.push(Snapshot(self, text, before, after, gesture))
+            if live:
+                self.live_agents_changed(agents, agents_wanted(self.board))
 
     # -- one start, two views: what the Expert view (or a command line) says, put onto this board --
 
@@ -2189,6 +2322,8 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             return False
         if B.start_argv(self.sai, board) == B.start_argv(self.sai, self.board):
             return False
+        if self.host() == LOCAL:  # (its project file's own MCP servers, where this machine has one)
+            B.adopt_project_servers(self.sai, board, directory)
         board.layout(self.grid())
         board.place(B.read_layout(directory))
         notice = (self.notice.text(), self.notice.property("role"))
@@ -2212,7 +2347,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
 
         def put():
             self.board = B.Board.from_state(state)
-        self.change(tr("Change the start"), put, number)
+        self.change(tr("Change the start"), put, number, live=False)  # (a line typed: offered nothing while typed)
         if source and self.__dict__.get("last_gesture"):
             self.last_gesture[4] = self.undo.index()
         return True
@@ -2300,6 +2435,11 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             props = {"--cairn": True}  # on the board: Cairn's board, the session's agents its workers
         if kind == "artex" and not props:
             props = {"--artex": True}  # on the board: ARTEX beside the agent, its console on this computer
+        if kind in ("companion", "helper") and not props:  # the first agent the board has no part of yet
+            agent = self.board.first("agent")
+            taken = {agent.props.get("agent") if agent is not None else None,
+                     *B.agent_parts(self.board, kind, connected=False)}
+            props = {"agent": next((a for a in B.AGENTS if a not in taken), B.AGENTS[0])}
         if kind == "team" and not props:  # the board's agent leads, one more member beside it (the least of a team)
             agent = self.board.first("agent")
             lead = agent.props.get("agent", "claude") if agent is not None else "claude"
@@ -2629,6 +2769,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         if not event.spontaneous():  # switched to (not the window coming back from the taskbar): arranged and centred
             self.fitted = True
             self.arrange_quietly()
+            self.look_up_live_agents()  # (what runs the project now: its agents marked on their parts)
         elif not getattr(self, "fitted", False):
             self.fitted = True
             QTimer.singleShot(0, self, self.fit)  # (with the page as its context: not run once it went)
@@ -2663,6 +2804,21 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
                                         lambda name=str(server["name"]): self.server_properties.emit(name, self.host()))
                 action.setToolTip(tr("The server's own limits, network, folders and variables for every start (the "
                                      "MCP page's Properties…)"))
+            if kind == "agent":  # the sandbox that runs this board's project: a window of its own (operator mode)
+                folders = [w.props.get("path") for w in self.board.of_kind("workspace")]
+                action = QAction(tr("Operator mode"), menu)
+                action.setToolTip(tr("The sandbox that runs this project now, in a window of its own"))
+                action.setEnabled(bool(folders and folders[0]))
+                action.triggered.connect(lambda _=False, path=(folders or [""])[0]: self.operator_wanted.emit(
+                    self.host(), str(path or "")))
+                menu.addAction(action)
+            if kind == "browser":  # the browser the board's start runs now: Open, Reconnect, Other browser…, Stop
+                for text, enabled, why, callback in self.browser_actions():
+                    action = QAction(text, menu)
+                    action.setEnabled(enabled)
+                    action.setToolTip(widgets.safe_tooltip(why) if why else "")
+                    action.triggered.connect(lambda _=False, c=callback: c())
+                    menu.addAction(action)
             if guide.questions(kind):
                 menu.addAction(tr("Wizard…"), lambda: self.guide_node(node_id))
             menu.addAction(tr("What is this?"), lambda: hit.help_mark.explain())
@@ -2701,6 +2857,15 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         paste.setEnabled(self.clipboard_parts() is not None)
         menu.addSeparator()
         menu.addAction(tr("New project…"), lambda: self.new_project())
+        # (the page's other buttons, each as it is: what is not possible is greyed with the button's own reason)
+        for button in (self.open_button, self.gallery_button, self.save_button, self.change_folder_button,
+                       self.apply_button, self.dry_button):
+            action = menu.addAction(button.text(), button.click)
+            action.setEnabled(button.isEnabled())
+            action.setToolTip(safe_tooltip(button.toolTip()))
+        clone = menu.addMenu(self.clone_button.text())
+        clone.addAction(tr("As a new project…"), lambda: self.clone_to_project())
+        clone.addAction(tr("As a new session"), lambda: self.clone_to_session())
         menu.addSeparator()
         menu.addAction(tr("Select all"), self.select_all)
         menu.addAction(tr("Fit the board"), self.fit)
@@ -2711,8 +2876,8 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         menu.addAction(tr("Export…"), lambda: self.export_board())
         menu.addAction(tr("Import…"), lambda: self.import_board())
         state = menu.addAction(tr("Import a session with its state…"), lambda: self.import_session_state())
-        state.setToolTip(tr("A session's archive (Export with state…, sandbox-ai session export) as a session of this "
-                            "machine that Resume continues (sandbox-ai session import)"))
+        state.setToolTip(tr("Import a session's archive (Export with state…, sandbox-ai session export) as a session "
+                            "here that Resume continues (sandbox-ai session import)"))
         discard = menu.addAction(tr("Discard the changes not applied"), lambda: self.discard_changes())
         discard.setEnabled(self.dirty())  # (the board of no project folder too: it is kept like a project's now)
         # The board of no project folder (a new one, another host's) kept with changes while a project's is shown:
@@ -2997,6 +3162,14 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             self.launcher_found = []  # (the launcher's problems of another board: its check of this one comes)
         if getattr(self, "tools_state", None) != self.board.state():
             self.tools_found = []  # (the MCP tools another board's model would see: this one's check comes)
+        # (the buttons of a verdict about another board did nothing when pressed: gone until this board's verdict)
+        if self.secret_state != self.board.state():
+            self.secret_button.hide()
+        if self.bypass_state != self.board.state():
+            self.bypass_button.hide()
+        if self.ways_state != self.board.state():
+            for button in self.way_buttons:
+                button.hide()
         self.fill_findings()
         self.score.setText(tr("Security score: {score} of 100", score=score))
         self.score_button.setText(self.score.text())
@@ -3029,7 +3202,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         agent = lead.props.get("agent", "claude") if lead is not None else None
         for node in self.board.nodes:
             if node.id in self.items:
-                self.items[node.id].update_from(node, levels.get(node.id), self.board.connected(node),
+                self.items[node.id].update_from(node, levels.get(node.id), self.board.connected(node, lead),
                                                 tuple(why.get(node.id, ())), agent=agent)
         # The findings (text, colour, part) as they would be listed: the list is filled again only when they differ -
         # every step of the board (a move, a property) filled it anew, the list laid out and drawn again each time.
@@ -3042,10 +3215,14 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             self.findings_shown = findings
             self.findings.clear()
             for text, color, node_id in findings:
-                item = QListWidgetItem(text)
+                # One line each (cut with "…" where the list ends): a finding of several lines as one, its whole
+                # text in the tooltip and in its window (a double click).
+                item = QListWidgetItem(" ".join(text.split()))
                 if color is not None:
                     item.setForeground(QBrush(QColor(color)))
                 item.setData(Qt.ItemDataRole.UserRole, node_id)
+                item.setData(Qt.ItemDataRole.UserRole + 1, text)
+                item.setToolTip(safe_tooltip(text))
                 self.findings.addItem(item)
 
     def check(self):
@@ -3055,9 +3232,12 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         (the token)."""
         agent, _, _ = B.values(self.board)
         host = self.host()
-        if host != LOCAL:
+        if host != LOCAL and str(agent).strip():  # (no agent: nothing to ask; the check says so: backend.NoAgent)
             self.read_host_options(host, agent)
         self.check_team()  # (a board with a Team part: team start's own verdict too)
+        if self.rules_wait(host):  # (the project's ruleset goes to that host first; the check comes after it)
+            self.check_token += 1  # (an answer of a check before is about the board without it there)
+            return
         if self.check_running:
             self.check_pending = True
             return
@@ -3065,9 +3245,18 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         token = self.check_token
         self.check_running, self.check_pending = True, False
         self.checking_state = self.board.state()  # (one check at a time: the board its verdict is about)
-        background(self.sai.host_dry_run, host, agent, B.check_argv(self.sai, self.board, local=host == LOCAL),
+        background(self.sai.host_dry_run, host, agent, B.check_argv(self.sai, self.board, local=host == LOCAL,
+                                                                    rules_there=self.rules_there(host)),
                    timeout=120, what=f"the launcher's check of the board (a dry run of {agent} on {host})",
-                   done=lambda result, error: self.checked(token, result, error, host))
+                   done=self.while_alive(lambda result, error: self.checked(token, result, error, host)))
+
+    def while_alive(self, function):
+        """FUNCTION as the DONE of a background() call that has no owner (a read must not grey out the page): its late
+        result is dropped once this page is deleted (a closed project tab), never delivered to its gone widgets."""
+        def done(*arguments):
+            if alive(self):
+                function(*arguments)
+        return done
 
     def check_delay(self):
         """Milliseconds after an edit before the launcher's verdict is asked for: longer for another host (SSH)."""
@@ -3087,7 +3276,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         self.host_reading.add(key)
         background(self.sai.host_launch_options, host, agent, timeout=90,
                    what=f"reading which options the sandbox-ai on {host} takes for {agent}",
-                   done=lambda found, error: self.host_options_read(host, agent, found, error))
+                   done=self.while_alive(lambda found, error: self.host_options_read(host, agent, found, error)))
 
     def checked(self, token, result, error, host=None):
         self.check_running = False
@@ -3100,6 +3289,10 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
                                          "host")
             return
         plan, message = result if error is None else (None, str(error))
+        elsewhere = B.folder_of_this_machine(message, host if host is not None else self.host()) \
+            if plan is None and error is None else ""
+        if elsewhere:  # (its workspace is a folder of this machine, the start is on another host: said so)
+            message = f"{(message or '').rstrip()} {elsewhere}"  # (on its last line: the refusal Start says)
         # The dry run's plan of this very board (None when refused): what the start really does for what the board
         # adds - the registries it opens or keeps closed for the toolchains (show_toolchain_needs).
         self.plan_found = (getattr(self, "checking_state", None), plan if isinstance(plan, dict) else None)
@@ -3131,6 +3324,8 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
                          message=printable_text(" ".join((message or "").split()))[-600:])
         self.launcher_refusal = (refusal, getattr(self, "checking_state", None), host if host is not None
                                  else self.host())
+        # (a host that did not answer said nothing of the start: no plan of what it lacks is asked of it either)
+        self.launcher_unanswered = bool(silent)
         if found or getattr(self, "launcher_found", None):
             self.launcher_found, self.launcher_state = found, getattr(self, "checking_state", None)
             self.fill_findings()
@@ -3149,7 +3344,10 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
                                           message=warned[-20000:]))
             self.verdict.setProperty("role", "notice-warn")
         elif plan is not None:
-            self.verdict.setText(tr("The launcher accepts these options."))
+            there = self.rules_there(host) if host not in (None, LOCAL) else None
+            self.verdict.setText(tr("The launcher accepts these options.") + (" " + tr(
+                "The project's ruleset holds there too: it was copied to {host} ({path}).", host=printable(host),
+                path=printable(there)) if there else ""))
             self.verdict.setProperty("role", "notice-ok")
         elif silent:
             whole = printable_text((message or "").strip())
@@ -3161,6 +3359,25 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         elif too_old:
             self.verdict.setText(too_old, whole=too_old + "\n\n" + printable_text((message or "").strip())[-20000:])
             self.verdict.setProperty("role", "notice-error")
+        elif isinstance(error, backend.NoAgent):  # (never sent: no launcher was asked)
+            self.verdict.setText(str(error))
+            self.verdict.setProperty("role", "notice-error")
+        elif error is not None:  # (the check itself did not finish - in time, or it broke: no refusal of the options)
+            said = tr("The launcher's check did not finish: {message}", message=" ".join(printable_text(
+                str(error)).split())[-400:])
+            self.verdict.setText(said, whole=said)
+            self.verdict.setProperty("role", "notice-warn")
+        elif self.offered_lacking(message, found):
+            # What the launcher refused is what a start offers to make (a --mount's folder, a service's image of
+            # sandbox-ai's own, an MCP server of a catalog): said as that - not as a refusal to read and solve
+            # alone (user 2026-11-29: "the launcher refused instead of the plan offering it") -, the refusal whole
+            # in its window, with Fix….
+            whole = printable_text((message or "").strip())
+            said = tr("Not there yet: {list}. Start asks and makes it (a double click: details and Fix…).",
+                      list=" ".join(self.offered_lacking(message, found).split())[:400])
+            self.verdict.setText(said, whole=said + "\n\n" + tr("The launcher refuses: {message}",
+                                                                message=whole[-20000:]))
+            self.verdict.setProperty("role", "notice-warn")
         else:
             # One line here (cut to the room it has); its lines whole in the tooltip and the window of the whole text.
             whole = printable_text((message or "").strip())
@@ -3177,6 +3394,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
                 "keep it (sandbox-ai secrets set {name}; the value goes on the command's standard input, is never "
                 "shown or logged), then the board is checked again", name=self.offered_keys[0])))
         self.secret_button.setVisible(bool(self.offered_keys))
+        self.show_ways(B.refusal_ways(getattr(message, "fixes", ())) if plan is None and error is None else [])
         self.build_commands = B.build_offers(message) if plan is None else []
         self.build_button.setVisible(bool(self.build_commands))
         offered = BYPASS_OFFER.search(message or "") if plan is None else None
@@ -3549,6 +3767,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         self.note_shown()
         self.restore_focus(memo)
         self.focus_more(node)
+        widgets.fit_labels(self.inspector_holder)  # (a form gives a wrapped note its one line: as high as its text)
         if self.fit_request is not None:  # the window: the properties big enough for these rows (centred when opened)
             QTimer.singleShot(0, self, lambda: self.fit_request is not None and self.fit_request())
 
@@ -3616,7 +3835,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             def agent_chosen(_index, combo=agent):
                 chosen = combo_agent(combo)
                 node_ = self.board.node(node_id)
-                if node_ is not None and node_.props.get("agent") != chosen:
+                if chosen and node_ is not None and node_.props.get("agent") != chosen:
                     # (what only the agent before took goes along: one step of Undo)
                     self.change(tr("Change {name}", name=tr("Agent")), lambda: B.switch_agent(node_.props, chosen))
             agent.currentIndexChanged.connect(agent_chosen)
@@ -3669,6 +3888,8 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             for label, value in B.mcp_summary(definition):
                 self.inspector.addRow(label, plain_label(value))
             self.mcp_limit_rows(node, definition)
+            if node.props.get("name") and not node.props.get("project"):
+                self.live_rows(node)  # (a run of this project: its instance of the server with these limits now)
         elif kind == "proxy":
             enabled = QCheckBox(OL.shown(tr("on (every connection passes it; off: --no-proxy)")))
             enabled.setChecked(node.props.get("enabled", True) is not False)
@@ -3687,6 +3908,8 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             self.bridge_rows(node)
         elif kind == "team":
             self.team_rows(node)
+        elif kind in ("companion", "helper"):
+            self.agent_part_choice(node)
         elif kind == "kits":
             self.kit_rows(node)
         elif kind == "home":
@@ -3726,7 +3949,9 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         if kind == "devices" and isinstance(self.option_fields.get("--device"), LF.ListFields):
             again = QPushButton(tr("Detect devices again"))
             again.setAutoDefault(False)
-            again.setToolTip(safe_tooltip(tr("Read the devices of {host} again (a device plugged in since)",
+            again.setToolTip(safe_tooltip(tr("Read the devices of this computer again (a device plugged in since)")
+                                          if DP.here(self.host()) else
+                                          tr("Read the devices of {host} again (a device plugged in since)",
                                              host=DP.host_name(self.host()))))
             again.clicked.connect(lambda _=False: self.refresh_devices())
             self.inspector.addRow("", again)
@@ -3736,12 +3961,15 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             self.reach_row()
         if kind in ("devices", "limits"):
             self.live_rows(node)
+        if kind in ("agent", "companion", "helper", "team"):
+            self.live_agent_rows(node)  # (what the start that runs the project has of it now)
         if kind == "engine":
             self.engine_rows(node)
         if kind == "llm":
             self.use_case_row()
             self.llm_profile_rows(node)
             self.llm_param_rows(node)
+        self.live_parts_rows(node)  # (the running start of the project: what of this part its sandbox has now)
 
     # -- the part HOME and login: where the start's login comes from --
 
@@ -3946,6 +4174,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         """The Sessions page's look ({key: Instance} of this machine): the sessions a Bridge part may join."""
         from .bridges_view import candidates
         self.running_sessions = candidates(instances.values() if isinstance(instances, dict) else instances)
+        self.active_seen(instances)  # (an active board whose session ended says so)
 
     HOST_SESSIONS_EVERY = 30  # seconds between two reads of the hosts' running sessions for the Bridge part
 
@@ -4061,7 +4290,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         self.option_fields["bridge:files"] = files  # (where the keyboard was, when the rows are made anew)
         chosen = props.get("actions") if isinstance(props.get("actions"), list) else list(BR.DEFAULT_ACTIONS)
         actions = []
-        for key, text in (("alert", tr("Alert you")), ("hint", tr("Hint")), ("net-cut", tr("Cut B's network")),
+        for key, text in (("alert", tr("Alert you")), ("hint", tr("Give B a hint")), ("net-cut", tr("Cut B's network")),
                           ("pause", tr("Pause B"))):
             box = QCheckBox(text)
             box.setChecked(key in chosen)
@@ -4122,7 +4351,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         for agent in backend.TEAM_AGENTS:
             lead.addItem(agent, agent)
         lead.setCurrentIndex(max(0, lead.findData(members[0] if members else "claude")))
-        lead.setToolTip(tr("The lead talks to you and hands the others tasks on the team's board"))
+        lead.setToolTip(tr("The lead talks to you and hands the others tasks on the team's task board"))
         lead.currentIndexChanged.connect(lambda _=0: self.set_team_lead(node_id, lead.currentData()))
         self.inspector.addRow(tr("Lead"), lead)
         boxes = []
@@ -4135,7 +4364,8 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             box.toggled.connect(lambda _on=False: self.set_prop(node_id, "members",
                                                                 [a for a, b in boxes if b.isChecked()]))
         self.inspector.addRow(tr("Members"), flow(*(box for _, box in boxes)))
-        values = B.team_values(self.sai, self.board, local=self.host() == LOCAL) or {}
+        values = B.team_values(self.sai, self.board, local=self.host() == LOCAL,
+                               rules_there=self.rules_there()) or {}
         where = values.get("workspace") or tr("(none yet: connect a project folder to the agent)")
         self.inspector.addRow(tr("Shared workspace"), plain_label(printable(where), selectable=True))
         modes = getattr(B._options(self.sai).get("--mode"), "choices", None) or ()
@@ -4174,7 +4404,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
                                              "written into the project file.")))
         verdict = plain_label(self.team_verdict_text(), role="secondary", selectable=True)
         verdict.setAccessibleName(tr("team start's verdict"))
-        self.inspector.addRow(tr("Check"), verdict)
+        self.inspector.addRow(tr("column|Check"), verdict)
         self.team_board_rows(node)
 
     def set_team_lead(self, node_id, agent):
@@ -4228,7 +4458,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         time (an edit meanwhile asks once more after it); its answer for an older board or another host is
         dropped."""
         host, state = self.host(), self.board.state()
-        values = B.team_values(self.sai, self.board, local=host == LOCAL)
+        values = B.team_values(self.sai, self.board, local=host == LOCAL, rules_there=self.rules_there(host))
         if values is None or any(p.level == "error" for p in B.team_problems(self.board)):
             if self.team_verdict is not None and values is None:
                 self.team_verdict = None
@@ -4253,6 +4483,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             return
         self.team_verdict = (state, host, result if isinstance(result, dict) else None,
                              error if error is not None or isinstance(result, dict) else ValueError("no answer"))
+        result, error = self.team_verdict[2], self.team_verdict[3]  # (as kept: an answer that is no object is an error)
         applog.changed(("board team verdict", id(self)), "INFO", "board", "team start accepts the board's team"
                        if error is None and result.get("ok") else "team start refuses the board's team: "
                        + applog.redact(str(error if error is not None else result.get("error")))[:400], quiet="DEBUG")
@@ -4284,15 +4515,15 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         """The team's board as it is on the board's host (team show --json): its members and their state, and its
         tasks with their answers - read-only; Refresh asks again, Open on the Teams page shows the team there."""
         name = str(node.props.get("name") or "").strip()
-        box = QGroupBox(tr("The team's board"))
+        box = QGroupBox(tr("The team's task board"))
         layout = QVBoxLayout(box)
         status = plain_label(role="secondary", selectable=True)
         members = tables_table([tr("Member"), tr("Role"), tr("State")], stretch=0, compact=(1, 2))
         members.setAccessibleName(tr("Members"))
         members.setMaximumHeight(130)
-        tasks = tables_table([tr("Task"), tr("From"), tr("For"), tr("State"), tr("What"), tr("Answer")], stretch=4,
+        tasks = tables_table([tr("Task"), tr("task|From"), tr("For"), tr("State"), tr("What"), tr("Answer")], stretch=4,
                              compact=(0, 1, 2, 3))
-        tasks.setAccessibleName(tr("The team's board"))
+        tasks.setAccessibleName(tr("The team's task board"))
         tasks.setMinimumHeight(140)
         refresh = QPushButton(tr("Refresh"))
         refresh.setToolTip(tr("sandbox-ai team show on the board's host"))
@@ -4324,7 +4555,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             return
         name, host, status = view[0], view[1], view[2]
         if not B.TEAM_NAME.fullmatch(name):
-            status.setText(tr("Give the team a name: its board is shown here once it runs."))
+            status.setText(tr("Give the team a name: its task board is shown here once it runs."))
             set_enabled(view[6], False, tr("Give the team a name first."))
             return
         shown = self.team_shown
@@ -4377,10 +4608,10 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
                       else printable(t.get("state") or "?"), line(t.get("task")), line(t.get("answer"))]
                      for t in listed],
              ["ok" if t.get("state") == "done" else "warn" if t.get("state") == "working" else None for t in listed])
-        text = tr("Team {name}: {count} tasks on its board", name=B.team_label(name, host),
+        text = tr("Team {name}: {count} tasks on its task board", name=B.team_label(name, host),
                   count=len(board.get("tasks") or []))
         if board.get("error"):
-            text += " · " + tr("board: {error}", error=printable(board["error"])[:300])
+            text += " · " + tr("task board: {error}", error=printable(board["error"])[:300])
         status.setText(text)
 
     def run_team_start(self, embedded, continued=False):
@@ -4396,7 +4627,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             self.show_notice(tr("team start checks the team on {host}…", host=printable(host)))
             self.check_team()
             return False
-        values = B.team_values(self.sai, self.board, local=host == LOCAL)
+        values = B.team_values(self.sai, self.board, local=host == LOCAL, rules_there=self.rules_there(host))
         paused = verdict[3] is None and verdict[2].get("ok") and verdict[2].get("continues") and "paused" in (
             ((verdict[2].get("team") or {}).get("states") or {}).values())
         if (paused and not continued) or (
@@ -4426,8 +4657,9 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
                                     f"({', '.join(values['agents'])}), options: "
                                     f"{applog.argv_text(values['options'], 2000)}")
         self.terminal(argv, title, embedded=embedded, cwd=None)
+        self.start_continued(title)  # (a start promised to go on: it did)
         self.team_shown = None  # (its board is read anew: the team is made now)
-        self.show_notice(tr("Team {name} starts in the terminal on {host}; the Team part shows its board.",
+        self.show_notice(tr("Team {name} starts in the terminal on {host}; the Team part shows its task board.",
                             name=B.team_label(values["name"], host), host=printable(host)))
         return True
 
@@ -4489,8 +4721,8 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             self.keep_waiter(BridgeWaiter(self, self.sai, group, seconds=until - now))
         if waiting:
             text = tr("The app was closed while the board's bridges waited for their sessions: they wait again, until "
-                      "{time} ({list}); you confirm each.", time=time.strftime("%H:%M", time.localtime(max(
-                          until for until, _v, _a in waiting))), list=names([v for _u, v, _a in waiting]))
+                      "{time} ({list}); you confirm each.", time=l10n.clock(max(
+                          until for until, _v, _a in waiting)), list=names([v for _u, v, _a in waiting]))
             applog.log("INFO", "board", text)
             inform(self, tr("Bridges wait"), text, modal=False)  # (at the app's start: a line above the board is
             # replaced by the project's own as soon as it is read)
@@ -4501,7 +4733,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
                                 "is over: {list} not made. Make them on the Sessions page (New bridge…).",
                                 list=names(over)))
             if problems:
-                lines.append(tr("Waits kept from the last start of the app that cannot be used were dropped: {list}",
+                lines.append(tr("Bridge waits kept from the app's last start could not be used and were dropped: {list}",
                                 list="; ".join(problems)))
             applog.log("WARNING", "board", " ".join(lines))
             warn(self, tr("Not bridged"), "\n\n".join(lines), modal=False)
@@ -4516,7 +4748,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             applog.log("INFO", "board", "the app quits while the board's bridges wait for their sessions: "
                        + ", ".join(f"{printable(r['values']['a'])} → {printable(r['values']['b'])}" for r in rows)
                        + "; the next start of the app waits on until "
-                       + time.strftime("%H:%M", time.localtime(max(r["until"] for r in rows))))
+                       + l10n.clock(max(r["until"] for r in rows)))
         self.bridges_ended = True
         for waiter in list(self.bridge_waiters):
             waiter.timer.stop()
@@ -4674,17 +4906,24 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         self.load_user_images()
 
     def host_words(self):
-        return tr("this computer") if self.host() == LOCAL else printable(self.host())
+        """The board's host by name (this computer's texts are whole texts of their own)."""
+        return printable(self.host())
 
     def images_failed_text(self):
         """Why your images of the board's host are not known (their read failed), in words: an older sandbox-ai
         there (no images list) names its update."""
         error = printable_text(str(getattr(self, "user_images_error", None) or ""))
+        here = self.host() == LOCAL
         if "invalid choice" in error:
-            return tr("Your images on {host} could not be read: its sandbox-ai has no images list - update it "
-                      "(Hosts page, or sandbox-ai update there)", host=self.host_words())
-        return tr("Your images on {host} could not be read: {error} (opening the list reads them again)",
-                  host=self.host_words(), error=" ".join(error.split())[-200:] or tr("no answer"))
+            return tr("Your images on this computer could not be read: its sandbox-ai has no images list - update it "
+                      "(sandbox-ai update)") if here else \
+                tr("Your images on {host} could not be read: its sandbox-ai has no images list - update it "
+                   "(Hosts page, or sandbox-ai update there)", host=self.host_words())
+        error = " ".join(error.split())[-200:] or tr("no answer")
+        return tr("Your images on this computer could not be read: {error} (opening the list reads them again)",
+                  error=error) if here else \
+            tr("Your images on {host} could not be read: {error} (opening the list reads them again)",
+               host=self.host_words(), error=error)
 
     def offered_templates(self):
         """{image: template row} of sandbox-ai's own Containerfiles the board's host has that are not one of your
@@ -4720,14 +4959,20 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         elif getattr(self, "user_images_failed", False):
             note(self.images_failed_text())
         elif not rows:
-            note(tr("No images of yours yet on {host} (the Images page adds one)", host=self.host_words()))
+            note(tr("No images of yours yet on this computer (the Images page adds one)") if self.host() == LOCAL else
+                 tr("No images of yours yet on {host} (the Images page adds one)", host=self.host_words()))
         for name, entry in sorted(self.offered_templates().items()):
             combo.addItem(tr("{name} · sandbox-ai's own, built when needed", name=printable(name)), name)
+            description = printable(str(entry.get("description") or "")).rstrip(".")
+            template = printable(str(entry.get("template") or name))
             combo.setItemData(combo.count() - 1, safe_tooltip(tr(
+                "{description}. sandbox-ai's own Containerfile ({template}): built on this computer when a start "
+                "needs it (you are asked first; the output is in the tab Preparing the start), its FROM pinned by "
+                "digest. UNCHECKED like your images.", description=description, template=template)
+                if self.host() == LOCAL else tr(
                 "{description}. sandbox-ai's own Containerfile ({template}): built on {host} when a start needs it "
                 "(you are asked first; the output is in the tab Preparing the start), its FROM pinned by digest. "
-                "UNCHECKED like your images.", description=printable(str(entry.get("description") or "")).rstrip("."),
-                template=printable(str(entry.get("template") or name)), host=self.host_words())),
+                "UNCHECKED like your images.", description=description, template=template, host=self.host_words())),
                 Qt.ItemDataRole.ToolTipRole)
         note(tr("Agent images and their variants are not service images: they run an agent under the sandbox's "
                 "supervisor, not a program beside it"),
@@ -4839,7 +5084,12 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             self.inspector.addRow(tr("Pinned as"), plain_label(printable(entry.get("image") or ""), selectable=True))
         template = self.offered_templates().get(props.get("image")) if entry is None else None
         if template is not None:
+            here = self.host() == LOCAL
             self.inspector.addRow(explanation(tr(
+                "{name} is sandbox-ai's own Containerfile ({description}): it is built on this computer when a start "
+                "needs it - you are asked first, the output is in the tab Preparing the start - and pinned like your "
+                "images (UNCHECKED).", name=printable(props.get("image")),
+                description=printable(str(template.get("description") or "")).rstrip(".")) if here else tr(
                 "{name} is sandbox-ai's own Containerfile ({description}): it is built on {host} when a start needs "
                 "it - you are asked first, the output is in the tab Preparing the start - and pinned like your images "
                 "(UNCHECKED).", name=printable(props.get("image")),
@@ -4849,8 +5099,12 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             if terms:
                 self.inspector.addRow(explanation(tr(
                     "It is built from {by}'s downloads, published under the {title} ({url}), which forbids passing "
-                    "them on: sandbox-ai ships nothing of them, the build fetches and checks each file on {host}. You "
-                    "are asked to accept that license before it is built.", by=printable(terms["by"]),
+                    "them on: sandbox-ai ships nothing of them, the build fetches and checks each file on this "
+                    "computer. You are asked to accept that licence before it is built.", by=printable(terms["by"]),
+                    title=printable(terms["title"]), url=printable(terms["url"])) if here else tr(
+                    "It is built from {by}'s downloads, published under the {title} ({url}), which forbids passing "
+                    "them on: sandbox-ai ships nothing of them, the build fetches and checks each file on {host}. "
+                    "You are asked to accept that licence before it is built.", by=printable(terms["by"]),
                     title=printable(terms["title"]), url=printable(terms["url"]), host=self.host_words()),
                     selectable=True))
         own = template or (getattr(self, "image_templates", None) or {}).get(str((entry or {}).get("builtin") or ""))
@@ -4860,7 +5114,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
                 "by key.", spec=printable(str(own["spec"]))), selectable=True))
 
         def number_list(text):
-            return [int(part) for part in re.split(r"[\s,]+", text.strip()) if part.isdigit()]
+            return [int(part) for part in re.split(r"[\s,]+", text.strip()) if part.isdecimal()]  # (not isdigit: "²" is no number)
         ports = QLineEdit(", ".join(str(p) for p in props.get("ports") or []))
         ports.setPlaceholderText(tr("e.g. 5432 (the agent reaches it at localhost:5432)"))
         ports.editingFinished.connect(lambda: update(ports=number_list(ports.text())))
@@ -4871,12 +5125,12 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
 
         def ready_value():
             text = ready.text().strip()
-            return int(text) if text.isdigit() else "none" if text == "none" else None
+            return int(text) if text.isdecimal() else "none" if text == "none" else None
         ready.editingFinished.connect(lambda: update(ready=ready_value()))
         self.inspector.addRow(tr("Ready when"), ready)
         timeout = QLineEdit(str(props.get("ready_timeout", B.SERVICE_DEFAULTS["ready_timeout"])))
         timeout.editingFinished.connect(lambda: update(ready_timeout=int(timeout.text()) if timeout.text().strip()
-                                                       .isdigit() else B.SERVICE_DEFAULTS["ready_timeout"]))
+                                                       .isdecimal() else B.SERVICE_DEFAULTS["ready_timeout"]))
         self.inspector.addRow(tr("Wait at most (s)"), timeout)
         # Its variables, secrets and data folders: one field of kinds (list_fields; each value a line of before).
         def env_values(lines):
@@ -4948,7 +5202,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
 
             def changed(edit=edit, key=key):
                 text = edit.text().strip() or str(B.SERVICE_DEFAULTS[key])
-                update(**{key: int(text) if key == "pids" and text.isdigit() else text})
+                update(**{key: int(text) if key == "pids" and text.isdecimal() else text})
             edit.editingFinished.connect(changed)
             self.inspector.addRow(label, edit)
         self.inspector.addRow(tr("Option"), plain_label("--service " + B.service_spec(self.board.node(node_id).props),
@@ -5013,7 +5267,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             self.set_kit_inventory({})
             return
         background(self.sai.kits_inventory, timeout=90,
-                   done=lambda result, error: self.set_kit_inventory(result if error is None else {}))
+                   done=self.while_alive(lambda result, error: self.set_kit_inventory(result if error is None else {})))
 
     def kit_rows(self, node):
         """The kits for the board's agent, by name with what they are (sandbox-ai's built-in ones such as egm
@@ -5075,6 +5329,60 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         self.disable_if_forbidden(holder, "--kit")
         self.inspector.addRow(OL.shown(tr("Kits (--kit)")), holder)
 
+    def show_ways(self, ways):
+        """The buttons of the launcher refusal's ways out (WAYS: B.refusal_ways), for the board as it was checked."""
+        self.ways, self.ways_state = list(ways)[:WAY_BUTTONS], getattr(self, "checking_state", None)
+        for index, button in enumerate(self.way_buttons):
+            way = self.ways[index] if index < len(self.ways) else None
+            if way is not None:
+                button.setText(way_label(way))
+                button.setToolTip(safe_tooltip(way_tip(way)))
+            button.setVisible(way is not None)
+        if self.ways:
+            applog.log("INFO", "board", "the launcher's refusal names ways out: "
+                       + ", ".join(way["id"] for way in self.ways))
+
+    def ways_about(self, ways):
+        """"\n\nAbout: the Network part (--allow-domain), the Connection proxy part (--address-by-name)": the parts of
+        the board that hold the options the ways WAYS change ("" for none)."""
+        parts = B.parts_of_options(self.board, [o for way in ways for o in B.way_options(way)])
+        return ("\n\n" + tr("About: {parts}", parts=", ".join(parts))) if parts else ""
+
+    def take_way(self, index):
+        """A way out of the launcher's refusal, chosen: the board's options changed as it says (the launcher's own
+        fix; asked first when it is security-relevant), or for a way that is yours to take (the hosts one by one) the
+        part and field where you do it shown. The board is checked again by the change."""
+        if self.ways_state != self.board.state() or index >= len(self.ways):
+            return  # (the board changed since that verdict: the next one says anew)
+        way = self.ways[index]
+        applog.log("INFO", "board", f"a way out of the launcher's refusal: {way['id']}")
+        if not way.get("options"):
+            self.show_option_field(B.way_options(way)[:1] or ["--allow-host"])
+            return
+        if way.get("security") and not confirm(self, way_label(way), way_tip(way), tr("Change the board")):
+            return
+        from .prerequisites import apply_way
+        if not apply_way(self, way["options"]):
+            warn(self, way_label(way), tr("The board could not be changed so; change it yourself: {how}",
+                                         how=printable(way.get("start") or way.get("text") or way["title"])))
+
+    def show_option_field(self, options):
+        """The part that holds the first of OPTIONS selected, its properties shown and the keyboard in that option's
+        field (a list of several kinds: that kind chosen to be added to)."""
+        node = next((n for n in self.board.nodes if n in self.board.included()
+                     and any(o in B.KINDS[n.kind].options for o in options)), None)
+        if node is None or node.id not in self.items:
+            return
+        self.scene.clearSelection()
+        self.items[node.id].setSelected(True)
+        self.view.centerOn(self.items[node.id])
+        self.show_inspector()
+        widget = self.option_fields.get(options[0])
+        if isinstance(widget, LF.ListFields):
+            widget.choose_kind(options[0])
+        if widget is not None and alive(widget):
+            widget.setFocus()
+
     def allow_past_tor(self):
         """The launcher refused a model server of the local network behind Tor and named the --vpn-bypass-tcp it
         needs: after one question, exactly that address and port go into the VPN part."""
@@ -5085,8 +5393,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         if not confirm(self, tr("Past Tor"), tr(
                 "Reach {target} directly, past Tor? Only this address and port of your network: the rest of your "
                 "network stays closed, everything else still goes through Tor, and the connection proxy still checks "
-                "and logs it. Whatever listens there (a model server, your machine) could reach the internet from "
-                "your own address.", target=target), tr("Allow")):
+                "and logs it. Whatever listens there (an LLM server, your machine) could reach the internet from your own address.", target=target), tr("Allow")):
             return
 
         def update():
@@ -5197,8 +5504,10 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             self.untrusted.pop(key, None)
         self.load(board, directory, positioned=True)
         self.undo.resetClean()  # not applied: Apply writes the project file
-        self.show_notice(tr("A clone of {old}: Apply writes .sandbox-ai.json into {new}.",
-                            old=printable(old_directory or tr("this board")), new=printable(directory)), "notice-ok")
+        self.show_notice(tr("A clone of {old}: Apply writes .sandbox-ai.json into {new}.", old=printable(old_directory),
+                            new=printable(directory)) if old_directory else
+                         tr("A clone of this board: Apply writes .sandbox-ai.json into {new}.", new=printable(directory)),
+                         "notice-ok")
         return True
 
     def clone_to_session(self):
@@ -5209,7 +5518,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         controls.name.clear()
         controls.new_name()
         controls.name.setFocus()
-        self.show_notice(tr("Start now starts this setup as the new session {name} (or the name you type).",
+        self.show_notice(tr("Press Start: this setup starts as the new session {name} (or under the name you type).",
                             name=controls.suggestion or "…"), "notice-ok")
         return True
 
@@ -5244,24 +5553,47 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         token = self.live_token
         path, host = workspaces[0].props.get("path"), self.host()
         if host != LOCAL:  # the start of that host whose workspace this is (sandbox-ai list --json there)
+            def remote_mode(found, run):  # its list entry: the security mode now, the one of its start
+                return next((i.record for i in found or [] if i.name == run and isinstance(i.record, dict)), None)
             background(self.sai.host_instances, host, owner=self, timeout=90, work=False,
                        done=lambda found, error: token == self.live_token and error is None and self.live_rows_found(
-                           node, remote_run_for(found, path), host))
+                           node, remote_run_for(found, path), host,
+                           remote_mode(found, remote_run_for(found, path))))
             return
-        background(self.sai.run_for, path, owner=self, timeout=60, work=False,
-                   done=lambda run, error: token == self.live_token and error is None and self.live_rows_found(node, run))
 
-    def live_rows_found(self, node, run, host=LOCAL):
+        def local_run():
+            run = self.sai.run_for(path)
+            record = None
+            if run:
+                with contextlib.suppress(Exception):
+                    record = backend.mode_entry(self.sai.runs().get(run))
+            return run, record
+        background(local_run, owner=self, timeout=60, work=False,
+                   done=lambda found, error: token == self.live_token and error is None and self.live_rows_found(
+                       node, found[0], LOCAL, found[1]))
+
+    def live_rows_found(self, node, run, host=LOCAL, mode=None):
+        """RUN runs this project now (on HOST): said, with its security mode as it is now - MODE: its list entry's
+        mode fields (backend.mode_of_record), "high (was medium at the start)" once `sandbox-ai mode` changed it."""
         if not run:
             return
-        label = plain_label(tr("Live, until the sandbox ends: {run} runs this project now.", run=printable(run))
-                            if host == LOCAL else
-                            tr("Live, until the sandbox ends: {run} runs this project on {host} now.",
-                               run=printable(run), host=printable(host)), role="notice-warn")
+        text = tr("Live, until the sandbox ends: {run} runs this project now.", run=printable(run)) \
+            if host == LOCAL else tr("Live, until the sandbox ends: {run} runs this project on {host} now.",
+                                     run=printable(run), host=printable(host))
+        if backend.mode_of_record(mode)[0]:
+            from . import security_mode
+            text += " " + tr("Security mode: {mode}", mode=security_mode.mode_text(mode, long=True))
+        label = plain_label(text, role="notice-warn")
         self.inspector.addRow(label)
         if node.kind == "devices":
             button = QPushButton(tr("Add these devices to {run} now", run=printable(run)))
             button.clicked.connect(lambda: self.live_devices(run, list(node.props.get("--device", [])), button, host))
+        elif node.kind == "mcp":
+            button = QPushButton(tr("Apply this board's limits to {run} now", run=printable(run)))
+            button.setToolTip(safe_tooltip(tr("Only {run}'s instance of the server restarts with them (sandbox-ai mcp "
+                                              "change): the agent keeps running, a call it has open ends with an "
+                                              "error that says so", run=printable(run))))
+            button.clicked.connect(lambda: self.live_mcp(run, node.props, button, host))
         else:
             button = QPushButton(tr("Apply these limits to {run} now", run=printable(run)))
             button.clicked.connect(lambda: self.live_limits(run, node.props, button, host))
@@ -5300,6 +5632,34 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         add = self.sai.add_device if host == LOCAL else functools.partial(self.sai.add_device, host=host)
         background(lambda: [add(run, d) for d in devices], owner=self, source=button,
                    timeout=300, work=True, done=lambda results, error: self.live_done(tr("Add device"), results, error))
+
+    def live_mcp(self, run, props, button, host=LOCAL):
+        """The MCP part's limits for the running RUN now (sandbox-ai mcp change), asked first; a refusal that names a
+        restart offers it (restart_question)."""
+        name = str(props.get("name") or "")
+        limits = {key: str(value) for key, value in (props.get("limits") or {}).items() if str(value or "").strip()}
+        if not limits:
+            inform(self, tr("Board"), tr("Set a limit on the part first."))
+            return
+        shown = ", ".join(f"{key}={printable(value)}" for key, value in limits.items())
+        if not confirm(self, tr("MCP server"), tr("Restart {run}'s instance of {name} with {limits} now? The agent "
+                                                  "keeps running; a call it has open ends with an error that says so. "
+                                                  "Other starts keep theirs.", run=printable(run),
+                                                  name=printable(name), limits=shown), tr("Apply now")):
+            return
+        background(lambda: self.sai.mcp_change(host, run, name, limits), owner=self, source=button, timeout=900,
+                   work=True, done=lambda result, error: self.live_mcp_done(host, run, result, error))
+
+    def live_mcp_done(self, host, run, result, error):
+        if error is None:
+            inform(self, tr("MCP server"), printable_text(str((result or {}).get("message") or "")))
+            return
+        restart = getattr(error, "restart", None)
+        if restart:
+            from .restart_question import offer_restart
+            offer_restart(self, self.sai, host, run, restart, why=printable_text(str(error)), title=tr("MCP server"))
+            return
+        warn(self, tr("MCP server"), printable_text(str(error)))
 
     def live_limits(self, run, props, button, host=LOCAL):
         values = [props.get(o) for o in ("--memory", "--cpus", "--pids")]
@@ -5376,8 +5736,9 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             if host != self.host():
                 return
             background(lambda: self.sai.host_llm_servers(host, result), timeout=150,
-                       done=lambda found, failed: self.set_llm_servers(found if failed is None else result, host))
-        background(lambda: self.sai.host_llm_endpoints(host), timeout=90, done=listed)
+                       done=self.while_alive(lambda found, failed: self.set_llm_servers(
+                           found if failed is None else result, host)))
+        background(lambda: self.sai.host_llm_endpoints(host), timeout=90, done=self.while_alive(listed))
 
     def llm_server_row(self, node):
         """Beside the agent: the model server it works with, its own provider (cloud) or a registered one as NAME or
@@ -5392,10 +5753,10 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         row = QHBoxLayout(holder)
         row.setContentsMargins(0, 0, 0, 0)
         combo = QComboBox()
-        combo.setToolTip(tr("The agent's own provider (cloud), or a model server of yours (sandbox-ai llm): --llm "
+        combo.setToolTip(tr("The agent's own provider (cloud), or an LLM server of yours (sandbox-ai llm): --llm "
                             "NAME[:MODEL], without --model"))
         only = QCheckBox(tr("only this server"))
-        only.setToolTip(tr("--no-provider-defaults: the agent reaches the model server and nothing else"))
+        only.setToolTip(tr("--no-provider-defaults: the agent reaches the LLM server and nothing else"))
         current = WL.from_board(self.board)
         llm = self.board.first("llm")
         value = WL.llm_value(current["name"], current["model"]) if current else \
@@ -5416,16 +5777,16 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         row.addWidget(picker)
         row.addWidget(only)
         self.llm_picker = picker
-        self.inspector.addRow(tr("Model server"), holder)
+        self.inspector.addRow(tr("LLM server"), holder)
         if self.llm_servers is None:
-            self.inspector.addRow(plain_label(tr("Reading the model servers (sandbox-ai llm list)…"), role="secondary"))
+            self.inspector.addRow(plain_label(tr("Reading the LLM servers (sandbox-ai llm list)…"), role="secondary"))
         elif problem:
             self.inspector.addRow(plain_label(tr(
-                "The model servers of {host} could not be read: {error}",
-                host=tr("this computer") if self.host() == LOCAL else printable(self.host()), error=problem),
-                role="notice-warn", selectable=True))
+                "The LLM servers of this computer could not be read: {error}", error=problem) if self.host() == LOCAL
+                else tr("The LLM servers of {host} could not be read: {error}", host=printable(self.host()),
+                        error=problem), role="notice-warn", selectable=True))
         elif getattr(self, "llm_asking", False):
-            self.inspector.addRow(plain_label(tr("Asking the model servers for their models (sandbox-ai llm models)…"),
+            self.inspector.addRow(plain_label(tr("Asking the LLM servers for their models (sandbox-ai llm models)…"),
                                               role="secondary"))
         self.llm_combo = combo
         return combo
@@ -5444,7 +5805,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             for node in self.board.nodes:
                 if node.id not in before:
                     node.x, node.y = self.free_place(40.0 + B.KINDS[node.kind].column * 260.0, skip=node.id)
-        self.change(tr("Model server"), update)
+        self.change(tr("LLM server"), update)
 
     def model_row(self, node):
         """The agent's model: its models with their versions to choose from, grouped by provider, typing filters them
@@ -5466,14 +5827,13 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             shown = {"named": tr("{model} (named with the server)", model=model),
                      "default": tr("{model} (the default model of {name})", model=model, name=name),
                      "only": tr("{model} (the only model of {name})", model=model, name=name)}.get(
-                source, tr("the default of {name} (the server decides; choose NAME:MODEL to name one)", name=name))
+                source, tr("the default model of {name} (the server decides; choose NAME:MODEL to name one)", name=name))
             combo.blockSignals(True)
             combo.clear()
             combo.addItem(printable(shown), "")
             combo.blockSignals(False)
             combo.setEnabled(False)
-            combo.setToolTip(tr("With a model server the model is the server's: choose NAME:MODEL as the model "
-                                "server"))
+            combo.setToolTip(tr("With an LLM server the model is the server's: choose NAME:MODEL as the LLM server"))
         self.inspector.addRow(tr("Model"), combo)
         self.model_combo = combo
         return combo
@@ -5584,10 +5944,9 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         button = QPushButton(tr("Advanced settings of the model…"))
         button.setCheckable(True)
         button.setAccessibleName(tr("Advanced settings of the model"))
-        button.setToolTip(tr("Temperature, context length, max. output tokens, keeping the model loaded, LM Studio's "
-                             "load settings (Flash Attention, KV cache) and more - only what this server takes - for "
-                             "this board's start, over the server's defaults (Advanced settings… on the LLM servers "
-                             "page)"))
+        button.setToolTip(tr("This board's model settings (temperature, context length, output tokens, keeping the "
+                             "model loaded ...) overriding the server's defaults (Advanced settings… on the LLM "
+                             "servers page); only what this server takes is offered"))
         opened = bool(getattr(self, "agent_llm_open", False) or (llm.props.get("params") or {}))
         button.setChecked(opened)
 
@@ -5712,8 +6071,8 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
                 return
             llm = self.board.first("llm")
             if llm is None or not str(llm.props.get("--llm") or "").strip():
-                raise ValueError(tr("A use case chooses among the models of a server of yours: choose a model "
-                                    "server first (Model server), or add one on the LLM servers page."))
+                raise ValueError(tr("A use case chooses among the models of a server of yours: choose an LLM "
+                                    "server first (LLM server), or add one on the LLM servers page."))
             llm.props[UC.OPTION] = name
         self.change(tr("Use case"), update)
 
@@ -5810,6 +6169,14 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             for index, item in enumerate(items):
                 if item and item in self.forbidden.get(long, set()):
                     widgets.set_row_enabled(widget, index, False)
+            if long == "--browser" and "torbrowser" in items:
+                # Tor Browser only with a VPN profile chosen (a Tor profile: problems() and the launcher say so)
+                from .ui import TOR_BROWSER_TIP, TOR_BROWSER_WHY
+                vpn_node = self.board.first("vpn")
+                chosen = vpn_node is not None and bool(str(vpn_node.props.get("--vpn") or "").strip())
+                index = items.index("torbrowser")
+                widgets.set_row_enabled(widget, index, chosen or str(value) == "torbrowser")
+                widgets.set_row_tip(widget, index, tr(TOR_BROWSER_TIP if chosen else TOR_BROWSER_WHY))
             if long == "--ask":  # the value, not the words shown
                 widget.currentIndexChanged.connect(lambda _i, box=widget: self.set_prop(
                     node_id, long, "" if box.currentText() == str(option.default) else box.currentText()))
@@ -5859,6 +6226,11 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
                 lambda: [n.props.get("path") for n in self.board.of_kind("workspace") if n.props.get("path")],
                 local=lambda: self.host() == LOCAL, agent=lambda: agent.props.get("agent") if agent else "claude")
             column.addWidget(self.rules_tools)
+        elif long == "--decide":  # one drop-down per kind of question (Ask, Allow, Deny)
+            from .decide_field import DecideField
+            widget = DecideField()
+            widget.set_value(value or [])
+            widget.changed.connect(lambda: self.set_prop(node_id, long, widget.value()))
         elif long == "--hide":  # globs: the suggested ones a click away
             lines = LinesEdit(value or [])
             lines.setPlaceholderText(rules_tools.hide_placeholder())
@@ -5997,7 +6369,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             items = [(tr("{name} {version} (in the store)", name=choice["name"], version=choice["version"])
                       if choice["stored"] else
                       tr("{name} {version} (built on the host first, from its publisher's downloads: the start "
-                         "offers it and asks for its license)", name=choice["name"], version=choice["version"])
+                         "offers it and asks for its licence)", name=choice["name"], version=choice["version"])
                       if backend.license_terms(choice["row"]) else
                       tr("{name} {version} (add it first: sandbox-ai toolchain add {value})", name=choice["name"],
                          version=choice["version"], value=choice["value"]), choice["value"])
@@ -6095,9 +6467,9 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         column.addWidget(self.reach_button, 0, Qt.AlignmentFlag.AlignLeft)
         label = QLabel(tr("Opened by other parts"))
         label.setToolTip(safe_tooltip(tr(
-            "What this start will reach because of another part of the board - a toolchain's registries, a Git "
-            "login's server, an API key's host, the model server, an agent feature - as the launcher's check of the "
-            "board says it. Read-only here: change it on the part that opens it.")))
+            "What this start reaches because another part of the board opens it (a toolchain's registry, a Git "
+            "login's server, an API key's host, the LLM server, an agent feature), as the launcher's check says. "
+            "Change it on that part.")))
         self.inspector.addRow(label, holder)
         self.show_reach()
 
@@ -6119,7 +6491,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
                "--toolchain-offline)")))
 
     def toggle_toolchain_registries(self):
-        """The Network part's button: the Toolchains part's "Keep their registries closed" set or cleared."""
+        """The Network part's button: the Toolchains part's "Keep the package registries closed" set or cleared."""
         toolchains = self.board.first("toolchains")
         if toolchains is not None:
             self.set_prop(toolchains.id, "--toolchain-offline", not toolchains.props.get("--toolchain-offline"))
@@ -6143,10 +6515,9 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         box = self.intro_box = QCheckBox(tr("Tell the agent what its sandbox has"))
         box.setChecked(bool(node.props.get("--intro")) or (default and not node.props.get("--no-intro")))
         box.setToolTip(safe_tooltip(tr(
-            "The start writes /sandbox/session/INTRO.md: every folder, toolchain, MCP server, service and device with "
-            "where it is in the sandbox and how to use it - no secret, no host path. The agent is told to read it "
-            "(where it reads its instructions, never in a file of your project); it is written again when something "
-            "is added while the sandbox runs. Off: --no-intro.")))
+            "The start writes /sandbox/session/INTRO.md - each folder, toolchain, MCP server, service and device, "
+            "where it is and how to use it; no secret, no host path - and tells the agent to read it. It is "
+            "rewritten when something is added while the sandbox runs. Off: --no-intro.")))
 
         def changed(on):
             def update():
@@ -6468,6 +6839,14 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             form.addRow("", plain_label(tr("This sandbox-ai has no --llm-param: the server's own parameters "
                                            "hold."), role="notice-warn"))
 
+    def mcp_names_known(self):
+        """mcp_names() as far as it is known now, without asking another host (a chooser filled again when an answer
+        came: asking from there would ask again and again while the host does not answer)."""
+        host = self.host()
+        if host != LOCAL:
+            return list(self.__dict__.get("mcp_known", {}).get(host) or [])
+        return self.mcp_names()
+
     def mcp_names(self):
         """The MCP servers defined on the host the board starts on: this machine's mcp.json, another host's `sandbox-ai
         mcp list --json` (read in the background; [] until then, the inspector shown again after; read again when
@@ -6497,6 +6876,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
                     if known[host] and self.inspected in self.items and \
                             self.board.node(self.inspected).kind == "mcp":
                         self.inspect_timer.start()
+                    self.refill_mcp_combos()  # (a chooser made meanwhile - the part's guide - was empty)
                 background(self.sai.host_mcp_servers, host, owner=self, done=done, timeout=90)
             return list(known[host] or [])
         try:
@@ -6528,7 +6908,45 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         combo.setEditable(True)
         combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         combo.lineEdit().setPlaceholderText(tr("Choose a server…"))
-        names = self.mcp_names()
+        self.fill_mcp_combo(combo, current)
+        # Another host's servers and catalog come later (SSH, in the background): the chooser is filled again then.
+        self.__dict__.setdefault("mcp_combos", []).append(weakref.ref(combo))
+        return combo
+
+    def mcp_state(self):
+        """Where the list of the board's host stands: "reading" (asked, not here yet), "failed" (it did not answer)
+        or "listed" - this machine's always. After mcp_names(), which asks."""
+        host = self.host()
+        if host == LOCAL:
+            return "listed"
+        if self.__dict__.get("mcp_known", {}).get(host) is None:
+            return "reading"
+        return "failed" if host in self.__dict__.get("mcp_failed", {}) else "listed"
+
+    def refill_mcp_combos(self):
+        """Every MCP chooser still shown, filled again with what is known now; what it shows (chosen or typed) stays."""
+        kept = []
+        for ref in self.__dict__.get("mcp_combos", []):
+            combo = ref()
+            if combo is None or not alive(combo):
+                continue
+            kept.append(ref)
+            index = combo.currentIndex()
+            data = combo.itemData(index) if index >= 0 else None
+            text = data if isinstance(data, str) and combo.currentText() == combo.itemText(index) \
+                else combo.currentText()
+            blocked = combo.blockSignals(True)
+            self.fill_mcp_combo(combo, str(text or ""), read=False)
+            combo.blockSignals(blocked)
+        self.mcp_combos = kept
+
+    def fill_mcp_combo(self, combo, current, read=True):
+        """COMBO's rows (see mcp_chooser), CURRENT chosen or typed in. A list that is still on its way, did not come or
+        is empty says so in one row that cannot be chosen: an empty list does not open, and nothing said why (user
+        report 2026-11-26, a Board on another host)."""
+        combo.clear()
+        names = self.mcp_names() if read else self.mcp_names_known()
+        state = self.mcp_state()
         own = sorted(name for name in B.project_servers(self.board) if name not in names)
         for name in names:
             combo.addItem(name, name)
@@ -6538,19 +6956,34 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         if catalog is None or getattr(self, "mcp_catalog_host", LOCAL) != self.host():
             # (read for the host chosen: another host's catalog, not this machine's - what a start adds there)
             catalog = catalog if getattr(self, "mcp_catalog_host", LOCAL) == self.host() else None
-            self.load_mcp_catalog()
+            if read:
+                self.load_mcp_catalog()
+                if getattr(self, "mcp_catalog_host", LOCAL) == self.host():  # (it answered at once)
+                    catalog = getattr(self, "mcp_catalog_names", None)
         for name in sorted(set(catalog or ()) - set(names) - set(own)):
             index = combo.count()
             combo.addItem(tr("{name} (catalog: added at the start, asked first)", name=name), name)
             combo.setItemData(index, tr("Not added on this host yet: Start adds it from its catalog after asking (or the "
                                         "MCP page now)"), Qt.ItemDataRole.ToolTipRole)
-        index = combo.findData(current)
+        note = None
+        if state == "reading":
+            note = tr("Reading the MCP servers of {host}…", host=printable(self.host()))
+        elif state == "failed" and not names:
+            note = tr("The MCP servers of {host} could not be read: type a name, or open this again in a minute",
+                      host=printable(self.host()))
+        elif combo.count() == 0 and catalog is not None:
+            note = tr("No MCP server yet: the MCP servers page adds one")
+        elif combo.count() == 0:
+            note = tr("Reading the catalogs…")
+        if note:
+            combo.addItem(note)
+            widgets.set_row_enabled(combo, combo.count() - 1, False, selectable=False)  # (said, not chosen)
+        index = combo.findData(current) if current else -1
         if index >= 0:
             combo.setCurrentIndex(index)
         else:
             combo.setCurrentIndex(-1)
             combo.setEditText(current)
-        return combo
 
     def load_mcp_catalog(self):
         """The catalogs' entries of the board's host (sandbox-ai mcp catalog: a command, so in the background), once per
@@ -6581,6 +7014,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
                 for key in (entry.get("id"), entry.get("name")) if isinstance(key, str)}
             if self.inspected in self.items and self.board.node(self.inspected).kind == "mcp":
                 self.inspect_timer.start()
+            self.refill_mcp_combos()
         background(read, owner=self, done=done, timeout=180)
 
     # -- projects --
@@ -6674,7 +7108,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             return False
         if self.dirty_for(None) and self.directory is not None and not self.may_discard_unnamed():
             return False
-        old = self.remote_project[1] if self.remote_project else (self.directory or tr("this board"))
+        old = self.remote_project[1] if self.remote_project else self.directory
         untrusted = self.untrusted.get(self.key_of(self.directory))
         board = B.Board.from_state(self.board.state())
         for node in board.of_kind("workspace"):
@@ -6695,7 +7129,10 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         self.show_folder()
         self.show_notice(tr("A clone of {old}: on {host} it starts with {new} as its workspace, as shown (Apply "
                             "writes project files on this machine only).", old=printable(old), host=printable(host),
-                            new=printable(folder)), "notice-ok")
+                            new=printable(folder)) if old else
+                         tr("A clone of this board: on {host} it starts with {new} as its workspace, as shown (Apply "
+                            "writes project files on this machine only).", host=printable(host), new=printable(folder)),
+                         "notice-ok")
         return True
 
     def open_remote_project(self, folder=None):
@@ -6762,8 +7199,8 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         """True if the board of no project folder (key "") may be replaced: shown or kept, nothing unapplied, or the
         human agrees."""
         if ask_first(self, "board-discard", tr("Changes not applied"),
-                     tr("The board of {path} has changes that are not applied. Drop them?",
-                        path=tr("the new board")), tr("Drop the changes"), reject=tr("Keep them")):
+                     tr("The new board has changes that are not applied. Drop them?"), tr("Drop the changes"),
+                     reject=tr("Keep them")):
             return True
         self.show_unnamed()  # (kept: shown, so that what is kept can be seen, applied or dropped)
         return False
@@ -6842,6 +7279,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             return False
         self.autosave()
         self.stash()
+        self.active_left()
         self.board, self.undo, self.directory = session["board"], session["stack"], None
         self.remote_project = session.get("remote")
         self.undo_group.setActiveStack(self.undo)
@@ -6864,7 +7302,8 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         crash or a restart loses nothing). Projects not opened in this run keep what they had."""
         sessions = dict(self.sessions)
         self.stash()
-        sessions[self.key_of(self.directory)] = self.sessions[self.key_of(self.directory)]
+        if self.key_of(self.directory) in self.sessions:  # (an active board shown: its project's saved one, if kept)
+            sessions[self.key_of(self.directory)] = self.sessions[self.key_of(self.directory)]
         boards = {}
         for key, session in sessions.items():
             if not alive(session["stack"]) or (not key and session["stack"].isClean()):
@@ -7416,8 +7855,12 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             self.show_notice(tr("Saved into your preset {name}.", name=printable(preset.title)), "notice-ok")
             return "preset"
         if self.project_folder() and self.host() == LOCAL:  # (another host's board: no project file of this machine)
-            applog.log("INFO", "board", f"Save: into the project file of {printable(self.project_folder())} (Apply)")
-            return "project" if self.apply() else None
+            applog.log("INFO", "board", f"Save: into the project file of {printable(self.project_folder())} (Apply)"
+                       + (" - the active board of a session" if self.active is not None else ""))
+            written = self.apply(lead=self.save_lead())
+            if written and self.active is not None:
+                self.active["saved_now"] = True  # (the saved board is this one now: Show the saved board reads it)
+            return "project" if written else None
         applog.log("INFO", "board", "Save: no folder and no preset of yours: as a new preset (Save as preset…)")
         return "preset" if self.save_as_preset() is not None else None
 
@@ -7533,7 +7976,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
 
     def prerequisite_argv(self):
         """The launcher options the board starts with (what prerequisites.Prerequisites reads its needs from)."""
-        return B.launcher_argv(self.sai, self.board, local=self.host() == LOCAL)
+        return B.launcher_argv(self.sai, self.board, local=self.host() == LOCAL, rules_there=self.rules_there())
 
     def prerequisite_agent(self):
         return B.values(self.board)[0]
@@ -7542,7 +7985,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         """With the Team part: every member's agent (each with the team's options and its own), all on the board's
         host - asked for before team start runs there, as a single start's agent is; else the board's agent and those
         --with."""
-        values = B.team_values(self.sai, self.board, local=self.host() == LOCAL) \
+        values = B.team_values(self.sai, self.board, local=self.host() == LOCAL, rules_there=self.rules_there()) \
             if B.team_node(self.board) is not None else None
         if not values:
             return super().prerequisite_login_agents()
@@ -7557,7 +8000,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
     def prerequisite_own_servers(self):
         return set(B.project_servers(self.board))
 
-    def prerequisite_apply_options(self, add, remove):
+    def prerequisite_apply_options(self, add, remove, flags=()):
         """A way to start chosen in the prerequisites' question (the launcher's plan: an agent beside the lead for
         --with claude, the Cairn part's workers for --cairn-workers): the board's start line changed so and put
         onto the board's own parts (take_start: an agent part made, the Cairn part's workers set - one step of
@@ -7568,7 +8011,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             return False
         try:
             agent, argv, agent_args = B.start_argv(self.sai, self.board)
-            wanted = changed_options(argv, add, remove)
+            wanted = changed_options(argv, add, remove, flags)
             serial = self.board.serial
             if self.take_start(agent, wanted, agent_args):
                 # (the same start, changed as chosen: what it is about stays - its preparation goes on with it)
@@ -7580,7 +8023,8 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             return False
         words = [piece for word in map(str, now) for part in (word.split("=", 1) if word.startswith("--") else [word])
                  for piece in ([part] if part.startswith("--") else part.split(","))]  # (--with a,b: each its word)
-        applied = all(word in words for word in add) and (bool(add) or not any(word in words for word in remove))
+        applied = all(word in words for word in add) and (bool(add) or not any(word in words
+                                                                            for word in [*remove, *flags]))
         applog.log("INFO", "board", f"the chosen way to start put onto the board: {' '.join(add) or '-'}"
                    + ("" if applied else " - not as asked: the ways are said"))
         return applied
@@ -7597,6 +8041,51 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
 
     def prerequisite_context(self):
         return (self.host(), self.board.serial, str(getattr(self, "directory", "") or ""))
+
+    def keep_lineage(self):
+        """The board shown was made by an edit of this page (change, a step of Undo): its number is noted as the
+        board it came from (identity_of)."""
+        if self.board.lineage != self.board.serial:
+            self.__dict__.setdefault("board_lineages", {})[self.board.serial] = self.board.lineage
+
+    def identity_of(self, context):
+        """CONTEXT (host, board number, folder) with the number of the board it was made from by an edit: the same
+        board across a part moved or an Undo. A number no edit of this page made (another board loaded, a preset,
+        another project's tab) stays itself: another start."""
+        if not (isinstance(context, tuple) and len(context) == 3):
+            return context
+        host, serial, directory = context
+        return (host, self.__dict__.get("board_lineages", {}).get(serial, serial), directory)
+
+    def prerequisite_label(self):
+        folder = self.directory or (self.remote_project[1] if self.remote_project else "")
+        if not folder:
+            return tr("the board without a folder") if self.host() == LOCAL else \
+                tr("the board without a folder on {host}", host=printable(self.host()))
+        return tr("the board of {folder}", folder=printable(folder)) if self.host() == LOCAL else \
+            tr("the board of {folder} on {host}", folder=printable(folder), host=printable(self.host()))
+
+    def start_waits(self):
+        """What a Start waits for on the Board itself, in words (None: nothing): the launcher's check asked again, your
+        images read, team start's check (start_under_way)."""
+        if getattr(self, "after_check", None) is not None:
+            return tr("the launcher's check of the board")
+        if getattr(self, "after_images", None) is not None:
+            return tr("your images being read")
+        if getattr(self, "after_team_check", None) is not None:
+            return tr("team start's check of the team")
+        return None
+
+    def changed_while_waiting(self, what):
+        """A Start that waited for WHAT does not go on: the board or its host changed meanwhile. Said when the start
+        was promised to go on (its preparation's tab), else only logged as before."""
+        promise = self.promised() or next(iter((self.__dict__.get("start_promises") or {}).values()), None)
+        why = tr("the board was changed while {what}: press Start to start it as it is now.", what=what)
+        if promise is None:
+            applog.log("INFO", "board", f"not started: {why}")
+            return None
+        self.start_not_continued(promise.context, why, [(tr("Start it now"), self.raw_start_of(promise.context))])
+        return None
 
     def say_left_to_fill(self):
         """The placeholders still to fill in, by the preset's names for them (the parts are outlined in red)."""
@@ -7770,6 +8259,20 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         remote = host != LOCAL
         self.host_failed = {key: when for key, when in self.host_failed.items() if key[0] != host}  # asked again
         self.check_pending = self.check_running  # an answer for the host before is dropped; this one's after it
+        # What the launcher of the host before said of this very board (its findings, the buttons of its refusal) is
+        # not this host's: gone until this host's own check comes.
+        self.launcher_found, self.tools_found, self.launcher_state, self.tools_state = [], [], None, None
+        self.launcher_refusal = (None, None, None)
+        # (nor its dry run's plan: it is keyed by the board alone, and this very board on the host before showed its
+        # registries and what its parts open in the Toolchains and Network parts until this host's check came)
+        self.plan_found = (None, None)
+        self.offered_keys, self.build_commands, self.bypass_target = [], [], None
+        for button in (self.secret_button, self.build_button, self.bypass_button):
+            button.hide()
+        self.show_ways([])
+        self.fill_findings()
+        self.show_toolchain_needs()
+        self.show_reach()
         self.apply_button.setEnabled(not remote)
         self.apply_button.setToolTip(safe_tooltip(tr("Apply writes the project file on this machine; on {host} the board starts "
                                         "as it is (--no-config)", host=printable(host)) if remote else
@@ -7900,11 +8403,14 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         services = [n for n in self.board.included() if n.kind == "service" and not n.props.get("raw")]
         if services and getattr(self, "user_images_failed", False):
             # (not read: no service's image could be checked - the start would only be refused by the launcher)
+            name = printable(services[0].props.get("name") or "?")
             found.append(B.Problem("error", tr(
+                "Your images on this computer could not be read (sandbox-ai images list), so the image of the service "
+                "{name} is not checked: look at the Images page, Your images, then start again.", name=name)
+                if self.host() == LOCAL else tr(
                 "Your images on {host} could not be read (sandbox-ai images list), so the image of the service "
                 "{name} is not checked: look at the Images page, Your images, then start again.",
-                host=tr("this computer") if self.host() == LOCAL else printable(self.host()),
-                name=printable(services[0].props.get("name") or "?")), services[0].id))
+                host=printable(self.host()), name=name), services[0].id))
         if getattr(self, "launcher_state", None) == self.board.state():
             found += [p for p in getattr(self, "launcher_found", []) if p.level == "error"]
         return found
@@ -7932,6 +8438,10 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         # against the version trusted LAST (never against the file in the folder: the agent may have written it).
         intro = tr("Write {path} with this content and trust exactly it? The details show the changes against the "
                    "version you trusted last, and the whole file.", path=f"{main}/.sandbox-ai.json")
+        left = B.left_out_of_file(self.sai, self.board)
+        if left:  # (the board and its starts have them; the launcher refuses a project file that holds them)
+            intro += "\n\n" + tr("Not written into the file, which cannot hold them (a start of this board still "
+                                  "passes them): {options}", options=printable("; ".join(left)))
         question, details = PT.question(self.sai, main, document, (lead + "\n\n" + intro) if lead else intro)
         # Trusted, the file's options apply at every later start of the project: asked first (Cancel the default).
         if not ask_first(self, "project-trust", tr("Write and trust"), question, tr("Write and trust"), details=details):
@@ -7945,6 +8455,14 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         """The project file was written (ERROR: not). AT: (the undo stack, its index) of the board written - a board
         changed since, or another project's shown by now, is not marked as applied (what changed is no draft then,
         and would be lost)."""
+        if isinstance(error, backend.WrittenNotTrusted):  # (the file is there: only the trust is missing)
+            warn(self, tr("Written, not trusted"), tr(
+                "The project file is written, but it could not be trusted, so the launcher will not read it: {why} "
+                "Apply again once that is fixed.", why=printable_text(error)))
+            if then is not None:
+                warn(self, tr("Not started"), tr("The project file is not trusted, so the start that needs it "
+                                                 "did not happen."))
+            return
         if error is not None:
             warn(self, tr("Not written"), printable_text(error))
             if then is not None:
@@ -7986,7 +8504,8 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         self.read_host_options(self.host(), agent, now=True)  # on demand, also after a failed read
         asked = self.dry_run_asked()
         background(self.sai.host_dry_run, self.host(), agent,
-                   B.check_argv(self.sai, self.board, local=self.host() == LOCAL), owner=self,
+                   B.check_argv(self.sai, self.board, local=self.host() == LOCAL, rules_there=self.rules_there()),
+                   owner=self,
                    source=[self.dry_button, *([also] if also is not None else [])], timeout=120,
                    done=lambda result, error: self.dry_run_done(result, error, asked))
 
@@ -8003,6 +8522,9 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         plan, message = result if error is None else (None, str(error))
         if isinstance(error, backend.HostUnreachable):  # no answer of that host: no refusal of its launcher
             warn(self, tr("{host} does not answer", host=printable(error.host)), lead + printable_text(message))
+            return
+        if isinstance(error, TimeoutError):  # (no answer in time: nothing was refused)
+            warn(self, tr("The launcher did not answer") + suffix, lead + printable_text(message))
             return
         if plan is None:
             warn(self, tr("The launcher refused these options") + suffix, lead + printable_text(message))
@@ -8021,6 +8543,8 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
                    + (" in a tab of the app" if embedded else "")
                    + ("" if recheck else " (after the launcher's check)"))
         self.starting_session = session or None  # (the login check asks whether that session has a login of its own)
+        if not self.agent_chosen_first(lambda: self.start(embedded, session, recheck)):
+            return False
         if B.placeholders(self.board) and not self.fill_in():  # asked for, by name, before anything else
             applog.log("INFO", "board", "not started: the board's placeholders are not all filled in")
             self.say_left_to_fill()
@@ -8029,6 +8553,9 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             applog.log("INFO", "board", "the start waits for your images (sandbox-ai images list): its services' "
                                         "images are checked first")
             return False
+        if self.adopt_refused_servers():
+            applog.log("INFO", "board", "the start goes on with the project's own MCP servers read from its project "
+                                        "file")
         errors = self.errors()
         found = getattr(self, "launcher_found", [])
         if busy_now(self) and all(problem in found for problem in errors) and \
@@ -8041,12 +8568,17 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         # The launcher refused only MCP servers the board uses that its host has not (yet): they are added from their
         # catalogs below - asked first, as for a preset - and the start goes on then. That refusal alone used to be
         # all a Start did ("Unknown MCP server: playwright, radare2 ..."; user report 2026-11-19).
-        held = errors if errors and all(problem in found for problem in errors) and \
-            self.unknown_servers_only(errors) else []
+        # (2026-11-29) ... and any other refusal of the launcher about the board's MCP servers (an image Podman no
+        # longer has, a server a catalog lists under another name): what its host's plan of the start offers for it
+        # is asked about with the rest, at once - the refusal itself is said only when nothing of it can be made.
+        held = errors if errors and all(problem in found for problem in errors) else []
         if held:
             errors = []
-            applog.log("INFO", "board", "the launcher's check refused MCP servers its host has not: they are read "
-                                        "and added there first (asked), then the start goes on")
+            applog.log("INFO", "board", "the launcher's check refused what the board's MCP servers need on its host: "
+                                        "what is missing there is read and made first (asked), then the start goes "
+                                        "on" if self.unknown_servers_only(held) else
+                       "the launcher's check refused the board's MCP servers: what its host's plan offers for it is "
+                       "read and asked about first")
         if errors and recheck and all(problem in found for problem in errors):
             # Only what the launcher's last check refused - an image not built, an MCP server not added: it may be
             # there by now (built in a terminal meanwhile), and the check ran when the board last changed. Checked
@@ -8054,7 +8586,8 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             state, host = self.board.state(), self.host()
             # (only the board the human started: one changed or another host meanwhile is not started by itself)
             self.after_check = lambda: self.start(embedded, session, recheck=False) \
-                if self.board.state() == state and self.host() == host else None
+                if self.board.state() == state and self.host() == host else \
+                self.changed_while_waiting(tr("the launcher's check ran"))
             self.show_notice(tr("The launcher checks the options…"))
             applog.log("INFO", "board", "the start waits for the launcher's check again (its last check refused: "
                        + "; ".join(applog.redact(p.text)[:200] for p in errors) + ")")
@@ -8093,11 +8626,12 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
                                              "there (sandbox-ai mcp list).", names=", ".join(servers),
                                              host=printable(host)))
             return False
-        if B.project_rules(self.board) is not None and host != LOCAL:
-            warn(self, tr("Not started"), tr("The board has the project's own ruleset (.sandbox-ai.json \"rules\"): "
-                                             "it holds only for starts on this machine. On {host}, give it as a "
-                                             "ruleset file there (--rules FILE), or start on this machine.",
-                                             host=printable(host)))
+        if B.project_rules(self.board) is not None and host != LOCAL and self.rules_there(host) is None:
+            # The project's own ruleset goes to that host first, over its SSH connection (rules receive there), and
+            # holds there as --rules; then the start goes on. Before, the board was refused for another host (user
+            # report 2026-11-29: "warum kann das auf einem anderen host nicht gestartet werden").
+            self.rules_failed.pop((host, B.rules_digest(B.project_rules(self.board))), None)  # (tried again)
+            self.send_rules(host, then=lambda: self.start(embedded, session, recheck), starting=True)
             return False
         # What it needs on the host (an identity, an image variant, a VPN profile, MCP servers) made last, once every
         # check above passed - nothing is made for a start that is refused anyway; then the start goes on.
@@ -8113,12 +8647,16 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             if recheck:
                 state, host = self.board.state(), self.host()
                 self.after_check = lambda: self.start(embedded, session, recheck=False) \
-                    if self.board.state() == state and self.host() == host else None
+                    if self.board.state() == state and self.host() == host else \
+                    self.changed_while_waiting(tr("the launcher's check ran"))
                 self.show_notice(tr("The launcher checks the options…"))
                 applog.log("INFO", "board", "the MCP servers the launcher refused are there now: checked again")
                 self.check()
                 return False
-            self.say_held(held)
+            if self.unknown_servers_only(held):
+                self.say_held(held)
+            else:  # (nothing sandbox-ai makes lifts it: the launcher's words, each on its part)
+                self.say_not_started(held)
             return False
         if self.shared_unasked(lambda: self.start(embedded, session, recheck)):
             applog.log("INFO", "board", "the start waits: the board's wildcards below a shared service are asked about "
@@ -8188,7 +8726,8 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         project defines (SERVERS), else exactly the board."""
         if servers:
             return self.start_from_project_file(servers, embedded, session)
-        return self.run_start(B.launcher_argv(self.sai, self.board, local=self.host() == LOCAL), embedded, session)
+        return self.run_start(B.launcher_argv(self.sai, self.board, local=self.host() == LOCAL,
+                                              rules_there=self.rules_there()), embedded, session)
 
     def say_held(self, held):
         """Not started: the launcher still refuses MCP servers its host has not (HELD), after the host was read and
@@ -8216,6 +8755,10 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         """What the start's preparation made on HOST is there now: the MCP servers listed for it are read again."""
         self.__dict__.get("mcp_known", {}).pop(host, None)
         self.__dict__.get("mcp_read_at", {}).pop(host, None)
+        # (the launcher's verdict under the board is from before: a refusal of what is there now would stay red
+        # until the next edit - checked again, in a moment)
+        if host == self.host():
+            self.check_timer.start(0)
 
     def unknown_servers_only(self, errors):
         """Whether every one of ERRORS is the launcher's refusal of MCP servers the board uses and its host has not
@@ -8238,10 +8781,106 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
                 or getattr(self, "images_just_read", False):
             return False
         state, host = self.board.state(), self.host()
-        self.after_images = lambda: then() if self.board.state() == state and self.host() == host else None
+        self.after_images = lambda: then() if self.board.state() == state and self.host() == host else \
+            self.changed_while_waiting(tr("your images were read"))
         self.show_notice(tr("Reading your images (sandbox-ai images list)…"))
         self.load_user_images()
         return True
+
+    def rules_there(self, host=None):
+        """The file the project's ruleset (B.project_rules) was copied to on HOST (default: the board's host), as it
+        is now (its digest), for that host's --rules; None on this machine (rules_argv makes its copy), without one,
+        and while it is not copied there."""
+        host = host or self.host()
+        rules = B.project_rules(self.board)
+        if host == LOCAL or rules is None:
+            return None
+        return self.__dict__.setdefault("rules_sent", {}).get((host, B.rules_digest(rules)))
+
+    @property
+    def rules_failed(self):
+        """{(host, digest): why} of the copies of the project's ruleset that failed (tried again at Start)."""
+        return self.__dict__.setdefault("rules_failed_", {})
+
+    def rules_wait(self, host):
+        """True when the check of the board on HOST waits for the project's ruleset to be copied there (sent now, the
+        check runs again then) or cannot run because that failed (said in the verdict); False: nothing to wait for."""
+        rules = B.project_rules(self.board)
+        if host == LOCAL or rules is None or self.rules_there(host) is not None:
+            return False
+        failed = self.rules_failed.get((host, B.rules_digest(rules)))
+        if failed is not None:
+            self.verdict.setText(tr("The project's ruleset could not be copied to {host}: {error}",
+                                    host=printable(host), error=printable_text(failed)[-400:]))
+            self.verdict.setProperty("role", "notice-error")
+            self.verdict.style().unpolish(self.verdict)
+            self.verdict.style().polish(self.verdict)
+            return True
+        self.verdict.setText(tr("Copying the project's ruleset to {host}…", host=printable(host)))
+        self.send_rules(host, then=self.check)
+        return True
+
+    def send_rules(self, host, then=None, starting=False):
+        """Copy the project's ruleset to HOST (backend.host_receive_rules: over the host's SSH connection, kept there
+        as a file of the user's outside every workspace) in the background; THEN once it is there. One line in the log
+        and one on the Board say where; a failure is said in the verdict (STARTING: in a message too) and kept until
+        the next Start tries again."""
+        rules = B.project_rules(self.board)
+        if rules is None or host == LOCAL:
+            if then is not None:
+                then()
+            return
+        key = (host, B.rules_digest(rules))
+        sending = self.__dict__.setdefault("rules_sending", {})  # {key: [(THEN, STARTING) of each who waits for it]}
+        if key in sending:  # (being copied: a Start meanwhile waits for that copy, and is told if it fails)
+            sending[key].append((then, starting))
+            return
+        sending[key] = [(then, starting)]
+
+        def done(path, error):
+            waiting = sending.pop(key, [])
+            if error is not None:
+                self.rules_failed[key] = str(error)
+                applog.log("WARNING", "board", f"the project's ruleset could not be copied to {printable(host)}: "
+                                               f"{applog.error_text(error)}")
+                if any(starting_ for _, starting_ in waiting):
+                    warn(self, tr("Not started"), tr("The project's ruleset could not be copied to {host}: {error}",
+                                                     host=printable(host), error=printable_text(str(error))[-400:]))
+                if host == self.host():
+                    self.rules_wait(host)  # (the verdict says it)
+                return
+            self.__dict__.setdefault("rules_sent", {})[key] = path
+            applog.log("INFO", "board", f"the project's ruleset was copied to {printable(host)} ({printable(path)}): "
+                                        "the board's starts there get it as --rules")
+            self.show_notice(tr("The project's ruleset was copied to {host} ({path}): it holds there as --rules.",
+                                host=printable(host), path=printable(path)), "notice-ok")
+            if host == self.host():
+                for then_, _ in waiting:
+                    if then_ is not None:
+                        then_()
+        background(self.sai.host_receive_rules, host, rules, owner=self, timeout=90,
+                   what=f"copying the project's ruleset to {host} (sandbox-ai rules receive there)", done=done)
+
+    def agent_chosen_first(self, then):
+        """True when the board's agent is one of this sandbox-ai's; else the agents are offered to choose from (the
+        board names none - a project file, a saved board or a start record without one - or one it has not): the one
+        chosen goes onto the board (one step of Undo) and THEN goes on; False then, and when none is chosen. Never a
+        start whose agent is "" (user report 2026-11-29: "sandbox-ai: unknown command ''")."""
+        node = self.board.first("agent")
+        agent = str(node.props.get("agent", "claude")) if node is not None else "claude"
+        agents = list(getattr(self.sai, "agents", ()) or ())
+        if node is None or agent in agents or not agents:
+            return True
+        applog.log("INFO", "board", f"not started yet: the board's agent is {printable(agent) or 'empty'}, none of "
+                                    "this sandbox-ai's: the agents are offered")
+        text = backend.no_agent_text() if not agent.strip() else tr(
+            "{agent} is not an agent of this sandbox-ai: choose the agent yourself.", agent=printable(agent))
+        chosen = choose(self, tr("Choose an agent"), text, [(name, name) for name in agents], cancel=tr("Close"))
+        if chosen is None:
+            return False
+        self.change(tr("Change {name}", name=tr("Agent")), lambda: B.switch_agent(node.props, chosen))
+        then()
+        return False
 
     def say_not_started(self, errors):
         """Not started, and why (ERRORS); one about a service's image offers the Images page (Your images)."""
@@ -8267,13 +8906,22 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         if recheck:
             board_state, board_host = self.board.state(), self.host()
             self.after_check = lambda: self.start(embedded, session, recheck=False) \
-                if self.board.state() == board_state and self.host() == board_host else None
+                if self.board.state() == board_state and self.host() == board_host else \
+                self.changed_while_waiting(tr("the launcher's check ran"))
             self.show_notice(tr("The launcher checks the options…"))
             applog.log("INFO", "board", "the start waits for the launcher's check again (its last check refused: "
                        + applog.redact(refusal)[:200] + ")")
             self.check()
             return True
         applog.log("INFO", "board", "not started: the launcher refuses the board: " + applog.redact(refusal)[:300])
+        ways = self.ways if self.ways_state == self.board.state() else []
+        if ways:  # (its ways out as answers: the board changed as the chosen one says, then checked again)
+            chosen = choose(self, tr("Not started"), tr("The launcher refuses: {message}", message=refusal)
+                            + self.ways_about(ways), [(str(index), way_label(way)) for index, way in enumerate(ways)],
+                            cancel=tr("Close"))
+            if chosen is not None:
+                self.take_way(int(chosen))
+            return True
         warn(self, tr("Not started"), refusal)
         return True
 
@@ -8281,6 +8929,9 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         """The board came from the untrusted project file PATH of this machine and starts on another host: asked first
         (Cancel the default) whether exactly the board shown may start there - the file itself is neither written
         nor trusted (Apply is this machine's), and nothing of it is read on that host."""
+        asked = (self.board.state(), self.host(), str(path))
+        if self.__dict__.get("untrusted_host_asked") == asked:  # (this start came round again: said yes to it already)
+            return True
         host = printable(self.host())
         hidden = self.hidden_settings()
         text = tr(
@@ -8293,7 +8944,10 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
             if any(PT.WARN in line for line in hidden):
                 text += "\n\n" + tr("Lines marked {mark} weaken the sandbox: trust them only if you chose them.",
                                      mark=PT.WARN)
-        return ask_first(self, "project-trust", tr("Start on {host}", host=host), text, tr("Start as shown"))
+        if not ask_first(self, "project-trust", tr("Start on {host}", host=host), text, tr("Start as shown")):
+            return False
+        self.untrusted_host_asked = asked
+        return True
 
     def hidden_settings(self):
         """Lines naming what a start of the board passes that no part of the board shows: the project file's own keys
@@ -8317,6 +8971,10 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
         try:
             agent, _, agent_args = B.values(self.board, self.sai)
             host = self.host()
+            if session and not backend.session_of_start(options, session):
+                applog.log("INFO", "board", "the start is a probe (--probe) or a dry run: it starts no session, so it "
+                                            f"goes without the session name {printable(session)}")
+                session = None
             bridged = B.bridge_nodes(self.board) and any(str(n.props.get("peer") or "").strip()
                                                          for n in B.bridge_nodes(self.board))
             name = None
@@ -8346,7 +9004,7 @@ class BoardPage(Prerequisites, SessionStart, TeamStart, QWidget):
                     getattr(self.sai, "forget_host_options", lambda name: None)(host)  # (kept by the backend too)
                     background(self.sai.host_launch_options, host, agent, timeout=90,
                                what=f"reading again which options the sandbox-ai on {host} takes for {agent}",
-                               done=again)
+                               done=self.while_alive(again))
                     return True
                 if unknown:
                     warn(self, tr("Not started"), tr("The sandbox-ai on {host} does not know these options: {list}. "

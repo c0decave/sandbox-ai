@@ -671,7 +671,7 @@ def test_sandbox_logs_and_approvals(tmp_path):
     push = next(r for r in network if r["details"].get("event") == "push")
     assert push["summary"].startswith("push REFUSED: refs/heads/main") and push["details"]["verdict"] == "denied"
     approvals = by_kind(records, "approval")
-    assert approvals[0]["summary"] == "allow (run): look up pypi.org"
+    assert approvals[0]["summary"] == "allow (run): look up pypi.org (allowing opens HTTPS (port 443) of its addresses only)"
     assert approvals[1]["details"]["answer"] == "unanswered"  # still open when the run ended
     assert len(summaries) == len({r["id"] for r in records})
 

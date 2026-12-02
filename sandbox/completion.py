@@ -15,16 +15,15 @@ canaries), hosts, MCP servers, LLM servers, VPN profiles, kits and secrets. Path
 
 Standard library only.
 """
-import argparse
-import contextlib
-import importlib.util
-import io
+import marshal
 import os
-from pathlib import Path
-import runpy
+import stat
 import sys
 
-HERE = Path(__file__).resolve().parent
+# Nothing else is imported here: a Tab press (`__complete`) is answered from the snapshot of the command's parser
+# (snapshot_of, below) with os, sys and marshal only - argparse, pathlib, runpy, contextlib and io (together some
+# 10 ms) are imported where a parser is really built or a name is looked up (lazy(), and __getattr__ for HERE and Path).
+HERE_TEXT = os.path.dirname(os.path.realpath(__file__))
 FILES, DIRS = "__files__", "__dirs__"  # tell the script to complete paths
 AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi")
 OTHER_COMMANDS = ("build", "update", "version", "help")
@@ -37,9 +36,34 @@ class Captured(Exception):
         self.parser = parser
 
 
+def lazy(name):
+    """The stdlib module NAME, imported when first needed (argparse, pathlib, runpy, contextlib, io)."""
+    return __import__(name)
+
+
+def path_class():
+    return lazy("pathlib").Path
+
+
+def here():
+    return path_class()(HERE_TEXT)
+
+
+def __getattr__(name):  # HERE (a Path) and Path: made when something asks for them, not at import
+    if name in ("HERE", "Path"):
+        globals()["Path"], globals()["HERE"] = path_class(), here()
+        return globals()[name]
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def module(name):
-    spec = importlib.util.spec_from_file_location(f"sandbox_{name}_for_completion", HERE / f"{name}.py")
-    loaded = importlib.util.module_from_spec(spec)
+    try:  # (what importlib.util re-exports: its import is contextlib, functools, collections - 3 ms)
+        from _frozen_importlib import module_from_spec
+        from _frozen_importlib_external import spec_from_file_location
+    except ImportError:  # not CPython
+        from importlib.util import module_from_spec, spec_from_file_location
+    spec = spec_from_file_location(f"sandbox_{name}_for_completion", os.path.join(HERE_TEXT, f"{name}.py"))
+    loaded = module_from_spec(spec)
     spec.loader.exec_module(loaded)
     return loaded
 
@@ -69,6 +93,8 @@ def parser_of(command):
     script, *prefix = table[command]
     if script == "agent_sandbox.py":
         return module("agent_sandbox").build_parser()
+    argparse, contextlib, io, runpy = lazy("argparse"), lazy("contextlib"), lazy("io"), lazy("runpy")
+    here_path = HERE_TEXT
     original = {name: getattr(argparse.ArgumentParser, name) for name in PARSE_METHODS
                 if hasattr(argparse.ArgumentParser, name)}
 
@@ -77,10 +103,10 @@ def parser_of(command):
     argv = sys.argv
     for name in original:
         setattr(argparse.ArgumentParser, name, capture)
-    sys.argv = [str(HERE / script), *prefix, "--help"]
+    sys.argv = [os.path.join(here_path, script), *prefix, "--help"]
     try:
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            runpy.run_path(str(HERE / script), run_name="__main__")
+            runpy.run_path(os.path.join(here_path, script), run_name="__main__")
     except Captured as found:
         parser = found.parser
         # A prefix (starts.py list, attach ...) is the script's own first word: complete below it.
@@ -102,9 +128,36 @@ def parser_of(command):
     return None
 
 
+# What of argparse's action classes the completion asks about (isinstance, by name: an action of the snapshot has no
+# class of argparse's): kinds_of(action) lists which of them it is an instance of.
+FLAG_KINDS = ("_StoreTrueAction", "_StoreFalseAction", "_CountAction", "_StoreConstAction", "_AppendConstAction",
+              "_HelpAction", "_VersionAction")
+KIND_NAMES = ("_SubParsersAction", *FLAG_KINDS)
+REMAINDER = "..."  # argparse.REMAINDER
+
+
+def kinds_of(action):
+    """The names of KIND_NAMES that ACTION is an instance of (an action of argparse's, or of a snapshot)."""
+    found = getattr(action, "kinds", None)
+    if found is None:
+        argparse = lazy("argparse")
+        found = tuple(name for name in KIND_NAMES if isinstance(action, getattr(argparse, name)))
+    return found
+
+
+def is_sub(action):
+    return "_SubParsersAction" in kinds_of(action)
+
+
+def path_typed(action):
+    """The action's type is pathlib.Path (the snapshot says so: it keeps no types)."""
+    found = getattr(action, "path_typed", None)
+    return action.type is path_class() if found is None else found
+
+
 def subparsers(parser):
     for action in parser._actions:
-        if isinstance(action, argparse._SubParsersAction):
+        if is_sub(action):
             return dict(action.choices)
     return {}
 
@@ -114,13 +167,195 @@ def options(parser):
 
 
 def positionals(parser):
-    return [a for a in parser._actions if not a.option_strings and not isinstance(a, argparse._SubParsersAction)]
+    return [a for a in parser._actions if not a.option_strings and not is_sub(a)]
+
+
+# --- the snapshot of a parser, kept between Tab presses --------------------------------------------------------
+#
+# What `complete` reads of a command's parser is little: each action's option strings, nargs, dest, metavar, choices,
+# whether its type is Path, and which of argparse's action classes it is - and, for a command with subcommands, the
+# same of each subparser. Building the parser (argparse, the command's script, agent_sandbox.py and runtime.py for
+# `claude` ...) is 70 ms of a Tab press; its snapshot is read in under 1 ms. The snapshot of a command is kept in
+# $XDG_CACHE_HOME/sandbox-ai/completion/parser-COMMAND.bin (marshal: no imports) with the fingerprint of the sandbox-ai
+# tree it was made from - the name, mtime, ctime and size of every entry of sandbox/ (a folder's mtime says a file was
+# added or removed there), the Python, the platform and where the tree is - and is used only when the fingerprint is
+# the same as now: any change of the tree (an update, a hotfix, an edit) makes it stale at once, and it is made anew from
+# the real parser. Written atomically (a temporary file, os.replace); one that cannot be read, is not ours, is
+# writable by others or has another shape is ignored. A command whose parser depends on more than the tree (UNCACHED)
+# is never kept (tests/test_performance_core_r3.py reads every command's parser with the files it opens watched).
+SNAPSHOT_FORMAT = 1
+UNCACHED = {
+    # its parser lists your own recipes (~/.config/sandbox-ai/images/recipes): a state of yours, not the tree
+    "images": "choices from the user's recipes folder",
+}
+SNAPSHOT_LIMIT = 8 << 20  # bytes: a bigger file is not read
+CACHE = {"on": True}  # tests turn it off to compare the answers with and without
+
+
+class SnapAction:
+    """An action of a snapshot: the attributes `complete` reads, under the names argparse's own actions have."""
+    __slots__ = ("kinds", "option_strings", "nargs", "dest", "metavar", "choices", "path_typed", "help", "type")
+
+    def __init__(self, kinds, option_strings, nargs, dest, metavar, choices, path_typed, suppressed):
+        self.kinds, self.option_strings, self.nargs, self.dest, self.metavar = kinds, option_strings, nargs, dest, metavar
+        self.choices, self.path_typed = choices, path_typed
+        self.help = "==SUPPRESS==" if suppressed else None  # (argparse.SUPPRESS)
+        self.type = None
+
+
+class SnapParser:
+    """A parser of a snapshot: its actions (a subparsers action's choices are the SnapParsers, by name)."""
+
+    def __init__(self, actions):
+        self._actions = actions
+
+
+def snapshot(parser):
+    """PARSER (argparse's) as plain data - tuples, strings, numbers, None, and dicts of them - that marshal keeps."""
+    actions = []
+    suppress = lazy("argparse").SUPPRESS
+    for action in parser._actions:
+        kinds = kinds_of(action)
+        if "_SubParsersAction" in kinds:
+            choices = {str(name): snapshot(child) for name, child in action.choices.items()}
+        else:
+            choices = tuple(str(choice) for choice in action.choices) if action.choices else None
+        metavar = action.metavar
+        if not (metavar is None or isinstance(metavar, str) or
+                isinstance(metavar, tuple) and all(isinstance(part, str) for part in metavar)):
+            metavar = str(metavar)
+        nargs = action.nargs if action.nargs is None or isinstance(action.nargs, (int, str)) else str(action.nargs)
+        actions.append((tuple(kinds), tuple(action.option_strings), nargs, str(action.dest), metavar, choices,
+                        action.type is path_class(), action.help == suppress))
+    return tuple(actions)
+
+
+def revive(data):
+    """The SnapParser of the snapshot DATA."""
+    actions = []
+    for kinds, option_strings, nargs, dest, metavar, choices, path, suppressed in data:
+        if "_SubParsersAction" in kinds:
+            choices = {name: revive(child) for name, child in choices.items()}
+        actions.append(SnapAction(kinds, option_strings, nargs, dest, metavar, choices, path, suppressed))
+    return SnapParser(actions)
+
+
+def cache_folder():
+    return os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"),
+                        "sandbox-ai", "completion")
+
+
+def fingerprint():
+    """What the entries of sandbox/ are now (None when they cannot be read): the kept data is used only for the same."""
+    try:
+        found = []
+        with os.scandir(HERE_TEXT) as entries:
+            for entry in entries:
+                if entry.name == "__pycache__":
+                    continue
+                info = entry.stat()
+                found.append((entry.name, info.st_mtime_ns, info.st_ctime_ns, info.st_size))
+        found.sort()
+        return (SNAPSHOT_FORMAT, sys.version, sys.platform, HERE_TEXT, tuple(found))
+    except OSError:
+        return None
+
+
+def cache_file(name):
+    return os.path.join(cache_folder(), f"{name}.bin")
+
+
+def read_cache(name, now):
+    """The data kept as NAME for the fingerprint NOW, or None (nothing kept, another tree, not ours, unreadable)."""
+    if now is None:
+        return None
+    try:
+        fd = os.open(cache_file(name), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022 \
+                or info.st_size > SNAPSHOT_LIMIT:
+            return None
+        raw = b""
+        while len(raw) < info.st_size:
+            chunk = os.read(fd, info.st_size - len(raw))
+            if not chunk:
+                break
+            raw += chunk
+        kept = marshal.loads(raw)
+    except (OSError, ValueError, EOFError, TypeError):
+        return None
+    finally:
+        os.close(fd)
+    if not (isinstance(kept, tuple) and len(kept) == 3 and kept[0] == name and kept[1] == now):
+        return None
+    return kept[2]
+
+
+def write_cache(name, now, data):
+    """DATA kept as NAME for the fingerprint NOW, written whole or not at all. Never raises: no cache is no harm."""
+    if now is None:
+        return
+    target = cache_file(name)
+    temporary = f"{target}.{os.getpid()}.{os.urandom(4).hex()}.tmp"  # (a left one of a reused pid: not O_EXCL's refusal)
+    try:
+        raw = marshal.dumps((name, now, data))
+        os.makedirs(cache_folder(), mode=0o700, exist_ok=True)
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0), 0o600)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(raw)
+            os.replace(temporary, target)
+        except BaseException:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+            raise
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def snapshot_of(command):
+    """The parser `complete` reads for COMMAND: a SnapParser made from the snapshot of its real parser (kept now when
+    there was none or it was stale) - or, for a command in UNCACHED, parser_of's own result (argparse's parser, or
+    None when none is found)."""
+    name = command if command.isascii() and command.replace("-", "").replace("_", "").isalnum() else None
+    if name is None or command in UNCACHED or not CACHE["on"]:
+        return parser_of(command)
+    now = fingerprint()
+    kept = read_cache(f"parser-{name}", now)
+    if kept is not None:
+        try:
+            return revive(kept)
+        except (ValueError, TypeError, AttributeError):
+            pass  # (a file of another shape: made anew)
+    parser = parser_of(command)
+    if parser is None:
+        return None
+    data = snapshot(parser)
+    write_cache(f"parser-{name}", now, data)
+    return revive(data)
+
+
+def command_names():
+    """The names in main.py's PYTHON_COMMANDS (commands()), from the kept list when the tree is the one it was made from."""
+    now = fingerprint() if CACHE["on"] else None
+    kept = read_cache("commands", now)
+    if isinstance(kept, tuple):
+        return kept
+    names = tuple(commands())
+    write_cache("commands", now, names)
+    return names
 
 
 # --- the names you have ---------------------------------------------------------------------------------
 
 def quietly(function):
     try:
+        contextlib, io = lazy("contextlib"), lazy("io")
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return list(function())
     except Exception:  # noqa: BLE001 - completion never fails the shell
@@ -160,6 +395,7 @@ def run_names():
 def review_runs():
     """The runs whose workspace review sandbox-ai keeps (workspace review RUN --keep|--restore), newest first."""
     def names():
+        Path = path_class()
         root = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "sandbox-ai" / "workspace-review"
         found = sorted(root.glob("*/*.json"), key=lambda path: path.stat().st_mtime, reverse=True)
         return list(dict.fromkeys(path.stem for path in found if not path.name.startswith(".")))
@@ -216,6 +452,11 @@ def agent_targets_and_images():
 
 def preset_names():
     return quietly(lambda: sorted(module("presets").catalog()))
+
+
+def dns_list_ids():
+    """The ids of the DNS blocklists the catalog ships (sandbox-ai dns-lists catalog): no list is read or fetched."""
+    return quietly(lambda: sorted(module("dns_lists").lists_by_id()))
 
 
 def schedule_names():
@@ -360,7 +601,7 @@ def model_examples():
     """The models the profiles know by name (model_profiles.json beside sandbox-ai: each family's examples)."""
     def names():
         import json
-        for family in json.loads((HERE / "model_profiles.json").read_text()).get("families", []):
+        for family in json.loads((here() / "model_profiles.json").read_text()).get("families", []):
             yield from family.get("examples", [])
     return quietly(lambda: sorted(set(names())))
 
@@ -369,7 +610,7 @@ def use_case_names():
     """The use cases of the local-model research (model_usecases.json beside sandbox-ai: their ids)."""
     def names():
         import json
-        for entry in json.loads((HERE / "model_usecases.json").read_text()).get("use_cases", []):
+        for entry in json.loads((here() / "model_usecases.json").read_text()).get("use_cases", []):
             yield entry.get("id")
     return quietly(lambda: [name for name in names() if isinstance(name, str)])
 
@@ -393,10 +634,10 @@ CUT_MODES = ("remote", "local", "api", "all", "off")  # net cut MODE (net.CUT_MO
 
 # (command, subcommand or None, positional dest) -> what it names
 NAMED = {
-    ("attach", None, "name"): start_names, ("shell", None, "name"): start_names,
+    ("attach", None, "name"): start_names, ("shell", None, "name"): start_names, ("why", None, "name"): start_names,
     ("pause", None, "name"): start_names,
     ("resume", None, "name"): start_names, ("stop", None, "name"): start_names_all,
-    ("delete", None, "name"): start_names, ("rename", None, "old"): start_names,
+    ("delete", None, "name"): start_names, ("rename", None, "old"): start_names, ("keep", None, "name"): start_names,
     ("list", None, "history"): start_names, ("ps", None, "history"): start_names,
     ("net", "*", "run"): run_names, ("devices", "*", "run"): run_names, ("workspace", "list", "run"): run_names,
     ("workspace", "review", "run_id"): review_runs,
@@ -424,15 +665,24 @@ NAMED = {
     ("approvals", "allow", "id"): question_ids, ("approvals", "deny", "id"): question_ids,
     ("approvals", "show", "id"): question_ids,
     ("team", "*", "name"): team_names, ("approvals", "history", "run"): run_names,
+    # more agents for a running start (agents_live.py), a team made of one (team.py from-session ...)
+    ("agents", "*", "start"): start_names, ("team", "from-session", "start"): start_names,
+    ("browser", "*", "start"): start_names,  # the sandbox's browser for a running start (browser_live.py)
+    ("tor", "*", "start"): start_names,  # the Tor of a running start (tor_live.py)
+    ("browser", "size", "size"): lambda: browser_sizes(),
+    ("service", "*", "start"): start_names,  # a service for a running start (service_live.py)
+    ("team", "remove-member", "member"): lambda: list(AGENTS),
     ("approvals", "ask-again", "id"): answered_ids, ("approvals", "blocked", "run"): run_names,
     ("approvals", "relay", "id"): answered_ids, ("approvals", "callback", "id"): answered_ids,
     ("approvals", "decided", "run"): run_names,
     ("hosts", "update", "names"): host_names, ("mcp", "update", "names"): mcp_names,
     ("mcp", "check", "names"): mcp_names,
-    ("mcp", "attach", "start"): start_names,
+    ("mcp", "attach", "start"): start_names, ("mcp", "change", "start"): start_names,
     ("mcp", "detach", "start"): start_names, ("rules", "show", "name"): start_names,
     ("rules", "reload", "name"): start_names, ("presets", "show", "name"): preset_names,
     ("presets", "check", "name"): preset_names,
+    **{("dns-lists", sub, "ids"): dns_list_ids for sub in ("enable", "disable", "sync", "mute", "unmute")},
+    ("dns-lists", "check", "ids"): dns_list_ids, ("dns-lists", "hits", "start"): run_names,
     ("bridge", "add", "a"): lambda: bridge_sides(), ("bridge", "add", "b"): lambda: bridge_sides(),
     **{("bridge", sub, "id"): lambda: bridge_ids() for sub in ("show", "revoke", "resume")},
     ("identities", "*", "identity"): lambda: identity_names(),
@@ -467,13 +717,14 @@ NAMED = {
     ("checkpoint", "restore", "target"): lambda: [*start_names(), *checkpoint_ids()],
     ("rules", "builtin", "name"): lambda: builtin_rulesets(),
     ("toolchain", "show", "name"): toolchain_names, ("toolchain", "remove", "name"): toolchain_names,
+    ("toolchain", "update", "names"): toolchain_names,
     ("cairn", "workers", "agents"): lambda: list(AGENTS),  # every harness can be Cairn's worker
 }
 
 def builtin_rulesets():
     """sandbox-ai's own rulesets (sandbox/rulesets/NAME.json): --rules builtin:NAME, rules builtin NAME."""
     try:
-        return sorted(path.stem for path in (HERE / "rulesets").glob("*.json"))
+        return sorted(path.stem for path in (here() / "rulesets").glob("*.json"))
     except OSError:
         return []
 
@@ -488,6 +739,9 @@ def hide_globs():
 # it, the words before) -> candidates. "[RUN] X": a run's name first (it may be left out), then X.
 POSITIONS = {
     ("net", "cut"): lambda index, given: [*(run_names() if index == 0 else []), *(CUT_MODES if index < 2 else ())],
+    # sandbox-ai mode [RUN] [MODE]: a running sandbox first (it may be left out), then the security mode
+    ("mode", None): lambda index, given: [*(run_names() if not given else []),
+                                          *(module("modes").NAMES if len(given) < 2 else ())],
     ("workspace", "add"): lambda index, given: [*(run_names() if index == 0 else []), FILES],
     ("workspace", "remove"): lambda index, given: [*(run_names() if index == 0 else []), FILES],
     ("devices", "add"): lambda index, given: [*(run_names() if index == 0 else []), FILES],
@@ -496,6 +750,8 @@ POSITIONS = {
                                                     *(toolchain_names() if index < 2 else [])],
     ("toolchain", "detach"): lambda index, given: [*(run_names() if index == 0 else []),
                                                     *(attached_toolchains() if index < 2 else [])],
+    # approvals kinds [RUN] [CATEGORY=VALUE ...]: a running sandbox first (it may be left out), then the decisions
+    ("approvals", "kinds"): lambda index, given: [*(run_names() if index == 0 else []), *decide_pairs()],
     ("approvals", "forget"): lambda index, given: remembered_projects() if index == 0 else
     remembered_entries(given[0]) if index == 1 else [],
     ("completion", "install"): lambda index, given: [shell for shell in ("bash", "zsh", "fish") if shell not in given],
@@ -504,14 +760,37 @@ POSITIONS = {
 # What nothing can be offered for, and why: a value only you know. The test that walks every parser
 # (tests/test_completion.py) wants a provider above or an entry here for each position - a new command cannot miss
 # its completion unnoticed. Options by name (whatever command has them), positionals by (command, subcommand, name).
+
+def decide_pairs():
+    """CATEGORY=VALUE for every decision per kind of question (--decide, approvals kinds): the runtime's own lists."""
+    runtime = module("runtime")
+    return [f"{category}={value}" for category in runtime.DECIDE_CATEGORIES for value in runtime.DECIDE_VALUES]
+
+
+def browser_sizes():
+    """The display sizes the app's Display size menu offers (browser.SIZES, as WIDTHxHEIGHT); any WxH is taken."""
+    return ["1024x768", "1280x800", "1366x768", "1600x1000", "1920x1080", "2560x1440"]
+
 FREE_TEXT = {
+    # an item of what a running start got (sandbox-ai keep NAME lists their ids; its supervisor is not asked on a Tab)
+    "--only": "an item's id from sandbox-ai keep NAME",
+    # an item the session's last run released for the run (sandbox-ai keep NAME --last-run lists their ids)
+    "--again-only": "an item's id from sandbox-ai keep NAME --last-run",
     # a toolchain of the signed catalog: `sandbox-ai toolchain catalog` lists them (nothing is downloaded on a Tab)
     ("toolchain", "add", "name"): "a toolchain of the catalog (sandbox-ai toolchain catalog)",
+    # a service as --service takes it (your images: sandbox-ai images list), and the name of one added while it runs
+    ("service", "add", "spec"): "NAME[:image=IMAGE,port=PORT,...] as --service takes it (sandbox-ai images list)",
+    ("service", "remove", "name"): "the name of a service added while it runs (sandbox-ai list)",
+    # a level of the question's name (approvals list --json "domains"; the running supervisor is not asked on a Tab)
+    "--domain": "a domain of the question's name (sandbox-ai approvals list --json: domains)",
+    # where another agent's model runs in a run with --llm: an agent and a model of the server, or "provider"
+    "--llm-for": "AGENT=MODEL (a model of --llm's server: sandbox-ai llm models NAME) or AGENT=provider",
     # a search in a start's session files: a pattern and a text you type (session files --search, --text)
     **dict.fromkeys(("--search", "--text"), "a pattern or a text of yours"),
     # sizes, counts, times and numbers you choose
     **dict.fromkeys(("--memory", "--cpus", "--pids", "--tmp-size", "--tmp", "--llm-traffic-limit", "--tail", "--limit",
                      "--jobs", "--top", "--interval", "--wait", "--timeout", "--tool-timeout", "--context", "--ttl",
+                     "--lines",
                      "--older-than", "--logs-older-than", "--transcripts", "--compact-transcripts", "--since",
                      "--until", "--watch", "--request",
                      "--bootstrap-attempts", "--bootstrap-stall", "--bootstrap-timeout", "--port", "--artex-port",
@@ -528,7 +807,7 @@ FREE_TEXT = {
                     "addresses you name: one or more, separated by commas or spaces"),
     # addresses, hosts, domains, URLs and networks: anything on the network
     **dict.fromkeys(("--subnet", "--subnet6", "--network", "--ip", "--ip6", "--allow-private",
-                     "--podman-url", "--url", "--burp-url", "--address", "--listen", "--hostname", "--check-url", "--login-server",
+                     "--podman-url", "--url", "--burp-url", "--endpoint", "--address", "--listen", "--hostname", "--check-url", "--login-server",
                      "--exit-node", "--dns", "--tailnet-allow", "--source", "--ntfy", "--webhook", "--api"),
                     "an address you name"),
     # texts and names of your own: a description, a new name, a task, a search
@@ -548,6 +827,8 @@ FREE_TEXT = {
     "--sha256": "the SHA-256 you got for the file (64 hex digits)",
     "--source-sha256": "the source archive's SHA-256 mcp add --build-plan said (64 hex digits)",
     ("packages", "*", "spec"): "a package you name: ECOSYSTEM:NAME[@VERSION]",
+    # the DNS blocklists: a name of yours (never looked up anywhere: not on a Tab either)
+    ("dns-lists", "*", "domains"): "a domain name you give (sandbox-ai dns-lists check looks it up here, nowhere else)",
     # the secret guard: a kind of value and a host, named by you (sandbox-ai secret-guard status lists the kinds)
     "--allow-send": "a kind of value and a host you name: WHAT@HOST",
     ("secret-guard", "*", "spec"): "a kind of value and a host you name: WHAT@HOST",
@@ -557,7 +838,8 @@ FREE_TEXT = {
     # session memory|files --file: a name of that start's listing (its HOME is read only when asked, never on a Tab)
     "--file": "a file of the start's listing (sandbox-ai session memory|files NAME)",
     # NAME=VALUE pairs, mounts and copies: their parts are yours
-    **dict.fromkeys(("--env", "--secret-env", "--api-key", "--mcp-env", "--mcp-limits", "--mcp-mount", "--mount",
+    **dict.fromkeys(("--env", "--secret-env", "--api-key", "--mcp-env", "--mcp-limits", "--mcp-mount", "--mcp-service",
+                     "--mount",
                      "--copy", "--git-token-env", "--git-token-secret", "--add-os", "--add-npm", "--add-pip",
                      "--remove-os", "--remove-npm", "--remove-pip", "--add-file", "--remove-file", "--role",
                      "--member-model", "--member-llm", "--member-mode"),
@@ -565,7 +847,7 @@ FREE_TEXT = {
     # secrets: never listed - reading their names may ask the keyring to unlock, which a Tab must never do
     **dict.fromkeys(("--secret", "--api-key-secret", "--header-secret", "--account-secret", "--auth-secret",
                      "--auth-key-secret", "--bridge-secret", "--token-secret", "--bot-token-secret",
-                     "--webhook-secret"), "a secret's name (not listed: the keyring)"),
+                     "--webhook-secret", "--endpoint-token"), "a secret's name (not listed: the keyring)"),
     ("secrets", "*", "name"): "a secret's name (not listed: the keyring)",
     ("secrets", "rename", "old"): "a secret's name (not listed: the keyring)",
     ("secrets", "rename", "new"): "the secret's new name",
@@ -596,9 +878,12 @@ FREE_TEXT = {
 }
 
 # Secrets are not listed: reading their names may ask the keyring to unlock, which a Tab must never do.
-VALUES = {"--home": start_names, "--unpack": start_names, "--detail": start_names,  # gc: a kept start
+VALUES = {"--size": lambda: browser_sizes(),  # browser start: its display (any WxH is taken)
+          "--home": start_names, "--unpack": start_names, "--detail": start_names,  # gc: a kept start
           "--hide": lambda: hide_globs(),  # the suggested globs (any other is yours)
-          "--kit": kit_names, "--mcp": mcp_names, "--llm": llm_names, "--vpn": vpn_names, "--preset": preset_names,
+          # a start's --decide: CATEGORY=VALUE (runtime.DECIDE_CATEGORIES and DECIDE_VALUES: the launcher's own lists)
+          "--decide": lambda: decide_pairs(),
+          "--kit": kit_names, "--mcp": mcp_names, "--llm": llm_names, "--vpn": vpn_names, "--preset": preset_names, "--dns-lists": dns_list_ids, "--in-list": dns_list_ids,
           "--board": lambda: board_names(),
           "--server": llm_names, "--use-case": use_case_names,  # llm recommend, a start's --use-case
           "--to": lambda: ["local", *(host_names() or [])],  # mcp copy: the target host
@@ -606,6 +891,7 @@ VALUES = {"--home": start_names, "--unpack": start_names, "--detail": start_name
           "--name": start_names, "--for": start_names, "--host": host_names,
           "--key-to": lambda: [name for name in host_names() or [] if name != "local"],  # llm share: other hosts
           "--helper": lambda: list(AGENTS),
+          "--mode": lambda: list(module("modes").NAMES),  # team add-member --mode (the launcher's has its choices)
           "--agent": lambda: list(AGENTS),  # models --agent, presets check --agent
           # The agents of the team image: the launcher's own list says which are not in it.
           "--with": lambda: sorted(agent for agent in AGENTS if agent not in module("agent_sandbox").NOT_IN_TEAM),
@@ -630,18 +916,18 @@ def named(command, sub, dest):
     return function() if function else []
 
 
-FLAGS = (argparse._StoreTrueAction, argparse._StoreFalseAction, argparse._CountAction, argparse._StoreConstAction,
-         argparse._AppendConstAction, argparse._HelpAction, argparse._VersionAction)
+def is_flag(action):
+    return any(name in FLAG_KINDS for name in kinds_of(action))
 
 
 def provider(command, sub, action):
     """What completes ACTION of COMMAND's parser (SUB: its subcommand): "flag", "commands", "choices", "names",
     "path", "free" (FREE_TEXT: nothing to offer, and why) - or None: a position without completion (a gap)."""
-    if isinstance(action, argparse._SubParsersAction):
+    if is_sub(action):
         return "commands"
-    if action.help == argparse.SUPPRESS:
+    if action.help == lazy("argparse").SUPPRESS:
         return "hidden"
-    if action.option_strings and (action.nargs == 0 or isinstance(action, FLAGS)):
+    if action.option_strings and (action.nargs == 0 or is_flag(action)):
         return "flag"
     if action.choices:
         return "choices"
@@ -649,12 +935,12 @@ def provider(command, sub, action):
     if action.option_strings:
         if any(option in VALUES for option in action.option_strings) and "DURATION" not in metavar:
             return "names"
-        if action.type is Path or any(hint in metavar for hint in PATH_HINTS) or "--workspace" in action.option_strings:
+        if path_typed(action) or any(hint in metavar for hint in PATH_HINTS) or "--workspace" in action.option_strings:
             return "path"
         return "free" if any(option in FREE_TEXT for option in action.option_strings) else None
     if (command, sub) in POSITIONS or NAMED.get((command, sub, action.dest)) or NAMED.get((command, "*", action.dest)):
         return "names"
-    if action.type is Path or any(hint in metavar for hint in PATH_HINTS):
+    if path_typed(action) or any(hint in metavar for hint in PATH_HINTS):
         return "path"
     if (command, sub, action.dest) in FREE_TEXT or (command, "*", action.dest) in FREE_TEXT:
         return "free"
@@ -665,7 +951,7 @@ def place_of(places, used):
     """(the positional the word after USED words fills, its index in it) - one that takes several words takes
     every word after it - or (None, 0)."""
     for place in places:
-        if place.nargs in ("*", "+", argparse.REMAINDER):
+        if place.nargs in ("*", "+", REMAINDER):
             return place, used
         if used == 0:
             return place, 0
@@ -682,7 +968,7 @@ def value_candidates(action, option):
         return VALUES["--service"]()
     if option in VALUES and not any(hint in metavar for hint in PATH_HINTS) and "DURATION" not in metavar:
         return VALUES[option]()
-    if action.type is Path or any(hint in metavar for hint in PATH_HINTS) or option in ("--workspace", "-w"):
+    if path_typed(action) or any(hint in metavar for hint in PATH_HINTS) or option in ("--workspace", "-w"):
         return [DIRS] if "DIR" in metavar or option in ("--workspace", "-w", "--state-dir", "--kit-dir") else [FILES]
     return []
 
@@ -741,7 +1027,7 @@ def complete(words):
     if not done:
         if current.startswith("-"):
             return sorted(option for option in GLOBAL_OPTIONS if option.startswith(current))
-        return sorted(c for c in {*commands(), *OTHER_COMMANDS} if c.startswith(current) and not c.startswith("_")
+        return sorted(c for c in {*command_names(), *OTHER_COMMANDS} if c.startswith(current) and not c.startswith("_")
                       and c not in INTERNAL_COMMANDS)
     command = done[0]
     if command == "build":  # a script of its own (build_image.sh), no argparse parser: its options and targets
@@ -769,7 +1055,7 @@ def complete(words):
         given = [word for word in done[2:] if not word.startswith("-")]
         return [c for c in POSITIONS[("completion", "install")](len(given), given) if c.startswith(current)] \
             if done[1] == "install" else []
-    parser = parser_of(command)
+    parser = snapshot_of(command)
     if parser is None:
         return [FILES]
     sub, used, expecting, after_dashes, given = None, 0, None, False, []
@@ -788,9 +1074,8 @@ def complete(words):
             continue
         if word.startswith("-"):
             action = options(parser).get(word.split("=", 1)[0])
-            if action is not None and action.nargs != 0 and "=" not in word and not isinstance(
-                    action, (argparse._StoreTrueAction, argparse._StoreFalseAction, argparse._CountAction,
-                             argparse._StoreConstAction, argparse._AppendConstAction, argparse._HelpAction)):
+            if action is not None and action.nargs != 0 and "=" not in word and not any(
+                    name in kinds_of(action) for name in FLAG_KINDS[:-1]):  # (all of them but _VersionAction)
                 expecting = action
             continue
         children = subparsers(parser)
@@ -892,10 +1177,12 @@ SCRIPTS = {"bash": BASH, "zsh": ZSH, "fish": FISH}
 
 
 def data_home():
+    Path = path_class()
     return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
 
 
 def config_home():
+    Path = path_class()
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
 
 
@@ -930,7 +1217,7 @@ INSTALL_BLOCK = "# >>> sandbox-ai >>>"
 def rc_files(shells=None):
     """{shell: rc file} the block goes into: ~/.bashrc (on macOS only when there is one; bash reads ~/.bash_profile
     at login there), ~/.zshrc when there is one or zsh is your shell."""
-    home = Path.home()
+    home = path_class().home()
     found = {}
     if not shells or "bash" in shells:
         if sys.platform == "darwin":
@@ -976,7 +1263,7 @@ def add_rc_block(path):
 
 
 def short(path):
-    home = str(Path.home())
+    home = str(path_class().home())
     return "~" + str(path)[len(home):] if str(path).startswith(home + "/") else str(path)
 
 
@@ -997,6 +1284,10 @@ def main(argv=None):
         for candidate in complete(words):
             print(candidate)
         return 0
+    if len(argv) == 1 and argv[0] in SCRIPTS:  # the script of a shell: what the parser below would make of it
+        sys.stdout.write(SCRIPTS[argv[0]])
+        return 0
+    argparse = lazy("argparse")
     parser = argparse.ArgumentParser(prog="sandbox-ai completion", description=__doc__.split("\n\n")[0])
     parser.add_argument("shell", choices=["bash", "zsh", "fish", "install"])
     parser.add_argument("only", nargs="*", default=[], help="with install: these shells only")

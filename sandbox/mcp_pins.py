@@ -17,6 +17,13 @@ hidden-text checker (lint.py) finds something is asked about too, also on the fi
 its first list pinned after the run (trust on first use). After every run the list each server gave last is kept
 beside its pin (NAME.seen.json: what `mcp tools` compares with the pin, and what --repin pins).
 
+The same holds for what a server lists as prompts (prompts/list), resources (resources/list) and resource templates
+(resources/templates/list): each list is pinned like the tools' (names, titles, descriptions, argument schemas, URIs,
+MIME types), a change is asked about as a changed tool is, and a list seen empty is pinned empty (a prompt that appears
+later is new). Their pins are files of their own beside the tools' (NAME.prompts.json, NAME.resources.json,
+NAME.resourceTemplates.json; their last-seen lists NAME.KIND.seen.json); `--forget` drops all of a server's, `--repin`
+pins the last-seen lists of every kind.
+
 The pins live in sandbox-ai's state ($XDG_STATE_HOME/sandbox-ai/mcp-tools/PROJECT-HASH/NAME.json), never in a
 sandbox. Standard library only.
 """
@@ -37,6 +44,10 @@ DEFINITION_LIMIT = 4 << 10  # characters of one definition kept (runtime.McpTool
 FILE_LIMIT = 8 << 20
 RECORDS_FILE = "mcp-tools.jsonl"  # in the run's control directory: what the run's relay saw first (McpToolPins.note)
 DIGEST = re.compile(r"[0-9a-f]{64}")
+# What else a server lists, pinned like its tools (runtime.McpToolPins.LISTS has the same names): the list's key in the
+# answer. "tools" is the first and has the files without a kind in their name.
+LIST_KINDS = ("prompts", "resources", "resourceTemplates")
+KINDS = ("tools",) + LIST_KINDS
 
 
 def state_root():
@@ -61,8 +72,17 @@ def check_server(name):
     return name
 
 
-def pin_path(project, server):
-    return project_dir(project) / f"{check_server(server)}.json"
+def check_kind(kind):
+    if kind not in KINDS:
+        raise ValueError(f"not a list of an MCP server: {str(kind)[:40]!r} (one of {', '.join(KINDS)})")
+    return kind
+
+
+def pin_path(project, server, kind="tools"):
+    """The pin of SERVER's KIND list: NAME.json for the tools, NAME.KIND.json for the others (a name the server
+    pattern does not match, so that the listings of servers read only the tools' files)."""
+    infix = "" if check_kind(kind) == "tools" else f".{kind}"
+    return project_dir(project) / f"{check_server(server)}{infix}.json"
 
 
 def read_json(path):
@@ -102,10 +122,11 @@ def clean_tools(tools):
     return found
 
 
-def load(project, server):
-    """The pin of SERVER for PROJECT ({"server", "pinned", "how", "tools": {name: {"digest", "definition"}}}), or
-    None when there is none (or it cannot be read: then the next list is asked about as a first one)."""
-    document = read_json(pin_path(project, server))
+def load(project, server, kind="tools"):
+    """The pin of SERVER's KIND list for PROJECT ({"server", "pinned", "how", "tools": {name: {"digest",
+    "definition"}}}; "tools" holds the entries of any kind), or None when there is none (or it cannot be read: then the
+    next list is asked about as a first one). A pin of another kind may hold no entry: the server listed nothing."""
+    document = read_json(pin_path(project, server, kind))
     if not document or document.get("version") != VERSION:
         return None
     return {"server": server, "pinned": str(document.get("pinned", "")), "how": str(document.get("how", "")),
@@ -117,35 +138,42 @@ def relay_pin(project, server, lint=None):
     the pinned definitions (what a question shows as "before") and LINT, the hidden-text checker's patterns as data
     (lint.pattern_data: the relay's runtime.HiddenText)."""
     pinned = load(project, server) if project else None
+    lists = {}
+    for kind in LIST_KINDS:  # (prompts, resources, templates: absent where nothing is pinned yet)
+        found = load(project, server, kind) if project else None
+        if found is not None:
+            lists[kind] = {"pins": {name: entry["digest"] for name, entry in found["tools"].items()},
+                           "definitions": {name: entry["definition"] for name, entry in found["tools"].items()}}
     return {"pins": {name: entry["digest"] for name, entry in pinned["tools"].items()} if pinned else None,
             "definitions": {name: entry["definition"] for name, entry in pinned["tools"].items()} if pinned else {},
-            **({"lint": lint} if lint else {})}
+            **({"lists": lists} if lists else {}), **({"lint": lint} if lint else {})}
 
 
-def save(project, server, tools, how):
-    """Pin TOOLS ({name: {"digest", "definition"}}) for SERVER of PROJECT; HOW: why ("first use", "allowed always
-    (question ID)")."""
+def save(project, server, tools, how, kind="tools"):
+    """Pin TOOLS ({name: {"digest", "definition"}}; the entries of the list KIND) for SERVER of PROJECT; HOW: why
+    ("first use", "allowed always (question ID)")."""
     directory = project_dir(project)
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = os.lstat(directory)
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
         raise ValueError(f"{directory}: not a folder of yours (a link?) - remove it")
-    path = pin_path(project, server)
+    path = pin_path(project, server, kind)
     temporary = path.with_name(f".{path.name}.{os.getpid()}")
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     with open(fd, "w") as stream:
         json.dump({"version": VERSION, "server": server, "pinned": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                    "how": str(how)[:200], "project": str(Path(project).expanduser().resolve()),
-                   "tools": clean_tools(tools)}, stream)
+                   **({"list": kind} if kind != "tools" else {}), "tools": clean_tools(tools)}, stream)
     os.replace(temporary, path)
     return path
 
 
-def pin_answer(project, server, digests, definitions, question=""):
-    """An "Allow always" of an mcp-tools question: the list it showed (DIGESTS {name: digest}) pinned, each with its
-    definition from the question (DEFINITIONS) or, unchanged, from the pin before."""
+def pin_answer(project, server, digests, definitions, question="", kind="tools"):
+    """An "Allow always" of an mcp-tools question: the list it showed (DIGESTS {name: digest}; of the list KIND: the
+    tools, or the prompts, resources or resource templates) pinned, each with its definition from the question
+    (DEFINITIONS) or, unchanged, from the pin before."""
     check_server(server)
-    before = (load(project, server) or {}).get("tools", {})
+    before = (load(project, server, kind) or {}).get("tools", {})
     tools = {}
     for name, digest in (digests.items() if isinstance(digests, dict) else []):
         if not isinstance(digest, str):
@@ -155,12 +183,13 @@ def pin_answer(project, server, digests, definitions, question=""):
             old = before.get(name)
             definition = old["definition"] if old and old["digest"] == digest else ""
         tools[name] = {"digest": digest, "definition": definition}
-    return save(project, server, tools, f"allowed always (question {str(question)[:60]})")
+    return save(project, server, tools, f"allowed always (question {str(question)[:60]})", kind)
 
 
 def pin_after_run(project, control_dir):
     """After a run: each server whose first list the run's relay saw (control_dir/mcp-tools.jsonl, state "first")
-    and that has no pin yet, pinned. Lines about what was pinned."""
+    and that has no pin yet, pinned - the tools' list and each other list (a line's "kind": prompts, resources,
+    resourceTemplates), a list the server gave empty as an empty pin. Lines about what was pinned."""
     notes, path = [], Path(control_dir) / RECORDS_FILE
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
@@ -177,45 +206,52 @@ def pin_after_run(project, control_dir):
         server = entry.get("server") if isinstance(entry, dict) else None
         if not isinstance(server, str) or not SERVER.fullmatch(server):
             continue
+        kind = entry.get("kind", "tools")
+        if kind not in KINDS:
+            continue
         if entry.get("state") == "seen":
-            last[server] = entry
+            last[(server, kind)] = entry
             continue
-        if entry.get("state") != "first" or server in done:
+        if entry.get("state") != "first" or (server, kind) in done:
             continue
-        done.add(server)
-        if load(project, server) is not None:
+        done.add((server, kind))
+        if load(project, server, kind) is not None:
             continue  # pinned meanwhile (an "always" answer, another run): that one holds
         tools = clean_tools(entry.get("tools"))
-        if tools:
-            save(project, server, tools, "first use")
-            notes.append(f"MCP server {server}: its {len(tools)} tool definition(s) pinned for this project; a later "
+        if tools or kind != "tools":  # (a server that listed no prompts yet: pinned empty, a later one is new)
+            save(project, server, tools, "first use", kind)
+            what = {"tools": "tool", "prompts": "prompt", "resources": "resource",
+                    "resourceTemplates": "resource template"}[kind]
+            notes.append(f"MCP server {server}: its {len(tools)} {what} definition(s) pinned for this project; a later "
                          f"change is asked about (sandbox-ai mcp tools {server})")
-    for server, entry in last.items():  # what each server listed last: compared with the pin, --repin pins it
+    for (server, kind), entry in last.items():  # what each server listed last: compared with the pin, --repin pins it
         tools = clean_tools(entry.get("tools"))
-        if tools:
-            save_seen(project, server, tools, entry.get("time") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+        if tools or kind != "tools":
+            save_seen(project, server, tools, entry.get("time") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                      kind)
     return notes
 
 
-def seen_path(project, server):
-    return project_dir(project) / f"{check_server(server)}.seen.json"
+def seen_path(project, server, kind="tools"):
+    infix = "" if check_kind(kind) == "tools" else f".{kind}"
+    return project_dir(project) / f"{check_server(server)}{infix}.seen.json"
 
 
-def load_seen(project, server):
+def load_seen(project, server, kind="tools"):
     """The list SERVER's relay saw last for PROJECT ({"server", "seen", "tools"}), or None."""
-    document = read_json(seen_path(project, server))
+    document = read_json(seen_path(project, server, kind))
     if not document or document.get("version") != VERSION:
         return None
     return {"server": server, "seen": str(document.get("seen", "")), "tools": clean_tools(document.get("tools"))}
 
 
-def save_seen(project, server, tools, when):
+def save_seen(project, server, tools, when, kind="tools"):
     directory = project_dir(project)
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = os.lstat(directory)
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
         raise ValueError(f"{directory}: not a folder of yours (a link?) - remove it")
-    path = seen_path(project, server)
+    path = seen_path(project, server, kind)
     temporary = path.with_name(f".{path.name}.{os.getpid()}")
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     with open(fd, "w") as stream:
@@ -231,9 +267,9 @@ def changes(pinned, seen):
     return found + [{"tool": name, "change": "gone"} for name in sorted(pinned) if name not in seen]
 
 
-def lint_findings(tools):
-    """The hidden-text checker's lines about the definitions of TOOLS ({name: {"definition"}}): what the model
-    would read in them (their JSON strings decoded)."""
+def lint_findings(tools, label="tool"):
+    """The hidden-text checker's lines about the definitions of TOOLS ({name: {"definition"}}; LABEL: what they are,
+    "tool", "prompt" ...): what the model would read in them (their JSON strings decoded)."""
     import importlib.util
     spec = importlib.util.spec_from_file_location("sandbox_lint_for_pins", Path(__file__).resolve().parent / "lint.py")
     lint = importlib.util.module_from_spec(spec)
@@ -257,34 +293,48 @@ def lint_findings(tools):
         except (ValueError, RecursionError):
             texts = [entry["definition"]]
         for text in texts:
-            lines += lint.lines(lint.check_text(text, f"tool {name[:100]}"), limit=5)
+            lines += lint.lines(lint.check_text(text, f"{label} {name[:100]}"), limit=5)
     return lines
 
 
+LABELS = {"tools": "tool", "prompts": "prompt", "resources": "resource", "resourceTemplates": "resource template"}
+
+
 def repin(project, server):
-    """The list SERVER's relay saw last pinned for PROJECT (the human's choice: sandbox-ai mcp tools NAME --repin, the
-    app's and the web's Re-pin). ValueError: none was seen, or the hidden-text checker finds something in it."""
+    """The lists SERVER's relay saw last pinned for PROJECT (the human's choice: sandbox-ai mcp tools NAME --repin, the
+    app's and the web's Re-pin): the tools' and, where one was seen, the prompts', resources' and resource templates'.
+    ValueError: no tools were seen, or the hidden-text checker finds something in a list."""
     seen = load_seen(project, server)
     if seen is None or not seen["tools"]:
         raise ValueError(f"MCP server {server}: no list was seen for {project} yet (a run of it keeps the last one)")
+    others = {kind: found for kind in LIST_KINDS if (found := load_seen(project, server, kind)) is not None}
     findings = lint_findings(seen["tools"])
+    for kind, found in others.items():
+        findings += lint_findings(found["tools"], LABELS[kind])
     if findings:
         raise ValueError(f"MCP server {server}: the list seen last holds text that may hide instructions - not "
                          "pinned; allow it in its question (Allow always) if you trust it:\n  "
                          + "\n  ".join(printable(line) for line in findings[:20]))
+    for kind, found in others.items():
+        save(project, server, found["tools"], f"re-pinned by you (the list seen {found['seen'][:40]})", kind)
     return save(project, server, seen["tools"], f"re-pinned by you (the list seen {seen['seen'][:40]})")
 
 
 def forget(project, server):
-    try:
-        pin_path(project, server).unlink()
-        return True
-    except FileNotFoundError:
-        return False
+    """Drop SERVER's pins for PROJECT: its tools' and its other lists'."""
+    done = False
+    for kind in KINDS:
+        try:
+            pin_path(project, server, kind).unlink()
+            done = True
+        except FileNotFoundError:
+            pass
+    return done
 
 
 def listing(project):
-    """[{"server", "pinned", "how", "tools"}] of PROJECT's pins."""
+    """[{"server", "pinned", "how", "tools", "lists": {kind: entries pinned}}] of PROJECT's pins (the others'
+    differences with their last-seen lists: "lists_differ")."""
     directory = project_dir(project)
     found = []
     try:
@@ -297,9 +347,12 @@ def listing(project):
         pinned = load(project, name[:-5])
         if pinned is not None:
             seen = load_seen(project, name[:-5])
+            lists = {kind: len(found_pin["tools"]) for kind in LIST_KINDS
+                     if (found_pin := load(project, name[:-5], kind)) is not None}
             found.append({"server": pinned["server"], "pinned": pinned["pinned"], "how": pinned["how"],
                           "tools": len(pinned["tools"]), "seen": seen["seen"] if seen else None,
-                          "differs": len(changes(pinned["tools"], seen["tools"])) if seen else None})
+                          "differs": len(changes(pinned["tools"], seen["tools"])) if seen else None,
+                          **({"lists": lists} if lists else {})})
     return found
 
 
@@ -339,7 +392,8 @@ def printable(text):
 
 def main(argv, out=print):
     p = argparse.ArgumentParser(prog="sandbox-ai mcp tools", allow_abbrev=False,
-                                description="The MCP tool definitions pinned for a project: a later change is asked "
+                                description="The MCP tool definitions pinned for a project (also the prompts, "
+                                            "resources and resource templates of a server): a later change is asked "
                                             "about (approval kind mcp-tools).")
     p.add_argument("name", nargs="?", metavar="NAME", help="one server: its pinned tools with their definitions")
     p.add_argument("--project", metavar="DIR", default=".", help="the project (its main workspace; default: here)")
@@ -389,6 +443,21 @@ def main(argv, out=print):
                 out(f"The list seen last ({seen['seen']}) differs: "
                     + ", ".join(f"{printable(c['tool'])} {c['change']}" for c in differ[:20])
                     + f" (pin it: sandbox-ai mcp tools {a.name} --repin)")
+            for kind in LIST_KINDS:  # what else the server lists, pinned the same way
+                found_pin = load(project, a.name, kind)
+                if found_pin is None:
+                    continue
+                out(f"{len(found_pin['tools'])} {LABELS[kind]}(s) pinned {found_pin['pinned']} "
+                    f"({printable(found_pin['how'])})")
+                for name, entry in sorted(found_pin["tools"].items()):
+                    out(f"  {printable(name)}  sha256 {entry['digest'][:16]}")
+                    if entry["definition"]:
+                        out(f"    {printable(entry['definition'][:400])}")
+                found_seen = load_seen(project, a.name, kind)
+                differ = changes(found_pin["tools"], found_seen["tools"]) if found_seen else []
+                if differ:
+                    out(f"The {LABELS[kind]} list seen last ({found_seen['seen']}) differs: "
+                        + ", ".join(f"{printable(c['tool'])} {c['change']}" for c in differ[:20]))
             return 0
         if a.all:
             found = every_listing()
@@ -410,8 +479,9 @@ def main(argv, out=print):
         for entry in found:
             seen = (f"; last seen {entry['seen']}: {entry['differs']} differ" if entry["differs"] else
                     f"; last seen {entry['seen']}: as pinned") if entry["seen"] else ""
-            out(f"{entry['server']}: {entry['tools']} tool(s), pinned {entry['pinned']} ({printable(entry['how'])})"
-                + seen)
+            more = "".join(f", {count} {LABELS[kind]}(s)" for kind, count in (entry.get("lists") or {}).items())
+            out(f"{entry['server']}: {entry['tools']} tool(s){more}, pinned {entry['pinned']} "
+                f"({printable(entry['how'])})" + seen)
         return 0
     except (OSError, ValueError) as exc:
         print(f"sandbox-ai mcp tools: {printable(exc)}", file=sys.stderr)

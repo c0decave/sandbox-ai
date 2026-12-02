@@ -55,7 +55,7 @@ def test_records_are_listed_newest_first_in_the_themes_colours(qapp, wait):
     assert rows[0].foreground(2).color() == theme.color("bad") and rows[1].foreground(2).color() == theme.color("warn")
     assert rows[1].text(5) == "sandbox-ai net allow claude-1 --allow-tcp 203.0.113.7:443"
     assert rows[2].text(5).startswith("stays refused: ")
-    assert view.status.text() == "3 record(s) in 2 run(s) · 1 error(s)" and counted[-1] == 3
+    assert view.status.text() == "Records: 3; runs: 2 · 1 error(s)" and counted[-1] == 3
     view.tree.setCurrentItem(rows[1])
     detail = view.detail.toPlainText()
     assert "curl (pid 41)" in detail and "To allow it" in detail and "--allow-tcp 203.0.113.7:443" in detail
@@ -65,7 +65,7 @@ def test_records_are_listed_newest_first_in_the_themes_colours(qapp, wait):
     view.tree.setCurrentItem(rows[2])
     assert not view.copy_button.isEnabled() and "Stays refused" in view.detail.toPlainText()
     view.kind.setCurrentIndex(view.kind.findData("oom"))
-    assert view.tree.topLevelItemCount() == 1 and view.status.text().startswith("1 record(s)")
+    assert view.tree.topLevelItemCount() == 1 and view.status.text().startswith("Records: 1;")
 
 
 def test_live_records_errors_an_old_sandbox_ai_and_escapes(qapp, wait):

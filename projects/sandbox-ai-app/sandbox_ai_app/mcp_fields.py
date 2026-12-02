@@ -5,6 +5,7 @@ mcp.py's checked_memory, checked_cpus, checked_pids and mount_host, the rules of
 that is not valid (a dialog stays open until it is, or until sandbox-ai took it)."""
 from __future__ import annotations
 
+import contextlib
 import re
 
 from PySide6.QtCore import Qt, Signal
@@ -17,7 +18,7 @@ from . import applog
 from . import backend
 from .files import printable, printable_text
 from .i18n import N_, tr
-from .widgets import background, explanation, plain_label, safe_tooltip
+from .widgets import background, explanation, plain_label, safe_tooltip, set_enabled
 
 # How the app names an MCP server's network (sandbox-ai mcp add|set --network; what each reaches is held in the
 # server's own network namespace, behind a VPN too): the internet without your local network, only the hosts its
@@ -25,7 +26,8 @@ from .widgets import background, explanation, plain_label, safe_tooltip
 # In the agents' words (offline, egress-all, allowlist, lan; 2026-11-24), each with what it means; the data: what
 # --network takes on every host (backend.MCP_NETWORKS).
 NETWORK_LABELS = {"full": N_("egress-all (the internet, not your LAN)"), "allowlist": N_("allowlist (only its hosts)"),
-                  "lan": N_("lan (the internet and your LAN; a warning)"), "none": N_("offline")}
+                  "lan": N_("lan (the internet and your LAN; a warning)"),
+                  "targets": N_("targets (only what you release)"), "none": N_("offline")}
 
 
 def network_choice(current, hosts=()):
@@ -40,6 +42,7 @@ def network_choice(current, hosts=()):
     box.setCurrentIndex(index if index >= 0 else box.findData("full"))
     box.setToolTip(safe_tooltip(tr("egress-all: every public address, never your local network or this host; allowlist: "
                                    "only what its catalog entry declares{hosts}; lan: your network too (a warning); "
+                                   "targets: only the addresses and names you release (Release a target…); "
                                    "offline: no network", hosts=f" ({printable(', '.join(hosts))})" if hosts else "")))
     box.setAccessibleName(tr("Network"))
     return box
@@ -53,6 +56,122 @@ def lan_warning(box):
     label.setVisible(box.currentData() == "lan")
     box.currentIndexChanged.connect(lambda _index: label.setVisible(box.currentData() == "lan"))
     return label
+
+class GivenTargets(QCheckBox):
+    """"Release HOST:PORT, the address you gave it" beneath an MCP server's variables (sandbox-ai's propose_given): the
+    targets the plain values typed name (mcp.given_targets for its catalog entry's or sandbox-ai's own "from"), shown
+    while its network is targets and nothing else is released; checked by default - OK then adds --allow-given. MCP:
+    sandbox-ai's module (None: an older one, nothing shown); SOURCE: the definition's or the entry's id; ENTRY: the
+    catalog entry when known."""
+
+    def __init__(self, mcp, source, entry=None, released=False):
+        super().__init__()
+        self.mcp, self.source, self.entry, self.released = mcp, source, entry, released
+        self.setChecked(True)
+        self.setVisible(False)
+        self.found = []
+
+    def update_from(self, specs, network):
+        """SPECS: the --env values (NAME=VALUE ...); NETWORK: the one chosen."""
+        self.found = []
+        if self.mcp is not None and hasattr(self.mcp, "given_targets") and network == "targets" and not self.released:
+            values = dict(spec.split("=", 1) for spec in specs if "=" in spec)
+            with contextlib.suppress(Exception):
+                found = self.mcp.target_specs({"source": self.source}, self.entry)
+                self.found = self.mcp.given_targets({"network": "targets", "env_values": values}, found or [])[0]
+        if self.found:
+            targets = ", ".join(t["value"] for t in self.found)
+            self.setText(tr("Release {targets}, the address you gave it", targets=targets) if len(self.found) == 1
+                         else tr("Release {targets}, the addresses you gave it", targets=targets))
+            self.setToolTip(tr("It reaches only what you release; a private address reaches that address and port of "
+                               "your network, nothing else of it (--allow-given)"))
+        self.setVisible(bool(self.found))
+
+    def wanted(self):
+        return bool(self.found) and self.isChecked()
+
+
+class ReleaseTargetDialog(QDialog):
+    """Release a target for the MCP server NAME (`sandbox-ai mcp allow NAME`): an address and port, a name and port or
+    a network, now for its running instances and, with Keep, in its definition for every start. Each value checked
+    while it is typed (backend.mcp_allow_option); OK runs it through SUBMIT(kind, value, keep, done) with the dialog
+    open, and closes it only once sandbox-ai took it - a refusal is shown here."""
+
+    KINDS = (("tcp", N_("Address and TCP port"), "192.168.1.33:27042"),
+             ("host", N_("Name and TCP port"), "gitea.example.org:443"),
+             ("network", N_("Network"), "192.168.1.0/24"))
+    # What a value of each kind must look like (backend.mcp_allow_option checks it; sandbox-ai the rest)
+    FORMS = {"tcp": N_("An address and TCP port, like 192.168.1.33:27042 ([fd00::7]:8080 for IPv6)."),
+             "host": N_("A name with a dot and a TCP port, like gitea.example.org:443."),
+             "network": N_("A network, like 192.168.1.0/24 (one address: 192.168.1.33/32); never every address.")}
+
+    def __init__(self, parent, name, host="local", running=True, submit=None, value=""):
+        super().__init__(parent)
+        self.submit = submit
+        self.setWindowTitle(tr("Release a target for {name}", name=printable(name)) if host == "local" else
+                            tr("Release a target for {name} on {host}", name=printable(name), host=printable(host)))
+        form = QFormLayout(self)
+        form.addRow(explanation(tr("The server reaches only what you release (and never a cloud's metadata service). "
+                                   "A running server reaches it within a second, until it stops; Keep puts it into "
+                                   "its definition for every start.")))
+        self.kind = QComboBox()
+        for kind, label, _example in self.KINDS:
+            self.kind.addItem(tr(label), kind)
+        self.kind.setAccessibleName(tr("Kind"))
+        form.addRow(tr("Kind"), self.kind)
+        self.value = QLineEdit(str(value or ""))
+        self.value.setAccessibleName(tr("Target"))
+        form.addRow(tr("Target"), self.value)
+        self.keep = QCheckBox(tr("Keep it for every start (--keep)"))
+        if not running:
+            self.keep.setChecked(True)
+            self.keep.setEnabled(False)
+            self.keep.setToolTip(tr("It does not run: what you release is kept in its definition."))
+        form.addRow("", self.keep)
+        self.reason = plain_label(role="notice-warn")
+        form.addRow(self.reason)
+        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setText(tr("Release"))
+        self.buttons.accepted.connect(self.release)
+        self.buttons.rejected.connect(self.reject)
+        form.addRow(self.buttons)
+        self.failed = ""  # what sandbox-ai said when it refused the last one (until the value changes)
+        self.kind.currentIndexChanged.connect(lambda _index: self.changed())
+        self.value.textChanged.connect(lambda _text: self.changed())
+        self.update_state()
+
+    def changed(self):
+        self.failed = ""
+        self.update_state()
+
+    def problem(self):
+        try:
+            backend.mcp_allow_option(self.kind.currentData(), self.value.text())
+        except ValueError:
+            return tr(self.FORMS[self.kind.currentData()])
+        return None
+
+    def update_state(self):
+        example = next(e for k, _label, e in self.KINDS if k == self.kind.currentData())
+        self.value.setPlaceholderText(example)
+        why = (self.problem() if self.value.text().strip() else "") or self.failed
+        self.reason.setText(why or "")
+        self.reason.setVisible(bool(why))
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(bool(self.value.text().strip()) and not why)
+
+    def release(self):
+        if self.problem() or self.submit is None:
+            return
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(False)
+        self.submit(self.kind.currentData(), self.value.text().strip(), self.keep.isChecked(), self.done_with)
+
+    def done_with(self, result, error):
+        if error is not None:
+            self.failed = tr("Not released: {reason}", reason=printable_text(str(error))[:1500])
+            self.update_state()
+            return
+        self.accept()
+
 
 LIMIT_FIELDS = (
     ("memory", N_("Memory"), N_("a whole number with m or g, like 512m or 2g"), "--memory"),
@@ -566,9 +685,29 @@ class ServerPropertiesDialog(QDialog):
         self.network = network_choice(str(definition.get("network", "none")), hosts)
         form.addRow(tr("Network"), self.network)
         form.addRow("", lan_warning(self.network))
+        # The target named by a variable typed here (GITEA_HOST=...): released with it, checked by default.
+        if definition.get("endpoint"):  # (Burp's host mode, x64dbg: reached at its endpoint, no container here)
+            set_enabled(self.network, False, tr("Reached at its endpoint: no container of it runs here, so it has no "
+                                                "network of its own; the relay reaches exactly that address and port."))
+        released = bool(definition.get("allow_tcp") or definition.get("allow_hosts") or definition.get("allow_private"))
+        self.given = GivenTargets(self.mcp, str(definition.get("source") or ""), entry, released=released)
+        form.addRow("", self.given)
+        self.network.currentIndexChanged.connect(lambda _index: self.update_state())
         if isinstance(info.get("egress_note"), str) and info["egress_note"]:
             # (sandbox-ai's own words: a full server whose entry needs only its hosts, one that reaches your network)
             form.addRow("", plain_label(printable(info["egress_note"]), role="notice-warn", selectable=True))
+        released = [value for values in (info.get("released") or {}).values() if isinstance(values, dict)
+                    for items in values.values() if isinstance(items, list) for value in items]
+        if released:
+            form.addRow(tr("Released while it runs"), plain_label(printable(", ".join(map(str, released))),
+                                                                  selectable=True))
+        refused = [r for r in info.get("refused") or [] if isinstance(r, dict)]
+        if refused:
+            # What its network rules refused last (sandbox-ai logs; mcp show NAME has more), each with its command.
+            form.addRow(tr("Refused connections"), plain_label("\n".join(printable(
+                f"{r.get('time', '')} {r.get('address', '')}:{r.get('port', '')}/{r.get('protocol', '')}: "
+                f"{r.get('why', '')}" + (f" - {r['release']}" if r.get("release") else "")) for r in refused[-5:]),
+                role="notice-warn", selectable=True))
         from .name_fields import NameField
         self.vpn = NameField("vpn", sai, host, placeholder=tr("a VPN profile (sandbox-ai vpn list); needs the full "
                                                               "network"))
@@ -607,7 +746,7 @@ class ServerPropertiesDialog(QDialog):
             writable.toggled.connect(lambda _on, t=target: self.check_mount(t))
             self.mounts[target], self.mount_reasons[target] = (edit, writable), reason
         if entry is None and kind != "command":
-            form.addRow(plain_label(tr("Load the catalogs to set the folders its catalog entry takes besides these."),
+            form.addRow(plain_label(tr("Reload catalogs offers the folders its catalog entry takes besides these."),
                                     role="secondary"))
         rows = variable_rows(entry, definition)
         if values and values.get("variables"):  # the board's own: a value or a secret in place of the server's
@@ -618,7 +757,7 @@ class ServerPropertiesDialog(QDialog):
         self.env.changed.connect(self.update_state)
         form.addRow(tr("Variables"), self.env)
         if entry is None and kind != "command" and not rows:
-            form.addRow(plain_label(tr("Load the catalogs to see the variables its catalog entry takes."),
+            form.addRow(plain_label(tr("Reload catalogs shows the variables its catalog entry takes."),
                                     role="secondary"))
         if kind == "command":
             for widget in (self.network, self.vpn, self.env):
@@ -646,7 +785,7 @@ class ServerPropertiesDialog(QDialog):
             for widget in (self.limits, self.network, self.vpn, self.env, *[w for pair in self.mounts.values()
                                                                              for w in pair]):
                 widget.setEnabled(False)
-            self.show_error(tr("{name} is not a server of yours (built in, a team's board or a project's): it is not "
+            self.show_error(tr("{name} is not a server of yours (built in, a team's task board or a project's): it is not "
                                "changed here.", name=printable(name)))
         if values and values.get("limits"):
             self.limits.set_values({**self.limits.values(), **values["limits"]})
@@ -678,6 +817,8 @@ class ServerPropertiesDialog(QDialog):
         ok = self.buttons.button(QDialogButtonBox.StandardButton.Ok) if hasattr(self, "buttons") else None
         if ok is not None:
             ok.setEnabled(self.info.get("own", True) and not self.problems())
+        if getattr(self, "given", None) is not None and getattr(self, "env", None) is not None:
+            self.given.update_from(self.env.specs(), self.network.currentData())
 
     def show_error(self, text):
         self.error.setText(str(text or ""))
@@ -715,6 +856,9 @@ class ServerPropertiesDialog(QDialog):
             env = self.env.specs()
             if sorted(env) != definition_specs(definition):
                 changes["env"] = env
+            self.given.update_from(env, self.network.currentData())
+            if self.given.wanted() and ("env" in changes or "network" in changes):
+                changes["allow_given"] = True
         return changes
 
     def arguments(self):

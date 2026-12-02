@@ -28,7 +28,7 @@ sandbox-ai-app = "sandbox_ai_app.main:main"
 Source = "https://github.com/c0decave/sandbox-ai-app"
 
 [tool.setuptools]
-packages = ["sandbox_ai_app"]
+packages = ["sandbox_ai_app", "sandbox_ai_app.lang"]
 
 [tool.setuptools.package-data]
 sandbox_ai_app = ["web/*.html", "web/*.js", "web/vendor/*.js", "web/vendor/*.css", "web/vendor/LICENSE.*",

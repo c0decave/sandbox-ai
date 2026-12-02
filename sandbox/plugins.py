@@ -36,6 +36,7 @@ read the same installed folders: a kit names them in codex/ or opencode2/marketp
 STORE_AGENTS = ("claude", "codex", "opencode2")
 AGENT_TITLES = {"claude": "Claude", "codex": "Codex", "opencode2": "OpenCode 2"}
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -334,9 +335,10 @@ def plugin_hooks(plugin, agent="claude"):
 
 def review(info, out):
     """Each hook of the plugin, the full text of every file its commands name, and what else its folder holds; for
-    OpenCode 2 the module it loads in full."""
+    OpenCode 2 the module it loads in full. The files whose text shown is not what INFO hashed (changed in between), as
+    [path]: the approval records that hash (review r3 of 0.2.54)."""
     k = kits()
-    named = set()
+    named, changed = set(), []
     if info.get("entry"):  # OpenCode 2: the plugin is its module, and whatever that imports
         out(f"{info['plugin']}: an OpenCode 2 plugin in {printable(info['path'])}: OpenCode 2 runs its module "
             f"{printable(info['entry'])} in its own process, with the whole plugin context (tools and their hooks, "
@@ -366,6 +368,10 @@ def review(info, out):
         if data is None:
             out("  (larger than 64 KiB: read it yourself before approving)")
             continue
+        if hashlib.sha256(data).hexdigest() != item["sha256"]:
+            out("  (changed while it was read: this is not what would be approved)")
+            changed.append(item["path"])
+            continue
         for line in data.decode("utf-8", "replace").splitlines()[:400]:
             out(f"  | {printable(line)}")
     others = [f for f in info["files"] if f["path"] not in named]
@@ -373,6 +379,7 @@ def review(info, out):
     out("")
     out(f"  and {len(others)} other file(s), {size >> 10} KiB, which the hooks may run too; the approval covers "
         f"them all (read them in {printable(info['path'])})")
+    return changed
 
 
 IMPORT = re.compile(r"""(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["'](\.{1,2}/[^"'\s]{1,300})["']""")
@@ -419,10 +426,13 @@ def trust_hooks(argv, out=print, agent="claude"):
         out(f"{a.plugin}: the approval of {'the plugin' if whole else 'its hooks'} for {AGENT_TITLES[agent]} is "
             "taken back")
         return 0
-    review(info, out)
+    changed = review(info, out)
     if info["errors"]:
         raise ValueError(f"{'this plugin' if whole else 'these hooks'} cannot be approved: "
                          f"{printable(info['errors'][0])}")
+    if changed:
+        raise ValueError(f"{', '.join(map(printable, changed))} changed while it was read for this review: nothing is "
+                         "approved; run the command again")
     if not a.yes:
         if not sys.stdin.isatty():
             raise ValueError(f"review the {'plugin' if whole else 'hooks'} above, then approve "

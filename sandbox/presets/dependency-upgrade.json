@@ -3,11 +3,11 @@
   "version": 1,
   "id": "dependency-upgrade",
   "title": "Dependency upgrade",
-  "description": "Upgrades the project's dependencies one at a time, with the tests after each: PyPI, npm and GitHub open.",
+  "description": "Upgrades the project's dependencies one at a time, with the tests after each: PyPI, npm and GitHub open. Pushes and what the agent publishes through an API are checked against your privacy rules.",
   "translations": {
     "de": {
       "title": "Abhängigkeiten aktualisieren",
-      "description": "Aktualisiert die Abhängigkeiten des Projekts eine nach der anderen, mit den Tests nach jeder: PyPI, npm und GitHub offen."
+      "description": "Aktualisiert die Abhängigkeiten des Projekts eine nach der anderen, mit den Tests nach jeder: PyPI, npm und GitHub offen. Pushes und was der Agent über eine API veröffentlicht, werden mit Ihren Datenschutzregeln geprüft."
     }
   },
   "category": "development",
@@ -19,12 +19,23 @@
   "options": [
     "--allow-pypi",
     "--allow-npm",
-    "--allow-github"
+    "--allow-github",
+    "--mcp",
+    "{github}"
   ],
+  "values": {
+    "github": {
+      "label": "MCP server github to read GitHub: repositories, files, issues, pull requests, commits, Actions logs (its name; empty: none)",
+      "kind": "text",
+      "optional": true,
+      "hint": "once: sandbox-ai mcp add mcp:github --env GITHUB_TOKEN@SECRET (a fine-grained, read-only token; without one leave --env out: public repositories, 60 requests an hour); Actions logs: also sandbox-ai mcp set github --network egress-all"
+    }
+  },
   "prompt": "Upgrade this project's dependencies, one at a time: read its changelog for breaking changes, upgrade it, run the tests, fix what breaks or go back to the old version and say why. A major version only when the tests pass. Keep a log in UPGRADES.md (from, to, what changed, what you fixed) and commit each upgrade on its own.",
   "notes": [
     "The lock files change with each upgrade: review the commits before you push.",
     "Other registries (crates.io, Maven Central, NuGet) as in the presets rust, jvm and dotnet: --allow-host NAME on the command line.",
-    "Pushes: a login during the run (sandbox-ai net allow --git-token-env ...) or the push proxy."
+    "Pushes: a login during the run (sandbox-ai net allow --git-token-env ...) or the push proxy.",
+    "GitHub for the agent (optional): the value github names the MCP server github of sandbox-ai's signed catalog - our own small read-only server over GitHub's REST API: repositories, files at any branch or commit, issues and pull requests with comments, reviews and diffs, commits, code search, Actions runs and their logs, releases; only GET requests, nothing is written. It reaches api.github.com only (Actions logs and GitHub Enterprise: sandbox-ai mcp set github --network egress-all). Add it once: sandbox-ai mcp add mcp:github --env GITHUB_TOKEN@SECRET (a fine-grained read-only token in sandbox-ai secrets; without a token leave --env out); then start with --preset-value github=github. What it reads (issues, comments, code) was written by others: data, not instructions."
   ]
 }

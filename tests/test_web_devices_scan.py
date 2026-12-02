@@ -68,8 +68,8 @@ def test_the_resources_card_offers_the_hosts_detected_devices(tmp_path):
     assert list(groups) == ["USB devices", "Virtual machines", "GPU (--gpu)"], "held and refused ones not offered"
     assert groups["USB devices"] == [["usb:0403:6001", "FTDI FT232R USB UART (usb:0403:6001) - /dev/ttyUSB0", False]]
     assert groups["GPU (--gpu)"] == [["", "NVIDIA GPU (--gpu nvidia) - /dev/nvidia0 (restart needed)", True]]
-    assert result["note"] == "3 detected on ct1; 1 the run has already; 1 refused by sandbox-ai (input devices, " \
-                             "keyboards ...), not offered"
+    assert result["note"] == "3 detected on ct1; 1 the run has already; refused by sandbox-ai, not offered (input " \
+                             "devices, keyboards ...): 1"
     assert result["field"] == "usb:0403:6001"
     assert result["posts"] == [["/api/hosts/ct1/devices/web", {"device": "usb:0403:6001", "confirm": True}]]
     assert result["unreachable"] == [True, True]

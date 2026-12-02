@@ -1,0 +1,150 @@
+"""Why a sandbox ended, in the app: the full text of `sandbox-ai why NAME` from the start's host (show_why: a window
+of its own), the line a terminal tab adds at its end (last_line), and the notifications of ends (EndNotices): one for
+several starts that ended within a few seconds of each other (on different hosts: within a minute), not one each; a
+single end only when it is news - not a stop, not the agent's own clean exit. The words of each cause are ENDED_BY
+(sandbox-ai list --json "ended_by", endcause.CAUSES); the evidence is sandbox-ai's own."""
+from __future__ import annotations
+
+import calendar
+import json
+import time
+
+from . import l10n
+from .files import printable, printable_text
+from .i18n import N_, tr
+
+LOCAL = "local"
+# Why a stopped start ended, in a few words. A stop and the agent's own end are no news in the State column (ui.py).
+ENDED_BY = {"signal": N_("ended by a signal"), "oom": N_("out of memory"), "memory-guard": N_("ended by the memory guard"),
+            "network-helper-gone": N_("its network helper ended"), "pod-gone": N_("its pod was removed"),
+            "user-session-ended": N_("your user session ended"), "host-shutdown": N_("the machine shut down"),
+            "unknown": N_("ended, cause unknown")}
+AGENT_EXIT = N_("the agent ended by itself")
+TOGETHER = 5  # seconds: ends on one host this close are one notification (endcause.TOGETHER)
+ACROSS = 60  # seconds: ends on different hosts this close (endcause.ACROSS)
+WHY_SECONDS = 60
+
+
+def seconds_of(stamp):
+    try:
+        return calendar.timegm(time.strptime(str(stamp), "%Y-%m-%dT%H:%M:%SZ"))
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def cause_words(record):
+    """The few words of RECORD's cause ("ended_by"), translated, or None for a stop and an unknown key."""
+    cause = (record or {}).get("ended_by")
+    if cause == "agent-exit":
+        return tr(AGENT_EXIT)
+    return tr(ENDED_BY[cause]) if cause in ENDED_BY else None
+
+
+def news(record):
+    """Whether the end RECORD (list --json of a stopped start) is news: not a stop, not the agent's clean exit."""
+    cause = (record or {}).get("ended_by")
+    if cause == "agent-exit":
+        return (record or {}).get("status") not in (0, None)
+    return cause in ENDED_BY
+
+
+class EndNotices:
+    """Ends seen (seen) until they are told together (take): one notice per group of ends close in time, one per
+    single end that is news."""
+
+    def __init__(self):
+        self.pending = []
+
+    def seen(self, host, name, record):
+        if news(record):
+            self.pending.append((host, str(name), dict(record or {})))
+
+    def take(self):
+        found, rows = [], sorted(self.pending, key=lambda row: seconds_of(row[2].get("ended")) or 0)
+        self.pending = []
+        groups, current = [], []
+        for row in rows:
+            at = seconds_of(row[2].get("ended"))
+            first = seconds_of(current[0][2].get("ended")) if current else None
+            hosts = {member[0] for member in current} | {row[0]}
+            if current and (at is None or first is None or at - first > (ACROSS if len(hosts) > 1 else TOGETHER)):
+                groups.append(current)
+                current = []
+            current.append(row)
+        if current:
+            groups.append(current)
+        for group in groups:
+            if len(group) == 1:
+                host, name, record = group[0]
+                found.append({"title": tr("{name} ended: {why}", name=printable(name), why=cause_words(record)),
+                              "text": printable_text(str(record.get("ended_evidence") or ""))[:300],
+                              "target": (host, name)})
+                continue
+            at = seconds_of(group[0][2].get("ended"))
+            clock = l10n.clock(at) if at is not None else "?"
+            title = tr("{count} sandboxes ended at {time}", count=len(group), time=clock)
+            hosts = list(dict.fromkeys(host for host, _, _ in group))
+            if len(hosts) == 1:
+                text = tr("A cause outside them, not each one's own: {names}. Why… says more.",
+                          names=", ".join(printable(name) for _, name, _ in group)[:300])
+                target = (hosts[0], None)
+            else:
+                others = ", ".join(printable(host) for host in hosts if host != LOCAL)
+                text = tr("On this machine and on {hosts}: a cause between them - the network, or the provider. "
+                          "Why… says more.", hosts=others) if LOCAL in hosts else \
+                    tr("On {hosts}: a cause between them - the network, or the provider. Why… says more.", hosts=others)
+                target = (LOCAL, "--hosts")
+            found.append({"title": title, "text": text, "target": target})
+        return found
+
+
+def why_args(name):
+    """`sandbox-ai why`'s arguments for NAME: a start, "--hosts" (every host's ends), None (this host's last hour)."""
+    return ["why"] if name is None else ["why", "--hosts"] if name == "--hosts" else ["why", str(name)]
+
+
+def why_text(sai, host, name):
+    """The text of `sandbox-ai why NAME` on HOST, or why it cannot be had there."""
+    status, out, err = sai.host_run(host or LOCAL, *why_args(name), timeout=WHY_SECONDS)
+    if status == 0 and (out or "").strip():
+        return printable_text(out)
+    said = printable_text((err or out or "").strip())[-600:]
+    return tr("{host}: this host's sandbox-ai cannot say it - update it (sandbox-ai hosts update {host}): {error}",
+              host=printable(host or LOCAL), error=said or tr("exit status {status}", status=status))
+
+
+def why_record(sai, host, name):
+    """`sandbox-ai why NAME --json` on HOST ({"ended_by", "words", "evidence", ...}), or None."""
+    status, out, _ = sai.host_run(host or LOCAL, "why", str(name), "--json", timeout=WHY_SECONDS)
+    try:
+        found = json.loads(out) if status == 0 else None
+    except (ValueError, RecursionError, TypeError):
+        return None
+    return found if isinstance(found, dict) else None
+
+
+def last_line(record, name):
+    """The line a terminal tab of the start NAME adds at its end: why it ended (RECORD: why_record), or None for a
+    stop, an end not known yet, the agent's own clean exit."""
+    if not isinstance(record, dict) or record.get("ended_by") in (None, "stop"):
+        return None
+    words = cause_words({"ended_by": record.get("ended_by")}) or printable(str(record.get("words") or ""))
+    return tr("[sandbox-ai: it ended: {why} - {evidence}. More: sandbox-ai why {name}]", why=words,
+              evidence=printable_text(str(record.get("evidence") or ""))[:400], name=printable(name))
+
+
+def tip_line(record, name):
+    """The tooltip line of a terminal tab whose start ended (RECORD: why_record): why, and the command that says more."""
+    words = cause_words({"ended_by": record.get("ended_by")}) or printable(str(record.get("words") or ""))
+    return tr("Why it ended: {why} - {evidence}. More: sandbox-ai why {name}", why=words,
+              evidence=printable_text(str(record.get("evidence") or ""))[:400], name=printable(name))
+
+
+def show_why(parent, sai, host, name, owner=None):
+    """`sandbox-ai why NAME` of the start on HOST in a window of its own (in the background: over SSH for a host)."""
+    from . import widgets
+    title = tr("Why {name} ended", name=printable(name)) if name not in (None, "--hosts") else \
+        tr("Why the sandboxes ended")
+    widgets.background(why_text, sai, host, name, owner=owner, what=f"sandbox-ai why on {host}",
+                       done=lambda result, error: widgets.show_text(parent, title, result if error is None else
+                                                                    printable_text(str(error)), modal=False))

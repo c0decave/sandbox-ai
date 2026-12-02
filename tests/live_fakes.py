@@ -13,6 +13,8 @@
           FAKE_PODMAN_RUN=STATUS[:SECONDS]: the start goes on instead - its pod is made (`pod exists|inspect|rm`
           know it), its sandbox (`run --pod`) runs SECONDS and ends with STATUS. FAKE_PODMAN_POD_CREATE_FAIL and
           FAKE_PODMAN_LOOKUP_FAIL=STATUS:MESSAGE: `pod create` or the host lookup says MESSAGE and fails with STATUS.
+          FAKE_PODMAN_DNS={NAME: [ADDRESSES] | "AGAIN" | "NONAME"}: the host lookup runs the launcher's real script
+          (name_lookup.py) with that resolver (every other name: the entry "*", else 192.0.2.1).
           FAKE_PODMAN_KEEP=DIR (with FAKE_PODMAN_RUN): the sandbox's session directory is copied to DIR/session (the
           proxy's private directory, /sandbox/proxy, to DIR/proxy).
           FAKE_PODMAN_WIPE_WORK=1 (with FAKE_PODMAN_RUN): the sandbox deletes everything in /work (its bind source),
@@ -24,14 +26,21 @@
           (a full disk), `pod kill` does nothing, and `pod ps --format json` lists every pod made as running (a
           sandbox that outlives its launcher; FAKE_PODMAN_POD_GONE=1: none, it ended after all). FAKE_PODMAN_POD_LIVE=1:
           `pod ps` so too, while `pod rm` works (a later command, the disk has room again).
+          FAKE_PODMAN_POD_REMOVED=1 (with FAKE_PODMAN_RUN): at its end the sandbox's pod is no more (podman pod rm
+          from outside, podman system reset).
           FAKE_PODMAN_POD_PAUSE_FAIL=STATUS:MESSAGE: `pod pause` and `pod unpause` say MESSAGE and fail so.
+          FAKE_PODMAN_MEMBERS=1: a running pod takes containers (browser_live.py): `create` keeps its arguments in
+          GraphRoot/fake-containers.json, `init` and `start` know them (a browser's start makes its vnc.sock in the
+          folder mounted at /sandbox-browser/vnc), `inspect --format {{.State.Pid}}` names one process for all (one
+          user namespace), `pod inspect --format {{.InfraContainerID}}` an infra container, `rm` and `logs` work.
           FAKE_TOR_SCHEDULE: the Tor container of a Tor profile runs the real vpn_runtime.py with a fake tor whose
           bootstrap goes as the schedule says (FAKE_TOR, below; FAKE_TOR_SPEED, FAKE_TOR_DIR). FAKE_VPN_DIR: a VPN
           container runs the real vpn_runtime.py with the kernel stood in for (FAKE_VPN, below): a start's lent
           tunnel and its MCP servers' borrowing VPN containers meet through a real Unix socket.
           FAKE_PODMAN_STATS=FILE: `podman stats` prints a row for each pod made (its POD-agent container) from
           FILE's JSON object, its counters grown at every call (CPUNano, NetInput, NetOutput, BlockInput, BlockOutput).
-          `pull REF` adds REF when it is in the JSON list FAKE_PODMAN_REGISTRY (else it fails); `save REF` writes a
+          `pull REF` adds REF when it is in the JSON list FAKE_PODMAN_REGISTRY (else it fails; its `image inspect`
+          then names a digest, as Podman does for a pulled image); `save REF` writes a
           small archive of it, `load` takes one in (FAKE_PODMAN_LOAD_DIGEST=lost: under another name, as Podman loses
           a registry's digest); `image inspect --format {{.Size}}` says 50 MiB.
           `images search`'s package index (a run named sandbox-ai-package-index-*) prints the file
@@ -157,7 +166,8 @@ if args[:2] == ["image", "exists"]:
     if os.environ.get("FAKE_PODMAN_EXISTS_STATUS"):
         print("Error: creating lock: open /run/user/1000/libpod/tmp/alive.lck: permission denied", file=sys.stderr)
         sys.exit(int(os.environ["FAKE_PODMAN_EXISTS_STATUS"]))
-    sys.exit(0 if norm(args[2]) in images() else 1)
+    # (every image has the ID f...f: `image exists ID` - how a service's recorded image is looked for - finds it)
+    sys.exit(0 if norm(args[2]) in images() or (args[2] == "f" * 64 and images()) else 1)
 if args[:1] == ["build"]:
     time.sleep(float(os.environ.get("FAKE_PODMAN_BUILD_SECONDS") or 0))  # a build that takes a while
     failing_build = os.environ.get("FAKE_PODMAN_BUILD_FAIL")  # 1: every build; else those whose tag has it
@@ -196,8 +206,21 @@ if args[:2] == ["image", "inspect"]:
         print(f"Error: {args[-1]}: image not known", file=sys.stderr)
         sys.exit(125)
     shape = option("--format")
+    pulled_digest = repo = None
+    if found.get("pulled"):  # (a pulled image has its registry's digest, as Podman reports it)
+        import hashlib
+        name = norm(args[-1])
+        repo = name.split("@")[0] if "@" in name else name.rsplit(":", 1)[0]
+        pulled_digest = name.split("@")[1] if "@" in name else "sha256:" + hashlib.sha256(name.encode()).hexdigest()
     if shape in (None, "json"):
-        print(json.dumps([{"Id": "f" * 64, "Labels": found["labels"], "Config": {"Labels": found["labels"]}}]))
+        row = {"Id": "f" * 64, "Labels": found["labels"], "Config": {"Labels": found["labels"]}}
+        if pulled_digest:
+            row.update(Digest=pulled_digest, RepoDigests=[f"{repo}@{pulled_digest}"])
+        print(json.dumps([row]))
+    elif shape == "{{.Digest}}":
+        print(pulled_digest or "")
+    elif shape == "{{json .RepoDigests}} {{.Digest}}":
+        print(json.dumps([f"{repo}@{pulled_digest}"] if pulled_digest else []), pulled_digest or "")
     elif shape.startswith("{{.Id}} {{index .Labels "):  # the ID and one label (browser.image_id: sandbox-ai.role)
         print("f" * 64, found["labels"].get(shape.split('"')[1], "<no value>"))
     elif "Labels" in shape:
@@ -207,7 +230,41 @@ if args[:2] == ["image", "inspect"]:
     else:
         print("")
     sys.exit(0)
-if args[:2] in (["pod", "inspect"], ["pod", "exists"]):  # (no pod is ever made: a start stops at pod create)
+if os.environ.get("FAKE_PODMAN_MEMBERS"):  # a running pod a container is added to (sandbox-ai browser start)
+    members = root / "fake-containers.json"
+    made = json.loads(members.read_text()) if members.exists() else {}
+    if args[:2] == ["pod", "inspect"] and "{{.InfraContainerID}}" in args:
+        print("a" * 64)
+        sys.exit(0)
+    if args[:1] == ["inspect"] and "{{.State.Pid}}" in args:  # (this process's parent: one user namespace for both)
+        print("\n".join(str(os.getppid()) for name in args[args.index("{{.State.Pid}}") + 1:]))
+        sys.exit(0)
+    if args[:1] == ["create"]:
+        made[args[args.index("--name") + 1]] = {"args": args, "state": "created"}
+        members.write_text(json.dumps(made))
+        sys.exit(0)
+    if args[:1] in (["init"], ["start"]):
+        if args[-1] not in made:
+            print(f"Error: no container with name or ID {args[-1]!r} found", file=sys.stderr)
+            sys.exit(125)
+        made[args[-1]]["state"] = "running" if args[0] == "start" else "initialised"
+        members.write_text(json.dumps(made))
+        mounts = [part for item in made[args[-1]]["args"] for part in [item] if item.startswith("type=bind,")]
+        for mount in mounts if args[0] == "start" else []:  # the browser's display: its VNC socket appears
+            fields = dict(field.split("=", 1) for field in mount.split(",") if "=" in field)
+            if fields.get("dst") == "/sandbox-browser/vnc":
+                Path(fields["src"], "vnc.sock").write_text("")
+        sys.exit(0)
+    if args[:1] == ["rm"]:
+        made.pop(args[-1], None)
+        members.write_text(json.dumps(made))
+        sys.exit(0)
+    if args[:1] == ["logs"]:
+        print(f"fake output of {args[-1]}")
+        sys.exit(0)
+if args[:2] in (["pod", "inspect"], ["pod", "exists"]) and (os.environ.get("FAKE_PODMAN_RUN") is None
+                                                            or args[1] == "inspect"):
+    # (no pod is ever made: a start stops at pod create; with FAKE_PODMAN_RUN `pod exists` knows the pods made)
     if args[1] == "inspect":
         print(f"Error: no such pod {args[-1]}", file=sys.stderr)
     sys.exit(125 if args[1] == "inspect" else 1)
@@ -274,6 +331,29 @@ def failing(variable):
         sys.exit(int(status))
 
 
+if args[:1] == ["exec"] and "/vpn/vpn_runtime.py" in args and args[-1:] != ["resolve"] and \
+        any(word in args for word in ("tor-status", "tor-newnym", "tor-log")):
+    # The Tor status (sandbox-ai tor ...): podman exec in the Tor container runs vpn_runtime.py tor-status|tor-newnym|
+    # tor-log. FAKE_TOR_CONTROL=SOCKET: the real runtime talks to that fake tor control socket (tests/fake_tor_control.py,
+    # served by the test) and reads tor's log FAKE_TOR_DIR/run/tor.log; FAKE_TOR_EXEC_OLD=1: a Tor container of an older
+    # sandbox-ai, whose runtime knows no such command; FAKE_TOR_EXEC_ENV: every exec is logged to FAKE_TOR_DIR/execs.
+    import importlib.util
+    from pathlib import Path as P
+    word = next(a for a in args if a in ("tor-status", "tor-newnym", "tor-log"))
+    words = args[args.index(word):]
+    execs = P(os.environ.get("FAKE_TOR_DIR", "/nonexistent")) / "execs.jsonl"
+    execs.parent.mkdir(parents=True, exist_ok=True)
+    with open(execs, "a") as stream:
+        stream.write(json.dumps(args) + "\n")
+    if os.environ.get("FAKE_TOR_EXEC_OLD"):
+        print("sandbox-ai vpn runtime: internal entry point; use sandbox-ai vpn", file=sys.stderr)
+        sys.exit(2)
+    spec = importlib.util.spec_from_file_location("vpn_runtime_in_fake_exec", os.environ["FAKE_TOR_RUNTIME_FILE"])
+    rt = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rt)
+    rt.RUN = P(os.environ["FAKE_TOR_DIR"]) / "run"
+    rt.TOR_CONTROL_SOCKET = P(os.environ.get("FAKE_TOR_CONTROL", "/nonexistent/control.sock"))
+    sys.exit(rt.main(words))
 if args[:1] == ["run"] and os.environ.get("FAKE_TOR_SCHEDULE") and "localhost/sandbox-ai-tor:latest" in args:
     # The Tor container (FAKE_TOR_SCHEDULE): the real vpn_runtime.py the launcher mounts, its tor a fake (fake_tor).
     sys.path.insert(0, os.environ["FAKE_TOR_FAKES"])
@@ -299,6 +379,22 @@ if args[:1] == ["run"] and any(a.startswith("--name=sandbox-ai-package-index-") 
 if args[:1] == ["run"] and "--pod" not in args and "-c" in args:
     failing("FAKE_PODMAN_LOOKUP_FAIL")
     names = json.loads(args[args.index("-c") + 2])  # the launcher's host lookup in the image
+    if os.environ.get("FAKE_PODMAN_DNS"):
+        # The DNS of Podman's network (FAKE_PODMAN_DNS={name: [addresses] | "AGAIN" | "NONAME"}, every other name
+        # 192.0.2.1): the real script the launcher passes (name_lookup.py) runs with that resolver.
+        import socket
+        table = json.loads(os.environ["FAKE_PODMAN_DNS"])
+        def fake_getaddrinfo(host, port, *rest, **options):
+            value = table.get(host, table.get("*", ["192.0.2.1"]))
+            if value == "AGAIN":
+                raise socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
+            if value == "NONAME":
+                raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port)) for address in value]
+        socket.getaddrinfo = fake_getaddrinfo
+        sys.argv = ["-c", args[args.index("-c") + 2]]
+        exec(compile(args[args.index("-c") + 1], "<string>", "exec"), {"__name__": "__main__"})
+        sys.exit(0)
     print(json.dumps({name: ["192.0.2.1"] for name in names}))
     sys.exit(0)
 if os.environ.get("FAKE_PODMAN_RUN") is not None and (args[:2] == ["pod", "create"] or args[:1] == ["run"]):
@@ -353,6 +449,8 @@ if os.environ.get("FAKE_PODMAN_RUN") is not None and (args[:2] == ["pod", "creat
         sys.stdout.buffer.write(Path(os.environ["FAKE_PODMAN_SAYS"]).read_bytes())
         sys.stdout.flush()
     time.sleep(float(seconds or 0))
+    if os.environ.get("FAKE_PODMAN_POD_REMOVED"):  # its pod removed from outside (podman pod rm -f): no more there
+        pods_file.write_text(json.dumps({}))
     sys.exit(int(status or 0))
 if args[:1] == ["stats"] and os.environ.get("FAKE_PODMAN_STATS"):
     # FAKE_PODMAN_STATS=FILE: `podman stats` of every pod made (POD-agent), from FILE's JSON object: each counter
@@ -482,6 +580,9 @@ def container(args):
     rt = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(rt)
     rt.RUN, rt.TOR_DATA = DIRECTORY / "run", DIRECTORY / "data"
+    if hasattr(rt, "TOR_CONTROL_DIR"):  # (tor's control socket: a folder of the container's /run, here of the test's)
+        rt.TOR_CONTROL_DIR = DIRECTORY / "control"
+        rt.TOR_CONTROL_SOCKET = rt.TOR_CONTROL_DIR / "control.sock"
     rt.TOR_DATA.mkdir(parents=True, exist_ok=True)
     rt.tor_uid = lambda name=None: rt.TOR_UID
     rt.own_data_directory = lambda uid, path=None: None
@@ -986,6 +1087,51 @@ def guard(hosts, wait=3.0):
     return problems
 
 
+def end_everything(directory, grace=2.0, rounds=6):
+    """Every process that names DIRECTORY (naming) ended by its exact PID, again for what the ending just started: True
+    once nothing of it runs. A test that starts many hosts (test_presets_out_of_the_box.py: a fresh user for each of
+    eighty journeys) ends each one's servers at its end with this, so they never pile up: 2026-11-29 ~170 MCP relays of
+    one run (~8 GiB) outlived their test and the sandbox's own processes got SIGTERM."""
+    for _ in range(rounds):
+        found = {pid: line for pid, line in naming(directory).items() if not _zombie(pid)}
+        if not found:
+            return True
+        end_processes(found, grace=grace)
+    return not {pid for pid in naming(directory) if not _zombie(pid)}
+
+
+def end_all_hosts():
+    """end_everything() of every Host still kept (HOSTS: one made by a test that did not end, a run that is interrupted
+    or ended by SIGTERM): the exit handler below calls it."""
+    for host in list(HOSTS):
+        try:
+            end_everything(host.directory, grace=1.0, rounds=3)
+        except (OSError, ValueError):
+            pass
+
+
+_EXIT_HANDLERS = []
+
+
+def install_exit_cleanup():
+    """Once, when the first Host is made: what the hosts started is ended when this process exits (also on Ctrl-C, an
+    exception, sys.exit) and on SIGTERM (a pytest that is terminated runs no finalizer: its handler ends the servers,
+    then dies of the signal as it would have). SIGKILL cannot be caught: what its hosts started is then ended by hand
+    (`ps -eo pid,cmd` for the test folder's name, then kill those PIDs)."""
+    if _EXIT_HANDLERS:
+        return
+    import atexit
+    import signal
+    import threading
+    _EXIT_HANDLERS.append(atexit.register(end_all_hosts))
+    if threading.current_thread() is threading.main_thread() and signal.getsignal(signal.SIGTERM) == signal.SIG_DFL:
+        def on_term(signum, frame):
+            end_all_hosts()
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            os.kill(os.getpid(), signal.SIGTERM)
+        signal.signal(signal.SIGTERM, on_term)
+
+
 def guard_since(before, wait=3.0):
     """guard() of the Hosts made since there were BEFORE of them (one test's), which then are no longer kept."""
     made = HOSTS[before:]
@@ -998,6 +1144,7 @@ class Host:
 
     def __init__(self, directory, user="user"):
         HOSTS.append(self)
+        install_exit_cleanup()
         self.directory = Path(directory)
         self.bin = self.directory / "fake-bin"
         self.home = self.directory / user
@@ -1026,6 +1173,7 @@ class Host:
                         FAKE_PODMAN_STOP_AT=str(self.stop_path), FAKE_TMUX_LOG=str(self.directory / "tmux.log"),
                         FAKE_SSH_LOG=str(self.directory / "ssh.log"), FAKE_TOR_FAKES=str(self.bin),
                         FAKE_TOR_DIR=str(self.directory / "tor-container"),
+                        FAKE_TOR_RUNTIME_FILE=str(ROOT / "sandbox" / "vpn_runtime.py"),
                         SANDBOX_AI_BUILD_NO_DNS_CHECK="1", LC_ALL="C.UTF-8", TERM="dumb",
                         # (the fake Podman has its init binary, whatever this machine has; =none: a host without)
                         SANDBOX_AI_INIT_BINARY="/usr/libexec/podman/catatonit")

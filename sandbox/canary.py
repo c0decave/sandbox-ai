@@ -54,6 +54,7 @@ DEFAULT_CATEGORIES = ("credentials", "home")
 ON_READ = ("report", "ask", "pause", "stop")         # in rising strictness, as in the rulesets (runtime.py)
 ON_SEND = ("report", "block", "pause", "stop")
 DEFAULT_DECISIONS = {"on_read": "report", "on_send": "stop"}
+MODE_LIVE_FILE = "mode-live.json"  # in the run's directory: what `sandbox-ai mode` set while it runs (mode_cmd.py)
 ASK_SECONDS = 300           # a question about a read waits this long; the sandbox stays paused after that
 NOTIFY_REPEAT = 60          # seconds between notifications about the same canary and kind of event
 STATE_DAYS = 90             # how long the record of an ended run is kept
@@ -471,7 +472,7 @@ def rewrite(root, relative, change):
         parent = open_parent(root, relative, create=True)
     except OSError:
         return False
-    temporary = f".{PurePosixPath(relative).name}.sandbox-ai-{os.getpid()}"
+    temporary = f".{PurePosixPath(relative).name}.sandbox-ai-{os.getpid()}-{os.urandom(4).hex()}"
     try:
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=parent)
         with open(fd, "w", encoding="utf-8") as stream:
@@ -928,14 +929,38 @@ class Plan:
             if self.question is not None:
                 self.check_question()
 
+    def live_decisions(self):
+        """The decisions as they hold now: the start's, or those `sandbox-ai mode` set when it changed the run's
+        security mode (MODE_LIVE_FILE in the run's directory, which the agent cannot see: {"canary": {"on_read",
+        "on_send"}}, read again when it changed). A file that is none leaves them as they were."""
+        if self.control_dir is None:
+            return self.decisions
+        path = self.control_dir / MODE_LIVE_FILE
+        try:
+            stamp = path.stat().st_mtime_ns
+        except OSError:
+            return self.decisions
+        if stamp != getattr(self, "live_stamp", None):
+            self.live_stamp = stamp
+            try:
+                given = json.loads(path.read_text()[:1 << 16]).get("canary")
+            except (OSError, ValueError, AttributeError, RecursionError):
+                given = None
+            if isinstance(given, dict) and given.get("on_read") in ON_READ and given.get("on_send") in ON_SEND:
+                self.decisions = {**self.decisions, "on_read": given["on_read"], "on_send": given["on_send"],
+                                  "by": {**self.decisions.get("by", {}), "on_read": "sandbox-ai mode",
+                                         "on_send": "sandbox-ai mode"}}
+        return self.decisions
+
     def classify(self, event, entry):
         """The decision for EVENT: on_send for a token that left, on_read for a read (of a file whose reads
         alert) and for a token in the agent's conversation, report for a change, log for the rest."""
         kind = event.get("event")
+        decisions = self.live_decisions()
         if kind == "send":
-            return self.decisions["on_send"]
+            return decisions["on_send"]
         if kind == "context" or (kind == "read" and entry.get("reads") == "alert"):
-            return self.decisions["on_read"]
+            return decisions["on_read"]
         if kind in ("modify", "delete", "move", "replace"):
             return "report"
         return "log"

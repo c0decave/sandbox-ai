@@ -215,6 +215,28 @@ def test_reload_reads_the_humans_rulesets_again_and_the_run_keeps_its_own(tmp_pa
         stop.set()
 
 
+def test_receive_keeps_a_ruleset_sent_on_standard_input_for_rules(tmp_path, monkeypatch):
+    """`sandbox-ai rules receive` (what the app runs on another host over SSH for a board with the project's own
+    ruleset): the ruleset on standard input, checked, kept privately by its digest outside every workspace; its path
+    for --rules. The same ruleset again: the same file. One that is no ruleset: refused, nothing kept."""
+    import io
+    lines = []
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(GITHUB).encode())))
+    assert rc.main(["receive", "--json"], out=lines.append) == 0
+    found = json.loads("\n".join(lines))
+    path = Path(found["path"])
+    assert path.parent == tmp_path / "cfg" / "sandbox-ai" / "received-rules" and path.suffix == ".json"
+    assert oct(path.stat().st_mode & 0o777) == "0o600" and oct(path.parent.stat().st_mode & 0o777) == "0o700"
+    assert json.loads(path.read_text()) == GITHUB and "1 HTTP" in found["summary"]
+    assert L.read_ruleset(path, L.ruleset_label(path))["defaults"]["http"] == "deny"  # (as --rules reads it)
+    lines.clear()
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(GITHUB).encode())))
+    assert rc.main(["receive"], out=lines.append) == 0 and lines == [str(path)]
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b'{"version": 1, "http": [{}]}')))
+    assert rc.main(["receive"], out=lines.append) == 1
+    assert sorted(p.name for p in path.parent.iterdir()) == [path.name]
+
+
 def test_sandbox_ai_dispatches_rules():
     result = subprocess.run([str(ROOT / "sandbox-ai"), "rules", "--help"], capture_output=True, text=True, timeout=60)
     assert result.returncode == 0 and "check" in result.stdout and "reload" in result.stdout

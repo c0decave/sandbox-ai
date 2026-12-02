@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
+<!-- sandbox-ai Board: helper: a robot head in a box of its own, a line out to the agent (own drawing, MIT; drawn in currentColor) -->
+<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <rect x="1.5" y="3.5" width="15" height="15" rx="1.5"/>
+  <rect x="5" y="8" width="8" height="7" rx="2"/>
+  <path d="M9 8V6"/>
+  <path d="M16.5 11h6"/>
+  <path d="M20 8.5l2.5 2.5L20 13.5"/>
+</g>
+</svg>

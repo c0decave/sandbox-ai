@@ -1276,6 +1276,32 @@ def test_a_session_is_copied_to_a_host_checked_first_with_its_folders_mapped(tmp
     assert "runs on ct1 as work" in lines[-1]
 
 
+def test_a_copy_takes_the_projects_ruleset_along_over_ssh(monkeypatch):
+    """User 2026-11-29 (the Board): 'Es gilt nur für Starts auf diesem Rechner ... warum kann das auf einem anderen
+    host nicht gestartet werden'. A copy of a session whose project file has its own ruleset sends it to the host
+    (`rules receive --json` there, the ruleset on standard input) and starts there with --rules on that file; an
+    export (no host to send it to) still says that it does not go along."""
+    make_session("work")
+    rules = {"version": 1, "http": [{"id": "x", "host": "pastebin.com", "methods": ["*"], "path": "/**",
+                                     "decision": "deny"}]}
+    monkeypatch.setattr(m.launcher(), "load_project_config",
+                        lambda a: ("/srv/w/.sandbox-ai.json", {"version": 1, "agent": "codex", "rules": rules}))
+    calls, lines = [], []
+
+    def run(host, args, timeout=120, input=None):
+        calls.append((args, input))
+        if args[:2] == ["rules", "receive"]:
+            return 0, json.dumps({"path": "/home/other/.config/sandbox-ai/received-rules/abc.json"}), ""
+        return (1, "", "sandbox-ai session: No session named work\n") if args[:2] == ["session", "plan"] else (0, "", "")
+    assert m.copy_to_host("work", "ct1", run=run, out=lines.append) == 0, lines
+    sent = next(given for args, given in calls if args[:2] == ["rules", "receive"])
+    assert json.loads(sent) == rules
+    start = calls[-1][0]
+    assert start[:2] == ["codex", "--session"] and start[start.index("--rules") + 1].endswith("/abc.json"), start
+    assert any("the project's ruleset was copied to ct1" in line for line in lines), lines
+    assert "holds only on this machine" in " ".join(m.transfer_plan("work")[3])
+
+
 def test_a_copy_that_cannot_start_there_starts_nothing(monkeypatch):
     make_session("work")
     calls, lines = [], []
@@ -1419,7 +1445,9 @@ def test_what_cannot_go_along_is_said_and_bad_input_refused(monkeypatch, tmp_pat
     monkeypatch.setattr(m.launcher(), "merge_config", lambda argv, a, document: argv)
     lines = []
     assert m.copy_to_host("work", "ct1", run=lambda *a, **k: pytest.fail("nothing runs"), out=lines.append) == 1
-    assert any("own MCP servers (mine)" in line for line in lines) and any("ruleset" in line for line in lines)
+    assert any("own MCP servers (mine)" in line for line in lines)
+    # (the project's ruleset goes along over SSH - test_a_copy_takes_the_projects_ruleset_along_over_ssh -, but only
+    # for a copy that can go: here nothing is sent)
     with pytest.raises(ValueError, match="LOCAL=REMOTE"):
         m.parse_maps(["relative=/x"])
     with pytest.raises(ValueError, match="not a session name"):

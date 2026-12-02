@@ -347,7 +347,8 @@ def test_container_mode_links_your_jar_and_passes_its_checksum_and_edition(tmp_p
     assert definition["burp"] == {"mode": "container", "edition": "community",
                                   "jar": {"name": jar.name, "sha256": sha, "size": jar.stat().st_size,
                                           "from": str(jar)}}
-    assert "endpoint" not in definition and definition["network"] == "full"
+    # (0.2.25: its target is yours - the scope you test and the licence's host: only what you release)
+    assert "endpoint" not in definition and definition["network"] == "targets"
     mounts = {mount["target"]: mount for mount in definition["mounts"]}
     burp_folder, data_folder = Path(mounts["/burp"]["host"]), Path(mounts["/data"]["host"])
     assert mounts["/burp"]["mode"] == "ro" and mounts["/data"]["mode"] == "rw"

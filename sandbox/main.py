@@ -5,14 +5,22 @@
 used every day, the management commands (each with subcommands, their help laid out by helpstyle.py), the other
 commands. The syntax of each is in its own --help.
 """
-import contextlib
-import importlib.util
 import os
-from pathlib import Path
-import shutil
 import sys
 
-HERE = Path(__file__).resolve().parent
+# Only os and sys are imported here: `--version`, `--help` and an agent's start (which runs the launcher in a process
+# of its own) need nothing else, and pathlib (re, fnmatch, urllib.parse), contextlib, importlib.util and shutil cost
+# 15 ms of every command. The commands that need them import them where they use them (HERE is the folder as text;
+# here() is it as a Path).
+HERE = os.path.dirname(os.path.realpath(__file__))
+
+
+def here():
+    """HERE as a Path (pathlib is loaded only for those who ask; a test may set HERE to a Path)."""
+    from pathlib import Path
+    return Path(HERE)
+
+
 PYTHON_COMMANDS = {"claude": ("agent_sandbox.py", "claude"), "codex": ("agent_sandbox.py", "codex"),
                    "opencode": ("agent_sandbox.py", "opencode"), "opencode2": ("agent_sandbox.py", "opencode2"),
                    "hermes": ("agent_sandbox.py", "hermes"),
@@ -26,13 +34,14 @@ PYTHON_COMMANDS = {"claude": ("agent_sandbox.py", "claude"), "codex": ("agent_sa
                    "mcp": ("mcp.py",), "bridge": ("bridge.py",), "bridge-stub": ("bridge.py", "--stub"), "wizard": ("wizard.py",), "login": ("login.py",), "plugins": ("plugins.py",), "kits": ("kitctl.py",), "doctor": ("doctor.py",), "logs": ("logs.py",),
                    "activity": ("activity.py",),
                    "privacy-check": ("privacy.py", "check"), "net": ("net.py",), "notify": ("notify.py",),
-                   "approvals": ("approvals.py",), "packages": ("packages.py",), "secret-guard": ("secret_guard.py",), "canaries": ("canary.py",), "safeguards": ("safeguards.py",), "secrets": ("secret_store.py",), "llm": ("llm.py",), "vpn": ("vpn.py",), "hosts": ("hosts.py",), "web": ("webui.py",), "defaults": ("defaults_cmd.py",), "team": ("team.py",), "presets": ("presets.py",), "demo-device": ("demo_device.py",), "git-logins": ("git_logins.py",), "publish-logins": ("publish_logins.py",), "identities": ("identities.py",), "completion": ("completion.py",), "__complete": ("completion.py", "__complete"),
+                   "approvals": ("approvals.py",), "packages": ("packages.py",), "dns-lists": ("dns_lists.py",), "secret-guard": ("secret_guard.py",), "canaries": ("canary.py",), "safeguards": ("safeguards.py",), "secrets": ("secret_store.py",), "llm": ("llm.py",), "vpn": ("vpn.py",), "hosts": ("hosts.py",), "web": ("webui.py",), "defaults": ("defaults_cmd.py",), "keep": ("keep.py",), "team": ("team.py",), "agents": ("agents_live.py",), "browser": ("browser_live.py",), "tor": ("tor_live.py",), "service": ("service_live.py",), "presets": ("presets.py",), "demo-device": ("demo_device.py",), "git-logins": ("git_logins.py",), "publish-logins": ("publish_logins.py",), "identities": ("identities.py",), "completion": ("completion.py",), "__complete": ("completion.py", "__complete"),
                    "images": ("images.py",), "devices": ("devices.py",), "limits": ("devices.py", "--limits"),
                    "workspace": ("workspaces.py",), "toolchain": ("toolchains.py",), "usage": ("usage.py",),
-                   "rules": ("rules_cmd.py",), "cairn": ("cairn_workers.py",),
+                   "rules": ("rules_cmd.py",), "cairn": ("cairn_workers.py",), "mode": ("mode_cmd.py",),
                    "top": ("monitor.py", "top"), "stats": ("monitor.py", "stats"),
                    "report": ("report.py",), "scan": ("lint.py",), "schedule": ("schedule.py",), "spend": ("spend.py",), "models": ("cloud_models.py",), "artex": ("artex.py",),
-                   "install": ("install.py",), "uninstall": ("uninstall.py",)}
+                   "install": ("install.py",), "uninstall": ("uninstall.py",), "outdated": ("outdated.py",),
+                   "why": ("why.py",), "folder": ("folders.py",)}
 
 
 # `sandbox-ai --help`: every command of the dispatcher once (tests/test_main_help.py checks it), in Docker's groups.
@@ -68,16 +77,19 @@ HELP = (
         ("build", "Build the agent images and the others a start needs"),
         ("install", "Images, MCP servers, toolchains: all, nothing or a part"))),
     ("Management Commands", (
+        ("agents", "More agents for a start, each in a terminal; swap its agent"),
         ("approvals", "Answer what running sandboxes ask"),
         ("artex", "ARTEX's console (--artex): its address and password"),
         ("board", "A board or session as one file; take one in"),
         ("bridge", "Let one running session reach another"),
+        ("browser", "The sandbox's own browser for a running start, now"),
         ("cairn", "Cairn's board: how each harness fares as its worker"),
         ("canaries", "Decoy files of the runs, and what happened to them"),
         ("checkpoint", "The workspaces as they were; undo what an agent did"),
         ("defaults", "Your defaults for every start (defaults.json)"),
         ("demo-device", "A virtual device to try the device rules"),
         ("devices", "Hand devices to a running sandbox"),
+        ("folder", "Make a folder of this host that a start names (a --mount)"),
         ("git-logins", "Git logins for pushes; give a running sandbox one"),
         ("hosts", "Other machines (LXC containers) managed over SSH"),
         ("identities", "Commit identities with their logins"),
@@ -87,6 +99,7 @@ HELP = (
         ("mcp", "MCP server sandboxes"),
         ("net", "Change what a running sandbox may reach; the kill switch"),
         ("notify", "Questions and alarms to your phone: ntfy, Telegram, WhatsApp"),
+        ("dns-lists", "DNS blocklists you tick; the names they refused"),
         ("packages", "The package guard: known malicious packages, your allow-list"),
         ("presets", "Ready setups to start an agent with"),
         ("publish-logins", "Package registry logins, used by the proxy"),
@@ -94,11 +107,13 @@ HELP = (
         ("schedule", "Start an agent on a timetable or a trigger; its reports"),
         ("secret-guard", "Secrets in outgoing requests: what is found, your allow-list"),
         ("secrets", "API keys and tokens in your keyring; give a run one"),
+        ("service", "A service beside a running start, now"),
         ("session", "Sessions: copy or move one; its memory and files, exported"),
         ("spend", "What the model requests cost; budgets that stop a run"),
         ("stats", "What the runs used over time, by project, run or agent"),
         ("team", "A team of agents, one sandbox each, with a task board"),
         ("toolchain", "Build tools (Go, Rust, a JDK ...) mounted into a sandbox"),
+        ("tor", "Whether a start's Tor works: its circuits, from tor itself"),
         ("vpn", "VPN profiles for --vpn (WireGuard, OpenVPN, Tor ...)"),
         ("web", "The web interface (HTTPS, password and TOTP)"),
         ("wizard", "Project setup: create, edit and trust its configuration"),
@@ -108,8 +123,11 @@ HELP = (
         ("doctor", "Check the host, settings files and kept sessions"),
         ("gc", "Remove leftovers and old kept starts"),
         ("help", "Show this help, or the help of a command"),
+        ("keep", "What a running start got, saved into its project file"),
         ("limits", "Change a running sandbox's limits"),
+        ("mode", "Change a running sandbox's security mode"),
         ("models", "The cloud models of each agent and their effort levels"),
+        ("outdated", "What runs and has an update: MCP servers, toolchains, images"),
         ("plugins", "Install the plugins the kits declare; every marketplace"),
         ("privacy-check", "What the next push would publish that should stay private"),
         ("report", "One report of runs: stats, network, security"),
@@ -119,7 +137,8 @@ HELP = (
         ("uninstall", "Remove this installation; --purge: also its data"),
         ("update", "Update an installation made by install.sh (signed)"),
         ("usage", "What a running sandbox uses: CPU, memory, processes"),
-        ("version", "Show the version; --verbose: install place, release keys"))),
+        ("version", "Show the version; --verbose: install place, release keys"),
+        ("why", "Why a sandbox ended: by what, its last lines, what to do"))),
     ("Global Options", (
         ("-h, --help", "Show this help"),
         ("-V, --version", "Show the version"),
@@ -184,9 +203,8 @@ def textout():
     """textout.py (styles, colour only where it belongs): the one copy of this process."""
     loaded = sys.modules.get("sandbox_ai_textout")
     if loaded is None:
-        spec = importlib.util.spec_from_file_location("sandbox_ai_textout", HERE / "textout.py")
-        made = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(made)
+        made = new_module("sandbox_ai_textout", os.path.join(HERE, "textout.py"))
+        made.__spec__.loader.exec_module(made)
         loaded = sys.modules.setdefault("sandbox_ai_textout", made)
     return loaded
 
@@ -196,9 +214,19 @@ def say(text):
     print(textout().message(text, stream=sys.stderr), file=sys.stderr)
 
 
+def plain_output():
+    """True when standard output gets no colour (textout.colour_enabled's rules: NO_COLOR, FORCE_COLOR, a terminal
+    that is not dumb): a page for it is the text as it is, without loading textout.py (re, shutil, time)."""
+    if os.environ.get("NO_COLOR"):
+        return True
+    if os.environ.get("FORCE_COLOR"):
+        return False
+    return not (bool(getattr(sys.stdout, "isatty", lambda: False)()) and os.environ.get("TERM", "") != "dumb")
+
+
 def show_help(text):
     """A help page on standard output, coloured on a terminal (textout.help_page)."""
-    print(textout().help_page(text, stream=sys.stdout))
+    print(text if plain_output() else textout().help_page(text, stream=sys.stdout))
 
 
 def help_text():
@@ -216,9 +244,10 @@ LISTED_ALONE = {"mcp", "vpn", "llm", "secrets", "identities", "hosts", "presets"
 
 
 def version():
-    for line in (HERE / "agent_sandbox.py").read_text().splitlines():
-        if line.startswith("__version__ = "):
-            return line.split('"')[1]
+    with open(os.path.join(HERE, "agent_sandbox.py")) as source:  # (a line at a time: 1.1 MB, __version__ near the top)
+        for line in source:
+            if line.startswith("__version__ = "):
+                return line.rstrip("\n").split('"')[1]
     return "unknown"
 
 
@@ -231,7 +260,7 @@ PACKAGES = {"pyz": "sandbox-ai.pyz", "appimage": "the AppImage (sandbox-ai-ARCH.
 def packaging():
     """'pyz', 'appimage', 'macos-app' or None (a checkout, install.sh, pip)."""
     try:
-        kind = (HERE.parent / "PACKAGING").read_text().strip()
+        kind = (here().parent / "PACKAGING").read_text().strip()
     except (OSError, UnicodeDecodeError):
         return None
     return kind if kind in PACKAGES else None
@@ -253,8 +282,27 @@ def executed_script(script):
     """The file that runs SCRIPT in a process of its own: launcher/agent_sandbox.py, which runs agent_sandbox.py from
     its cached bytecode under the same name (a script Python runs itself is compiled anew: 55 ms of every start);
     SCRIPT itself in a copy without it."""
-    stub = HERE / "launcher" / script
-    return stub if stub.is_file() else HERE / script
+    from pathlib import Path
+    return Path(executed_path(script))
+
+
+def executed_path(script):
+    """executed_script(SCRIPT) as text (no pathlib: an agent's start only execs it)."""
+    stub = os.path.join(HERE, "launcher", script)
+    return stub if os.path.isfile(stub) else os.path.join(HERE, script)
+
+
+def new_module(name, path):
+    """A new module NAME for the file PATH, not yet run (importlib.util.spec_from_file_location and module_from_spec,
+    which importlib.util re-exports from importlib's own frozen modules: its import is contextlib, functools and
+    collections - 3 to 6 ms of every command that loads a script or a module); the file runs with
+    module.__spec__.loader.exec_module(module)."""
+    try:
+        from _frozen_importlib import module_from_spec
+        from _frozen_importlib_external import spec_from_file_location
+    except ImportError:  # not CPython
+        from importlib.util import module_from_spec, spec_from_file_location
+    return module_from_spec(spec_from_file_location(name, path))
 
 
 def run_script(path, args):
@@ -262,11 +310,10 @@ def run_script(path, args):
     same interpreter, flags and environment) - without a second interpreter start, and from its cached bytecode
     (__pycache__, written by install.sh's compileall) instead of compiling it anew: what the app's polls, which
     run a command every few seconds, wait for. Its exit status is the script's (sys.exit), 0 when it just ends."""
-    spec = importlib.util.spec_from_file_location("__main__", path)
-    script = importlib.util.module_from_spec(spec)
+    script = new_module("__main__", path)
     sys.argv = [str(path), *args]
     sys.modules["__main__"] = script
-    spec.loader.exec_module(script)
+    script.__spec__.loader.exec_module(script)
     return 0
 
 
@@ -295,16 +342,15 @@ def launch_log():
     """launchlog.py, the one copy of this process (launcher.log)."""
     loaded = sys.modules.get("sandbox_ai_launchlog")
     if loaded is None:
-        spec = importlib.util.spec_from_file_location("sandbox_ai_launchlog", HERE / "launchlog.py")
-        made = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(made)
+        made = new_module("sandbox_ai_launchlog", os.path.join(HERE, "launchlog.py"))
+        made.__spec__.loader.exec_module(made)
         loaded = sys.modules.setdefault("sandbox_ai_launchlog", made)
     return loaded
 
 
 # Commands that only look (the app runs several every few seconds): their lines are DEBUG, and one that fails is said
 # once until it says something else (launchlog.changed). The first word after the command decides for the others.
-LOOKING_COMMANDS = {"list", "ps", "logs", "activity", "usage", "top", "stats", "safeguards", "doctor", "completion", "__complete", "models",
+LOOKING_COMMANDS = {"why", "list", "ps", "logs", "activity", "usage", "top", "stats", "safeguards", "doctor", "completion", "__complete", "models",
                     "version", "--version", "-V"}
 LOOKING_WORDS = {"list", "ls", "show", "status", "--status", "catalog", "dirs", "history", "blocked", "decided",
                  "remembered", "kinds", "traffic", "explain", "help"}
@@ -402,29 +448,46 @@ def logged_command(command, rest, call):
         log.flush()
 
 
+def complete_unlogged():
+    """True when a Tab press (`__complete`, and `completion bash|zsh|fish`, which prints a fixed text) may run without
+    launcher.log's bookkeeping, which is launchlog.py's 15 ms:
+    one that works logs nothing - a command that only looks writes its end line at DEBUG, so only with SANDBOX_AI_DEBUG
+    - except that a success notes "ok" for a failure of the same command line that launcher.states.json holds
+    ("command failed"). So: no SANDBOX_AI_DEBUG, and no failure of any looking command noted (that file does not say
+    "command failed"); else the command runs logged, as every other does. One that fails with an exception runs
+    again logged (it prints nothing until it has the candidates, so nothing is printed twice)."""
+    if os.environ.get("SANDBOX_AI_DEBUG", "").strip():
+        return False
+    state = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+    try:
+        with open(os.path.join(state, "sandbox-ai", "launcher.states.json"), "rb") as stream:
+            return b"command failed" not in stream.read()
+    except OSError:
+        return True
+
+
 def install_help_style():
     """Every --help of the command about to run laid out as Docker lays out its own (helpstyle.install), coloured on a
     terminal: the one copy of helpstyle.py of this process, the one the commands' own parsers load."""
     loaded = sys.modules.get("sandbox_ai_helpstyle")
     if loaded is None:
-        spec = importlib.util.spec_from_file_location("sandbox_ai_helpstyle", HERE / "helpstyle.py")
-        loaded = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(loaded)
+        loaded = new_module("sandbox_ai_helpstyle", os.path.join(HERE, "helpstyle.py"))
+        loaded.__spec__.loader.exec_module(loaded)
         loaded = sys.modules.setdefault("sandbox_ai_helpstyle", loaded)
     loaded.install()
 
 
 def module(name):
-    spec = importlib.util.spec_from_file_location(f"sandbox_{name}_for_main", HERE / f"{name}.py")
-    loaded = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(loaded)
+    loaded = new_module(f"sandbox_{name}_for_main", os.path.join(HERE, f"{name}.py"))
+    loaded.__spec__.loader.exec_module(loaded)
     return loaded
 
 
 def verbose_version():
     """Where this copy lives, which keys its updates must be signed by, and whether the policy demands it."""
     print(f"sandbox-ai {version()}")
-    print(f"installed in: {HERE.parent}")
+    import contextlib
+    print(f"installed in: {here().parent}")
     keys = module("release_keys")
     try:
         trusted = keys.load()
@@ -441,7 +504,7 @@ def verbose_version():
         required = None
         print(f"policy: {exc}")
     package = packaging()
-    if package or not (HERE.parent / "install.sh").is_file():
+    if package or not (here().parent / "install.sh").is_file():
         # (hosts.installation reads these lines: "package: " and "updates: not through install.sh" say the kind,
         # "self-update: yes" that this copy's own `sandbox-ai update` replaces it - the releases after 0.1.98)
         way = self_update_way()
@@ -463,7 +526,16 @@ def verbose_version():
         print("policy: signed updates required (require_signed_updates); --allow-unsigned is refused")
     with contextlib.suppress(Exception):  # (hosts list reads it: each host's update mode)
         print(f"update mode: {module('updates').settings()['mode']}")
+    with contextlib.suppress(Exception):  # (hosts list reads it: what its last outdated check or listing found)
+        count, when = module("outdated").last_count()
+        if count is not None:
+            print(f"outdated: {count} (as of {time_text(when)}; sandbox-ai outdated)")
     return 0
+
+
+def time_text(seconds):
+    import time
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds)) if isinstance(seconds, (int, float)) else "?"
 
 
 HOMES = ("/home/", "/root/", "/Users/", "/var/home/")
@@ -502,7 +574,8 @@ signed release announced), download (also fetched and checked: --apply installs 
 installed in a window while nothing runs).
 
 The package guard's copy of the known malicious packages is synced along with an update (signed, at
-most once a day; sandbox-ai packages).
+most once a day; sandbox-ai packages), and so are the DNS blocklists you ticked (downloaded from their
+projects, at most once a day; the update says so; sandbox-ai dns-lists).
 
 Other hosts: sandbox-ai hosts update NAME (their own signed update), or sandbox-ai hosts update NAME
 --from-here (this machine's copy, no release server needed); sandbox-ai hosts update NAME --mode MODE
@@ -529,6 +602,7 @@ def installation_mode(rest, here=None, euid=None, writable=None):
     system installation, anyone else one of their own): a system one (PREFIX/lib/sandbox-ai/versions/X) is
     updated as such (--system --prefix PREFIX), a user's own stays theirs when root updates it (--user). A
     ValueError when a system installation would be updated by someone who cannot write it."""
+    from pathlib import Path
     here = Path(here or HERE)
     euid = os.geteuid() if euid is None else euid
     writable = writable or (lambda path: os.access(path, os.W_OK))
@@ -559,9 +633,12 @@ def bash_version(executable):
         return None
 
 
-def find_bash(which=shutil.which, version=bash_version):
+def find_bash(which=None, version=bash_version):
     """A bash of version 4 or later (the scripts use associative arrays): the one on PATH, else Homebrew's (macOS
     ships bash 3.2 as /bin/bash). sys.exit with what to install when there is none."""
+    if which is None:
+        import shutil
+        which = shutil.which
     for executable in dict.fromkeys([which("bash"), *BASH_CANDIDATES]):
         if executable and os.access(executable, os.X_OK) and (version(executable) or (0, 0)) >= (4, 0):
             return executable
@@ -593,7 +670,10 @@ def build_split(args):
     return options, None, []
 
 
-BUILD_PLAIN_TARGETS = ("team", "cairn", "artex", "browser", "vpn", "tor")
+BUILD_PLAIN_TARGETS = ("team", "cairn", "artex", "browser", "torbrowser", "vpn", "tor")
+# Built only when named (sandbox-ai build torbrowser, or among several), never by "all": Tor Browser comes from
+# archive.torproject.org, which a host without Tor users need not reach.
+BUILD_NOT_IN_ALL = ("torbrowser",)
 
 
 def build_several(args):
@@ -616,7 +696,8 @@ def build_all_wanted(args):
 def build_all(args, run=None, out=None):
     """`sandbox-ai build all`: every image sandbox-ai builds - the twelve agents, the team image, Cairn and ARTEX (their
     own images), the browser, the VPN and Tor images, and every variant of yours (sandbox-ai images) - each a build of its
-    own, so one that fails stops none of the others; at the end what was built and what failed. 0 when all were.
+    own, so one that fails stops none of the others (Tor Browser's image only when named:
+    BUILD_NOT_IN_ALL); at the end what was built and what failed. 0 when all were.
     `sandbox-ai build claude codex team` (build_several) is the same for the targets named, in that order."""
     import subprocess
     run = run or subprocess.run
@@ -634,12 +715,15 @@ def build_all(args, run=None, out=None):
                "variant": {"--podman-url", "--extension-only"}}
     plan = [(agent, [agent], "agent") for agent in AGENT_IMAGES]
     plan += [("team", ["team"], "team"), ("cairn", ["cairn"], "plain"), ("artex", ["artex"], "plain"),
-             ("browser", ["browser"], "browser"),
+             ("browser", ["browser"], "browser"), ("torbrowser", ["torbrowser"], "browser"),
              ("vpn", ["vpn"], "plain"), ("tor", ["tor"], "plain")]
     if several:
         plan = [entry for name in several for entry in plan if entry[0] == name]
+    else:
+        plan = [entry for entry in plan if entry[0] not in BUILD_NOT_IN_ALL]
     try:
-        spec = importlib.util.spec_from_file_location("sandbox_ai_images_for_build", HERE / "images.py")
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("sandbox_ai_images_for_build", os.path.join(HERE, "images.py"))
         images = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(images)
         found = [] if several else images.variants()  # (a name several agents have: NAME@AGENT)
@@ -654,7 +738,7 @@ def build_all(args, run=None, out=None):
                  for part in ([option] if value is None else [option, value])]
         out(f"sandbox-ai build: {word} ({number}/{len(plan)}): {label}")
         # A note every build would say alike (no systemd user session: cgroupfs) is said by the first one only.
-        status = run([executable, str(HERE / "build_image.sh"), *given, *target, *extra], check=False,
+        status = run([executable, os.path.join(HERE, "build_image.sh"), *given, *target, *extra], check=False,
                      env={**os.environ, **({"SANDBOX_AI_BUILD_CGROUP_SAID": "1"} if number > 1 else {})}).returncode
         (built if status == 0 else failed).append(label)
     out(f"sandbox-ai build: {word}: {len(built)} of {len(plan)} built" +
@@ -717,10 +801,17 @@ def main(argv):
     if command in PYTHON_COMMANDS:
         script, *prefix = PYTHON_COMMANDS[command]
         if script in EXECUTED:  # (the launcher logs its start itself)
-            os.execv(sys.executable, [sys.executable, "-I", str(executed_script(script)), *prefix, *rest])
+            os.execv(sys.executable, [sys.executable, "-I", executed_path(script), *prefix, *rest])
+        if (command == "__complete" or command == "completion" and rest in (["bash"], ["zsh"], ["fish"])) \
+                and complete_unlogged():
+            try:  # (a Tab press, or `eval "$(sandbox-ai completion bash)"` in a shell's rc file: no launcher.log, no help
+                #  style - neither changes what it prints; the script of a shell cannot fail)
+                return run_script(os.path.join(HERE, script), [*prefix, *rest])
+            except Exception:  # noqa: BLE001 - what failed is run again below, logged as a command that fails
+                pass
         if any(word in ("-h", "--help") for word in rest):  # (only a help page is laid out: nothing else loads it)
             install_help_style()
-        return logged_command(command, rest, lambda: full_said(command, lambda: run_script(HERE / script,
+        return logged_command(command, rest, lambda: full_said(command, lambda: run_script(os.path.join(HERE, script),
                                                                                          [*prefix, *rest])))
     if command == "build":
         os.environ["SANDBOX_AI_PYTHON"] = sys.executable  # the extension layers are built by images.py
@@ -734,15 +825,16 @@ def main(argv):
                 f"the user who starts the sandboxes{' (' + who + ')' if who and who != 'root' else ''}")
         if build_all_wanted(rest) or build_several(rest):
             return logged_command(command, rest, lambda: build_all(rest))
-        bash(HERE / "build_image.sh", rest)  # (it logs what it was asked and how it ended itself)
+        bash(os.path.join(HERE, "build_image.sh"), rest)  # (it logs what it was asked and how it ended itself)
     if command == "update":
         package = packaging()
         if rest[:1] == ["mode"] or any(word in UPDATE_MODE_WORDS for word in rest) and \
                 not any(word in ("-h", "--help") for word in rest):
             return logged_command(command, rest, lambda: full_said(command, lambda: update_then_packages(
                 module("updates").main, rest)))
-        installer = HERE.parent / "install.sh"
-        checkout = (HERE.parent / ".git").exists()
+        import contextlib
+        installer = here().parent / "install.sh"
+        checkout = (here().parent / ".git").exists()
         if rest[:1] in (["-h"], ["--help"]) or "--help" in rest:
             # the help is shown whatever this copy is; only an update itself needs an installation
             page = UPDATE_HELP
@@ -783,7 +875,15 @@ def main(argv):
             # day at most; before install.sh takes over this process - it never fails the update).
             with contextlib.suppress(Exception):
                 module("updates").sync_packages_along(rest, source_option(rest), say)
+            with contextlib.suppress(Exception):
+                module("dns_lists").sync_with_update(say)  # the lists you ticked (it says so; at most once a day)
         bash(installer, rest)
+    if not command.strip():
+        # (an agent that was never chosen - a project file, a saved board or a start record without one: said as
+        # that, not as "unknown command ''"; user report 2026-11-29)
+        say("sandbox-ai: no agent or command given (the first word is empty): name the agent to start (sandbox-ai "
+            "AGENT, e.g. sandbox-ai claude) or a command; see sandbox-ai --help")
+        return 2
     say(f"sandbox-ai: unknown command {command!r}; see sandbox-ai --help")
     return 2
 
@@ -793,10 +893,13 @@ def update_then_packages(update, rest):
     guard's copy of the known malicious packages along with it (updates.sync_packages_along: signed, one try a day
     at most, never a failure of the update). Not for the update mode's own commands, a --check or a --rollback:
     they fetch nothing."""
+    import contextlib
     status = update(rest)
     if status == 0 and rest[:1] != ["mode"] and not {"--check", "--rollback"} & set(rest):
         with contextlib.suppress(Exception):
             module("updates").sync_packages_along(rest, source_option(rest), say)
+        with contextlib.suppress(Exception):
+            module("dns_lists").sync_with_update(say)  # the lists you ticked (it says so; at most once a day)
     return status
 
 
@@ -811,12 +914,15 @@ UPDATE_MODE_WORDS = ("--apply", "--install", "--rollback", "--scheduled")
 
 def update_hint(command, rest):
     """notify's line on the command line (updates.cli_hint: on a terminal, at most once a day). Never an error."""
-    if command in ("update", "__complete", "bridge-stub", "completion") or not (HERE / "updates.py").is_file():
+    if command in ("update", "__complete", "bridge-stub", "completion") or \
+            not os.path.isfile(os.path.join(HERE, "updates.py")):
         return
-    with contextlib.suppress(Exception):
+    try:
         if not (sys.stderr.isatty() and sys.stdout.isatty()) or "--json" in rest:
             return  # (nothing is loaded for a program or a pipe)
         module("updates").cli_hint(command, rest)
+    except Exception:  # noqa: BLE001 - never an error
+        pass
 
 
 def ended(exc):

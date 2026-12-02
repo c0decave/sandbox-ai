@@ -3,11 +3,11 @@
   "version": 1,
   "id": "development",
   "title": "Development",
-  "description": "Python and JavaScript projects with GitHub: Python with uv and Node with npm and TypeScript mounted in; PyPI, npm, GitHub and DuckDuckGo open, everything else closed.",
+  "description": "Python and JavaScript projects with GitHub: Python with uv and Node with npm and TypeScript mounted in; PyPI, npm, GitHub and DuckDuckGo open, everything else closed. Pushes and what the agent publishes through an API are checked against your privacy rules.",
   "translations": {
     "de": {
       "title": "Entwicklung",
-      "description": "Python- und JavaScript-Projekte mit GitHub: Python mit uv und Node mit npm und TypeScript eingehängt; PyPI, npm, GitHub und DuckDuckGo offen, alles andere zu."
+      "description": "Python- und JavaScript-Projekte mit GitHub: Python mit uv und Node mit npm und TypeScript eingehängt; PyPI, npm, GitHub und DuckDuckGo offen, alles andere zu. Pushes und was der Agent über eine API veröffentlicht, werden mit Ihren Datenschutzregeln geprüft."
     }
   },
   "category": "development",
@@ -24,11 +24,22 @@
     "--allow-pypi",
     "--allow-npm",
     "--allow-github",
-    "--allow-duckduckgo"
+    "--allow-duckduckgo",
+    "--mcp",
+    "{gitea}"
   ],
+  "values": {
+    "gitea": {
+      "label": "MCP server gitea for your Gitea (its name; empty: none)",
+      "kind": "text",
+      "optional": true,
+      "hint": "once: sandbox-ai mcp add mcp:gitea --env GITEA_HOST=https://gitea.example.org (and your access token as its secret GITEA_ACCESS_TOKEN)"
+    }
+  },
   "notes": [
     "Python (3.14 with pip and uv) and Node (with npm and TypeScript) come with the preset (--toolchain python --toolchain node): from sandbox-ai's signed toolchains, mounted read-only at /opt/toolchains (nothing to install in the sandbox). Not in the store yet, the start offers to add them (sandbox-ai toolchain add python, sandbox-ai toolchain add node: downloads, their signatures and SHA-256 checked) - on a terminal it asks, with --fix it does, the app asks in its window. Their registries are the ones this preset opens.",
     "Other languages: --toolchain go (or rust, jdk, dotnet, zig, cc) on the command line, or into the running sandbox: sandbox-ai toolchain attach RUN go; their registries are opened with them. The presets rust, go, jvm, dotnet, c-cpp and zig bring one each.",
-    "Pushes: a login during the run (sandbox-ai net allow --git-token-env ...) or the push proxy."
+    "Pushes: a login during the run (sandbox-ai net allow --git-token-env ...) or the push proxy.",
+    "Your Gitea for the agent (optional): the value gitea names the MCP server gitea of sandbox-ai's signed catalog - Gitea's own MCP server, read-only unless you add it with GITEA_WRITE=1 (then have its writes asked): repositories, files, issues, pull requests with diffs and reviews, Actions runs and logs, releases, wiki. It reaches only GITEA_HOST; one in your own network: sandbox-ai mcp set gitea --allow-tcp ADDRESS:PORT. Add it once: sandbox-ai mcp add mcp:gitea --env GITEA_HOST=https://gitea.example.org (your access token is its secret GITEA_ACCESS_TOKEN); then start with --preset-value gitea=gitea."
   ]
 }

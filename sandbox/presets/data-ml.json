@@ -3,11 +3,11 @@
   "version": 1,
   "id": "data-ml",
   "title": "Data and machine learning",
-  "description": "Python with uv mounted in, PyPI and Hugging Face open, more memory; the GPU if you give one.",
+  "description": "Python with uv mounted in, PyPI and Hugging Face open, more memory; the GPU if you give one. Pushes and what the agent publishes through an API are checked against your privacy rules.",
   "translations": {
     "de": {
       "title": "Daten und maschinelles Lernen",
-      "description": "Python mit uv eingehängt, PyPI und Hugging Face offen, mehr Speicher; die GPU, wenn Sie eine angeben."
+      "description": "Python mit uv eingehängt, PyPI und Hugging Face offen, mehr Speicher; die GPU, wenn Sie eine angeben. Pushes und was der Agent über eine API veröffentlicht, werden mit Ihren Datenschutzregeln geprüft."
     }
   },
   "category": "development",
@@ -29,13 +29,29 @@
     "--memory",
     "16g",
     "--gpu",
-    "{gpu}"
+    "{gpu}",
+    "--mcp",
+    "{duckdb}",
+    "--mcp",
+    "{dbhub}"
   ],
   "values": {
     "gpu": {
       "label": "GPU (nvidia, dri or rocm)",
       "kind": "text",
       "optional": true
+    },
+    "duckdb": {
+      "label": "MCP server duckdb for SQL over your CSV, Parquet, JSON and DuckDB files (its name; empty: none)",
+      "kind": "text",
+      "optional": true,
+      "hint": "once: sandbox-ai mcp add mcp:duckdb --mount /work=DATA:ro (a DuckDB file: --env DUCKDB_DATABASE=/work/FILE.duckdb)"
+    },
+    "dbhub": {
+      "label": "MCP server dbhub for read-only SQL on a PostgreSQL database or a SQLite file (its name; empty: none)",
+      "kind": "text",
+      "optional": true,
+      "hint": "once: sandbox-ai mcp add mcp:dbhub --env DBHUB_DSN=sqlite:///work/FILE.db --mount /work=DIR:ro; for PostgreSQL --env DBHUB_DSN=postgres://USER@HOST:5432/DB --env DBHUB_PASSWORD@SECRET --network egress-all (a host in your own network: also --allow-tcp IP:5432)"
     }
   },
   "notes": [

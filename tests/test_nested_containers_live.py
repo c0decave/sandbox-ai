@@ -33,7 +33,7 @@ import ci_annotations
 ROOT = Path(__file__).resolve().parents[1]
 PODMAN = shutil.which("podman")
 IMAGE = os.environ.get("SANDBOX_AI_NESTED_IMAGE", "localhost/claude-sandbox-dev:latest")
-RESERVED = (1, 2, 950)  # the proxy's, PulseAudio's and tor's IDs
+RESERVED = (1, 2, 950, 951)  # the proxy's, PulseAudio's and tor's IDs, Tor Browser's group
 ATTEMPTS = ("agent", "shared", "user1", "slirp4netns", "pasta")
 
 

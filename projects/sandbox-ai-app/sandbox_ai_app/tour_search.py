@@ -18,7 +18,7 @@ import difflib
 import re
 import unicodedata
 
-from . import guide, help_content, i18n, tours
+from . import guide, help_content, i18n, l10n, tours
 
 TITLE, TEXT = 3.0, 1.0           # where a word is found
 WHOLE, PREFIX, PART, NEAR = 2.0, 1.5, 0.8, 0.6  # how
@@ -44,13 +44,18 @@ class Hit:
 
 
 def fold(text):
-    """TEXT lower-cased, umlauts and ß spelt out, other accents dropped: "Köder" and "koeder" are one word."""
-    text = text.lower().replace("ä", "ae").replace("ö", "oe").replace("ü", "ue").replace("ß", "ss")
-    return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+    """TEXT lower-cased, umlauts and ß spelt out, other accents dropped: "Köder" and "koeder" are one word (ł is l)."""
+    text = text.casefold().replace("ä", "ae").replace("ö", "oe").replace("ü", "ue").replace("ß", "ss")
+    return "".join(c for c in unicodedata.normalize("NFKD", text).translate(l10n.BASE) if not unicodedata.combining(c))
+
+
+WORD = re.compile(r"[a-z0-9][a-z0-9_.-]*[a-z0-9]|[a-z0-9]")
 
 
 def words(text):
-    return re.findall(r"[a-z0-9][a-z0-9_.-]*[a-z0-9]|[a-z0-9]", fold(text))
+    """TEXT's words folded both ways: umlauts spelt out (German "koeder") and every mark dropped (Finnish
+    "kaynnista" for "käynnistä", Polish "zrodlo" for "źródło": l10n.fold) - a word typed either way is found."""
+    return list(dict.fromkeys(WORD.findall(fold(text)) + WORD.findall(l10n.fold(text))))
 
 
 def stem(word):
@@ -83,7 +88,9 @@ class Entry:
 
 
 def both(text):
-    return f"{text.en} {text.de}"
+    """TEXT's words in English and German, and in the app's language when it is an added one (Polish, Finnish)."""
+    shown = i18n.say(text) if i18n.language() in i18n.ADDED else ""
+    return f"{text.en} {text.de} {shown}" if shown else f"{text.en} {text.de}"
 
 
 def page_title(page):
@@ -108,6 +115,8 @@ def entries():
     for page, area_steps in tours.AREA_TOURS.items():
         title = page_title(page)
         shown = tours.Text(f"Tour of the page {title.en}", f"Tour der Seite {title.de}")
+        if i18n.language() in i18n.ADDED:  # (made here, not a text of its own: put in as the English, shown as it is)
+            shown = tours.Text(i18n.tr("Tour of the page {page}", page=i18n.say(title)), shown.de)
         first = area_steps[0]
         steps = " ".join(f"{both(s.title)} {both(s.text)} {both(s.try_)}" for s in area_steps)
         found.append(Entry("area", f"area:{page}", shown, first.text,

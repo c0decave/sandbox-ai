@@ -3,11 +3,11 @@
   "version": 1,
   "id": "qt-python",
   "title": "Qt with Python (PySide6)",
-  "description": "Qt applications in Python: PySide6 with Qt itself (Widgets, QML and Quick, every module, Designer and the other tools) and a current Python mounted in; without a display Qt draws offscreen. Everything else closed.",
+  "description": "Qt applications in Python: PySide6 with Qt itself (Widgets, QML and Quick, every module, Designer and the other tools) and a current Python mounted in; without a display Qt draws offscreen. Everything else closed. Pushes and what the agent publishes through an API are checked against your privacy rules.",
   "translations": {
     "de": {
       "title": "Qt mit Python (PySide6)",
-      "description": "Qt-Anwendungen in Python: PySide6 mit Qt selbst (Widgets, QML und Quick, alle Module, Designer und die übrigen Werkzeuge) und ein aktuelles Python eingehängt; ohne Bildschirm zeichnet Qt offscreen. Alles andere zu."
+      "description": "Qt-Anwendungen in Python: PySide6 mit Qt selbst (Widgets, QML und Quick, alle Module, Designer und die übrigen Werkzeuge) und ein aktuelles Python eingehängt; ohne Bildschirm zeichnet Qt offscreen. Alles andere zu. Pushes und was der Agent über eine API veröffentlicht, werden mit Ihren Datenschutzregeln geprüft."
     }
   },
   "category": "development",

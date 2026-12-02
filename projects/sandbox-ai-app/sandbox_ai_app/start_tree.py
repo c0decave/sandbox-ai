@@ -15,7 +15,7 @@ import time
 
 from PySide6.QtCore import QItemSelectionModel, Qt, Signal
 from PySide6.QtGui import QBrush, QColor
-from PySide6.QtWidgets import QAbstractItemView, QTreeWidget, QTreeWidgetItem
+from PySide6.QtWidgets import QAbstractItemView, QLineEdit, QTreeWidget, QTreeWidgetItem
 
 from . import tables, theme
 from .widgets import CELL_LIMIT, SORT_ROLE, elide, safe_tooltip
@@ -77,8 +77,10 @@ def related(instances):
         pod = record.get("pod")
         if isinstance(pod, str) and pod:
             parts.append({"kind": "pod", "name": pod, "now": True, "key": None})
+        # The agents beside its own: those of its start (--with), then those added while it runs (list --json
+        # "agent_tabs" names every one with a terminal of its own)
         parts += [{"kind": "companion", "name": name, "now": True, "key": None}
-                  for name in names(record.get("companions"))]
+                  for name in dict.fromkeys(names(record.get("companions")) + names(record.get("agent_tabs")))]
         parts += [{"kind": "team", "name": name, "now": True, "key": None}
                   for name in dict.fromkeys(names(record.get("team")) + names(record.get("teams")))]
         found[i.key] = parts
@@ -276,10 +278,22 @@ class Cell:
         return self.tree_item.data(self.column, role)
 
 
+class SearchEdit(QLineEdit):
+    """The search field above the tree: Escape empties it (as the Files page's quick filter does)."""
+
+    def keyPressEvent(self, event):  # noqa: N802
+        if event.key() == Qt.Key.Key_Escape and not event.modifiers() and self.text():
+            self.clear()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class StartTree(QTreeWidget):
     """The tree of the Sessions page; see the module. FOLDED(bool) after View › Fold all / Unfold all."""
     folded = Signal(bool)
     row_chosen = Signal()  # selectRow: a row chosen from elsewhere (show_instance, a test), not the page's own
+    hidden_chosen = Signal()  # a row the search hides is chosen from elsewhere: the page empties the search (it is shown)
 
     def __init__(self, headers, stretch=None, compact=()):
         super().__init__()
@@ -296,6 +310,9 @@ class StartTree(QTreeWidget):
         self.setAllColumnsShowFocus(True)
         header = self.header()
         tables.setup(self, stretch, compact)  # widgets.fit_columns fits it
+        # Every column's edge can be dragged, the long one's (Project) too: it takes the room the others leave until
+        # the human sizes it, then it is theirs (user 2026-11-29: the widths went back at the next read).
+        self.stretch_interactive = True
         header.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)  # the order given, until a header is clicked
         self.setSortingEnabled(True)
         self.plan = self.items_by_id = self.structure = self.look = None  # what fill() shows
@@ -343,6 +360,8 @@ class StartTree(QTreeWidget):
 
     def select_item(self, item, open_groups=True):
         """Select ITEM; OPEN_GROUPS: the groups it is in open (shown)."""
+        if open_groups and item.isHidden():
+            self.hidden_chosen.emit()
         parent = item.parent()
         while open_groups and parent is not None:
             parent.setExpanded(True)
@@ -354,6 +373,58 @@ class StartTree(QTreeWidget):
             self.setCurrentItem(item, 0, flags.ClearAndSelect | flags.Rows)
         finally:
             self.setAutoScroll(scrolls)
+
+    def filter_rows(self, matches, reveal=False):
+        """Show the start rows that MATCHES(item) accepts and hide the others (None: every row shown). A start stays
+        when it matches or a start below it does (the way to that one), the parts below a start follow it, a host or
+        group row stays while a start below it does. Nothing is read, only rows hidden or shown. REVEAL: what holds a
+        matching start below it is opened (not remembered as opened by the human). The rows hidden now are not
+        selected any more (signals blocked: the page says its selection changed). Returns (starts that match,
+        starts)."""
+        found, opened = [0, 0], []
+
+        def walk(item, follows):
+            kind = item.data(0, KIND_ROLE)
+            kids = [item.child(index) for index in range(item.childCount())]
+            if kind == "start":
+                own = matches is None or bool(matches(item))
+                found[0] += bool(own)
+                found[1] += 1
+                seen = [(kid, walk(kid, own)) for kid in kids]
+                shown = own or any(value for _, value in seen)
+                if reveal and any(value and kid.data(0, KIND_ROLE) == "start" for kid, value in seen):
+                    opened.append(item)
+            elif kind in ("host", "group"):
+                inside = [walk(kid, False) for kid in kids]
+                shown = matches is None or any(inside)
+                if reveal and shown and kids and matches is not None:
+                    opened.append(item)
+            else:  # what belongs to a start follows it
+                for kid in kids:
+                    walk(kid, follows)
+                shown = follows or matches is None
+            if item.isHidden() == shown:
+                item.setHidden(not shown)
+            return shown
+        self.setUpdatesEnabled(False)
+        try:
+            for index in range(self.topLevelItemCount()):
+                walk(self.topLevelItem(index), True)
+            self.blockSignals(True)
+            try:
+                for item in opened:
+                    item.setExpanded(True)
+                for item in self.selectedItems():
+                    if item.isHidden():
+                        item.setSelected(False)
+                current = self.currentItem()
+                if current is not None and current.isHidden():
+                    self.setCurrentItem(None)
+            finally:
+                self.blockSignals(False)
+        finally:
+            self.setUpdatesEnabled(True)
+        return found[0], found[1]
 
     def find_item(self, row_id):
         return next((item for item in self.every_item() if item.data(0, ID_ROLE) == row_id), None)
@@ -374,12 +445,14 @@ class StartTree(QTreeWidget):
 
     # -- filling --
 
-    def add_row(self, parent, row_id, kind, cells, key=None, color=None, tip=None, sort=None, bold=False):
+    def add_row(self, parent, row_id, kind, cells, key=None, color=None, tip=None, sort=None, bold=False, icon=None,
+                expandable=False):
         """A row of CELLS below PARENT (None: at the top): ROW_ID (row_id()) keeps its selection and fold, KIND says
         what it is, KEY the start it is (or stands for). COLOR: a theme colour name; TIP: the first cell's tooltip;
-        SORT: values to sort by, column by column (None: the text)."""
+        SORT: values to sort by, column by column (None: the text); ICON: a Board part kind whose icon the first cell
+        shows; EXPANDABLE: it can be opened before it has rows below it (what runs for a start, read once opened)."""
         item = TreeItem()
-        self.set_cells(item, cells, color, tip, sort, bold)
+        self.set_cells(item, cells, color, tip, sort, bold, icon, expandable)
         item.setData(0, ID_ROLE, row_id)
         item.setData(0, KIND_ROLE, kind)
         item.setData(0, KEY_ROLE, key)
@@ -389,9 +462,15 @@ class StartTree(QTreeWidget):
             parent.addChild(item)
         return item
 
-    def set_cells(self, item, cells, color=None, tip=None, sort=None, bold=False):
-        """The cells of ITEM (add_row's CELLS, COLOR, TIP, SORT, BOLD); what an earlier call set and this one does
-        not (a tooltip, a colour, bold) goes."""
+    def set_cells(self, item, cells, color=None, tip=None, sort=None, bold=False, icon=None, expandable=False):
+        """The cells of ITEM (add_row's CELLS, COLOR, TIP, SORT, BOLD, ICON, EXPANDABLE); what an earlier call set and
+        this one does not (a tooltip, a colour, bold) goes."""
+        if icon:
+            from .board_icons import icon as kind_icon
+            item.setIcon(0, kind_icon(icon))
+        policy = QTreeWidgetItem.ChildIndicatorPolicy
+        item.setChildIndicatorPolicy(policy.ShowIndicator if expandable else
+                                     policy.DontShowIndicatorWhenChildless)
         brush = QBrush(QColor(theme.color(color))) if color else None
         for column, value in enumerate(cells):
             text = "" if value is None else str(value)

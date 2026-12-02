@@ -153,3 +153,78 @@ def test_a_file_secret_is_written_through_a_temporary_file_of_its_own(tmp_path, 
     store.set("TOKEN", "newer")
     assert store.get("TOKEN") == "newer"
     assert all(flags & os.O_EXCL for path, flags in opened if ".TOKEN" in path), opened
+
+
+# --- review round 3 ----------------------------------------------------------------------------------------------
+
+def test_a_keyring_that_does_not_answer_is_a_refusal_with_why_not_a_traceback():
+    """secret-tool waits for a locked keyring's owner: subprocess.TimeoutExpired (its command line in the message) went
+    up to the start that read a secret, which catches ValueError."""
+    def locked(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, 30)
+
+    def gone(argv, **kwargs):
+        raise FileNotFoundError(2, "No such file or directory")
+    for run, text in ((locked, "did not answer within 30 seconds"), (gone, "could not be run")):
+        for store in (ss.KeyringStore(run), ss.KeychainStore(run)):
+            for call in (lambda: store.get("GH_PAT"), lambda: store.set("GH_PAT", "v"), lambda: store.names(),
+                         lambda: store.delete("GH_PAT")):
+                with pytest.raises(ValueError, match=text):
+                    call()
+
+
+def test_rename_says_when_the_old_name_could_not_be_removed(tmp_path, capsys):
+    """A keyring that refuses to clear the old entry: both names hold the value, and the command said only "now NEW"."""
+    kept = {"OLD_KEY": "value-1"}
+
+    class Stuck(ss.FileStore):
+        name = "keyring"
+
+        def get(self, name, ask=True):
+            return kept.get(name)
+
+        def set(self, name, value, plain=False):
+            kept[name] = value
+
+        def delete(self, name):
+            return False  # (refused)
+    lines = []
+    ss.rename(Stuck(tmp_path / "unused"), "OLD_KEY", "NEW_KEY", lines.append)
+    assert any("OLD_KEY could not be removed" in line and "secrets delete OLD_KEY" in line for line in lines)
+    kept.pop("NEW_KEY")
+    kept["OLD_KEY"] = "value-1"
+
+    class Fine(Stuck):
+        def delete(self, name):
+            kept.pop(name, None)
+            return True
+    lines.clear()
+    ss.rename(Fine(tmp_path / "unused"), "OLD_KEY", "NEW_KEY", lines.append)
+    assert not any("could not be removed" in line for line in lines)
+
+
+def test_a_client_that_drips_does_not_hold_the_agent_beyond_one_deadline():
+    """The agent serves one connection at a time with a timeout for each read: a byte now and then held it (and every
+    secret behind it) for as long as the client liked."""
+    import socket
+    import threading
+    import time
+    agent = ss.Agent(bytes(64), "0" * 32, "/nonexistent.sock", 3600)
+    ours, theirs = socket.socketpair()
+    stop = threading.Event()
+
+    def drip():
+        try:
+            for _ in range(60):
+                if stop.is_set():
+                    return
+                theirs.sendall(b" ")
+                time.sleep(0.5)
+        except OSError:
+            pass
+    threading.Thread(target=drip, daemon=True).start()
+    began = time.monotonic()
+    agent.serve(ours)
+    stop.set()
+    theirs.close()
+    assert time.monotonic() - began < 6

@@ -205,7 +205,8 @@ def test_the_servers_menu_repeats_the_buttons_and_properties_opens_by_double_cli
     from sandbox_ai_app import kits_page
     menu = kits_page.context_menu(page.servers, page.server_buttons)
     assert [a.text() for a in menu.actions()] == ["Start…", "Stop", "Attach to…", "Properties…", "Update",
-                                                  "Update all", "Check", "Check all"]
+                                                  "Update all", "Release a target…", "Check", "Check all", "Restart",
+                                                  "Log…"]
     opened = []
     monkeypatch.setattr(page, "properties", lambda *args: opened.append(args))
     page.servers.setFocus()
@@ -449,7 +450,7 @@ def test_the_add_dialog_names_the_networks_and_warns_of_the_lan(page, homes):
     dialog = page.ui.AddServerDialog(page, dict(DDG), "local")
     shown = [dialog.network.itemText(i) for i in range(dialog.network.count())]
     assert shown == ["egress-all (the internet, not your LAN)", "allowlist (only its hosts)",
-                     "lan (the internet and your LAN; a warning)", "offline"]
+                     "lan (the internet and your LAN; a warning)", "targets (only what you release)", "offline"]
     assert dialog.network.currentData() == "allowlist" and dialog.values("mcp:duckduckgo")["network"] == "allowlist"
     warning = [label for label in dialog.findChildren(QtWidgets.QLabel) if label.text().startswith("lan:")]
     assert len(warning) == 1 and warning[0].isHidden()

@@ -249,7 +249,7 @@ def test_a_refused_lookup_is_allowed_as_an_answer_to_it_never_as_net_allow(env, 
     act(qapp, page, wait, "allow-always", lookup)
     assert called[-1] == ["approvals", "allow", "1762855200-7-3", "--scope", "always"]
     assert not [argv for argv in called if argv[:2] == ["net", "allow"]]
-    assert "only the name's public addresses" in widgets.SHOWN[-1][1]
+    assert "only its public addresses" in widgets.SHOWN[-1][1]
 
 
 def test_several_selected_act_together_and_a_failure_is_said(env, qapp, page, wait, monkeypatch):
@@ -331,7 +331,9 @@ def test_a_refusal_sandbox_ai_offers_nothing_for_says_so_and_does_nothing(env, q
     assert called == [] and blocked.acting is None
 
 
-def test_enter_allows_for_the_run_and_delete_denies_in_the_list(env, qapp, page, monkeypatch):
+def test_enter_answers_with_the_main_button_and_delete_denies_in_the_list(env, qapp, page, monkeypatch):
+    """Enter in the list is the main (highlighted) button: Allow once for a request (Allow for this run is the main
+    one only on a connection or a lookup), Delete denies for the run."""
     run, _ = fake_run(env, "opencode-1", "alpha")
     (run / "approvals" / "1762855200-7-9.json").write_text(json.dumps({
         "id": "1762855200-7-9", "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "timeout": 60,
@@ -346,20 +348,21 @@ def test_enter_allows_for_the_run_and_delete_denies_in_the_list(env, qapp, page,
     assert pages.shortcut_of(enter) == "allow-run" and pages.shortcut_of(delete) == "deny-key"
     assert pages.in_question_list(page.open.viewport()) and not pages.in_question_list(page.allow_button)
     page.shortcut("allow-run")
-    assert answers[-1] == ("allow", "run")
+    assert answers[-1] == ("allow", "once") and page.main_scope == "once"
     monkeypatch.setattr(page.deny_button, "click", lambda: answers.append(("deny", "run")))
     page.shortcut("deny-key")
     assert answers[-1] == ("deny", "run")
     # The Allow buttons say how long, one per scope; nothing waiting says so.
-    assert [page.allow_button.text(), page.allow_run_button.text()] == ["Allow once", "Always allow"]
+    assert [page.allow_button.text(), page.allow_run_button.text()] == ["Allow once", "Allow for this run"]
     (run / "approvals" / "1762855200-7-9.done").write_text(json.dumps({"decision": "deny", "reason": "answered"}))
     page.poll()
     assert page.none_waiting.text() == "Nothing is waiting for an answer." and not page.none_waiting.isHidden()
 
 
 def test_enter_in_the_questions_window_does_what_its_allow_button_says(env, qapp, page, monkeypatch):
-    """Review: the Questions window has no scope box and its button says Allow once, yet Enter in its list allowed
-    for the whole run (and the confirmation's default is Allow: Enter twice). Enter is its Allow button now."""
+    """Review: the Questions window has no scope box and its button said Allow once, yet Enter in its list allowed
+    for the whole run (and the confirmation's default is Allow: Enter twice). Enter is its main button now: on a
+    connection that is Allow for this run (2026-11-27), primary - emphasised in its place since 2026-11-28."""
     run, _ = fake_run(env, "opencode-1", "alpha")
     (run / "approvals" / "1762855200-7-9.json").write_text(json.dumps({
         "id": "1762855200-7-9", "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "timeout": 60,
@@ -372,7 +375,8 @@ def test_enter_in_the_questions_window_does_what_its_allow_button_says(env, qapp
         window.show_questions()
         assert window.current() is not None and window.allow_button.text() == "Allow once"
         window.shortcut("allow-run")
-        assert answers == [("allow", "once")]
+        assert answers == [("allow", "run")] and window.main_scope == "run"
+        assert window.allow_run_button.property("role") == "primary" and window.allow_button.property("role") is None
     finally:
         window.deleteLater()
 
@@ -474,18 +478,80 @@ def test_allowed_now_lists_what_its_start_opened_with_its_source(env, qapp, page
     assert got[2] == ["github.com, api.github.com", "--allow-github", "HTTPS (port 443)",
                       "the project file (/p/.sandbox-ai.json)", "every start of the project"]
     assert got[3][:4] == ["192.0.2.4:22", "", "TCP port", "the start's own options"]
-    assert "1 destinations allowed during this run, 3 from its start" in page.allowed.summary.text()
+    assert "1 destinations allowed during this run, 3 at its start" in page.allowed.summary.text()
     for row in range(1, 4):
         table.selectRow(row)
         assert page.allowed.selected() == [], "a start's allowance is not revoked from here"
 
 
 def test_the_project_scope_has_one_label():
-    """"Always allow" (the questions' button) is for the run; the project's scope reads the same everywhere: the Blocked
-    list's button said "Allow always…", in German the very words of the run's button."""
+    """One name per scope everywhere (2026-11-27): the Blocked list's button for the project is the questions'
+    "Allow always" with "…" (it asks first), in German too; the run's is "Allow for this run" in both."""
     from sandbox_ai_app import i18n
-    assert dict(i18n.TEXTS)["Always, also for later sessions…"]["de"].startswith(
-        i18n.TEXTS["Always, also for later sessions"]["de"])
-    assert "Allow always…" not in i18n.TEXTS
+    assert dict(i18n.TEXTS)["Allow always…"]["de"] == i18n.TEXTS["Allow always"]["de"] + "…"
+    assert "Always, also for later sessions" not in i18n.TEXTS and "Always allow" not in i18n.TEXTS
     labels = [label for _, _, label in pages.ALLOW_SCOPES]
-    assert labels[2] + "…" == "Always, also for later sessions…"
+    assert labels == ["Allow once", "Allow for this run", "Allow always"] and labels[2] + "…" == "Allow always…"
+
+
+# --- the variables given with secrets give --env: listed in Allowed now, taken back with secrets revoke (2026-12-01) -----
+
+VARIABLES = {"https": [{"address": "192.0.2.10", "names": ["pypi.org"]}],
+             "git": [{"url": "https://git.example.org", "user": "alice"}],
+             "api_keys": [{"name": "OR_KEY", "host": "openrouter.ai", "port": 443, "secret": "OPENROUTER"}],
+             "variables": [{"name": "OPENAI_API_KEY", "secret": "OPENAI"}]}
+
+
+def test_the_variables_given_while_it_runs_are_rows_of_allowed_now_beside_logins_and_keys():
+    rows = sections.allowed_rows(VARIABLES)
+    row = next(r for r in rows if r.get("variable"))
+    assert (row["destination"], row["names"], row["variable"]) == ("OPENAI_API_KEY", "OPENAI", "OPENAI_API_KEY")
+    assert row["kind"] == "Variable (given during the run)" and row["revoke"], "revocable like the others"
+    assert "new shells" in row["holds"] and "agent can read" in row["why"]
+    assert [r["destination"] for r in rows][-3:] == ["https://git.example.org", "openrouter.ai", "OPENAI_API_KEY"]
+    assert len({sections.row_identity(r) for r in rows}) == len(rows)
+    assert "variables" not in json.dumps(sections.allowed_rows({"https": []}))  # (an older sandbox-ai says none)
+
+
+def test_revoke_takes_a_variable_back_with_secrets_revoke_and_the_rest_with_net_revoke(env, qapp, page, wait,
+                                                                                         monkeypatch):
+    fake_run(env, "opencode-1", "alpha")
+    called = []
+
+    def call(*argv, **kwargs):
+        called.append(list(argv))
+        return (0, json.dumps(VARIABLES), "") if argv[:2] == ("net", "show") else (0, "", "")
+    monkeypatch.setattr(page.sai, "call", call)
+    page.poll()
+    page.set_active_tab({"kind": "run", "id": "opencode-1"})
+    page.sections.setCurrentWidget(page.allowed)
+    page.allowed.refresh()
+    assert wait(lambda: page.allowed.reading is None and page.allowed.table.rowCount() == 4, 20)
+    page.allowed.table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.MultiSelection)
+    page.allowed.table.selectAll()
+    page.allowed.revoke_selected()
+    assert wait(lambda: ["secrets", "revoke", "opencode-1", "OPENAI_API_KEY"] in called, 20)
+    assert ["net", "revoke", "opencode-1", "--allow-host", "pypi.org", "--git-token-secret",
+            "https://git.example.org=REVOKE", "--api-key", "OR_KEY"] in called
+    question = next(text for text in (s[1] for s in widgets.SHOWN) if "OPENAI_API_KEY" in text)
+    assert "no longer reach or use" in question
+    assert "new shells" in page.allowed.message.text() or wait(lambda: "Revoked" in page.allowed.message.text(), 20)
+
+
+def test_only_a_variable_selected_runs_only_secrets_revoke(env, qapp, page, wait, monkeypatch):
+    fake_run(env, "opencode-1", "alpha")
+    called = []
+
+    def call(*argv, **kwargs):
+        called.append(list(argv))
+        return (0, json.dumps(VARIABLES), "") if argv[:2] == ("net", "show") else (0, "", "")
+    monkeypatch.setattr(page.sai, "call", call)
+    page.poll()
+    page.set_active_tab({"kind": "run", "id": "opencode-1"})
+    page.sections.setCurrentWidget(page.allowed)
+    page.allowed.refresh()
+    assert wait(lambda: page.allowed.reading is None and page.allowed.table.rowCount() == 4, 20)
+    page.allowed.table.selectRow(next(r for r in range(4) if page.allowed.table.item(r, 0).text() == "OPENAI_API_KEY"))
+    page.allowed.revoke_selected()
+    assert wait(lambda: ["secrets", "revoke", "opencode-1", "OPENAI_API_KEY"] in called, 20)
+    assert not any(argv[:2] == ["net", "revoke"] for argv in called)

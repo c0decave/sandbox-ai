@@ -82,14 +82,15 @@ def test_without_a_vpn_part_the_offer_makes_one(page, qapp, monkeypatch):
     assert page.board.first("vpn").props["--vpn-bypass-tcp"] == ["192.168.1.20:1234"]
 
 
-def test_the_refusal_line_copies_with_ctrl_c_and_opens_whole_on_a_double_click(page, qapp, monkeypatch):
+def test_the_refusal_line_copies_with_ctrl_c_and_opens_whole_on_a_double_click(page, qapp):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
     refuse(page)
     QtWidgets.QApplication.clipboard().setText("")
     QTest.keyClick(page.verdict, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
     assert "--vpn-bypass-tcp 192.168.1.20:1234" in QtWidgets.QApplication.clipboard().text()
-    shown = []
-    monkeypatch.setattr(widgets, "show_text_window", lambda parent, title, text: shown.append(text))
+    # (0.2.53: a double click on the verdict opens the window of the problem - the whole refusal, and what fixes it)
     QTest.mouseDClick(page.verdict, Qt.MouseButton.LeftButton)
-    assert shown and REFUSAL in shown[0]
+    window = page.problem_details
+    assert REFUSAL in window.view.toPlainText()
+    window.close()

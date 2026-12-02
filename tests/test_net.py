@@ -92,7 +92,8 @@ def test_list_and_show(sandbox, tmp_path):
     assert json.loads("\n".join(lines))[0]["name"] is None  # registered by an older version: no name
     status, lines = run_net(["show", "--json"])
     assert json.loads("\n".join(lines)) == {"run": "codex-1234abcd", "cut": None, "all_ports": [], "dns": [], "git": [], "api_keys": [],
-                                            "host_ports": [], "https": [], "tcp": [], "host_wildcards": []}
+                                            "host_ports": [], "https": [], "tcp": [], "host_wildcards": [],
+                                            "by_name": []}
 
 
 def test_allow_host_reaches_firewall_proxy_and_hosts_in_place(sandbox):
@@ -1047,6 +1048,30 @@ def test_a_loopback_port_of_the_sandboxs_own_is_never_relayed(sandbox, monkeypat
     assert set(sandbox["network"].relays) == {3081}
 
 
+def test_the_browsers_devtools_port_is_never_relayed(sandbox, monkeypatch, capsys):
+    """A run whose browser the agent drives (--browser-control agent|both: Chromium's DevTools on the pod's
+    127.0.0.1:9222). `net allow --allow-host-port 9222` would take that port to the host's: the agent's DevTools
+    client would drive whatever listens on the host's 9222 (a debugging browser of yours) instead of the sandbox's.
+    Refused as DSH's web UI's port is; a run whose browser the agent does not drive relays it as before."""
+    relay_ready(sandbox, monkeypatch, browser={"kind": "chromium", "control": "agent", "cdp": "http://127.0.0.1:9222"})
+    assert run_net(["allow", "--allow-host-port", "9222"])[0] == 1
+    said = capsys.readouterr().err
+    assert "--allow-host-port 9222" in said and "DevTools" in said, said
+    assert sandbox["network"].relays == {}
+    net.own_port({"run": "x", "browser": {"kind": "chromium", "control": "human", "cdp": None}}, [9222])
+
+
+
+def test_firefoxs_bidi_port_is_never_relayed_and_named_as_such(sandbox, monkeypatch, capsys):
+    """Firefox or Tor Browser that the agent drives listens on the same 9222 with WebDriver BiDi: refused the same,
+    and the refusal names BiDi, not Chromium's DevTools."""
+    relay_ready(sandbox, monkeypatch, browser={"kind": "firefox", "control": "agent", "cdp": None,
+                                               "bidi": "ws://127.0.0.1:9222/session"})
+    assert run_net(["allow", "--allow-host-port", "9222"])[0] == 1
+    said = capsys.readouterr().err
+    assert "--allow-host-port 9222" in said and "WebDriver BiDi" in said and "DevTools" not in said, said
+    assert sandbox["network"].relays == {}
+
 def project_file(tmp_path):
     (tmp_path / "app").mkdir(exist_ok=True)
     return tmp_path / "app" / ".sandbox-ai.json"
@@ -1459,8 +1484,9 @@ def test_wildcards_need_the_dns_stub_and_say_why_one_is_refused(sandbox, capsys)
     session = Path(record["session_dir"])
     (session / "config.json").write_text(json.dumps({"ask": True}))
     (session / "resolv.conf").write_text("nameserver 1.1.1.1\n")  # started with --dns: the stub is bypassed
+    # (and with address_by_name ask, or by a sandbox-ai that had no such setting: nothing opens a name below it)
     assert net.main(["allow", "codex-1234abcd", "--allow-host", "*.example.org"], out=lambda line: None) == 1
-    assert "past its DNS stub" in capsys.readouterr().err
+    assert "nothing would open the addresses of the names below it" in capsys.readouterr().err
     assert net.main(["allow", "codex-1234abcd", "--allow-host", "*.github.io"], out=lambda line: None) == 1
     assert "anyone can have" in capsys.readouterr().err  # the real reason, not "invalid"
 

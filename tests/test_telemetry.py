@@ -358,3 +358,17 @@ def test_only_for_the_agents_of_the_run_and_never_against_no_inspect(m):  # noqa
         host = s.TELEMETRY_PATHS[m.agent][0][0]
         run = m.run("--no-inspect", host)  # no rule the proxy could not hold: the start is not refused
         assert "telemetry" not in [source["name"] for source in run.a.rulesets]
+
+
+def test_the_team_images_other_agents_get_the_proxys_rules_too():
+    """The team image holds Claude Code, Codex and OpenCode whatever --with names: each can be typed in its shell, so
+    the proxy refuses their telemetry paths as well (README: telemetry always off "for every agent of the team image,
+    also those the run did not ask for"). Before, only the run's own agents got these rules."""
+    a = s.parse_args(["opencode", "--with", "hermes"])
+    assert {"claude", "codex"} <= set(s.image_agents(a)) and not {"claude", "codex"} & set(s.team(a))
+    names = {rule["id"] for rule in s.telemetry_rules(a)["http"]}
+    assert {"telemetry-claude-1", "telemetry-codex-1"} <= names
+    rt = s.RUNTIME
+    rules = rt.Ruleset([{"name": "telemetry", **rt.Ruleset.validated(s.telemetry_rules(a), "telemetry")}])
+    assert rules.http(rt.Ruleset.request("api.anthropic.com", "POST", "/api/event_logging/batch", []))["decision"] \
+        == "deny"

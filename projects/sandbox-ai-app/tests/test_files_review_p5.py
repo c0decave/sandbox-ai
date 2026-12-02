@@ -137,7 +137,7 @@ def test_properties_name_a_mount_point_not_counted(setup, mounts, wait):
     select(page.left, "sub")
     dialog = page.properties(page.left)
     assert wait(lambda: not dialog.counting, 10)
-    assert "Not counted: sub/mnt" in dialog.message.text() and "1 file(s)" in dialog.size.text()
+    assert "Not counted: sub/mnt" in dialog.message.text() and "files: 1" in dialog.size.text()
     dialog.close()
 
 

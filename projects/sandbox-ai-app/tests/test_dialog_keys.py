@@ -49,7 +49,7 @@ def key_problems(what, dialog):
     return found
 
 
-@pytest.mark.parametrize("language", ["en", "de"])
+@pytest.mark.parametrize("language", ["en", "de", "pl", "fi"])
 def test_every_dialog_has_a_default_button_and_closes_on_esc(window, screens, monkeypatch, language):  # noqa: F811
     i18n.set_language(language)
     monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
@@ -60,4 +60,56 @@ def test_every_dialog_has_a_default_button_and_closes_on_esc(window, screens, mo
             found += key_problems(what, dialog)
         if isValid(dialog):
             dialog.deleteLater()
+    assert found == [], "\n".join(found)
+
+
+MNEMONIC_KINDS = (QtWidgets.QAbstractButton, QtWidgets.QLabel, QtWidgets.QGroupBox)
+
+
+def alt_letters(dialog):
+    """{letter: [texts]} of what has an Alt letter in DIALOG (shown): its buttons (Qt's own too: "&Tak", "&Kyllä"),
+    labels with a buddy, group boxes and tabs."""
+    found = {}
+
+    def add(text):
+        letter = widgets.mnemonic(text)
+        if letter is not None:
+            found.setdefault(letter, []).append(text.replace("&", ""))
+    for kind in MNEMONIC_KINDS:
+        for widget in dialog.findChildren(kind):
+            if not widget.isVisibleTo(dialog) or isinstance(widget, QtWidgets.QLabel) and widget.buddy() is None:
+                continue
+            add(widget.title() if isinstance(widget, QtWidgets.QGroupBox) else widget.text())
+    for bar in dialog.findChildren(QtWidgets.QTabBar):
+        if bar.isVisibleTo(dialog):
+            for index in range(bar.count()):
+                add(bar.tabText(index))
+    return found
+
+
+@pytest.mark.parametrize("language", ["en", "de", "pl", "fi"])
+def test_no_two_alt_letters_alike_in_a_dialog_in_any_language(window, screens, monkeypatch, qapp, language):  # noqa: F811
+    """Every dialog of the app (and Qt's words in it, from Qt's translation of the language: main.qt_translations):
+    no two of its buttons, labels, groups or tabs with the same Alt letter."""
+    from sandbox_ai_app import main
+    i18n.set_language(language)
+    translator = main.qt_translations(qapp)
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
+    found, made = [], 0
+    try:
+        for what, make in [*dialogs(window), *more_dialogs(window)]:
+            dialog = make()
+            if isinstance(dialog, QtWidgets.QDialog):
+                dialog.show()
+                qapp.processEvents()
+                made += 1
+                found += [f"{what}: Alt+{letter.upper()} for {texts}" for letter, texts in alt_letters(dialog).items()
+                          if len(texts) > 1]
+                dialog.hide()
+            if isValid(dialog):
+                dialog.deleteLater()
+    finally:
+        if translator is not None:
+            qapp.removeTranslator(translator)
+    assert made > 90
     assert found == [], "\n".join(found)

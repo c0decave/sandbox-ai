@@ -19,7 +19,7 @@ def test_download_button_fetches_xterm_and_the_page_follows(qapp, tmp_path, monk
     monkeypatch.setattr(terminal, "MISSING", None)
     monkeypatch.setattr(terminal, "VENDOR_SCRIPT", script)
     page = terminal.TerminalsPage(web)
-    assert not page.fetch.isHidden() and "not vendored" in page.hint.text()
+    assert not page.fetch.isHidden() and "is missing" in page.hint.text()
     page.vendor()
     assert wait(lambda: page.command is not None and not page.command.running, 30)
     assert terminal.available(web) == (True, "") and page.fetch.isHidden()

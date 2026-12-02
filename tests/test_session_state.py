@@ -546,3 +546,86 @@ def test_a_checkpoint_of_a_folder_the_configuration_does_not_name_is_left_out(tm
     assert [r["host"] for r in meta["roots"]] == [str(there)]
     assert [r["host"] for r in cp.store_by_name(meta["store"]).manifest(meta["id"])["roots"]] == [str(there)]
     assert result["checkpoints"]["ids"] == [meta["id"]]
+
+
+# --- what the run released "for the run" goes along (2026-12-02): the next resume there asks -------------------------
+
+RELEASED = [{"id": "host:cdn.example.net", "kind": "host", "value": "cdn.example.net",
+             "option": ["--allow-host", "cdn.example.net"], "source": "approval", "scope": "run"},
+            {"id": "dns:192.0.2.53", "kind": "dns", "value": "192.0.2.53", "option": ["--nameserver", "192.0.2.53"],
+             "source": "net allow", "scope": None}]
+
+
+def test_what_the_run_released_for_the_run_goes_along_in_an_export_and_an_import(tmp_path, st):
+    """released-for-run.json lives in the session's own folder, which an export does not copy (only session.json,
+    exit.json, supervisor.log and the HOME): a session that moved to another host lost it, and the resume there asked
+    nothing. It goes into the manifest's parts and is written again for the new session, read back item by item
+    (keep.released_item: a value that is no longer plain is left out), so that the next resume there asks."""
+    make_session(tmp_path)
+    keep = st.module("keep")
+    keep.write_released("work", RELEASED, "claude-0badc0de")
+    result, out = export(st, tmp_path)
+    assert [item["id"] for item in result["parts"]["released"]] == ["host:cdn.example.net", "dns:192.0.2.53"]
+    assert "released for the run" in "\n".join(st.export_lines(result))
+    imported = st.import_archive(m, out, "there", yes=True)
+    assert [item["id"] for item in keep.read_released(imported["id"])] == ["host:cdn.example.net", "dns:192.0.2.53"]
+    assert [item["id"] for item in imported["released"]] == ["host:cdn.example.net", "dns:192.0.2.53"]
+    assert "released for the run" in "\n".join(st.import_lines(imported))
+    assert keep.read_released("work"), "the original keeps its own"
+    # A check keeps nothing; a session that released nothing writes no file.
+    checked = st.import_archive(m, out, "checked", check=True, yes=True)
+    assert checked["checked"] and not checked["imported"]
+    assert sorted(p.parent.name for p in m.root().glob(f"*/{keep.RELEASED}")) == sorted(["work", imported["id"]])
+    keep.write_released("work", [])
+    plain, out2 = export(st, tmp_path)
+    assert plain["parts"]["released"] == []
+    other = st.import_archive(m, out2, "plain", yes=True)
+    assert keep.read_released(other["id"]) == [] and not (m.session_dir(other["id"]) / keep.RELEASED).exists()
+
+
+def test_an_archive_cannot_smuggle_a_login_or_an_option_in_as_a_release(tmp_path, st):
+    """What an archive says about releases is data of another machine: each item must be one a stop could have kept
+    (a network item, plain value), the rest is left out - never an option handed to a start."""
+    bad = [{"id": "x", "kind": "host", "value": "x.org", "option": ["--allow-host", "x.org\n--y"], "source": "net allow",
+            "scope": None},
+           {"id": "y", "kind": "mcp", "value": "evil", "option": ["--mcp", "evil"], "source": "net allow", "scope": None},
+           {"id": "z", "kind": "dns", "value": "dns.example", "option": ["--nameserver", "dns.example"],
+            "source": "net allow", "scope": None}, "junk", 7]
+    path = crafted(tmp_path / "a.tar.gz", [("evil/home/a", "file", b"x", 0o644)],
+                   extra={"released": [*RELEASED, *bad]})
+    result = st.import_archive(m, path, "there")
+    keep = st.module("keep")
+    assert [item["id"] for item in keep.read_released(result["id"])] == ["host:cdn.example.net", "dns:192.0.2.53"]
+    for refused in ("junk", 7):
+        crafted(tmp_path / "b.tar.gz", [("evil/home/a", "file", b"x", 0o644)], extra={"released": refused})
+        assert st.import_archive(m, tmp_path / "b.tar.gz", f"n{refused}")["released"] == []
+
+
+def test_a_running_sessions_run_is_kept_for_the_move_before_it_is_exported(tmp_path, st, monkeypatch):
+    """A session that RUNS has not stopped: what its run released for the run (remember_running, as a stop keeps it)
+    is written first and goes along; a paused one (the snapshot pauses it) as well."""
+    make_session(tmp_path)
+    keep = st.module("keep")
+    called = []
+    monkeypatch.setattr(keep, "remember_running", lambda name, out=None: called.append(name) or keep.write_released(
+        "work", RELEASED, "claude-0badc0de") or RELEASED)
+    monkeypatch.setattr(m, "status", lambda key, data: "running")
+    monkeypatch.setattr(m, "pause", lambda key: None)
+    monkeypatch.setattr(m, "resume", lambda key: None)
+    located = st.si().locate
+    monkeypatch.setattr(st.si(), "locate", lambda name: {**located(name), "state": "running"})
+    result, _ = export(st, tmp_path)
+    assert called == ["work"] and [i["id"] for i in result["parts"]["released"]] == ["host:cdn.example.net",
+                                                                                      "dns:192.0.2.53"]
+
+
+def test_a_move_says_what_goes_along_and_that_the_next_resume_there_asks(tmp_path, st, monkeypatch):
+    make_session(tmp_path)
+    st.module("keep").write_released("work", RELEASED, "claude-0badc0de")
+    monkeypatch.setattr(m, "stop", lambda key: None)
+    lines = []
+    host = Host()
+    assert st.transfer(m, "work", "ct1", move=True, run=host.run, run_file=host.run_file, out=lines.append) == 0
+    manifest = json.loads(host.archives[0]["work/manifest.json"])
+    assert [i["id"] for i in manifest["parts"]["released"]] == ["host:cdn.example.net", "dns:192.0.2.53"]
+    assert any("released for the run" in line and "resume work" in line and "--again" in line for line in lines), lines

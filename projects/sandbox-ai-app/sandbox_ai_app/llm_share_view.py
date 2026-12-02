@@ -106,7 +106,7 @@ def share_tooltip(entry):
     if shared is None:
         return tr("Not shared: only this host has it. For all hosts… copies it to every host of sandbox-ai hosts.")
     names = key_names(entry)
-    return "\n".join([tr("Key to: {hosts}", hosts=", ".join(shared["key_to"]) or tr("no host"))] +
+    return "\n".join([tr("Key sent to: {hosts}", hosts=", ".join(shared["key_to"]) or tr("no host"))] +
                      [f"{printable(h['host'])}: {host_text(h, names)}" for h in shared["hosts"]])
 
 
@@ -146,8 +146,8 @@ class ShareDialog(QDialog):
             "its key goes only to the hosts ticked, into their own secret stores.")))
         self.flag = QCheckBox(tr("For all hosts"))
         self.flag.setAccessibleName(tr("For all hosts"))
-        self.flag.setToolTip(tr("sandbox-ai llm share: the entry on every host of sandbox-ai hosts (a host added later "
-                                "too); off: llm unshare takes the copies and the keys sent away again"))
+        self.flag.setToolTip(tr("Copy the entry to every host of sandbox-ai hosts, a host added later too (sandbox-ai "
+                                "llm share); off: llm unshare takes the copies and the keys sent away again"))
         self.flag.setChecked(shared is not None)
         layout.addWidget(self.flag)
         grid = QGridLayout()

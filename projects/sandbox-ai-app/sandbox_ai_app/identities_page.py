@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from .backend import SandboxAI
+from .widgets import safe_tooltip
 from .credential_tab import NOT_WHILE_RUNNING, CredentialTab
 from .files import printable, printable_text
 from .i18n import tr
@@ -49,15 +50,15 @@ class IdentitiesBox(CredentialTab):
         self.add_button, self.edit_button, self.remove_button = \
             QPushButton(tr("Add…")), QPushButton(tr("Edit…")), QPushButton(tr("Remove…"))
         self.check_button = QPushButton(tr("Check"))
-        self.check_button.setToolTip(tr("sandbox-ai identities check: whether the secrets each identity names are "
-                                        "kept (the selected one, or every identity)"))
+        self.check_button.setToolTip(tr("Check whether the secrets each identity names are kept - the selected one, "
+                                        "or every identity (sandbox-ai identities check)"))
         self.add_button.clicked.connect(lambda: self.edit(None))
         self.edit_button.clicked.connect(lambda: self.edit_selected())
         self.remove_button.clicked.connect(self.remove)
         self.check_button.clicked.connect(lambda _=False: self.check())
-        # There, greyed out with the reason: an identity cannot be given to a sandbox that runs.
+        # Only with a restart (the Credentials page asks which session, then the one restart question).
         self.give_button = QPushButton(tr("Give to a running sandbox…"))
-        widgets.set_enabled(self.give_button, False, why=tr(NOT_WHILE_RUNNING["identities"]))
+        self.give_button.setToolTip(safe_tooltip(tr(NOT_WHILE_RUNNING["identities"])))
         self.add_buttons(self.add_button, self.edit_button, self.remove_button, self.check_button, self.give_button)
         # several at once (Ctrl, Shift): Remove… and the Delete key take them all; Edit… one
         multi_select(self.list)
@@ -183,8 +184,15 @@ class IdentitiesBox(CredentialTab):
                 return self.sai.call("identities", "remove", "--", name, timeout=60)
             return self.sai.host_run(host, "identities", "remove", "--", name, timeout=90)
         background(work, owner=self, work=True, timeout=120, source=self.buttons(),
-                   done=lambda result, error: self.saved(name, (result[0], result[1] + result[2]) if error is None
-                                                         else (1, str(error)), None))
+                   done=lambda result, error: self.removed(name, result, error))
+
+    def removed(self, name, result, error):
+        """What `identities remove` said (not "NAME saved.", which is a save's: the list is read again either way)."""
+        status, out, err = outcome(result, error)
+        said = printable_text((out + err).strip())[-1500:]
+        self.message.setText(said or tr("{name} removed.", name=printable(name)) if status == 0 else
+                             tr("Not removed: {error}", error=said or tr("exit status {status}", status=status)))
+        self.refresh()
 
     def check(self):
         """`sandbox-ai identities check [NAME]` on the host chosen: whether the secrets they name are there."""

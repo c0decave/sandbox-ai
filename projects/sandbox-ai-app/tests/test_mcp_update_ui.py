@@ -128,3 +128,19 @@ def test_the_german_texts_are_there(qapp):
         assert i18n.tr("Update") == "Aktualisieren" and i18n.tr("Update all") == "Alle aktualisieren"
     finally:
         i18n.set_language("en")
+
+
+def test_notes_that_became_empty_or_belong_to_another_host_are_forgotten(page):
+    """Restart and Update read what the page knew of a server (older instances, an unsigned newer image): after the
+    server was restarted or updated - the host's notes then come back empty - and after another host was chosen,
+    that is not the server's state any more (Restart asked to restart instances that no longer ran an older image)."""
+    page.notes_read({"radare2": {"problem": None, "below": {}, "newer": None, "older": [
+        {"instance": "radare2", "runs": OLD, "defined": NEW}]}})
+    assert page.notes["radare2"]["older"]
+    page.notes_read({})
+    assert page.notes == {}
+    page.notes_read({"radare2": {"problem": None, "below": {}, "newer": None, "older": [
+        {"instance": "radare2", "runs": OLD, "defined": NEW}]}})
+    page.refresh = lambda: None  # (the real read of this machine would fill them again)
+    page.host_changed()
+    assert page.notes == {}

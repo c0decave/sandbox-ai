@@ -107,10 +107,13 @@ AGENT_SUITES = {"hermes": "tests/test_hermes_live.py", "qwen": "tests/test_qwen_
                 "letta": "tests/test_letta_live.py",
                 "opencode2": "tests/test_opencode2_live.py",
                 "pi": "tests/test_pi_live.py",
-                "cairn": "tests/test_cairn_live.py", "browser": "tests/test_browser_live.py"}
+                "cairn": "tests/test_cairn_live.py", "browser": "tests/test_browser_live.py",
+                # Tor Browser behind a real Tor: check.torproject.org through the Tor container (the Tor network)
+                "torbrowser-live": "tests/test_torbrowser_live.py"}
 AGENT_BUILDS = {"hermes": ["codex", "hermes"], "qwen": ["codex", "qwen"], "dsh": ["codex", "dsh"],
                 "goose": ["codex", "goose"], "openhands": ["codex", "openhands"], "nanobot": ["codex", "nanobot"],
-                "letta": ["codex", "letta"], "pi": ["codex", "pi"], "opencode2": ["codex", "opencode2"], "cairn": ["claude", "cairn", "browser"], "browser": ["claude", "browser"]}
+                "letta": ["codex", "letta"], "pi": ["codex", "pi"], "opencode2": ["codex", "opencode2"], "cairn": ["claude", "cairn", "browser"], "browser": ["claude", "browser"],
+                "torbrowser-live": ["claude", "tor", "torbrowser"]}
 
 
 def agent_names(value):

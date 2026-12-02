@@ -16,4 +16,7 @@ export PATH
 # The package and the copy sandbox-ai runs in: no workspace, rw mount or --state-dir may hold them.
 SANDBOX_AI_PACKAGE=$(dirname -- "$contents") SANDBOX_AI_PACKAGE_COPY="$contents/Resources/sandbox-ai"
 export SANDBOX_AI_PACKAGE SANDBOX_AI_PACKAGE_COPY
-exec "$contents/Resources/python/bin/python3" -I -B "$contents/Resources/sandbox-ai/sandbox/main.py" "$@"
+# launcher/main.py runs main.py from its cached bytecode (compiled when built: 6 ms of every command otherwise).
+entry=$contents/Resources/sandbox-ai/sandbox/launcher/main.py
+[ -f "$entry" ] || entry=$contents/Resources/sandbox-ai/sandbox/main.py
+exec "$contents/Resources/python/bin/python3" -I -B "$entry" "$@"

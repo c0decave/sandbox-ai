@@ -18,7 +18,9 @@
   ],
   "options": [
     "--mount",
-    "{captures}:/mnt/captures:ro"
+    "{captures}:/mnt/captures:ro",
+    "--mcp",
+    "{codec}"
   ],
   "mcp": [
     "hub:tshark",
@@ -27,7 +29,16 @@
   "values": {
     "captures": {
       "label": "Folder with the .pcap/.pcapng files",
-      "kind": "folder"
+      "kind": "folder",
+      "default": "~/sandbox-ai/network-analysis/captures",
+      "create": true,
+      "hint": "put the .pcap and .pcapng files there; made (empty) when it is not there. Another folder of this computer: its path here, not a path inside the sandbox"
+    },
+    "codec": {
+      "label": "MCP server codec for decoding: base64, hex, XOR, gzip, hashes, JWTs, CyberChef-style (its name; empty: none)",
+      "kind": "text",
+      "optional": true,
+      "hint": "once: sandbox-ai mcp add mcp:codec (files to decode: --mount /work=DIR:ro)"
     }
   },
   "prompt": "Analyse the captures in /mnt/captures: hosts and conversations, protocols, DNS names, anything unusual (beaconing, cleartext credentials, odd ports). Write /work/network-report.md with evidence (frame numbers).",

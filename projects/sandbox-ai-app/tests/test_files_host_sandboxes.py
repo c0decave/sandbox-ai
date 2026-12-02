@@ -157,6 +157,41 @@ def test_an_older_sandbox_ai_on_a_host_leaves_its_own_entry_and_a_host_gone_leav
     assert page.host_box.findData("farm") < 0 and page.host_box.findData("lab") >= 0
 
 
+def test_each_host_chooser_stands_above_its_own_pane(setup, wait):
+    """User report 2026-11-26: "Sandboxes from:" (whose sandboxes the LEFT pane offers) stretched across the page and
+    stood above the right pane, beside that pane's own chooser - two host choosers on the right. It stands above the
+    left pane now, inside its width, and the two panes' own rows stay level."""
+    from PySide6.QtCore import QPoint
+    page, ws, host, _ = setup
+    page.sai.hosts = {"lab": {"version": "0.1.99"}}
+    page.sai.host_file_roots = Hosts()
+    page.sai.host_entries = lambda: ENTRIES[:2]
+    host_choice.hosts_changed()
+    page.resize(1400, 700)
+    page.show()
+    settle(page.left, page.right)
+    assert not page.host_row.isHidden()
+
+    def span(widget):
+        left = widget.mapTo(page, QPoint(0, 0)).x()
+        return left, left + widget.width()
+
+    def top(widget):
+        return widget.mapTo(page, QPoint(0, 0)).y()
+    left_pane, right_pane, box = span(page.left), span(page.right), span(page.host_box)
+    assert left_pane[0] <= box[0] and box[1] <= left_pane[1], (box, left_pane)
+    assert box[1] <= right_pane[0], "never above the right pane"
+    assert top(page.host_box) < top(page.left.roots), "above the left pane's own chooser"
+    assert top(page.left.roots) == top(page.right.roots) and top(page.left.table) == top(page.right.table), \
+        "the panes' rows stay level"
+    # one machine again: the row goes, and the panes are level still
+    page.sai.hosts = {}
+    host_choice.hosts_changed()
+    settle(page.left, page.right)
+    assert page.host_row.isHidden()
+    assert top(page.left.roots) == top(page.right.roots) and top(page.left.table) == top(page.right.table)
+
+
 def test_a_host_added_shows_in_both_panes_at_once(setup, wait):
     """Regression: the Files page did not follow the hosts file - a host added on the Hosts page after the page was
     made never showed in the right pane (and in the left one only after Refresh), so its files looked unavailable."""

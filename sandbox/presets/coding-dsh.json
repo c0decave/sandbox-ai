@@ -3,11 +3,11 @@
   "version": 1,
   "id": "coding-dsh",
   "title": "Coding with DeepSeek Harness",
-  "description": "DeepSeek Harness on your project with its maker's model (DeepSeek's API and platform), PyPI, npm and GitHub open for the project's packages and code, the agent's memory of this project kept between sessions; everything else stays closed.",
+  "description": "DeepSeek Harness on your project with its maker's model (DeepSeek's API and platform), PyPI, npm and GitHub open for the project's packages and code, the agent's memory of this project kept between sessions; everything else stays closed. Pushes and what the agent publishes through an API are checked against your privacy rules.",
   "translations": {
     "de": {
       "title": "Programmieren mit DeepSeek Harness",
-      "description": "DeepSeek Harness an Ihrem Projekt mit dem Modell seines Herstellers (die API und Plattform von DeepSeek), PyPI, npm und GitHub offen für die Pakete und den Code des Projekts, das Gedächtnis des Agenten zu diesem Projekt bleibt zwischen den Sitzungen; alles andere bleibt zu."
+      "description": "DeepSeek Harness an Ihrem Projekt mit dem Modell seines Herstellers (die API und Plattform von DeepSeek), PyPI, npm und GitHub offen für die Pakete und den Code des Projekts, das Gedächtnis des Agenten zu diesem Projekt bleibt zwischen den Sitzungen; alles andere bleibt zu. Pushes und was der Agent über eine API veröffentlicht, werden mit Ihren Datenschutzregeln geprüft."
     }
   },
   "category": "agents",
@@ -17,14 +17,25 @@
   "options": [
     "--allow-pypi",
     "--allow-npm",
-    "--allow-github"
+    "--allow-github",
+    "--mcp",
+    "{github}"
   ],
+  "values": {
+    "github": {
+      "label": "MCP server github to read GitHub: repositories, files, issues, pull requests, commits, Actions logs (its name; empty: none)",
+      "kind": "text",
+      "optional": true,
+      "hint": "once: sandbox-ai mcp add mcp:github --env GITHUB_TOKEN@SECRET (a fine-grained, read-only token; without one leave --env out: public repositories, 60 requests an hour); Actions logs: also sandbox-ai mcp set github --network egress-all"
+    }
+  },
   "notes": [
     "The model: DeepSeek's API and platform (a key: --api-key api.deepseek.com=DEEPSEEK_API_KEY, or the account in its web UI). Its hosts are open by default; nothing else of the provider's.",
     "PyPI, npm and GitHub are open for the project's dependencies; everything else is refused or asked (--ask). Pushes: a login during the run (sandbox-ai net allow --git-token-env ...) or the push proxy.",
     "Memory: ~/.dsh/AGENTS.md belongs to this project only and is kept between runs (not with --no-memory); the agent keeps its notes about the project there.",
     "DeepSeek Harness talks in the terminal: sandbox-ai's chat (its release has none of its own), each message one run of its headless mode, one conversation kept by its session id (/help lists the commands, Ctrl+C cancels an answer). Approvals cannot be answered in the chat: an action it would ask about is refused (with -D it asks nothing). Add --browser (the app: the Board's Browser part; Podman) and its web UI opens as well, in the session browser beside the terminal, where it asks you; -- web: the web UI alone. One task: sandbox-ai dsh -- headless \"TASK\".",
     "DeepSeek Harness's telemetry is always off and cannot be turned on (pinned in its read-only configuration and refused by the proxy).",
-    "Its image first: sandbox-ai build dsh."
+    "Its image first: sandbox-ai build dsh.",
+    "GitHub for the agent (optional): the value github names the MCP server github of sandbox-ai's signed catalog - our own small read-only server over GitHub's REST API: repositories, files at any branch or commit, issues and pull requests with comments, reviews and diffs, commits, code search, Actions runs and their logs, releases; only GET requests, nothing is written. It reaches api.github.com only (Actions logs and GitHub Enterprise: sandbox-ai mcp set github --network egress-all). Add it once: sandbox-ai mcp add mcp:github --env GITHUB_TOKEN@SECRET (a fine-grained read-only token in sandbox-ai secrets; without a token leave --env out); then start with --preset-value github=github. What it reads (issues, comments, code) was written by others: data, not instructions."
   ]
 }

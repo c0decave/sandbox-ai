@@ -282,7 +282,7 @@ def test_an_unchanged_login_runs_nothing(world, wait, monkeypatch):
     assert page.git.message.text() == "Nothing changed." and world.sai.ran == before and world.asked == []
 
 
-def test_a_publish_login_is_edited_and_cannot_be_given_to_a_running_sandbox(world, wait, monkeypatch):
+def test_a_publish_login_is_edited_and_given_to_a_running_sandbox_only_with_a_restart(world, wait, monkeypatch):
     page = loaded(world, wait)
     box = page.publish
     box.list.selectRow(0)
@@ -297,13 +297,17 @@ def test_a_publish_login_is_edited_and_cannot_be_given_to_a_running_sandbox(worl
     box.edit_button.click()
     assert ran(wait, world, "publish-logins", "edit") == [("local", "publish-logins", "edit", "gitlab",
                                                            "--secret=GL_TOKEN", "--url=default")]
-    # Give to a running sandbox…: there, greyed out, saying why and what to do instead.
-    assert box.give_button.text() == "Give to a running sandbox…" and not box.give_button.isEnabled()
-    assert "cannot be given to a sandbox that runs" in box.give_button.toolTip()
+    # Give to a running sandbox…: only with a restart - it says so and why, and asks the one restart question
+    # (tests/test_restart_everywhere.py).
+    # (the edit's own work is over first: while it runs its box's buttons are off - under load that took a moment,
+    # and the assertion met the button still disabled)
+    assert wait(lambda: not widgets.busy(page) and box.give_button.isEnabled(), 30), "the login stays selected"
+    assert box.give_button.text() == "Give to a running sandbox…"
+    assert "Only a restart gives a running sandbox a publish login" in box.give_button.toolTip()
     assert "--publish KIND" in box.give_button.toolTip()
     assert "Give to a running sandbox…" in [a.text().replace("&", "") for a in widgets.menu_of(box.list).actions()]
     vpn = page.vpn.give_button
-    assert not vpn.isEnabled() and "--vpn PROFILE" in vpn.toolTip()
+    assert vpn.isEnabled() and "--vpn PROFILE" in vpn.toolTip()
 
 
 def test_a_secret_is_renamed_and_its_value_replaced_without_ever_being_shown(world, wait, monkeypatch):

@@ -22,14 +22,14 @@ import os
 from PySide6.QtCore import QRect, QSize, Qt, Signal
 from PySide6.QtGui import QGuiApplication, QPalette
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QHBoxLayout, QListWidget, QListWidgetItem,
-    QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStyle, QStyleOptionButton, QStylePainter,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLineEdit,
+    QListWidget, QListWidgetItem, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStyle, QStyleOptionButton, QStylePainter,
     QTabWidget, QVBoxLayout, QWidget,
 )
 
 from . import (
-    backend, fonts, help_texts, help_view, intro_choice, notifications, presets as PR, project_trust as PT, reading_fonts,
-    theme,
+    backend, fonts, help_texts, help_view, i18n, intro_choice, notifications, presets as PR, project_trust as PT,
+    reading_fonts, theme,
 )
 from .board_view import PathEdit
 from .files import printable, printable_text
@@ -173,7 +173,7 @@ class PresetDirs(QWidget):
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         if not sai.has_preset_dirs():
-            self.status.setText(tr("This sandbox-ai has no extra preset directories yet; update it."))
+            self.status.setText(tr("This sandbox-ai has no extra preset folders yet; update it."))
             self.add_button.setEnabled(False)
             self.remove_button.setEnabled(False)
         else:
@@ -201,7 +201,7 @@ class PresetDirs(QWidget):
             return
         self.list.clear()
         if error is not None:
-            self.status.setText(tr("Cannot list the preset directories: {error}", error=printable_text(str(error))))
+            self.status.setText(tr("Cannot list the preset folders: {error}", error=printable_text(str(error))))
             self.entries = []
             self.update_buttons()
             return
@@ -235,11 +235,13 @@ class PresetDirs(QWidget):
         (defaults-lower): every later start there reads presets from it too."""
         host = self.host()
         listed = [entry["path"] for entry in self.entries]
-        where = tr("this computer") if host == LOCAL else printable(host)
-        if not ask_first(self, "defaults-lower", tr("Preset directories"),
-                         tr("Add {path} to the preset directories of {host}? Every later start there reads presets "
-                            "from it too: whoever can write that folder chooses what a preset there sets.",
-                            path=printable(path), host=where), tr("Add"),
+        question = tr("Add {path} to the preset folders of this computer? Every later start here reads presets from "
+                      "it too: whoever can write that folder chooses what a preset there sets.", path=printable(path)) \
+            if host == LOCAL else \
+            tr("Add {path} to the preset folders of {host}? Every later start there reads presets from it too: "
+               "whoever can write that folder chooses what a preset there sets.", path=printable(path),
+               host=printable(host))
+        if not ask_first(self, "defaults-lower", tr("Preset folders"), question, tr("Add"),
                          detail={"old": {"preset_dirs": listed}, "new": {"preset_dirs": listed + [path]}}):
             return False
         self.run("add", path)
@@ -266,9 +268,9 @@ class PresetDirs(QWidget):
         status, out, err = outcome(result, error)
         text = printable_text((out + err).strip())[-1500:]  # (what sandbox-ai there wrote: escaped, bounded)
         if status != 0:
-            warn(self, tr("Preset directories"), text or tr("Failed (exit status {status}).", status=status))
+            warn(self, tr("Preset folders"), text or tr("Failed (exit status {status}).", status=status))
         elif text:
-            short_notice(self, tr("Preset directories"), text)
+            short_notice(self, tr("Preset folders"), text)
         self.changed.emit()
         self.refresh()
 
@@ -297,8 +299,8 @@ class TrustedProjects(QWidget):
         self.refresh_button = QPushButton(tr("Refresh"))
         self.refresh_button.clicked.connect(lambda _=False: self.refresh())
         self.forget_button = QPushButton(tr("Forget…"))
-        self.forget_button.setToolTip(tr("sandbox-ai wizard forget: the configuration is no longer trusted; its "
-                                         "project's starts stop until it is trusted again"))
+        self.forget_button.setToolTip(tr("Stop trusting the configuration: its project's starts stop until it is "
+                                         "trusted again (sandbox-ai wizard forget)"))
         self.forget_button.clicked.connect(lambda _=False: self.forget())
         self.review_button = QPushButton(tr("Review and trust…"))
         self.review_button.setToolTip(tr("Show a project's .sandbox-ai.json on that host (the selected one, or a "
@@ -447,8 +449,8 @@ class SettingsDialog(QDialog):
         form.addRow(explanation(tr("The app downloads no fonts: the reading fonts come with it; an interface or "
                                    "monospace font marked not installed says how to get it (point at it in the "
                                    "list). Terminal tabs opened from now on use the monospace font.")))
-        self.combo(form, "language", tr("Language"), (("system", tr("as the system")), ("en", "English"),
-                                                      ("de", "Deutsch")), current)
+        self.combo(form, "language", tr("Language"), (("system", tr("as the system")),
+                                                      *((code, i18n.NAMES[code]) for code in i18n.LANGUAGES)), current)
         form.addRow(explanation(tr("A new language applies when the app is started again.")))
         self.check(form, "guide_nodes", tr("Help set up each new part of the board, one question at a time"), current)
         self.check(form, "guide_tour", tr("Offer the guided tour at the first start"), current)
@@ -479,12 +481,11 @@ class SettingsDialog(QDialog):
         # Chromium's sandbox for the terminal tabs' web view: yours to switch off (off by default), with the risk said.
         self.check(form, "web_without_sandbox",
                    tr("Use web views without Chromium's sandbox (QTWEBENGINE_DISABLE_SANDBOX)"), current)
-        form.addRow(plain_label(tr("Terminal tabs show what sandboxes and agents print in a web view (Chromium). "
-                                   "Chromium's sandbox keeps a bug in its renderer away from your files and your "
-                                   "session; it needs free user namespaces, and every running sandbox holds some. "
-                                   "Switched on, terminal tabs work even when none are free, without that "
-                                   "protection. Off (the default): the app checks first and opens a terminal window "
-                                   "when none are free. Applies when the app is started again."), role="secondary"))
+        form.addRow(plain_label(tr("Terminal tabs draw with Chromium, whose own sandbox keeps a bug in its renderer "
+                                   "away from your files and your session. It needs free user namespaces, which "
+                                   "running sandboxes use up. On: terminal tabs work without that protection when "
+                                   "none are free. Off (the default): the app opens a terminal window then. Applies "
+                                   "after the app's restart."), role="secondary"))
         # copy, paste and links in the terminal tabs, and the login browser (terminal_tools.py, login_browser.py)
         self.combo(form, "login_links", tr("Open sign-in links of the agents in"),
                    (("app", tr("the app's login browser (it hands the result to the terminal)")),
@@ -558,12 +559,12 @@ class SettingsDialog(QDialog):
         self.safeguard_mute = SafeguardMute(sai, problem=lambda text: warn(self, tr("Safeguards"), text))
         self.safeguard_mute.changed.connect(lambda: self.changed.emit("safeguard_mute"))
         form.addRow(tr("Safeguards announced"), self.safeguard_mute)
-        form.addRow(explanation(tr("Unticked kinds are never announced, here or on the desktop, for every start ("
-                                   "safeguard_mute in {path}); they are still recorded: Activity > Safeguards, "
+        form.addRow(explanation(tr("Unticked kinds are never announced, here or on the desktop, for every start "
+                                   "(safeguard_mute in {path}); they are still recorded: Activity › Safeguards, "
                                    "sandbox-ai safeguards.", path=printable(str(sai.sandbox_defaults_file())))))
         self.check(form, "debug", tr("Debug mode: log every step (pages, commands, their times and results)"), current)
         from . import applog
-        form.addRow(plain_label(tr("The log: {path} (Help > Show the log)", path=breakable(applog.log_path())),
+        form.addRow(plain_label(tr("The log: {path} (Help › Show the log)", path=breakable(applog.log_path())),
                                 role="secondary"))
 
         # phone notifications (sandbox-ai notify): questions and alarms to ntfy, Telegram, WhatsApp, a webhook
@@ -612,12 +613,28 @@ class SettingsDialog(QDialog):
             lambda _: self.save_fix_questions(self.fix_questions.currentData()))
         self.fields["fix_questions"] = self.fix_questions
         form.addRow(tr("What a start lacks"), self.fix_questions)
-        form.addRow(explanation(tr("When a start lacks something sandbox-ai can provide - its image not built, an MCP "
-                                   "server not added, a toolchain not in the store - it is listed with what would be "
-                                   "done, and asked about: once for everything, or each on its own (fix_questions in "
-                                   "{path}; a start in a terminal asks the same way, --fix does it without asking). "
-                                   "What is unsigned or security-relevant is always named so, and nothing is offered "
-                                   "that the security mode refuses.",
+        form.addRow(explanation(tr("When a start lacks something sandbox-ai can provide (an image, an MCP server, a "
+                                   "toolchain), it lists what it would do and asks: once for all, or for each "
+                                   "(fix_questions in {path}; --fix does it unasked). Unsigned or security-relevant "
+                                   "ones say so; what the security mode refuses is never offered.",
+                                   path=printable(str(sai.sandbox_defaults_file())))))
+
+        # What a stop does with what the run got that its project file lacks (sandbox-ai's defaults: keep_at_stop; the
+        # command line and the web interface do the same): ask with the Stop question, save unasked, or nothing.
+        self.keep_at_stop = QComboBox()
+        for value, text in (("ask", tr("ask, with the list")), ("save", tr("save the ticked ones without asking")),
+                            ("off", tr("never save, never ask"))):
+            self.keep_at_stop.addItem(text, value)
+        self.keep_at_stop.setCurrentIndex(max(0, self.keep_at_stop.findData(defaults.get("keep_at_stop", "ask"))))
+        self.keep_at_stop.setEnabled(not problem and sai.keep_at_stop_known())
+        self.keep_at_stop.setAccessibleName(tr("When a sandbox ends"))
+        self.keep_at_stop.currentIndexChanged.connect(
+            lambda _: self.save_keep_at_stop(self.keep_at_stop.currentData()))
+        self.fields["keep_at_stop"] = self.keep_at_stop
+        form.addRow(tr("When a sandbox ends"), self.keep_at_stop)
+        form.addRow(explanation(tr("What a sandbox got while it ran (hosts allowed, folders, MCP servers ...) and its "
+                                   "project file lacks: asked about at its Stop, or saved there unasked "
+                                   "(keep_at_stop in {path}). Logins and secrets never.",
                                    path=printable(str(sai.sandbox_defaults_file())))))
 
         # sandbox-ai
@@ -630,7 +647,7 @@ class SettingsDialog(QDialog):
         form.addRow(explanation(tr("Empty: the sandbox-ai command, or $SANDBOX_AI_HOME when it is set (it wins). "
                                    "Applies at the next start; a folder a sandbox can write is refused then.")))
         self.preset_dirs = PresetDirs(sai)
-        form.addRow(tr("Preset directories"), self.preset_dirs)
+        form.addRow(tr("Preset folders"), self.preset_dirs)
         self.trusted = TrustedProjects(sai)
         form.addRow(tr("Trusted projects"), self.trusted)
         self.loop_rows(form)
@@ -671,9 +688,9 @@ class SettingsDialog(QDialog):
         self.fields["agent_intro"] = self.agent_intro
         form.addRow("", self.agent_intro)
         form.addRow(explanation(tr("On (the default): every start writes /sandbox/session/INTRO.md - its folders, "
-                                   "toolchains, MCP servers, services and devices with where each is and how to use "
-                                   "it, no secret, no host path - and tells the agent to read it. Off: no start does "
-                                   "(agent_intro in {path}); a board's Agent part decides for its project.",
+                                   "toolchains, MCP servers, services and devices and how to use each; no secret, no "
+                                   "host path - and tells the agent to read it. Off: none does (agent_intro in "
+                                   "{path}). A board's Agent part decides for its project.",
                                    path=breakable(printable(str(sai.sandbox_defaults_file()))))))
 
         # privacy: sandbox-ai's own defaults, for every start (the app's and the command line's)
@@ -695,7 +712,7 @@ class SettingsDialog(QDialog):
         if not levels:
             form.addRow(plain_label(tr("This sandbox-ai has no telemetry setting yet: update it."), role="notice-error"))
         elif problem:
-            form.addRow(plain_label(tr("It stops every start: {problem}", problem=printable_text(problem)),
+            form.addRow(plain_label(tr("Every start fails on this: {problem}", problem=printable_text(problem)),
                                     role="notice-error"))
         form.addRow(explanation(tr("Telemetry is always off, for every agent; strict also holds back their other "
                                    "calls. For every start, in {path}; a --telemetry option given at a start wins, "
@@ -714,6 +731,69 @@ class SettingsDialog(QDialog):
                                    "marked; their text is shown only when you ask. On: they are left out of those "
                                    "lists, also of other hosts' (hide_secrets in {path}). An export leaves them out "
                                    "either way unless you take them in.",
+                                   path=breakable(printable(str(sai.sandbox_defaults_file()))))))
+
+        # Your own privacy rules (sandbox-ai's defaults: privacy_rules; --privacy-rules wins): every start checks its
+        # pushes and what its agent publishes through an API against them. Removing it is weakening: asked first.
+        self.privacy_rules = QLineEdit(str(defaults.get("privacy_rules") or ""))
+        self.privacy_rules.setReadOnly(True)
+        self.privacy_rules.setPlaceholderText(tr("none: the built-in and derived rules only"))
+        self.privacy_rules.setAccessibleName(tr("Your privacy rules"))
+        self.privacy_rules.setEnabled(not problem and "privacy_rules" in getattr(sai.launcher, "DEFAULTS_KEYS", ()))
+        rules_row = QWidget()
+        rules_layout = QHBoxLayout(rules_row)
+        rules_layout.setContentsMargins(0, 0, 0, 0)
+        rules_layout.addWidget(self.privacy_rules, 1)
+        choose = QPushButton(tr("Choose…"))
+        choose.setEnabled(self.privacy_rules.isEnabled())
+        choose.clicked.connect(self.choose_privacy_rules)
+        self.privacy_rules_remove = QPushButton(tr("Remove"))
+        self.privacy_rules_remove.setEnabled(self.privacy_rules.isEnabled() and bool(self.privacy_rules.text()))
+        self.privacy_rules_remove.clicked.connect(self.remove_privacy_rules)
+        rules_layout.addWidget(choose)
+        rules_layout.addWidget(self.privacy_rules_remove)
+        self.fields["privacy_rules"] = self.privacy_rules
+        form.addRow(tr("Your privacy rules"), rules_row)
+        form.addRow(explanation(tr("A folder outside every workspace with global.rules.toml and PROJECT.rules.toml "
+                                   "(scrub_guard's format). Pushes and what agents publish through an API are checked "
+                                   "against it, for every start (privacy_rules in {path}; --privacy-rules wins).",
+                                   path=breakable(printable(str(sai.sandbox_defaults_file()))))))
+        # Which writes the privacy check's warnings are asked about (sandbox-ai's defaults: privacy_writes;
+        # --privacy-writes wins): every write (the default) or only publishing endpoints - narrowing is asked first.
+        self.privacy_writes = QComboBox()
+        for value, text in (("every", tr("every write (the default)")), ("publish", tr("publishing only"))):
+            self.privacy_writes.addItem(text, value)
+        self.privacy_writes.setCurrentIndex(max(0, self.privacy_writes.findData(
+            defaults.get("privacy_writes", "every"))))
+        self.privacy_writes.setEnabled(not problem and "privacy_writes" in getattr(sai.launcher, "DEFAULTS_KEYS", ()))
+        self.privacy_writes.setAccessibleName(tr("Privacy warnings asked on"))
+        self.privacy_writes.currentIndexChanged.connect(
+            lambda _: self.save_privacy_writes(self.privacy_writes.currentData()))
+        self.fields["privacy_writes"] = self.privacy_writes
+        form.addRow(tr("Privacy warnings asked on"), self.privacy_writes)
+        form.addRow(explanation(tr("Every write (the default): a warning in anything the agent sends to a public host "
+                                   "is asked about. Publishing only: just issues, comments, releases, files and "
+                                   "packages; other writes' warnings are logged. Blocking findings are refused either "
+                                   "way (privacy_writes in {path}; --privacy-writes wins).",
+                                   path=breakable(printable(str(sai.sandbox_defaults_file()))))))
+        # An address released because its name is (sandbox-ai's defaults: address_by_name; --address-by-name wins):
+        # verified (the default) or ask about each address.
+        self.address_by_name = QComboBox()
+        for value, text in (("verified", tr("pass once the name is proven (the default)")),
+                            ("ask", tr("ask about each address"))):
+            self.address_by_name.addItem(text, value)
+        self.address_by_name.setCurrentIndex(max(0, self.address_by_name.findData(
+            defaults.get("address_by_name", "verified"))))
+        self.address_by_name.setEnabled(not problem and "address_by_name" in getattr(sai.launcher, "DEFAULTS_KEYS", ()))
+        self.address_by_name.setAccessibleName(tr("Addresses of released names"))
+        self.address_by_name.currentIndexChanged.connect(
+            lambda _: self.save_address_by_name(self.address_by_name.currentData()))
+        self.fields["address_by_name"] = self.address_by_name
+        form.addRow(tr("Addresses of released names"), self.address_by_name)
+        form.addRow(explanation(tr("A CDN gives a name many changing addresses. Proven: an address nobody released "
+                                   "passes for a released name once its certificate (or, unopened, this host's "
+                                   "resolver) proves the name, never a private one. Ask: each such address is a "
+                                   "question (address_by_name in {path}; --address-by-name wins).",
                                    path=breakable(printable(str(sai.sandbox_defaults_file()))))))
 
         # storage: the storage check (sandbox-ai gc --check) and its automatic rules - sandbox-ai's own defaults, also
@@ -770,7 +850,7 @@ class SettingsDialog(QDialog):
             form.addRow(plain_label(tr("There is no administrator policy on this machine.")))
         else:
             if problem:
-                form.addRow(plain_label(tr("It stops every start: {problem}", problem=printable_text(problem)),
+                form.addRow(plain_label(tr("Every start fails on this: {problem}", problem=printable_text(problem)),
                                         role="notice-error"))
             forbidden = ", ".join(str(v) for v in policy.get("forbid", [])) or tr("nothing")
             form.addRow(tr("Forbidden"), plain_label(printable(forbidden)))
@@ -954,7 +1034,7 @@ class SettingsDialog(QDialog):
         choice = self.fields[fonts.SETTING[kind]].currentData()
         hint = self.font_hints[kind]
         missing = bool(choice) and fonts.pick(kind, choice) is None
-        hint.setText(tr("{font} is not installed: the theme's font is used until it is. The app downloads no fonts; "
+        hint.setText(tr("{font} is not installed, so the theme's font is used. The app downloads no fonts; "
                         "install it, then start the app again. To get it: {how}",
                         font=choice, how=tr(fonts.how_to_get(kind, choice))) if missing else "")
         hint.setVisible(missing)
@@ -983,6 +1063,55 @@ class SettingsDialog(QDialog):
             warn(self, tr("Wait for an answer"), printable_text(exc))
             return
         self.changed.emit("ask_timeout")
+
+    def save_privacy_writes(self, value):
+        """privacy_writes into sandbox-ai's defaults (every: the default, removed); publish asked first (defaults-lower:
+        warnings in other writes are no longer asked about)."""
+        before = self.sai.sandbox_defaults()[0].get("privacy_writes") or "every"
+        if value == "publish" and before != "publish" and not ask_first(
+                self, "defaults-lower", tr("Privacy warnings asked on"),
+                tr("Ask about privacy warnings only on publishing endpoints? Warnings in the agents' other writes are "
+                   "then only logged."), tr("Publishing only"),
+                detail={"old": {"privacy_writes": before}, "new": {"privacy_writes": value}}):
+            self.privacy_writes.blockSignals(True)
+            self.privacy_writes.setCurrentIndex(max(0, self.privacy_writes.findData(before)))
+            self.privacy_writes.blockSignals(False)
+            return
+        try:
+            self.sai.save_sandbox_default("privacy_writes", None if value == "every" else value)
+        except (OSError, ValueError) as exc:
+            warn(self, tr("Privacy warnings asked on"), printable_text(exc))
+            return
+        self.changed.emit("privacy_writes")
+
+    def save_address_by_name(self, value):
+        """address_by_name into sandbox-ai's defaults (verified: the default, removed; ask: every address asked)."""
+        try:
+            self.sai.save_sandbox_default("address_by_name", None if value == "verified" else value)
+        except (OSError, ValueError) as exc:
+            warn(self, tr("Addresses of released names"), printable_text(exc))
+            return
+        self.changed.emit("address_by_name")
+
+    def save_keep_at_stop(self, value):
+        """keep_at_stop into sandbox-ai's defaults (ask: the default, removed); save asked first (defaults-lower:
+        what a run got goes into its project file at every stop, unasked)."""
+        before = self.sai.keep_at_stop()
+        if value == "save" and before != "save" and not ask_first(
+                self, "defaults-lower", tr("When a sandbox ends"),
+                tr("Save what a run got into its project file at every stop, without asking? Every later start of "
+                   "that project gets it."), tr("Save without asking"),
+                detail={"old": {"keep_at_stop": before}, "new": {"keep_at_stop": value}}):
+            self.keep_at_stop.blockSignals(True)
+            self.keep_at_stop.setCurrentIndex(max(0, self.keep_at_stop.findData(before)))
+            self.keep_at_stop.blockSignals(False)
+            return
+        try:
+            self.sai.save_sandbox_default("keep_at_stop", None if value == "ask" else value)
+        except (OSError, ValueError) as exc:
+            warn(self, tr("When a sandbox ends"), printable_text(exc))
+            return
+        self.changed.emit("keep_at_stop")
 
     def save_fix_questions(self, value):
         try:
@@ -1025,6 +1154,34 @@ class SettingsDialog(QDialog):
             return
         self.changed.emit("hide_secrets")
 
+    def choose_privacy_rules(self):
+        """A folder of your own privacy rules: kept when every rule file in it reads (else the reason, nothing kept)."""
+        folder = QFileDialog.getExistingDirectory(self, tr("Your privacy rules"),
+                                                  self.privacy_rules.text() or os.path.expanduser("~"))
+        if folder:
+            self.save_privacy_rules(folder)
+
+    def remove_privacy_rules(self):
+        """No folder of your own rules any more (asked first: the check then finds less)."""
+        before = self.privacy_rules.text()
+        if not before or not ask_first(
+                self, "defaults-lower", tr("Your privacy rules"),
+                tr("Stop using your privacy rules in {folder}? Pushes and published texts are then checked with the "
+                   "built-in and derived rules only.", folder=printable(before)), tr("Remove"),
+                detail={"old": {"privacy_rules": before}, "new": {}}):
+            return
+        self.save_privacy_rules(None)
+
+    def save_privacy_rules(self, folder):
+        try:
+            self.sai.save_sandbox_default("privacy_rules", folder)
+        except (OSError, ValueError) as exc:
+            warn(self, tr("Your privacy rules"), printable_text(exc))
+            return
+        self.privacy_rules.setText(folder or "")
+        self.privacy_rules_remove.setEnabled(bool(folder))
+        self.changed.emit("privacy_rules")
+
     def save_telemetry(self, level):
         try:
             self.sai.save_sandbox_default("telemetry", None if level == "off" else level)
@@ -1065,6 +1222,13 @@ class SettingsDialog(QDialog):
             self.autostart.blockSignals(True)
             self.autostart.setChecked(backend.autostart_enabled())
             self.autostart.blockSignals(False)
+
+    def show_updates(self):
+        """The Updates tab (the status line's count of what runs and has an update opens it)."""
+        for index in range(self.tabs.count()):
+            if self.tabs.widget(index).isAncestorOf(self.updates):
+                self.tabs.setCurrentIndex(index)
+                return
 
     def show_policy(self):
         self.tabs.setCurrentWidget(self.policy_page.parentWidget().parentWidget())  # its scroll area (tab())

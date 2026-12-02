@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""The sandbox's own browser (--browser [chromium|firefox]): a container of sandbox-ai's browser image in the
-sandbox's Podman pod, beside the agent, with its own display that only you see - or that the agent drives.
+"""The sandbox's own browser (--browser [chromium|firefox|torbrowser]): a container of sandbox-ai's browser image in
+the sandbox's Podman pod, beside the agent, with its own display that only you see - or that the agent drives.
 
-  --browser [KIND]                   chromium (the default when no KIND is given) or firefox
+  --browser [KIND]                   chromium (the default when no KIND is given), firefox, or torbrowser (Tor
+                                     Browser, only with a Tor profile as --vpn: see "Tor Browser" below)
   --browser-control human|agent|both who drives it (default human): human - you, in the desktop app's viewer; agent -
-                                     the agent, through the Chrome DevTools Protocol on 127.0.0.1:9222 in the pod;
-                                     both - the two. Agent control is Chromium's: Firefox speaks only WebDriver BiDi
+                                     the agent, on 127.0.0.1:9222 in the pod (Chromium: the Chrome DevTools Protocol;
+                                     Firefox and Tor Browser: WebDriver BiDi, with the MCP server sandbox-browser);
+                                     both - the two
   --browser-profile fresh|session|DIR  its profile: fresh (default) - a new, empty one at every start, gone with the
                                      run; session - kept with the session like its HOME (but never in it: the agent's
                                      HOME does not hold your browser's logins); DIR - a folder of yours (absolute)
+  --browser-tor-security standard|safer|safest  Tor Browser's security level (default safer), set at each start
 
 Where it runs: its own container (POD-service-browser) of localhost/sandbox-ai-browser (sandbox-ai build browser:
 Debian's chromium and firefox-esr, Xvfb, x11vnc, NSS's certutil; its Debian base pinned by digest when it is built),
@@ -27,11 +30,24 @@ region or plugin downloads). Behind Tor (config "tor") WebRTC gathers no address
 host's own - would reach a site's JavaScript) and Firefox looks .onion names up, which it refuses otherwise.
 
 Its display: Xvfb without TCP and without the abstract socket (the agent shares the pod's network namespace and
-would reach an abstract X socket), and x11vnc on a Unix socket only (runtime.start_gui, as --gui-vnc DIR), in a
-folder beside the run's directory that only you can open (RUN.browser-vnc/vnc.sock; no TCP port anywhere). The
+would reach an abstract X socket); the abstract name itself is held by its runtime from before Xvfb starts, bound and
+never listening, so that the agent cannot listen there for the browser's and x11vnc's connections (X clients try it
+first) - taken already, the display is not started, said in display.json and by `browser status`
+(runtime.hold_display_name, review 2026-11-28); and x11vnc on a Unix socket only (runtime.start_gui, as --gui-vnc
+DIR), in a folder beside the run's directory that only you can open (RUN.browser-vnc/vnc.sock; no TCP port anywhere). The
 desktop app's Browser button shows it. With control human the agent reaches nothing of it: no DevTools port, no X
-socket, no VNC socket. With agent or both, Chromium's DevTools listen on 127.0.0.1:9222 of the pod: whatever runs in
-the pod reaches them (the agent, your services) - and in both whatever you sign in to there, the agent can use.
+socket, no VNC socket. With agent or both, the browser's control listens on 127.0.0.1:9222 of the pod - Chromium's
+DevTools, or Firefox's and Tor Browser's own WebDriver BiDi (their Remote Agent: --remote-debugging-port, nothing
+installed beside them) -: whatever runs in the pod reaches it (the agent, your services) - and in both whatever you
+sign in to there, the agent can use. That port is all the agent reaches of it: the display and the VNC socket stay
+out of its reach as with control human (review 2026-11-28), and Firefox's Remote Agent gives no privileged ("chrome")
+access without --remote-allow-system-access, which is never passed - only pages, never the browser's own code, its
+files or its container (Firefox 138 and later; checked with Tor Browser 16.0.1, 2026-11-29). A page cannot reach the
+port either: the Remote Agent refuses a WebSocket with an Origin and a Host other than the loopback's. For Firefox and
+Tor Browser every harness gets the MCP server sandbox-browser (browser_mcp.py, a copy in the run's session folder:
+/sandbox/session/browser_mcp.py), the tools the Playwright server offers for Chromium (browser_navigate,
+browser_snapshot, browser_click, browser_type, ...): MCP_SERVER. While the agent drives it, navigator.webdriver is true
+in its pages - sites can tell.
 
 It runs as the pod's root (your user on the host, as the agent's processes; no capabilities, no new privileges, a
 read-only root, /tmp a tmpfs), so that a folder of yours (its profile, the VNC socket's) stays yours. Chromium
@@ -44,27 +60,80 @@ Linux: the app reaches the socket directly. macOS (podman machine): the socket l
 macOS cannot connect to through a shared folder, so the live view is Linux-only for now; --browser-control agent
 works there. Bubblewrap has no pod and no container engine: --browser needs the Podman backend.
 
+Tor Browser (--browser torbrowser): the Tor Project's own build (localhost/sandbox-ai-torbrowser, `sandbox-ai build
+torbrowser`: its version, SHA-256 and signing key pinned in torbrowser_fetch.py, its own tor removed), only with a Tor
+profile as --vpn - without Tor it would either fail or start a tor of its own through the firewall, and a tor of its
+own is never allowed. It uses the Tor container's SocksPort for it alone, 127.0.0.1:TOR_BROWSER_SOCKS_PORT (the Tor
+container opens it for this start, vpn_runtime.tor_config; Tor Browser's own launcher is off: TOR_PROVIDER=none,
+TOR_SKIP_LAUNCH=1). Its container runs as the pod's root with the group TOR_BROWSER_GID, and the agent's firewall lets
+only that group reach that port and nothing else of that group leave (vpn.tor_browser_rules): the agent cannot reach
+the port, and Tor Browser reaches nothing but it. Its connections pass the connection proxy by on purpose: TLS
+inspection would change its TLS fingerprint and break what makes Tor Browser users look alike. So they are not
+inspected, not logged one by one (the connection log says once: "Tor Browser, not inspected"), the privacy check of
+uploads does not see them, and approvals and canaries do not apply. The kill switch (sandbox-ai net cut) still stops
+it (runtime.cut_mode_rules: its port is "remote"). Control is yours by default; with agent or both the agent drives it
+through its WebDriver BiDi as Firefox - your choice, said before it runs and never refused (the user's rule), with what
+it means: what the agent sends through it is not inspected either, it can change Tor Browser's settings (the security
+level in its preferences page; each start sets it again), and sites can tell a driven Tor Browser from others
+(navigator.webdriver), which weakens what makes its users look alike. Its group answers the agent on that port and
+nothing more (vpn.tor_browser_rules: replies only). Its profile is fresh by default; a kept one (session, DIR) is said
+to link runs. No CA of the run goes into it. Its settings stay Tor Browser's own but the SocksPort, the security level and its policies
+(no updater, no telemetry, no extension updates).
+
 Standard library only.
 """
+import contextlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
+import tempfile
 
 HERE = Path(__file__).resolve().parent
-KINDS = ("chromium", "firefox")
+KINDS = ("chromium", "firefox", "torbrowser")
 CONTROLS = ("human", "agent", "both")
 DEFAULT_KIND = "chromium"
 IMAGE = "localhost/sandbox-ai-browser:latest"
 ROLE = "browser"  # the image's label sandbox-ai.role (build_image.sh)
 BUILD = "sandbox-ai build browser"
+TORBROWSER = "torbrowser"
+TORBROWSER_IMAGE = "localhost/sandbox-ai-torbrowser:latest"  # Containerfile.torbrowser
+IMAGES = {"chromium": (IMAGE, ROLE, BUILD), "firefox": (IMAGE, ROLE, BUILD),
+          TORBROWSER: (TORBROWSER_IMAGE, "torbrowser", "sandbox-ai build torbrowser")}
+# Tor Browser's SocksPort in the pod (the Tor container's, for it alone: vpn_runtime.TOR_BROWSER_SOCKS_PORT, Tor
+# Browser's own default) and the group its container runs as, which alone may reach it (vpn_runtime.TOR_BROWSER_GID).
+TOR_BROWSER_SOCKS_PORT = 9150
+TOR_BROWSER_GID = 951
+TOR_BROWSER_USER = f"0:{TOR_BROWSER_GID}"
+SECURITY_LEVELS = ("standard", "safer", "safest")
+DEFAULT_SECURITY = "safer"
 NAME = "browser"  # the container: POD-service-browser (services.container_name)
 USER = "0:0"
-CDP_PORT = 9222
+CDP_PORT = 9222  # the browser's control port in the pod: Chromium's DevTools, Firefox's and Tor Browser's BiDi
 CDP_URL = f"http://127.0.0.1:{CDP_PORT}"
+BIDI_URL = f"ws://127.0.0.1:{CDP_PORT}/session"  # Firefox's and Tor Browser's WebDriver BiDi (their Remote Agent)
+# The agent's MCP server for Firefox and Tor Browser (browser_mcp.py), in the run's session folder, which the agent's
+# harness starts as a stdio server under this name (agent_sandbox.stdio_mcp_names).
+MCP_SERVER = "sandbox-browser"
+MCP_FILE = "browser_mcp.py"
+MCP_PATH = "/sandbox/session/" + MCP_FILE
+BIDI_KINDS = ("firefox", "torbrowser")
 SCREEN = "1280x800x24"
+# The largest and the smallest display the human may ask for while it runs (sandbox-ai browser size, the app's Display
+# size): its Xvfb is started at MAX_SCREEN - Xvfb's RandR changes the screen's size only within the size it was started
+# with (xorg-server's hw/vfb, RandR 1.2) - and set to SCREEN at once (x11_size.py). What the largest costs: Xvfb holds
+# 2560 x 1600 x 4 bytes = 16 MiB for its screen from the start (at 1280x800 it held 4 MiB), x11vnc a copy of the size
+# shown, the browser buffers of its own for a window that size - a few times that; the container's limits stay.
+MAX_SCREEN, MIN_SCREEN = (2560, 1600), (640, 480)
+SIZES = ((1024, 768), (1280, 800), (1366, 768), (1600, 1000), (1920, 1080), (2560, 1440))  # offered by the app's Display size menu
+# In the VNC folder (only you and the browser's container reach it, never the agent): a size the launcher or the app
+# asks for (request_size), and the display's size now, written by its runtime (browser_runtime.DISPLAY_STATE).
+SIZE_REQUEST = "size.req"
+DISPLAY_STATE = "display.json"
+SIZE = re.compile(r"([1-9][0-9]{2,3})x([1-9][0-9]{2,3})")
 DISPLAY = ":42"  # not the agent's (:99): the pod shares its network namespace, so the displays must differ
 MOUNT = "/sandbox-browser"  # in its container: the runtime, its configuration, the CA, the VNC folder, the profile
 CONFIG_FILE = "browser.json"  # in the run's session folder, mounted at MOUNT/config.json
@@ -80,11 +149,70 @@ SHM_OPTIONS = "rw,nosuid,nodev,noexec,size=512m,mode=1777"  # the browser's own 
 READY_TIMEOUT = 90  # agent and both: the agent starts once the DevTools port answers
 TOR_NOTE = ("behind Tor this is {name}, not Tor Browser: sites can fingerprint it and link its visits to each other "
             "(and to you, if you sign in); use Tor Browser for anonymity")
-NAMES = {"chromium": "Chromium", "firefox": "Firefox ESR"}
+# What tells the kinds apart, in the question "which browser opens now?" (browser_live.offers; the app and the web say
+# the same): who can drive it, what sites see.
+KIND_LINES = {"chromium": "you, or the agent too (DevTools); sites see an ordinary Chromium",
+              "firefox": "you, or the agent too (WebDriver BiDi); sites see an ordinary Firefox",
+              "torbrowser": "you, or the agent too, only behind Tor; every user looks alike to sites (less so while "
+                            "the agent drives it); not inspected by the proxy"}
+KIND_LINES_TOR = {"chromium": "you, or the agent too; behind Tor sites see a Tor exit but can fingerprint it",
+                  "firefox": "you, or the agent too; behind Tor sites see a Tor exit but can fingerprint it",
+                  "torbrowser": KIND_LINES["torbrowser"]}
+
+
+def preset(options, chosen=None):
+    """{"kind", "control", "from"} of the browser a session predefines, or None: its own options' --browser [KIND]
+    ("start": the start's, the Board's Browser part's; --browser alone is Chromium, its documented default), else the
+    kind chosen at an earlier `browser start` of this session (CHOSEN: session.json "browser_chosen", "chosen"). None:
+    the app, the web and a terminal ask which browser opens now."""
+    words = [str(word) for word in options or [] if isinstance(word, str)]
+
+    def value(names):
+        for index, token in enumerate(words):
+            head, equal, tail = token.partition("=")
+            if head in names:
+                if equal:
+                    return tail
+                if index + 1 < len(words) and not words[index + 1].startswith("-"):
+                    return words[index + 1]
+                return ""
+        return None
+    kind = value(("--browser", "-bw"))
+    if kind is not None:
+        control = value(("--browser-control", "-bc"))
+        return {"kind": kind if kind in KINDS else DEFAULT_KIND,
+                "control": control if control in CONTROLS else "human", "from": "start"}
+    if isinstance(chosen, dict) and chosen.get("kind") in KINDS:
+        return {"kind": chosen["kind"], "control": chosen.get("control") if chosen.get("control") in CONTROLS
+                else "human", "from": "chosen"}
+    return None
+NAMES = {"chromium": "Chromium", "firefox": "Firefox ESR", TORBROWSER: "Tor Browser"}
+# A request of the app (BrowserPanel's New identity), in the VNC folder as OPEN_REQUEST: Tor Browser started anew, a
+# fresh profile emptied first (browser_runtime.NEW_IDENTITY).
+NEW_IDENTITY = "new-identity"
+TOR_BROWSER_NOTE = ("Tor Browser's connections go straight to Tor's SocksPort (127.0.0.1:{port}, its alone), past the "
+                    "connection proxy: not inspected and not logged one by one (the connection log says once: Tor "
+                    "Browser, not inspected), the privacy check does not see what you upload there, and approvals and "
+                    "canaries do not apply - it is your browser, not the agent's. The kill switch (sandbox-ai net cut) "
+                    "still stops it")
 
 
 def control_of(a):
     return getattr(a, "browser_control", None) or "human"
+
+
+def is_tor_browser(a):
+    return getattr(a, "browser", None) == TORBROWSER
+
+
+def security_of(a):
+    """Tor Browser's security level of A (--browser-tor-security, default DEFAULT_SECURITY)."""
+    return getattr(a, "browser_tor_security", None) or DEFAULT_SECURITY
+
+
+def tor_browser_version():
+    """The pinned Tor Browser's version (torbrowser_fetch.VERSION)."""
+    return _module("torbrowser_fetch").VERSION
 
 
 def parse_profile(value):
@@ -102,6 +230,13 @@ def parse_profile(value):
 
 def agent_drives(a):
     return control_of(a) in ("agent", "both")
+
+
+def browser_mcp(a):
+    """Whether the agent's harness gets the MCP server sandbox-browser: Firefox or Tor Browser that the agent drives
+    (Chromium's is the Playwright server's, through its DevTools)."""
+    return bool(getattr(a, "browser_container", None)) and getattr(a, "browser", None) in BIDI_KINDS and \
+        agent_drives(a)
 
 
 def human_sees(a):
@@ -139,10 +274,13 @@ def session_profile(a, sessions=None):
 
 
 _launcher = None
+_launcher_source = None  # starts.py's launcher() when it loaded this module (a listing reads preset(), loads none)
 
 
 def launcher():
     global _launcher
+    if _launcher is None and _launcher_source is not None:
+        _launcher = _launcher_source()
     if _launcher is None:
         import importlib.util
         spec = importlib.util.spec_from_file_location("agent_sandbox_for_browser", HERE / "agent_sandbox.py")
@@ -157,16 +295,23 @@ def check(a, l=None):
     services.members), None without --browser. ValueError for whatever the launcher refuses."""
     a.browser_container = None
     if not getattr(a, "browser", None):
-        for option, value in (("--browser-control", "browser_control"), ("--browser-profile", "browser_profile")):
+        for option, value in (("--browser-control", "browser_control"), ("--browser-profile", "browser_profile"),
+                              ("--browser-tor-security", "browser_tor_security")):
             if getattr(a, value, None):
-                raise ValueError(f"{option} sets an option of the sandbox's browser; add --browser [chromium|firefox]")
+                raise ValueError(f"{option} sets an option of the sandbox's browser; add --browser "
+                                 "[chromium|firefox|torbrowser]")
         return None
     l = l or launcher()
     if a.browser not in KINDS:
-        raise ValueError(f"--browser is chromium or firefox: {a.browser!r}")
+        raise ValueError(f"--browser is chromium, firefox or torbrowser: {a.browser!r}")
     control = control_of(a)
     if control not in CONTROLS:
         raise ValueError(f"--browser-control is human, agent or both: {control!r}")
+    if getattr(a, "browser_tor_security", None) and not is_tor_browser(a):
+        raise ValueError(f"--browser-tor-security sets Tor Browser's security level; {NAMES[a.browser]} has none "
+                         "(--browser torbrowser)")
+    if security_of(a) not in SECURITY_LEVELS:
+        raise ValueError(f"--browser-tor-security is standard, safer or safest: {security_of(a)!r}")
     if a.backend != "podman":
         raise ValueError("--browser needs the Podman backend: the browser is a container of its own in the sandbox's "
                          "Podman pod, on the agent's network; Bubblewrap has no pod and no container engine (start "
@@ -176,10 +321,11 @@ def check(a, l=None):
                          "app's reach; start it there (sandbox-ai hosts run HOST -- ...)")
     if getattr(a, "mcp_socket_dir", None) or getattr(a, "helper_of", None):
         raise ValueError("--browser is for an agent's start; an MCP server's or helper's sandbox has none")
-    if a.browser == "firefox" and control != "human":
-        raise ValueError(f"--browser-control {control} needs Chromium: the agent drives the browser through the Chrome "
-                         "DevTools Protocol, which Firefox no longer speaks (only WebDriver BiDi, which Playwright "
-                         "cannot attach to); use --browser chromium, or --browser-control human with Firefox")
+    if a.browser in BIDI_KINDS and control != "human" and MCP_SERVER in (getattr(a, "mcp", None) or []):
+        raise ValueError(f"--mcp {MCP_SERVER}: that name is the agent's MCP server of the sandbox's browser "
+                         f"(--browser {a.browser} --browser-control {control}); name yours otherwise")
+    if is_tor_browser(a):
+        check_tor_browser(a, l, control)
     if human_sees(a) and l.on_machine(a):
         raise ValueError(f"--browser-control {control} on macOS: the browser's display socket lives in podman "
                          "machine's VM, which macOS cannot connect to, so the live view is Linux-only for now; "
@@ -204,27 +350,56 @@ def check(a, l=None):
             raise ValueError(f"--service {NAME}: that name is the sandbox's browser's (--browser); name it otherwise")
         if agent_drives(a) and CDP_PORT in service.get("ports", []):
             raise ValueError(f"--service {service['name']}: port {CDP_PORT} is the browser's DevTools port")
+    image, role, _ = IMAGES[a.browser]
     a.browser_container = {
         "name": NAME, "browser": True, "kind": a.browser, "control": control, "profile": kind,
-        "profile_dir": str(path) if path else None, "image": ROLE, "user": USER,
+        "profile_dir": str(path) if path else None, "image": role,
+        "user": TOR_BROWSER_USER if is_tor_browser(a) else USER,
         "ports": [CDP_PORT] if agent_drives(a) else [], "ready": CDP_PORT if agent_drives(a) else "none",
         "ready_timeout": READY_TIMEOUT, "env": [], "secrets": [], "data": [], "keep": False, "read_only": True,
-        **LIMITS, "record": {"image": IMAGE, "id": None, "kind": "sandbox-ai"}}
+        **LIMITS, "record": {"image": image, "id": None, "kind": "sandbox-ai"}}
+    if is_tor_browser(a):
+        a.browser_container["tor_browser"] = {"socks_port": TOR_BROWSER_SOCKS_PORT, "gid": TOR_BROWSER_GID,
+                                              "security": security_of(a)}
     return a.browser_container
+
+
+def check_tor_browser(a, l, control):
+    """--browser torbrowser: only with a Tor profile as --vpn, never with Cairn's board (a page of the pod's loopback,
+    which Tor Browser does not reach), its SocksPort no port of the host's. The agent's control is your choice, said
+    (tor_browser_notes), never refused."""
+    if not launcher_tor(a):
+        raise ValueError("--browser torbrowser needs a Tor profile as --vpn (sandbox-ai vpn add NAME --tor, then --vpn "
+                         "NAME): this Tor Browser never starts a tor of its own - it reaches the internet only "
+                         "through the Tor container's SocksPort; without Tor it would either fail or pass the "
+                         "sandbox's firewall with a tor of its own")
+    if getattr(a, "cairn", False) or getattr(a, "cairn_container", None):
+        raise ValueError("--browser torbrowser with --cairn: Cairn's board is a page of the pod's loopback, and Tor "
+                         "Browser reaches nothing but Tor; leave --browser out (Cairn brings Chromium)")
+    if TOR_BROWSER_SOCKS_PORT in set(l.host_ports(a)):
+        raise ValueError(f"--allow-host-port {TOR_BROWSER_SOCKS_PORT}: Tor Browser's SocksPort is there in the "
+                         "sandbox (--browser torbrowser)")
 
 
 def notes(a):
     """What a start with the browser says about it before it runs."""
     if not getattr(a, "browser_container", None):
         return []
+    if is_tor_browser(a):
+        return tor_browser_notes(a)
     name, control = NAMES[a.browser], control_of(a)
+    way = (f"WebDriver BiDi at {BIDI_URL} (its MCP server {MCP_SERVER}: browser_navigate, browser_snapshot, "
+           "browser_click ...)" if a.browser in BIDI_KINDS else f"the DevTools Protocol at {CDP_URL}")
     found = [{"human": f"browser: {name} in its own container beside the agent, for you only (the app's Browser "
-                       "button; no DevTools port, the agent cannot drive it)",
-              "agent": f"browser: {name} in its own container beside the agent, driven by the agent through the "
-                       f"DevTools Protocol at {CDP_URL}; only the agent's: the app shows no display for you of it "
-                       "(--browser-control both to watch it too)",
-              "both": f"browser: {name} in its own container beside the agent, for you and the agent (DevTools at "
-                      f"{CDP_URL}): whatever you sign in to there, the agent can use"}[control]]
+                       "button; no control port, the agent cannot drive it)",
+              "agent": f"browser: {name} in its own container beside the agent, driven by the agent through {way}; "
+                       "only the agent's: the app shows no display for you of it (--browser-control both to watch "
+                       "it too)",
+              "both": f"browser: {name} in its own container beside the agent, for you and the agent ({way}): "
+                      "whatever you sign in to there, the agent can use"}[control]]
+    if a.browser in BIDI_KINDS and control != "human":
+        found.append("browser: while the agent drives it, navigator.webdriver is true in its pages: sites can tell "
+                     "it is driven")
     if getattr(a, "offline", False):
         found.append("browser: the run is offline (--offline): the browser reaches no network either")
     elif getattr(a, "no_proxy", False):
@@ -241,6 +416,7 @@ def notes(a):
         if canvas:
             found.append(f"browser: it starts on OpenHands' Agent Canvas ({canvas.rstrip('/')}): the app's Browser "
                          "button shows it")
+    found += loopback_notes(a)
     kind, path = parse_profile(getattr(a, "browser_profile", None))
     if kind == "dir":
         found.append(f"browser: its profile (logins, cookies, history) is kept in {path}")
@@ -250,6 +426,75 @@ def notes(a):
         found.append("browser: behind Tor a kept profile brings the cookies, logins, history and cache of its "
                      "earlier runs (with Tor or without, from your own address) into this one: a site links this "
                      "run's visits to them at once; use --browser-profile fresh behind Tor")
+    return found
+
+
+# Where 127.0.0.1 is (the user, 2026-11-28: the browser reached Cairn at 127.0.0.1:8000 and asked what that is): the
+# browser shares the pod's network namespace, so its loopback is the sandbox's - never the host's, but for the ports
+# released with --allow-host-port.
+LOOPBACK_NOTE = ("127.0.0.1 in it is the sandbox's own loopback - what the agent, Cairn or a service serves there -, "
+                 "never your machine's")
+PAGES = {"cairn": "Cairn's board", "openhands": "OpenHands' Agent Canvas"}
+
+
+def opens_on(a):
+    """{"page": cairn|openhands, "url"} of the page of the sandbox's loopback the browser starts on, or None."""
+    url = start_url(a)
+    if not url:
+        return None
+    return {"page": "cairn" if getattr(a, "cairn_container", None) else "openhands", "url": url}
+
+
+def loopback_notes(a, l=None):
+    """What a start says of where 127.0.0.1 is in its browser: the page it opens on, the loopback, the host ports."""
+    found = []
+    opens = opens_on(a)
+    if opens:
+        address = opens["url"].split("//", 1)[1].rstrip("/")
+        found.append(f"browser: it opens on {PAGES[opens['page']]} ({address} is this sandbox, not your machine)")
+    ports = released_ports(a, l)
+    found.append("browser: " + LOOPBACK_NOTE + (
+        f" - except 127.0.0.1:{', '.join(str(port) for port in ports)}, your machine's (--allow-host-port)"
+        if ports else ""))
+    return found
+
+
+def released_ports(a, l=None):
+    """The ports of the host's loopback the start releases to the sandbox (--allow-host-port), [] when unknown."""
+    try:
+        return list((l or launcher()).host_ports(a)) if getattr(a, "allow_host_port", None) else []
+    except (ValueError, AttributeError, TypeError):
+        return []
+
+
+TOR_BROWSER_AGENT_NOTE = (
+    "browser: the agent drives Tor Browser ({control}, WebDriver BiDi at {url}, its MCP server {server}) - your "
+    "choice, so it is given: what the agent sends through it is not inspected by the connection proxy either (not "
+    "logged one by one, the privacy check, approvals and canaries do not apply); it can change its settings (its "
+    "preferences page: the security level - each start sets it again); and sites can tell a driven Tor Browser "
+    "(navigator.webdriver), which weakens what makes Tor Browser users look alike. Keep its security level (safer or "
+    "safest), and let it browse there only where that is acceptable")
+
+
+def tor_browser_notes(a):
+    """What a start with Tor Browser says about it before it runs."""
+    control = control_of(a)
+    found = [f"browser: Tor Browser {tor_browser_version()} (the Tor Project's, signature checked at its build) in its "
+             "own container beside the agent, " + (
+                 "for you only (the app's Browser button; the agent can neither reach nor drive it)"
+                 if control == "human" else "for the agent" + (" and you" if control == "both" else "") +
+                 " (the app's Browser button shows it" + (")" if control == "both" else " only with both)")),
+             "browser: " + TOR_BROWSER_NOTE.format(port=TOR_BROWSER_SOCKS_PORT),
+             f"browser: its security level is {security_of(a)} (--browser-tor-security standard|safer|safest), set at "
+             "each start of it; the app's New identity starts it again on new circuits"]
+    if control != "human":
+        found.append(TOR_BROWSER_AGENT_NOTE.format(control=control, url=BIDI_URL, server=MCP_SERVER))
+    kind, path = parse_profile(getattr(a, "browser_profile", None))
+    if kind != "fresh":
+        found.append("browser: Tor Browser keeps its profile " + (f"in {path}" if kind == "dir" else
+                     "with the session") + ": what it writes there (bookmarks, settings; cookies, history and logins "
+                     "once you turn its always-private mode off) comes into later runs, and a site can link this run's "
+                     "visits to them; use --browser-profile fresh (the default)")
     return found
 
 
@@ -279,14 +524,20 @@ def config(a):
     """MOUNT/config.json of the browser's runtime (browser_runtime.py)."""
     kind, _ = parse_profile(getattr(a, "browser_profile", None))
     found = {"kind": a.browser, "control": control_of(a), "screen": SCREEN, "display": DISPLAY,
+             "screen_max": f"{MAX_SCREEN[0]}x{MAX_SCREEN[1]}x24",
              "cdp_port": CDP_PORT if agent_drives(a) else None, "profile": kind, "tor": launcher_tor(a)}
+    if is_tor_browser(a):
+        found.update({"socks_port": TOR_BROWSER_SOCKS_PORT, "security": security_of(a)})
     start = start_url(a)
     return {**found, "start_url": start} if start else found
 
 
 def start_url(a):
     """The page the browser starts on (browser_runtime.START_URL): Cairn's board with --cairn, OpenHands' Agent Canvas
-    for an OpenHands start whose browser you see, else None."""
+    for an OpenHands start whose browser you see, else None (and always for Tor Browser, which reaches no page of the
+    pod's loopback)."""
+    if is_tor_browser(a):
+        return None
     if getattr(a, "cairn_container", None):
         return _module("cairn").browser_start(a)
     if getattr(a, "agent", None) == "openhands" and human_sees(a):
@@ -318,19 +569,25 @@ def prepare_folders(a, l=None):
     return folder
 
 
+def image_of(a):
+    """(image, its role label, its build command) of A's browser."""
+    return IMAGES.get(getattr(a, "browser", None) or "chromium", IMAGES["chromium"])
+
+
 def image_id(a, l=None, run=None):
-    """The ID of sandbox-ai's browser image in this machine's Podman, or None when it is not there (or is not
-    sandbox-ai's: its label sandbox-ai.role must be browser)."""
+    """The ID of sandbox-ai's browser image (Tor Browser's for torbrowser) in this machine's Podman, or None when it is
+    not there (or is not sandbox-ai's: its label sandbox-ai.role must be browser, or torbrowser)."""
     l = l or launcher()
     run = run or subprocess.run
+    image, role, _ = image_of(a)
     try:
         done = run(l.podman_command(a, "image", "inspect", "--format",
-                                    '{{.Id}} {{index .Labels "sandbox-ai.role"}}', IMAGE),
+                                    '{{.Id}} {{index .Labels "sandbox-ai.role"}}', image),
                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
     except FileNotFoundError:
         raise ValueError("Required tool missing: podman") from None
     words = (done.stdout or "").split()
-    if done.returncode != 0 or len(words) != 2 or words[1] != ROLE or \
+    if done.returncode != 0 or len(words) != 2 or words[1] != role or \
             not re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}", words[0]):
         return None
     return words[0].removeprefix("sha256:")
@@ -345,17 +602,18 @@ def prepare(a, l=None, run=None):
     found = image_id(a, l, run)
     if found is None:
         l = l or launcher()
+        image, role, build = image_of(a)
         try:  # (there, but without sandbox-ai's label: another image holds the tag - said, not "not there")
-            there = (run or subprocess.run)(l.podman_command(a, "image", "exists", IMAGE), stdin=subprocess.DEVNULL,
+            there = (run or subprocess.run)(l.podman_command(a, "image", "exists", image), stdin=subprocess.DEVNULL,
                                             capture_output=True, timeout=60).returncode == 0
         except (OSError, subprocess.SubprocessError):
             there = False
         if there:
-            raise ValueError(f"--browser: the image {IMAGE} is not sandbox-ai's own browser image (its label "
-                             f"sandbox-ai.role is not {ROLE}: another build holds the tag); build sandbox-ai's, which "
-                             f"replaces it: {BUILD}")
-        raise ValueError(f"--browser: sandbox-ai's browser image {IMAGE} is not there (nothing is pulled at a start); "
-                         f"build it once: {BUILD}")
+            raise ValueError(f"--browser: the image {image} is not sandbox-ai's own browser image (its label "
+                             f"sandbox-ai.role is not {role}: another build holds the tag); build sandbox-ai's, which "
+                             f"replaces it: {build}")
+        raise ValueError(f"--browser: sandbox-ai's browser image {image} is not there (nothing is pulled at a start); "
+                         f"build it once: {build}")
     container["record"]["id"] = found
     return found
 
@@ -384,6 +642,7 @@ def mounts(a, session, l=None, ca=None):
              (HERE / "runtime.py", f"{MOUNT}/runtime.py", "ro"),
              (HERE / "browser_runtime.py", f"{MOUNT}/browser_runtime.py", "ro"),
              (HERE / "pid1.py", f"{MOUNT}/pid1.py", "ro"),  # its PID 1: sandbox-ai's own init, nothing of the host
+             (HERE / "x11_size.py", f"{MOUNT}/x11_size.py", "ro"),  # its display's size, changed while it runs
              (session / CONFIG_FILE, f"{MOUNT}/config.json", "ro"), (vnc_dir(a, l), f"{MOUNT}/vnc", "rw")]
     if ca is not None:
         found.append((ca, f"{MOUNT}/ca.pem", "ro"))
@@ -401,17 +660,19 @@ def create_command(a, pod, service, session, l=None, limits=None):
     services = l.load_services_module()
     limits = services.enforceable(a, l) if limits is None else limits
     ca = None
-    data = read_ca(a.control_dir) if getattr(a, "control_dir", None) else None
+    # (never into Tor Browser: it trusts no CA of the run - its connections are not inspected)
+    data = read_ca(a.control_dir) if getattr(a, "control_dir", None) and not is_tor_browser(a) else None
     if data is not None:
         ca = Path(session) / CA_FILE
         ca.write_bytes(data)
         ca.chmod(0o644)
     image = (service.get("record") or {}).get("id")
     if not image:
-        raise ValueError(f"the browser's image was not checked ({BUILD})")
+        raise ValueError(f"the browser's image was not checked ({image_of(a)[2]})")
     argv = l.podman_command(a, "create", "--pull=never", "--pod", pod, "--name", services.container_name(pod, service),
                             "--label", f"{l.RUN_LABEL}={a.run_id}", "--label", f"{services.SERVICE_LABEL}={NAME}",
-                            "--user", USER, "--cap-drop=ALL", "--security-opt=no-new-privileges",
+                            "--user", TOR_BROWSER_USER if is_tor_browser(a) else USER, "--cap-drop=ALL",
+                            "--security-opt=no-new-privileges",
                             # (no --init: that is the host's catatonit, which a host need not have - its PID 1 is
                             # sandbox-ai's own init, pid1.py, run by the image's Python: the entrypoint below)
                             "--read-only", "--log-driver=k8s-file", "--log-opt", "max-size=10mb",
@@ -452,32 +713,51 @@ def plan(a, l=None):
                "dir": {"kind": "dir", "where": str(path)}}[kind]
     pod = l.pod_name(a, getattr(a, "run_id", None))
     vnc = vnc_dir(a, l)
+    tor_browser = is_tor_browser(a)
     shown = [{"host": str(source), "container": target, "mode": mode}
              for source, target, mode in mounts(a, Path("SESSION"), l, Path("SESSION") / CA_FILE
-                                                if l.proxy_enabled(a) else None)]
+                                                if l.proxy_enabled(a) and not tor_browser else None)]
     for entry in shown:
         if entry["host"].startswith("SESSION/"):
             entry["host"] = "the run's session folder: " + entry["host"][len("SESSION/"):]
-    return {"kind": a.browser, "name": NAMES[a.browser], "control": control_of(a),
-            "container": f"{pod}-service-{NAME}", "image": IMAGE, "build": BUILD, "user": USER,
-            "network": "the pod's own, which is the agent's: its firewall, allow-list, connection proxy, approvals, "
-                       "kill switch and VPN or Tor",
+    image, _, build = image_of(a)
+    found = {"kind": a.browser, "name": NAMES[a.browser], "control": control_of(a),
+            "container": f"{pod}-service-{NAME}", "image": image, "build": build,
+            "user": TOR_BROWSER_USER if tor_browser else USER,
+            "network": (f"only Tor's SocksPort 127.0.0.1:{TOR_BROWSER_SOCKS_PORT} in the pod (the firewall lets its "
+                        f"group {TOR_BROWSER_GID} reach that port and nothing else; the agent cannot reach the port): "
+                        "past the connection proxy, not inspected; the kill switch still holds" if tor_browser else
+                        "the pod's own, which is the agent's: its firewall, allow-list, connection proxy, approvals, "
+                        "kill switch and VPN or Tor"),
             "capabilities": "none (--cap-drop=ALL, no-new-privileges)", "read_only": True,
             "limits": dict(LIMITS), "mounts": shown,
             "ca": ("the run's CA (the connection proxy's), " + ("into Chromium's NSS database" if a.browser ==
                                                                  "chromium" else "through Firefox's policies"))
-            if l.proxy_enabled(a) else None,
-            "display": {"xvfb": f"{DISPLAY} {SCREEN}, without TCP and without an abstract socket",
+            if l.proxy_enabled(a) and not tor_browser else None,
+            "display": {"xvfb": f"{DISPLAY} {SCREEN}, without TCP and without an abstract socket; its size can be "
+                                f"changed while it runs up to {MAX_SCREEN[0]}x{MAX_SCREEN[1]} (sandbox-ai browser size,"
+                                " the app's Display size)",
                         "vnc_socket": str(vnc / VNC_SOCKET), "tcp": False},
             "tcp_ports": [CDP_PORT] if agent_drives(a) else [],
-            "cdp": CDP_URL if agent_drives(a) else None, "profile": profile,
+            "cdp": CDP_URL if agent_drives(a) and a.browser not in BIDI_KINDS else None,
+            "bidi": BIDI_URL if agent_drives(a) and a.browser in BIDI_KINDS else None,
+            "mcp": MCP_SERVER if agent_drives(a) and a.browser in BIDI_KINDS else None, "profile": profile,
             "config": config(a), "settings": settings_text(a),
-            "tor": TOR_NOTE.format(name=NAMES[a.browser]) if launcher_tor(a) else None,
+            "tor": TOR_NOTE.format(name=NAMES[a.browser]) if launcher_tor(a) and not tor_browser else None,
             "start_url": start_url(a)}
+    if tor_browser:
+        found["tor_browser"] = {"version": tor_browser_version(), "security": security_of(a),
+                                "socks": f"127.0.0.1:{TOR_BROWSER_SOCKS_PORT}", "inspected": False,
+                                "note": TOR_BROWSER_NOTE.format(port=TOR_BROWSER_SOCKS_PORT)}
+    return found
 
 
 def settings_text(a):
     """What the runtime sets in the browser at every start (browser_runtime.py), said for the plan."""
+    if is_tor_browser(a):
+        return [f"Tor Browser's own settings, but: its proxy is Tor's SocksPort 127.0.0.1:{TOR_BROWSER_SOCKS_PORT} "
+                "(no tor of its own: TOR_PROVIDER=none, TOR_SKIP_LAUNCH=1, its launcher off), its security level "
+                f"{security_of(a)}; its policies: no updater, no telemetry, no extension updates"]
     found = ["DNS: only the pod's resolv.conf and hosts - " + (
         "DNS over HTTPS off (Local State dns_over_https.mode off), QUIC off" if a.browser == "chromium" else
         "DNS over HTTPS off (network.trr.mode 5), HTTP/3 off"),
@@ -495,10 +775,17 @@ def record(a, pod):
     if not getattr(a, "browser_container", None):
         return None
     kind, _ = parse_profile(getattr(a, "browser_profile", None))
-    return {"kind": a.browser, "control": control_of(a), "profile": kind,
-            "vnc": str(vnc_dir(a) / VNC_SOCKET) if human_sees(a) else None,
-            "cdp": CDP_URL if agent_drives(a) else None, "container": f"{pod}-service-{NAME}",
-            "tor": launcher_tor(a)}  # the app's Browser tab says that it is not Tor Browser
+    found = {"kind": a.browser, "control": control_of(a), "profile": kind,
+             "vnc": str(vnc_dir(a) / VNC_SOCKET) if human_sees(a) else None,
+             "cdp": CDP_URL if agent_drives(a) and a.browser not in BIDI_KINDS else None,
+             "bidi": BIDI_URL if agent_drives(a) and a.browser in BIDI_KINDS else None,
+             "container": f"{pod}-service-{NAME}",
+             "tor": launcher_tor(a),  # the app's Browser tab says that it is not Tor Browser
+             # where 127.0.0.1 is: the page it opens on, the host's ports released (the app's view says it)
+             "opens": opens_on(a), "host_ports": released_ports(a)}
+    if is_tor_browser(a):  # the app's Browser tab: not inspected, its New identity
+        found.update({"inspected": False, "security": security_of(a), "socks_port": TOR_BROWSER_SOCKS_PORT})
+    return found
 
 
 def agent_environment(a):
@@ -506,7 +793,9 @@ def agent_environment(a):
     if not getattr(a, "browser_container", None):
         return {}
     env = {"SANDBOX_AI_BROWSER": a.browser, "SANDBOX_AI_BROWSER_CONTROL": control_of(a)}
-    if agent_drives(a):
+    if agent_drives(a) and a.browser in BIDI_KINDS:
+        env.update(SANDBOX_AI_BROWSER_BIDI=BIDI_URL, SANDBOX_AI_BROWSER_MCP=MCP_SERVER)
+    elif agent_drives(a):
         env["SANDBOX_AI_BROWSER_CDP"] = CDP_URL
     return env
 
@@ -517,12 +806,96 @@ def request_open(folder, url):
     it. ValueError for anything but an http(s) URL of printable ASCII."""
     if not isinstance(url, str) or not OPEN_URL.fullmatch(url):
         raise ValueError("only an http(s) URL is opened in the session browser")
+    write_request(folder, OPEN_REQUEST, url + "\n")
+
+
+def write_request(folder, name, text):
+    """TEXT as the file NAME in the VNC folder FOLDER, replaced at once (0600). The folder is the browser container's
+    to write too: the temporary file is a new one of a name nobody can know (O_EXCL, never through a link, never a
+    FIFO put there to hold the write - and the app's window - forever)."""
     folder = Path(folder)
-    temporary = folder / f".{OPEN_REQUEST}.{os.getpid()}"
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w") as stream:
-        stream.write(url + "\n")
-    os.replace(temporary, folder / OPEN_REQUEST)
+    fd, temporary = tempfile.mkstemp(prefix=f".{name}.", dir=folder)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            stream.write(text)
+        os.replace(temporary, folder / name)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        raise
+
+
+def read_folder_file(path, limit):
+    """The bytes of the regular file PATH in the VNC folder (at most LIMIT), or None: no file, a link, a FIFO or
+    anything else, or larger. One descriptor that cannot wait (O_NONBLOCK) and is itself checked (fstat): the browser's
+    container may swap the file between a check and the read."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        found = os.fstat(fd)
+        if not stat.S_ISREG(found.st_mode) or found.st_size > limit:
+            return None
+        data = os.read(fd, limit + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    return data if len(data) <= limit else None
+
+
+def parse_size(text):
+    """(width, height) of WIDTHxHEIGHT within MIN_SCREEN and MAX_SCREEN; ValueError for anything else."""
+    found = SIZE.fullmatch(str(text or "").strip().lower())
+    if not found:
+        raise ValueError(f"a display size is WIDTHxHEIGHT, e.g. 1600x1000: {str(text)[:40]!r}")
+    width, height = int(found[1]), int(found[2])
+    if not (MIN_SCREEN[0] <= width <= MAX_SCREEN[0] and MIN_SCREEN[1] <= height <= MAX_SCREEN[1]):
+        raise ValueError(f"the display is {MIN_SCREEN[0]}x{MIN_SCREEN[1]} at the least and {MAX_SCREEN[0]}x"
+                         f"{MAX_SCREEN[1]} at the most: {width}x{height}")
+    return width, height
+
+
+def request_size(folder, width, height):
+    """The display of the run whose VNC folder is FOLDER at WIDTH x HEIGHT: asked through the folder (SIZE_REQUEST,
+    0600, replaced at once), where its runtime takes it within a second (browser_runtime.take_size_request), resizes
+    the X screen and the browser's window and says the size in DISPLAY_STATE. ValueError for a size out of bounds."""
+    width, height = parse_size(f"{int(width)}x{int(height)}")
+    write_request(folder, SIZE_REQUEST, f"{width}x{height}\n")
+    return width, height
+
+
+def display_state(folder):
+    """What the browser's runtime says of its display (DISPLAY_STATE: {"size": [w, h], "max": [w, h], "min": [w, h],
+    "resizable": bool, "why": text or None, "refused": bool}), checked; None when it says nothing (a runtime of an
+    older sandbox-ai, not started yet)."""
+    raw = read_folder_file(Path(folder) / DISPLAY_STATE, 4096)
+    if raw is None:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict):
+        return None
+
+    def pair(value):
+        return [int(v) for v in value] if isinstance(value, list) and len(value) == 2 and all(
+            isinstance(v, int) and not isinstance(v, bool) and 0 < v <= 8192 for v in value) else None
+    size = pair(data.get("size"))
+    if size is None:
+        return None
+    why = data.get("why")
+    return {"size": size, "max": pair(data.get("max")) or list(MAX_SCREEN), "min": pair(data.get("min"))
+            or list(MIN_SCREEN), "resizable": data.get("resizable") is True,
+            "why": why[:600] if isinstance(why, str) else None,
+            # (the display was not started, or ended, for WHY: the name of its X socket was another process's)
+            "refused": data.get("refused") is True}
+def request_new_identity(folder):
+    """Tor Browser of the run whose VNC folder is FOLDER started anew (NEW_IDENTITY, 0600): new circuits for every site,
+    and a fresh profile emptied first (browser_runtime.py takes it within a second)."""
+    write_request(folder, NEW_IDENTITY, "1\n")
 
 
 def remove_vnc_dir(folder):

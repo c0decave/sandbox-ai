@@ -43,6 +43,24 @@ import subprocess
 import sys
 import time
 
+
+def _lazy_regex():
+    """LazyRegex (lazyre.py: a pattern compiled at its first use, not at import), the one copy of this process."""
+    import sys
+    loaded = sys.modules.get("sandbox_ai_lazyre")
+    if loaded is None:
+        import importlib.util
+        import os
+        spec = importlib.util.spec_from_file_location(
+            "sandbox_ai_lazyre", os.path.join(os.path.dirname(os.path.realpath(__file__)), "lazyre.py"))
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_lazyre", loaded)
+    return loaded.LazyRegex
+
+
+LazyRegex = _lazy_regex()
+
 HERE = Path(__file__).resolve().parent
 PROC = Path("/proc")
 CGROUP_ROOT = Path("/sys/fs/cgroup")
@@ -253,8 +271,8 @@ def run_helper(op, found, device):
 
 SYS = Path("/sys")
 UDEV_DATA = Path("/run/udev/data")
-SELECTOR = re.compile(r"usb:([0-9A-Fa-f]{4}):([0-9A-Fa-f]{4})(?::([!-~]{1,126}))?")
-DEVNAME = re.compile(r"[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*")
+SELECTOR = LazyRegex(r"usb:([0-9A-Fa-f]{4}):([0-9A-Fa-f]{4})(?::([!-~]{1,126}))?")
+DEVNAME = LazyRegex(r"[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*")
 ATTRIBUTE_LIMIT = 4096
 NODE_LIMIT = 64          # device nodes of one USB device
 USB_SCAN_LIMIT = 512     # USB devices looked at in one search
@@ -587,7 +605,7 @@ SCAN_LIMIT = 256  # entries of one kind
 SCAN_KINDS = ("usb", "serial", "video", "render", "kvm", "sound", "gpu", "input")
 SCAN_TITLES = {"usb": "USB devices", "serial": "Serial ports", "video": "Cameras and video", "render": "Render nodes",
                "kvm": "Virtual machines", "sound": "Sound", "gpu": "GPU (--gpu)", "input": "Input devices"}
-SERIAL_NODES = re.compile(r"tty(USB|ACM|AMA)[0-9]{1,4}")
+SERIAL_NODES = LazyRegex(r"tty(USB|ACM|AMA)[0-9]{1,4}")
 GPU_VENDORS = {"0x8086": "Intel", "0x1002": "AMD", "0x10de": "NVIDIA", "0x1af4": "virtio", "0x15ad": "VMware",
                "0x1234": "QEMU", "0x5143": "Qualcomm", "0x13b5": "ARM"}
 
@@ -1526,8 +1544,42 @@ def bytes_of(size):
     return str(int(float(size[:-1]) * units[size[-1]])) if size[-1] in units else str(int(size))
 
 
+LIMITS_LIVE = "limits-live.json"  # in the run's directory: the limits set while it runs (sandbox-ai keep offers them)
+
+
+def limits_live(record):
+    """{"memory", "cpus", "pids": the value given} of what `sandbox-ai limits` set during the run RECORD."""
+    try:
+        data = json.loads((Path(record["directory"]) / LIMITS_LIVE).read_text()[:4096])
+    except (OSError, ValueError, RecursionError, KeyError, TypeError):
+        return {}
+    return {key: value for key, value in data.items() if key in ("memory", "cpus", "pids") and isinstance(value, str)
+            and re.fullmatch(r"[0-9A-Za-z.]{1,20}", value)} if isinstance(data, dict) else {}
+
+
+def note_limits(record, memory=None, cpus=None, pids=None):
+    """Keep what was set (best effort: the limits hold either way), written whole and renamed into place."""
+    known = {**limits_live(record), **{k: str(v) for k, v in (("memory", memory), ("cpus", cpus), ("pids", pids))
+                                        if v}}
+    target = Path(record["directory"]) / LIMITS_LIVE
+    try:
+        temporary = target.with_name(f".{LIMITS_LIVE}.{os.getpid()}")
+        temporary.write_text(json.dumps(known))
+        os.replace(temporary, target)
+    except OSError:
+        pass
+
+
 def set_limits(record, memory=None, cpus=None, pids=None, out=print, finder=sandbox_processes, runner=None,
                cgroup_root=CGROUP_ROOT):
+    how = apply_limits(record, memory, cpus, pids, out, finder, runner, cgroup_root)
+    if record.get("directory"):
+        note_limits(record, memory, cpus, pids)
+    return how
+
+
+def apply_limits(record, memory=None, cpus=None, pids=None, out=print, finder=sandbox_processes, runner=None,
+                 cgroup_root=CGROUP_ROOT):
     if not (memory or cpus or pids):
         raise ValueError("give --memory, --cpus or --pids")
     # A strict security mode caps the limits at the start; a change during the run keeps to the same cap.

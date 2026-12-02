@@ -445,14 +445,16 @@ def mask(text):
     return TOKEN.sub(r"\1***", str(text))
 
 
-def session_opener(request_open, opens=BROWSER_OPENS, log=None):
+def session_opener(request_open, opens=BROWSER_OPENS, log=None, port=None):
     """The launcher's answer to the sandbox's requests to open a URL (approvals.browser_reply's SESSION): the web UI's
     launch URL (is_web_url) goes to the session browser - REQUEST_OPEN(url) - at most OPENS times; any other URL:
-    None (not this one's). LOG(text): a line without the URL."""
+    None (not this one's). PORT: the run's web UI port (dsh_web_port) - a launch URL of another port of the pod's
+    loopback is not the web UI's (whatever runs in the sandbox may serve a page there and ask). LOG(text): a line
+    without the URL."""
     count = [0]
 
     def answer(url):
-        if not is_web_url(url):
+        if not is_web_url(url) or (port is not None and not url.startswith(f"http://127.0.0.1:{int(port)}/")):
             return None
         count[0] += 1
         if count[0] > opens:

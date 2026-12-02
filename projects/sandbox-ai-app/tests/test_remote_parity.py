@@ -467,6 +467,53 @@ def test_the_boards_mcp_part_offers_the_servers_of_its_host(board, sai):
     assert len(sai.asked) == before, "read once per host"
 
 
+def test_the_mcp_chooser_made_before_its_host_answers_says_so_and_fills_in(board, sai, monkeypatch):
+    """User report 2026-11-26 (a Board on another host): the MCP part's dropdown did not open. It was made while the
+    host's list was still on its way - empty, so there was nothing to open - and the one in the part's guide was never
+    filled afterwards. It says what it waits for now, and fills in when the answer comes; what was typed stays."""
+    from sandbox_ai_app import board_view
+    waiting = []
+    monkeypatch.setattr(board_view, "background",
+                        lambda function, *args, done=None, **kw: waiting.append((function, args, done)))
+
+    def arrive():
+        while waiting:
+            function, args, done = waiting.pop(0)
+            try:
+                result = function(*args)
+            except Exception as exc:  # noqa: BLE001 - as ThreadCall hands it on
+                done(None, exc)
+            else:
+                done(result, None)
+    answer(sai, ["mcp", "list", "--json"], [{"name": "fetch", "status": "stopped"}, {"name": "there-only"}])
+    answer(sai, ["mcp", "catalog", "--json"], {"entries": [{"prefix": "mcp", "id": "mcp:binwalk", "name": "binwalk"}]})
+    combo = board.mcp_combo("")  # (as the part's guide makes it)
+    assert combo.count() == 1 and "ct1" in combo.itemText(0), "one row that says what it waits for: the list opens"
+    assert not widgets.row_enabled(combo, 0) and combo.currentIndex() == -1, "a note, nothing to choose"
+    combo.setEditText("typed-meanwhile")
+    arrive()
+    assert [combo.itemData(i) for i in range(combo.count())] == ["fetch", "there-only", "binwalk"]
+    assert combo.currentText() == "typed-meanwhile", "what was typed stays"
+    assert all(widgets.row_enabled(combo, i) for i in range(combo.count()))
+    chosen = board.mcp_combo("there-only")
+    assert chosen.currentData() == "there-only"
+
+
+def test_the_mcp_chooser_says_when_its_host_did_not_answer_or_has_none(board, sai, monkeypatch):
+    answer(sai, ["mcp", "list", "--json"], "", status=255, err="ssh: connect to host ct1: Connection timed out")
+    answer(sai, ["mcp", "catalog", "--json"], "", status=255, err="ssh: connect to host ct1: Connection timed out")
+    combo = board.mcp_combo("fetch")
+    assert combo.count() == 1 and "could not be read" in combo.itemText(0) and "ct1" in combo.itemText(0)
+    assert not widgets.row_enabled(combo, 0) and combo.currentText() == "fetch", "a name may still be typed"
+    # a host that answers and has none (nor a catalog entry): said too, instead of a list that does not open
+    board.__dict__.pop("mcp_known", None), board.__dict__.pop("mcp_failed", None)
+    board.mcp_catalog_names = board.mcp_catalog_host = None
+    answer(sai, ["mcp", "list", "--json"], [])
+    answer(sai, ["mcp", "catalog", "--json"], {"entries": []})
+    empty = board.mcp_combo("")
+    assert empty.count() == 1 and "No MCP server" in empty.itemText(0) and not widgets.row_enabled(empty, 0)
+
+
 def test_the_boards_live_devices_and_limits_go_to_its_start_on_the_host(board, sai, monkeypatch):
     from sandbox_ai_app import board_view
     questions = []
@@ -474,7 +521,8 @@ def test_the_boards_live_devices_and_limits_go_to_its_start_on_the_host(board, s
         (action, title, text)) or True)
     answer(sai, ["list", "--json"], [SESSION])
     found = []
-    monkeypatch.setattr(board, "live_rows_found", lambda node, run, host=board_view.LOCAL: found.append((run, host)))
+    monkeypatch.setattr(board, "live_rows_found",
+                        lambda node, run, host=board_view.LOCAL, mode=None: found.append((run, host)))
     board.add_node("workspace", path="/srv/work/project")
     node = board.add_node("devices")
     board.live_rows(node)

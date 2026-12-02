@@ -118,16 +118,19 @@ def test_a_sandbox_ai_without_categories_has_its_presets_in_one_section(env, mon
 
 
 def test_a_preset_with_a_brain_folder_asks_for_it_and_gives_it_to_its_server(env, tmp_path):
-    """coding-memory: the form asks for the brain folder (a folder field, no default); filled in, the board starts with
+    """coding-memory: the form asks for the brain folder (a folder field, filled in with its default); filled in, the board starts with
     -D and --mcp-mount engram:/data=FOLDER:rw, and preparing the start adds engram with that folder."""
     sai, root, _ = env
     from sandbox_ai_app.preset_gallery import PlaceholderForm
     from sandbox_ai_app.prerequisites import mcp_add_args
     preset = PR.catalogue(sai).find("sandbox-ai:sai-coding-memory")
-    assert [p.marker for p in preset.placeholders] == ["<folder:brain>"] and not preset.placeholders[0].default
+    # (and the optional MCP server github of the catalog, empty: none)
+    assert [p.marker for p in preset.placeholders] == ["<folder:brain>", "<text:github>"]
+    # (since 0.2.53 a default below ~/sandbox-ai/PRESET that the start creates empty: out of the box)
+    assert preset.placeholders[0].default == "~/sandbox-ai/coding-memory/brain" and preset.placeholders[1].optional
     form = PlaceholderForm(sai, preset)
     field = form.fields["<folder:brain>"]
-    assert isinstance(field, PathEdit) and field.edit.text() == ""
+    assert isinstance(field, PathEdit) and field.edit.text() == "~/sandbox-ai/coding-memory/brain", "filled in already"
     brain = tmp_path / "brains" / "app"
     form.set_value("<folder:brain>", str(brain))
     values = form.values()
@@ -140,7 +143,8 @@ def test_a_preset_with_a_brain_folder_asks_for_it_and_gives_it_to_its_server(env
     assert mcp_add_args(argv, "web-fetch") == ("mcp", "add", "web-fetch")
     assert mcp_add_args(["--mcp-mount", "engram:/data=<folder:brain>:rw"], "engram") == ("mcp", "add", "engram")
     unfilled = PR.build(sai, preset, root / "project", agent="codex")
-    assert [m for m, _ in B.placeholders(unfilled)] == ["<folder:brain>"], "left: shown as to fill in"
+    assert sorted(m for m, _ in B.placeholders(unfilled)) == ["<folder:brain>", "<text:github>"], \
+        "left: shown as to fill in"
     form.deleteLater()
 
 
@@ -176,7 +180,8 @@ def test_the_showcases_are_demos_in_both_languages_and_keep_what_they_show_on_th
     assert any(v.startswith("web:image=showcase-web,port=8080") for v in stack)
     assert {"--allow-pypi", "--allow-npm", "--allow-github"} <= set(stack)
     vpn = argv["showcase-vpn"]
-    assert vpn[vpn.index("--vpn") + 1] == "home" and "--dns" in vpn and "api.ipify.org" in vpn
+    # (since 0.2.53 the showcase's VPN value defaults to the Tor profile anon: out of the box)
+    assert vpn[vpn.index("--vpn") + 1] == "anon" and "--dns" in vpn and "api.ipify.org" in vpn
     llm = argv["showcase-local-llm"]
     assert llm[llm.index("--llm") + 1] == "ollama" and "--no-provider-defaults" in llm
     params = [llm[i + 1] for i, v in enumerate(llm) if v == "--llm-param"]

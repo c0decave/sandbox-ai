@@ -119,7 +119,7 @@ def test_declined_the_tor_line_leaves_the_vpn_page_and_the_button(view, monkeypa
     view.check_prerequisites(then=lambda: view.started.append(1), why="start")
     assert view.profiles == [] and view.started == []
     said = "\n".join(text for title, text, _ in widgets.SHOWN if title == "Not started")
-    assert "VPN profile anon: make it on the VPN page" in said
+    assert "VPN profile anon: make it under Credentials › VPN" in said
 
 
 def test_a_way_to_start_changes_only_the_options_it_names():

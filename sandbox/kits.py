@@ -31,6 +31,24 @@ import stat
 import tempfile
 import time
 
+
+def _lazy_regex():
+    """LazyRegex (lazyre.py: a pattern compiled at its first use, not at import), the one copy of this process."""
+    import sys
+    loaded = sys.modules.get("sandbox_ai_lazyre")
+    if loaded is None:
+        import importlib.util
+        import os
+        spec = importlib.util.spec_from_file_location(
+            "sandbox_ai_lazyre", os.path.join(os.path.dirname(os.path.realpath(__file__)), "lazyre.py"))
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_lazyre", loaded)
+    return loaded.LazyRegex
+
+
+LazyRegex = _lazy_regex()
+
 HERE = Path(__file__).resolve().parent
 AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi")
 TEMPLATES = HERE / "templates"
@@ -203,7 +221,8 @@ def sources(a):
                 usable = ", ".join(other for other in AGENTS if (BUILTIN_KITS / name / other).is_dir())
                 raise ValueError(f"--kit {name}: sandbox-ai's built-in kit {name} is not available for {agent} "
                                  f"(only for {usable})")
-            raise ValueError(f"--kit {name}: {path} does not exist (kits for {agent}: {known})")
+            raise ValueError(f"--kit {name}: {path} does not exist (kits for {agent}: {known}); make it with sandbox-ai "
+                             f"kits new {name}")
         result.append((f"kit {name}", path))
     for value in dict.fromkeys(a.kit_dir):
         path = Path(os.path.normpath(Path(value).expanduser().absolute())) / agent
@@ -1082,7 +1101,7 @@ HOOKS_DIR = "hooks"
 HOOKS_FILE = "hooks.json"
 HOOK_DIR_VARIABLE = "${HOOK_DIR}"
 HOOK_FILES, HOOK_BYTES, HOOK_DEPTH, HOOK_HANDLERS = 200, 8 << 20, 8, 100
-HOOK_EVENT = re.compile(r"[A-Z][A-Za-z]{2,39}")
+HOOK_EVENT = LazyRegex(r"[A-Z][A-Za-z]{2,39}")
 HOOK_TIMEOUT_LIMIT = 600
 # Events the agents are known to run hooks for; another name is kept, with a note (a newer agent may know it).
 HOOK_EVENTS = {
@@ -1543,7 +1562,7 @@ AGENT_PLUGIN_SCHEMA = "https://agent-plugins.org/schemas/"
 CODEX_HOOK_VARIABLES = ("PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT", "PLUGIN_DATA", "CLAUDE_PLUGIN_DATA")
 # Marketplace names Codex keeps for its own (codex-rs/core-plugins: is_reserved_marketplace_name - OpenAI's
 # marketplaces and the remote ones of remote.rs).
-CODEX_RESERVED_MARKETPLACE = re.compile(r"openai-.*|created-by-me-remote|workspace-directory"
+CODEX_RESERVED_MARKETPLACE = LazyRegex(r"openai-.*|created-by-me-remote|workspace-directory"
                                         r"|workspace-shared-with-me(?:-private|-unlisted)?")
 OPENCODE2_PLUGINS = PurePosixPath("/sandbox/plugins")  # OpenCode 2's plugin folders: MARKETPLACE/NAME below it
 # The extensions Bun resolves a module path without one to (packages/plugin/src/host.ts: resolveModule).

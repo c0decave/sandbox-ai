@@ -146,3 +146,41 @@ def test_a_real_identity_through_the_real_command_line(qapp, env):
     assert "ada@example.org" in box.list.item(0, 1).text() and box.list.item(0, 3).text() == "pypi"
     assert sai.call("identities", "remove", "work")[0] == 0
     assert "work" not in sai.identities()
+
+
+def test_a_half_saved_identity_says_what_was_saved_and_what_was_not(monkeypatch):
+    """The steps run one after the other: a failed login left the identity added (and the publish login unsaved), and
+    the output of the failed step alone said neither."""
+    sai = S.__new__(S)
+
+    def call(*args, timeout=120, input=None):
+        return (2, "", "no such secret") if args[1] == "login" else (0, "ok", "")
+    monkeypatch.setattr(sai, "call", call, raising=False)
+    new = {"name": "Ada", "git": [{"url": "https://github.com", "user": "", "secret": "GH"}],
+           "publish": [{"kind": "pypi", "secret": "PYPI"}]}
+    status, said = sai.save_identity("work", None, new)
+    assert status == 2 and "no such secret" in said
+    assert "saved only in part" in said and "done: add" in said and "failed: login https://github.com" in said
+    assert "not run: publish pypi" in said
+    assert "GH" not in said.replace("github", "") and "PYPI" not in said  # (never the secrets, not even their names)
+    first = {"name": "Ada", "git": [], "publish": []}
+    status, said = sai.save_identity("work", None, {**first, "git": [{"url": "https://x.example", "user": "", "secret": "S"}]})
+    assert "done:" in said and "not run" not in said
+    monkeypatch.setattr(sai, "call", lambda *a, timeout=120, input=None: (2, "", "boom"), raising=False)
+    status, said = sai.save_identity("work", None, first)
+    assert "failed: add" in said and "done" not in said
+
+
+def test_a_refused_login_whose_new_secret_cannot_be_removed_says_it_stays(monkeypatch):
+    """The token typed for a new secret is removed again when the login is refused; a removal that failed left an orphan
+    secret and said nothing."""
+    sai = S()
+    monkeypatch.setattr(sai, "set_secret", lambda name, value, host="local": (0, "kept", ""), raising=False)
+    monkeypatch.setattr(sai, "host_run", lambda host, *a, timeout=90: (1, "", "not a Git server"), raising=False)
+    for removal, text in (((0, "", ""), "was removed again"), ((1, "", "the store is locked"), "stays")):
+        monkeypatch.setattr(sai, "delete_secret", lambda name, host="local", removal=removal: removal, raising=False)
+        status, out, err = sai.add_login("local", "git-logins", ["add", "https://x.example", "--secret", "NEWTOK"],
+                                         "NEWTOK", "tok-value", existed=False)
+        assert status == 1 and "not a Git server" in err and text in err
+        assert "tok-value" not in err
+    assert "the store is locked" in err and "secrets delete NEWTOK" in err

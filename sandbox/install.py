@@ -38,6 +38,8 @@ OTHER_IMAGES = {"team": ("localhost/team-sandbox:latest", "Claude Code, Codex an
                 "cairn": ("localhost/sandbox-ai-cairn:latest", "Cairn's board (--cairn)"),
                 "artex": ("localhost/sandbox-ai-artex:latest", "ARTEX (--artex)"),
                 "browser": ("localhost/sandbox-ai-browser:latest", "the sandbox's own browser (--browser)"),
+                "torbrowser": ("localhost/sandbox-ai-torbrowser:latest",
+                               "Tor Browser as the sandbox's browser (--browser torbrowser, with Tor)"),
                 "vpn": ("localhost/sandbox-ai-vpn:latest", "WireGuard, OpenVPN, Mullvad, Tailscale (--vpn)"),
                 "tor": ("localhost/sandbox-ai-tor:latest", "Tor (--vpn with a Tor profile)")}
 # What a preset's options need beside its agent: an image of its own.
@@ -64,7 +66,9 @@ def printable(text):
 
 def own_command(*args):
     """argv of this sandbox-ai's ARGS (its own main.py, the same interpreter)."""
-    return [sys.executable, "-I", str(HERE / "main.py"), *args]
+    # (launcher/main.py runs main.py from its cached bytecode: 6 ms of every command; a copy without it runs main.py)
+    stub = HERE / "launcher" / "main.py"
+    return [sys.executable, "-I", str(stub if stub.is_file() else HERE / "main.py"), *args]
 
 
 def read_json(args, run=subprocess.run):
@@ -199,6 +203,8 @@ def preset_items(presets, by_id):
             needs += [f"image:{a}" for a in value.split(",") if f"image:{a}" in by_id]
         needs += [f"image:{OPTION_IMAGES[o]}" for o in OPTION_IMAGES if any(t == o or t.startswith(o + "=")
                                                                            for t in options)]
+        if "torbrowser" in option_values(options, "--browser"):  # Tor Browser's image, not the other browsers'
+            needs = [need for need in needs if need != "image:browser"] + ["image:torbrowser"]
         for ref in preset.get("mcp") or []:
             if isinstance(ref, str):
                 prefix, _, name = ref.rpartition(":")

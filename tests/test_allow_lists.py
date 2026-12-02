@@ -44,7 +44,7 @@ def test_list_items(value, items):
 def test_the_list_options():
     assert set(s.LIST_OPTIONS) == {"--allow", "--allow-host", "--allow-domain", "--allow-shared-wildcard", "--allow-tcp",
                                    "--allow-host-port",
-                                   "--no-inspect", "--nameserver", "--vpn-bypass-tcp"}
+                                   "--no-inspect", "--nameserver", "--vpn-bypass-tcp", "--dns-lists"}
     actions = s.option_actions()
     for option in s.LIST_OPTIONS:
         assert isinstance(actions[option], s.ListOption), option
@@ -299,6 +299,8 @@ def test_help_and_completion_say_how_several_are_given():
     c = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(c)
     for option in s.LIST_OPTIONS:
+        if option in c.VALUES:  # (its values are offered: --dns-lists the list ids; its help says how several go)
+            continue
         assert "one or more, separated by commas or spaces" in c.FREE_TEXT[option], option
     # A list in one (quoted) word: the next word is completed as before.
     assert "--allow-domain" in c.complete(["claude", "--allow-host", "a.example,b.example", "--allow-d"])

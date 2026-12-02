@@ -6,6 +6,7 @@ The separate live suite proves the actual namespace and model boundaries.
 """
 import types
 import argparse
+import copy
 import ast
 import base64
 import contextlib
@@ -34,6 +35,7 @@ import ssl
 import threading
 import time
 import tempfile
+import zlib
 try:
     import tomllib
 except ModuleNotFoundError:  # Python 3.9 and 3.10: the same parser as a package
@@ -392,12 +394,16 @@ def test_check_workspace_creatable(scenario, tmp_path, monkeypatch):
         s.check_workspace_creatable(tmp_path / "new" / "deeper")  # made at the start
     elif scenario == "sad":
         monkeypatch.setattr(s.os, "access", lambda path, mode: Path(path) != tmp_path)  # (root writes anything)
-        with pytest.raises(ValueError, match=f"{tmp_path} is not writable for you"):
+        with pytest.raises(ValueError, match=rf"on this machine \(.*\): {tmp_path / 'a'} is not there, and {tmp_path} "
+                                             r"\(the nearest folder that is there\) is not writable for you"):
             s.check_workspace_creatable(tmp_path / "a" / "b")
+        with pytest.raises(ValueError, match=rf"cannot be created on this machine \(.*\): {tmp_path} is not writable"):
+            s.check_workspace_creatable(tmp_path / "a")  # (its parent is there: no folder said missing)
         assert not (tmp_path / "a").exists()
     else:
         (tmp_path / "file").write_text("x")  # the nearest existing part is no folder: nothing can be made below
-        with pytest.raises(ValueError, match=f"cannot be created: {tmp_path / 'file'} is a file, not a folder"):
+        with pytest.raises(ValueError, match=rf"cannot be created on this machine \(.*\): {tmp_path / 'file'} is a "
+                                             "file, not a folder"):
             s.check_workspace_creatable(tmp_path / "file" / "w")
 
 
@@ -447,7 +453,7 @@ def test_unknown_mcp_message(scenario, tmp_path):
 def test_resolve_hosts(scenario, monkeypatch):
     if scenario == "sad":
         monkeypatch.setattr(s.socket, "getaddrinfo", lambda *a, **kw: [])
-        with pytest.raises(ValueError, match="No addresses"):
+        with pytest.raises(ValueError, match="example.org on this host: the name has no address"):
             s.resolve_hosts(["example.org"])
     else:
         values = ["203.0.113.1"] if scenario == "happy" else ["2001:db8::1", "203.0.113.1", "203.0.113.1"]
@@ -984,7 +990,7 @@ def test_mcp_build_offers(scenario, monkeypatch):
             return ("mcp", entry) if name == "jadx" else None
 
         @staticmethod
-        def build_and_add(name, options, unsigned, confirm, out):
+        def build_and_add(name, options, unsigned, confirm, out, confirm_terms=None):
             if not confirm(f"build {name}?"):
                 raise ValueError(f"{name} is not built: not confirmed.")
             built.append((name, options, unsigned))
@@ -1678,6 +1684,8 @@ def test_inner_bootstrap(scenario, monkeypatch, tmp_path):
     monkeypatch.setattr(s.RUNTIME, "SESSION_CONFIG", tmp_path / "absent.json")  # not the session of a sandbox running the tests
     monkeypatch.setattr(s.RUNTIME, "LOG_DIR", tmp_path / "absent-log")
     monkeypatch.setattr(s.RUNTIME, "CONTROL_DIR", tmp_path / "absent-control")  # (nor its control directory)
+    monkeypatch.setattr(s.RUNTIME, "GUI_CONFIG", tmp_path / "absent-gui.json")  # (nor its display or its sound)
+    monkeypatch.setattr(s.RUNTIME, "AUDIO_CONFIG", tmp_path / "absent-audio.json")
     monkeypatch.setattr(s.os, "getpid", lambda: 1)
     libc = Mock()
     libc.prctl.return_value = 0
@@ -1687,7 +1695,7 @@ def test_inner_bootstrap(scenario, monkeypatch, tmp_path):
     monkeypatch.setattr(s.subprocess, "Popen", popen)
     monkeypatch.setattr(sr, "namespace_state", lambda: states()[0])
     monkeypatch.setattr(sr, "firejail_command", lambda state, nested=False, shutdown=False: ["firejail-fixture"])
-    monkeypatch.setattr(sr, "wait_child", lambda child: 0)
+    monkeypatch.setattr(sr, "wait_child", lambda child, heard=None: 0)
     oom = []
     monkeypatch.setattr(s.RUNTIME, "oom_first", oom.append)  # never the real /proc of the machine running the tests
     if scenario == "sad":
@@ -2131,7 +2139,7 @@ def test_run_bwrap(scenario, tmp_path, monkeypatch):
     monkeypatch.setattr(s, "read_ready", ready)
     maps = Mock(side_effect=RuntimeError("mapping failed") if scenario == "sad" else None)
     monkeypatch.setattr(s, "configure_user_maps", maps)
-    monkeypatch.setattr(sr, "wait_child", lambda child: 0)
+    monkeypatch.setattr(sr, "wait_child", lambda child, heard=None: 0)
     stop = Mock(side_effect=lambda process: masks.append(signal.pthread_sigmask(signal.SIG_BLOCK, [])))
     masks = []
     monkeypatch.setattr(sr, "stop_process", stop)
@@ -2275,13 +2283,20 @@ def test_start_loggers(scenario, tmp_path, monkeypatch):
     who = object()  # the supervisor's Attribution, handed to the loggers that name a process
     stop = s.start_loggers(None, (), who)
     assert not stop.is_set() and stop.seen == set() and len(stop.threads) == 5
-    targets = {target.__name__: args for target, args in started}
+    # Each logger runs kept (logger_kept restarts one that died): its thread's target, the logger and its args.
+    assert {target for target, _ in started} == {s.RUNTIME.logger_kept} and all(a[2] is stop for _, a in started)
+    targets = {args[0].__name__: args[1] for _, args in started}
     assert targets["log_rotator"] == (stop, None)  # no proxy: no connection log of its own
     assert targets["dns_logger"][:8] == ({"api.openai.com"} if scenario == "happy" else set(), 53, stop, None, (), who,
                                          None, None)
     # The host wildcards (none here): the start's from config.json, with those added during the run.
-    upstream_port, wildcards = targets["dns_logger"][8:]
+    upstream_port, wildcards, pins, pending, blocklists = targets["dns_logger"][8:]
+    assert blocklists is None  # (no "dns_lists" in config.json: no DNS blocklists)
     assert upstream_port == 53 and wildcards() == set()
+    # The released names that did not resolve at the start (config.json "pending_hosts"; none here).
+    assert pending() == frozenset()
+    # What /etc/hosts pins now, the start's names and those pinned during the run (tests/test_released_holds.py).
+    assert isinstance(pins, s.RUNTIME.HostsPins) and pins.path == Path("/etc/hosts")
     # (reads summed per folder unless config.json's file_reads says otherwise: defaults file_reads)
     assert targets["file_logger"] == (["/work"], stop, s.RUNTIME.FILE_PRUNE_SECONDS, "folders")
     # The process log redacts the values of --env and --secret-env variables by value.
@@ -4057,6 +4072,143 @@ def test_load_project_config(scenario, tmp_path, monkeypatch):
         assert s.load_project_config(args) == (path, document)
 
 
+def kept_session(tmp_path, key="web"):
+    """A kept start KEY's folder (sessions.session_dir, under this test's HOME) and the launcher's arguments of its
+    supervisor in TMP_PATH (its workspace)."""
+    folder = s.load_sessions_module().session_dir(key)
+    (folder / "tmux").mkdir(parents=True, exist_ok=True)
+    return folder, ["codex", "--workspace", str(tmp_path), "--start-id", key, "--tmux-socket-dir", str(folder / "tmux")]
+
+
+def write_record(folder, path=None, text=None):
+    """A start's record of its project file (project_record) in FOLDER."""
+    digest = hashlib.sha256(text.encode()).hexdigest() if text is not None else None
+    (folder / s.PROJECT_RECORD).write_text(json.dumps({"path": str(path) if path else None, "sha256": digest,
+                                                       "text": text}))
+
+
+def test_project_file_path(scenario, tmp_path):
+    if scenario == "happy":
+        assert s.project_file_path(s.parse_args(["codex", "--workspace", str(tmp_path)])) == \
+            tmp_path.resolve() / ".sandbox-ai.json"
+    elif scenario == "sad":
+        assert s.project_file_path(s.parse_args(["codex", "--workspace", str(tmp_path), "--config",
+                                                 str(tmp_path / "other.json")])) == tmp_path.resolve() / "other.json"
+    else:
+        (tmp_path / "real").mkdir()
+        (tmp_path / "alias").symlink_to(tmp_path / "real")
+        assert s.project_file_path(s.parse_args(["codex", "--workspace", str(tmp_path / "alias")])) == \
+            (tmp_path / "real").resolve() / ".sandbox-ai.json"
+
+
+def test_kept_start_key(scenario):
+    if scenario == "happy":
+        assert s.kept_start_key(argparse.Namespace(start_key=None, start_id="web")) == "web"
+    elif scenario == "sad":
+        assert s.kept_start_key(argparse.Namespace(start_id=None)) is None
+    else:
+        assert s.kept_start_key(argparse.Namespace(start_key="task-1", start_id="web")) == "task-1"
+
+
+def test_project_way_out(scenario, tmp_path, monkeypatch):
+    """The ways out of a refused project file: a new start's --no-config; a kept start's resume NAME --last-config
+    (where its last start kept the record), never --no-config, which a resume does not take."""
+    path = tmp_path / ".sandbox-ai.json"
+    if scenario == "happy":
+        assert s.project_way_out(s.parse_args(["codex", "--workspace", str(tmp_path)]), path).endswith(
+            "(or start with --no-config)")
+        return
+    folder, argv = kept_session(tmp_path)
+    s.load_sessions_module().save("web", {"agent": "codex", "options": [], "cwd": str(tmp_path), "name": "web",
+                                          "backend": "podman"})
+    if scenario == "sad":  # (no record: an older sandbox-ai's start)
+        assert "put back the file you trusted" in s.project_way_out(s.parse_args(argv), path)
+    else:
+        write_record(folder)
+        text = s.project_way_out(s.parse_args(argv), path)
+        assert text.endswith("sandbox-ai resume web --last-config") and "--no-config" not in text
+
+
+def test_last_project_config(scenario, tmp_path):
+    folder, argv = kept_session(tmp_path)
+    path = tmp_path / ".sandbox-ai.json"
+    text = json.dumps({"version": 1, "agent": "codex", "options": ["--dns"]})
+    path.write_text(text)
+    s.trust_config(path)
+    if scenario == "happy":  # the file changed since (by its agent?): its last start's bytes all the same
+        write_record(folder, s.config_key(path), text)
+        path.write_text(json.dumps({"version": 1, "agent": "codex", "options": ["--egress-all-allow"]}))
+        found = s.last_project_config(s.parse_args([*argv, "--last-config"]))
+        assert found == (s.config_key(path), {"version": 1, "agent": "codex", "options": ["--dns"]})
+    elif scenario == "sad":  # no record, or a file you no longer trust (wizard forget)
+        with pytest.raises(ValueError, match="kept no copy"):
+            s.last_project_config(s.parse_args([*argv, "--last-config"]))
+        write_record(folder, s.config_key(path), text)
+        s.forget_config(path)
+        with pytest.raises(ValueError, match="no longer in your trusted list"):
+            s.last_project_config(s.parse_args([*argv, "--last-config"]))
+    else:  # its last start read none: none
+        write_record(folder)
+        assert s.last_project_config(s.parse_args([*argv, "--last-config"])) == (None, None)
+
+
+def test_read_project_record(scenario, tmp_path):
+    if scenario == "happy":
+        write_record(tmp_path, "/w/.sandbox-ai.json", '{"version": 1}')
+        assert s.read_project_record(tmp_path / s.PROJECT_RECORD)["text"] == '{"version": 1}'
+    elif scenario == "sad":  # its bytes not those of its hash: damaged, never "no project file"
+        (tmp_path / s.PROJECT_RECORD).write_text(json.dumps({"path": "/w/.sandbox-ai.json", "sha256": "0" * 64,
+                                                             "text": "{}"}))
+        with pytest.raises(ValueError, match="damaged"):
+            s.read_project_record(tmp_path / s.PROJECT_RECORD)
+    else:
+        assert s.read_project_record(tmp_path / s.PROJECT_RECORD) is None
+        write_record(tmp_path)
+        assert s.read_project_record(tmp_path / s.PROJECT_RECORD) == {"path": None, "sha256": None, "text": None}
+
+
+def test_project_record(scenario):
+    if scenario == "happy":
+        record = s.project_record(argparse.Namespace(project_config="/w/.sandbox-ai.json", project_text="{}"))
+        assert record == {"path": "/w/.sandbox-ai.json", "sha256": hashlib.sha256(b"{}").hexdigest(), "text": "{}"}
+    elif scenario == "sad":  # read, its bytes not kept: unknown - never "none"
+        assert s.project_record(argparse.Namespace(project_config="/w/.sandbox-ai.json")) == {
+            "path": "/w/.sandbox-ai.json", "sha256": None, "text": None}
+    else:
+        assert s.project_record(argparse.Namespace()) == {"path": None, "sha256": None, "text": None}
+
+
+def test_keep_project_record(scenario, tmp_path):
+    a = argparse.Namespace(project_config=str(tmp_path / ".sandbox-ai.json"), project_text='{"version": 1}')
+    if scenario == "happy":
+        s.keep_project_record(a, tmp_path)
+        assert s.read_project_record(tmp_path / s.PROJECT_RECORD)["text"] == '{"version": 1}'
+        assert (tmp_path / s.PROJECT_RECORD).stat().st_mode & 0o077 == 0
+    elif scenario == "sad":
+        with pytest.raises(OSError):
+            s.keep_project_record(a, tmp_path / "missing")
+    else:  # (a folder of None: a run without a kept start)
+        (tmp_path / "run").mkdir()
+        s.keep_project_record(a, tmp_path / "run", None)
+        assert sorted(p.name for p in (tmp_path / "run").iterdir()) == [s.PROJECT_RECORD]
+
+
+def test_checked_project_document(scenario, tmp_path):
+    a = s.parse_args(["codex"])
+    path = tmp_path / ".sandbox-ai.json"
+    if scenario == "happy":
+        assert s.checked_project_document(a, path, b'{"version": 1, "agent": "codex", "options": ["--dns"]}') == \
+            {"version": 1, "agent": "codex", "options": ["--dns"]}
+        with pytest.raises(ValueError, match="not allowed in a project configuration"):
+            s.checked_project_document(a, path, b'{"version": 1, "agent": "codex", "options": ["--last-config"]}')
+    elif scenario == "sad":
+        with pytest.raises(ValueError, match="is for opencode"):
+            s.checked_project_document(a, path, b'{"version": 1, "agent": "opencode"}')
+    else:
+        with pytest.raises(ValueError, match="invalid JSON"):
+            s.checked_project_document(a, path, b"\xff")
+
+
 def test_merge_config(scenario):
     document = {"options": ["--dns", "--log-dir", "/l"], "agent_args": ["run"], "workspaces": ["/extra"]}
     argv = {"happy": ["codex"], "sad": ["codex", "--workspace", "/main", "--", "own"],
@@ -4171,12 +4323,24 @@ def test_claude_default_settings(scenario, tmp_path):
     s.claude_default_settings(home)
     document = json.loads(settings.read_text())
     if scenario == "happy":
-        assert document == {"model": "claude-opus-5-5", "modelSettings": {"claude-opus-5-5": {"effortLevel": "high"}}}
+        assert document == {"model": "claude-opus-5-5", "modelSettings": {"claude-opus-5-5": {"effortLevel": "high"}},
+                            "preferredNotifChannel": "terminal_bell"}  # (a bell when it waits: the app's tab shows it)
         assert settings.stat().st_mode & 0o777 == 0o600
     else:
         # Existing choices win; only missing keys are added.
         assert document["model"] == "sonnet" and document["theme"] == "dark"
         assert document["modelSettings"]["claude-opus-5-5"]["effortLevel"] == "max"
+        assert document["preferredNotifChannel"] == "terminal_bell"
+
+
+def test_claude_default_settings_keeps_the_notification_channel_of_the_human(tmp_path):
+    home = tmp_path / "home"
+    settings = home / ".claude/settings.json"
+    settings.parent.mkdir(parents=True)
+    for own in ("notifications_disabled", "iterm2", "auto"):
+        settings.write_text(json.dumps({"preferredNotifChannel": own}))
+        s.claude_default_settings(home)
+        assert json.loads(settings.read_text())["preferredNotifChannel"] == own
 
 
 def test_state_dir_lock(scenario, tmp_path):
@@ -5998,6 +6162,116 @@ def test_contract_manifest_covers_every_launcher_function():
         assert "scenario" in contract.__code__.co_varnames[:contract.__code__.co_argcount]
 
 
+def test_address_by_name(scenario, tmp_path):
+    """--address-by-name, else your default (applied at the start), else verified; anything else counts as verified."""
+    if scenario == "happy":
+        assert s.address_by_name(s.parse_args(["claude", "--address-by-name", "ask"])) == "ask"
+    elif scenario == "sad":
+        assert s.address_by_name(argparse.Namespace(address_by_name="maybe")) == "verified"
+    else:
+        assert s.address_by_name(argparse.Namespace()) == "verified"
+
+
+def test_dns_option(scenario):
+    """The option that switched real DNS on, as given (tests/test_domain_with_dns.py)."""
+    if scenario == "happy":
+        assert s.dns_option(s.parse_args(["claude", "--dns"])) == "--dns"
+    elif scenario == "sad":
+        assert s.dns_option(s.parse_args(["claude", "--nameserver", "9.9.9.9", "--dns"])) == "--nameserver"
+    else:
+        assert s.dns_option(s.parse_args(["claude", "--profile", "dns"])) == "--profile dns"
+
+
+def test_origin_of(scenario):
+    a = s.parse_args(["claude", "--no-config", "--allow-domain", "glama.ai", "--dns"])
+    if scenario == "happy":
+        a.start_tokens = ["claude", "--allow-domain", "glama.ai", "--dns"]
+        assert s.origin_of(a, "host", "*.glama.ai") == "the start's options" == s.origin_of(a, "dns")
+    elif scenario == "sad":  # nothing known about where it came from
+        assert s.origin_of(a, "host", "*.glama.ai") is None and s.origin_of(a, "dns") is None
+        assert s.origin_of(a, "address_by_name") is None
+    else:  # a session's options, a project file's
+        a.start_tokens, a.session = ["claude", "--dns"], "work"
+        a.project_config, a.project_document = "/p/.sandbox-ai.json", {"options": ["--allow-domain", "glama.ai"]}
+        assert s.origin_of(a, "dns") == "the options of the session work"
+        assert s.origin_of(a, "host", "*.glama.ai") == "the project file /p/.sandbox-ai.json"
+
+
+def test_origins_said(scenario):
+    a = s.parse_args(["claude", "--no-config", "--dns"])
+    if scenario == "happy":
+        a.start_tokens = ["claude", "--dns"]
+        assert s.origins_said(a, [("--dns", "dns", None)]) == " (--dns: the start's options)"
+    elif scenario == "sad":
+        assert s.origins_said(a, [("--dns", "dns", None)]) == ""
+    else:
+        assert s.origins_said(a, []) == ""
+
+
+def test_wildcard_needs_questions(scenario):
+    if scenario == "happy":
+        text = s.wildcard_needs_questions(s.parse_args(["claude", "--ask", "off"]), "--allow-domain x.org", "x.org")
+        assert "not with --ask off" in text and "--allow-host api.x.org" in text
+    elif scenario == "sad":
+        text = s.wildcard_needs_questions(s.parse_args(["claude", "--no-proxy"]), "--allow-domain x.org", "x.org")
+        assert text.startswith("--allow-domain x.org cannot be combined with --no-proxy")
+    else:
+        a = s.parse_args(["claude"])
+        a.probe = True
+        assert "a probe does not ask" in s.wildcard_needs_questions(a, "--allow-host *.x.org", "x.org")
+
+
+def test_wildcard_with_dns(scenario):
+    if scenario == "happy":  # address_by_name verified: nothing to refuse
+        assert s.wildcard_with_dns(s.parse_args(["claude", "--dns"]), "--allow-domain x.org", "x.org") is None
+    elif scenario == "sad":
+        with pytest.raises(ValueError, match="cannot be combined with --dns while address_by_name is ask") as caught:
+            s.wildcard_with_dns(s.parse_args(["claude", "--dns", "--address-by-name", "ask"]), "--allow-domain x.org",
+                                "x.org")
+        assert len(caught.value.fixes) == 3
+    else:
+        with pytest.raises(ValueError, match="cannot be combined with --nameserver"):
+            s.wildcard_with_dns(s.parse_args(["claude", "--nameserver", "9.9.9.9", "--address-by-name", "ask"]),
+                                "--allow-host *.x.org", "x.org")
+
+
+def test_wildcard_dns_note(scenario):
+    a = s.parse_args(["claude", "--dns"])
+    if scenario == "happy":
+        assert s.wildcard_dns_note(a, ["x.org"]).startswith("with real DNS (--dns) the names below x.org are opened")
+    elif scenario == "sad":
+        assert "other ports and plain HTTP are asked about" in s.wildcard_dns_note(a, ["x.org"])
+    else:
+        assert "below x.org, y.org" in s.wildcard_dns_note(a, ["x.org", "y.org"])
+
+
+def test_by_name_allowed(scenario):
+    allow = {"by_name": [["93.184.216.34", 443, ["cdn.example.com"]]]}
+    if scenario == "happy":
+        assert rt.by_name_allowed(allow, "93.184.216.34", 443, "cdn.example.com")
+    elif scenario == "sad":  # another name, another port, no name
+        assert not rt.by_name_allowed(allow, "93.184.216.34", 443, "other.example.com")
+        assert not rt.by_name_allowed(allow, "93.184.216.34", 8443, "cdn.example.com")
+        assert not rt.by_name_allowed(allow, "93.184.216.34", 443, None)
+    else:  # a damaged entry, a bad address
+        assert not rt.by_name_allowed({"by_name": [["x", 443, []], "junk"]}, "93.184.216.34", 443, "cdn.example.com")
+        assert not rt.by_name_allowed(allow, "not an address", 443, "cdn.example.com")
+
+
+def test_run_names(scenario, tmp_path, monkeypatch):
+    network = rt.RuntimeNetwork({}, None, lambda script: None)
+    monkeypatch.setattr(rt, "CONTROL_DIR", tmp_path)
+    (tmp_path / "approvals").mkdir()
+    broker = rt.ApprovalBroker(tmp_path / "approvals", network, timeout=1) if scenario != "edge" else None
+    cfg = {"address_by_name": "ask" if scenario == "sad" else "verified", "wildcards": ["*.example.org", "*.com"]}
+    names = rt.run_names(cfg, network, {"no_inspect": ["x.example.org"]}, {"name": "high"}, broker)
+    assert names.setting == ("ask" if scenario == "sad" else "verified")
+    assert names.wildcards() == {"example.org"}  # (*.com does not compile: left out, never the start's end)
+    assert (broker is not None and broker.names is names) or (broker is None and names.resolve is None)
+    if broker is not None:
+        assert isinstance(names.resolve, rt.HostLookups)
+
+
 def test_check_image_variant(scenario, tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     variant = tmp_path / "sandbox-ai" / "images" / "web"
@@ -7066,6 +7340,56 @@ def test_privacy_rules_dir(scenario, tmp_path, monkeypatch):
         assert any(text.startswith("--privacy-rules") and "agent can change" in text for text in said), said
 
 
+def test_privacy_rules_choice(scenario, tmp_path, monkeypatch):
+    """--privacy-rules, then your defaults' privacy_rules, then the built-in folder; each with where it came from."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    args = s.parse_args(["claude", "--workspace", str(tmp_path / "w")])
+    if scenario == "happy":
+        args.privacy_rules_default = str(tmp_path / "mine")
+        assert s.privacy_rules_choice(args) == (tmp_path / "mine", "defaults privacy_rules")
+        given = s.parse_args(["claude", "--workspace", str(tmp_path / "w"), "--privacy-rules", str(tmp_path / "o")])
+        given.privacy_rules_default = str(tmp_path / "mine")
+        assert s.privacy_rules_choice(given) == (tmp_path / "o", "--privacy-rules")  # the option wins
+    elif scenario == "sad":
+        assert s.privacy_rules_choice(args) == (None, "none")
+        args.privacy_rules_default = "  "  # (blank: not chosen)
+        assert s.privacy_rules_choice(args) == (None, "none")
+    else:
+        # A folder you chose that is not there is still the choice: the start then stops (fail closed), it never
+        # falls back to fewer rules unsaid.
+        default = tmp_path / "config" / "sandbox-ai" / "privacy"
+        default.mkdir(parents=True)
+        args.privacy_rules_default = str(tmp_path / "gone")
+        assert s.privacy_rules_choice(args) == (tmp_path / "gone", "defaults privacy_rules")
+        args.privacy_rules_default = None
+        assert s.privacy_rules_choice(args) == (default, "the built-in default folder")
+
+
+def test_check_rules_readable(scenario, tmp_path, monkeypatch):
+    """Your rules' folder in the sandbox through a read-only --mount: given, with a warning (the agent reads them)."""
+    rules = tmp_path / "rules"
+    (rules / "sub").mkdir(parents=True)
+    said = collect_warnings(monkeypatch)
+    if scenario == "happy":
+        (tmp_path / "elsewhere").mkdir()
+        args = s.parse_args(["claude", "--workspace", str(tmp_path / "w"), "--privacy-rules", str(rules),
+                             "--mount", f"{tmp_path / 'elsewhere'}:/mnt/x:ro"])
+        assert s.check_rules_readable(args) is None and not said
+    elif scenario == "sad":
+        args = s.parse_args(["claude", "--workspace", str(tmp_path / "w"), "--privacy-rules", str(rules),
+                             "--mount", f"{tmp_path}:/mnt/x:ro"])
+        text = s.check_rules_readable(args)
+        assert text and "agent can read" in text and said == [text]
+        assert "--privacy-rules" in text and not any(c in text for c in "\n\r")
+    else:
+        # A mount below the folder shows part of it; with the check off nothing reads the rules.
+        args = s.parse_args(["claude", "--workspace", str(tmp_path / "w"), "--privacy-rules", str(rules),
+                             "--mount", f"{rules / 'sub'}:/mnt/x:ro"])
+        assert s.check_rules_readable(args)
+        args.privacy_check = "off"
+        assert s.check_rules_readable(args) is None
+
+
 def test_privacy_context(scenario, tmp_path, monkeypatch):
     monkeypatch.setenv("CONTRACT_GIT", GIT_TOKEN)
     options = {"happy": ["--allow-tcp", "192.168.50.10:1234", "--git-token-env",
@@ -7194,7 +7518,7 @@ def test_kit_plan(scenario, tmp_path):
         assert any("created with examples on the first start" in note for note in plan["notes"])
         assert not (data_home() / "home").exists()  # planning changes nothing
     elif scenario == "sad":
-        with pytest.raises(ValueError, match="--kit missing: .* does not exist .*kits for claude: design-system, egm, .*, review, security-audit"):
+        with pytest.raises(ValueError, match="--kit missing: .* does not exist .*kits for claude: bughunter, design-system, egm, .*, review, security-audit"):
             s.kit_plan(kit_args(tmp_path, "claude", "--kit", "missing"))
         assert s.kit_plan(kit_args(tmp_path, "claude", "--probe")) is None
     else:
@@ -7384,6 +7708,24 @@ def test_plugin_store_run(scenario, tmp_path):
         assert s.plugin_store_run(s.parse_args(["claude", "--no-auth", "--no-plugins", "--state-dir",
                                                 str(tmp_path / "link")]))
         assert not s.plugin_store_run(s.parse_args(["claude", "--no-auth", "--no-plugins"]))
+
+
+def test_upstream_failure(scenario):
+    """How the proxy's connection to an allowed destination failed: the host's network, never a refusal (2026-11-25)."""
+    import errno as errno_module
+    import socket as socket_module
+    import ssl as ssl_module
+    failure = s.RUNTIME.upstream_failure
+    if scenario == "happy":
+        assert failure(ConnectionRefusedError(errno_module.ECONNREFUSED, "refused")) == \
+            {"failure": "refused", "errno": "ECONNREFUSED"}
+        assert failure(socket_module.timeout("timed out")) == {"failure": "timed out", "errno": "ETIMEDOUT"}
+    elif scenario == "sad":
+        assert failure(ssl_module.SSLCertVerificationError("certificate verify failed")) == {"failure": "certificate"}
+        assert failure(OSError(errno_module.EACCES, "denied")) == {"failure": "other", "errno": "EACCES"}
+    else:
+        assert failure(OSError("no errno")) == {"failure": "other"}
+        assert failure(socket_module.gaierror(-2, "Name or service not known"))["failure"] == "unreachable"
 
 
 def test_handshake_abandoned(scenario):
@@ -8080,7 +8422,7 @@ def test_window_cut(scenario):
         assert text == "ä" * 20 and more == 2
 
 
-def test_marked(scenario):
+def test_runtime_marked(scenario):
     if scenario == "happy":
         assert rt.marked("abc", 0) == "abc"
     elif scenario == "sad":
@@ -8684,7 +9026,7 @@ def test_control_server(scenario, tmp_path):
         if scenario == "happy":
             answer = ask({"op": "allow", "https": ["192.0.2.7"]})
             assert answer == {"ok": True, "nets": [], "https": ["192.0.2.7/32"], "tcp": [], "dns": [], "host_ports": [],
-                              "cut": None, "cuts": {}, "killswitch": False}
+                              "cut": None, "cuts": {}, "killswitch": False, "by_name": []}
             assert "tcp dport 443 accept" in applied[-1]
             assert json.loads(allow.read_text())["https"] == ["192.0.2.7/32"]
             assert ask({"op": "show"})["https"] == ["192.0.2.7/32"]
@@ -9011,6 +9353,18 @@ def test_canonical_options(scenario):
     else:
         assert s.canonical_options(["--mount=a:/mnt/a:ro", "-d/dev/kvm", "-x", "*.example.org"]) == [
             "--mount=a:/mnt/a:ro", "--device", "/dev/kvm", "--no-inspect", "*.example.org"]
+
+
+def test_recorded_options(scenario):
+    if scenario == "happy":
+        assert s.recorded_options(["claude", "-gu", "--toolchain=go", "-w", "/src", "--", "--resume"]) == [
+            "--gui", "--toolchain=go", "--workspace", "/src"]
+    elif scenario == "sad":
+        # A value of --env or --mcp-env is never recorded: the NAME (SERVER:NAME) stays.
+        assert s.recorded_options(["codex", "--mcp-env", "gh:TOKEN=s3cret", "--mcp-env=db:PW@DB_SECRET", "-e", "HOME_X"]) \
+            == ["--mcp-env", "gh:TOKEN", "--mcp-env", "db:PW@DB_SECRET", "--env", "HOME_X"]
+    else:  # nothing but the agent; an option without its value at the end
+        assert s.recorded_options(["claude"]) == [] and s.recorded_options(["claude", "--env"]) == ["--env", ""]
 
 
 def test_list_items(scenario):
@@ -9531,11 +9885,10 @@ def test_compress_into(scenario, tmp_path):
     target = tmp_path / "log.jsonl.1.gz"
     fd = os.open(source, os.O_RDONLY)
     try:
-        if scenario == "sad":  # its temporary name taken (a link planted there): refused, nothing changed
+        if scenario == "sad":  # a link left (planted) at the process id's old name: not followed, not in the way
             (tmp_path / f".{target.name}.{os.getpid()}.tmp").symlink_to(tmp_path / "elsewhere")
-            with pytest.raises(OSError):
-                rt.compress_into(fd, target)
-            assert not target.exists() and not (tmp_path / "elsewhere").exists()
+            assert rt.compress_into(fd, target) == 9000 and not (tmp_path / "elsewhere").exists()
+            assert gzip.decompress(target.read_bytes()) == source.read_bytes()
             return
         moved = rt.compress_into(fd, target, end=90 if scenario == "edge" else None)
     finally:
@@ -10877,6 +11230,18 @@ def test_load_policy(scenario, tmp_path, monkeypatch):
             s.load_policy(path)
 
 
+def test_policy_mcp_network_takes_the_words_the_program_uses_now(tmp_path, monkeypatch):
+    """The MCP networks are called offline and egress-all everywhere (none and full are their older names): the
+    administrator's policy takes both, and whoever reads it gets the one stored form. Before, "offline" was "mcp_network
+    is none or full" - and a policy that cannot be read stops every start."""
+    for written, read in (("offline", "none"), ("none", "none"), ("egress-all", "full"), ("full", "full")):
+        path = policy_file(tmp_path, {"version": 1, "mcp_network": written}, monkeypatch)
+        assert s.load_policy(path)["mcp_network"] == read, written
+    path.write_text(json.dumps({"version": 1, "mcp_network": "lan"}))
+    with pytest.raises(ValueError, match="mcp_network is offline or egress-all"):
+        s.load_policy(path)
+
+
 def test_policy_require_signed_updates(tmp_path, monkeypatch):
     """install.sh reads require_signed_updates itself; the launcher must accept the key, but only as a boolean."""
     path = policy_file(tmp_path, {"version": 1, "require_signed_updates": True}, monkeypatch)
@@ -11653,7 +12018,7 @@ def test_load_user_defaults(scenario, tmp_path, monkeypatch):
         assert s.load_user_defaults(a)["subnet"] == "10.20.0.0/24"
     elif scenario == "sad":
         for document, message in (({"version": 2}, "expected version 1"), ({"version": 1, "allow": ["x"]}, "keys"),
-                                  ({"version": 1, "subnet": "8.8.8.0/24"}, "subnet 8.8.8.0/24 is not a private"),
+                                  ({"version": 1, "subnet": "8.8.8.0/24"}, "subnet 8.8.8.0/24: not a private range"),
                                   ({"version": 1, "subnet6": "10.0.0.0/8"}, "IPv6 network")):
             path.write_text(json.dumps(document))
             with pytest.raises(ValueError, match=message):
@@ -12176,7 +12541,8 @@ def test_mcp_relay_config(scenario, tmp_path, monkeypatch):
         assert config["rules"][0]["untrusted"] == []
     elif scenario == "sad":  # nothing for a server no rule names
         other = s.mcp_relay_config(a, "other")
-        assert {k: v for k, v in other.items() if k != "tools_pin"} == {"server": "other", "rules": []}
+        assert {k: v for k, v in other.items() if k != "tools_pin"} == {
+            "server": "other", "rules": [], "server_requests": "ask", "request_rules": [], "remembered_requests": []}
     else:  # a tool source of the server travels, a host source does not
         assert [e["id"] for e in s.mcp_relay_config(a, "web")["rules"][0]["untrusted"]] == ["web"]
 
@@ -12276,6 +12642,54 @@ def mcp_request(path, message, timeout=10):
         client.sendall((json.dumps(message) + "\n").encode())
         line = client.makefile("rb").readline()
         return json.loads(line) if line else None
+
+
+def test_component_control(scenario, tmp_path):
+    """op "component" (sandbox-ai browser start, browser_live.py): the policy and the run's mode refuse as for net
+    allow; a port the component needs that a program of the sandbox listens on already is refused; the run's CA is
+    shared only when asked; "ready" is one look."""
+    ca = tmp_path / "ca"
+    ca.mkdir()
+    (ca / "ca.pem").write_text("-----BEGIN CERTIFICATE-----\nx\n-----END CERTIFICATE-----\n")
+    if scenario == "happy":
+        saved, rt.CA_DIR = rt.CA_DIR, ca
+        try:
+            assert rt.component_control({"action": "add", "component": "browser", "ports": [9222], "ca": True},
+                                        directory=tmp_path, opened=lambda *a: False) == {"ok": True, "ca": True}
+        finally:
+            rt.CA_DIR = saved
+        assert (tmp_path / "browser-ca.pem").exists()
+        assert rt.component_control({"action": "ready", "component": "browser", "port": 9222},
+                                    opened=lambda *a: True)["ready"] is True
+    elif scenario == "sad":
+        for request, kwargs, why in (
+                ({"action": "add", "component": "browser"}, {"forbid": ["--browser"]}, "administrator's policy"),
+                ({"action": "add", "component": "browser"}, {"mode": {"name": "high", "refuses": ["--browser"]}},
+                 "security mode high"),
+                ({"action": "add", "component": "browser", "ports": [9222]}, {"opened": lambda *a: True},
+                 "in use already"),
+                ({"action": "add", "component": "gui"}, {}, "a component is one of"),
+                ({"action": "start", "component": "browser"}, {}, "add, ready or remove")):
+            with pytest.raises(ValueError, match=why):
+                rt.component_control(request, directory=tmp_path, **kwargs)
+    else:
+        with pytest.raises(ValueError, match="a port"):
+            rt.component_control({"action": "add", "component": "browser", "ports": [True]}, directory=tmp_path,
+                                 opened=lambda *a: False)
+        assert rt.component_control({"action": "remove", "component": "browser"}) == {"ok": True}
+        assert rt.component_control({"action": "add", "component": "browser"}, directory=tmp_path,
+                                    opened=lambda *a: False) == {"ok": True, "ca": False}
+
+
+def test_live_components(scenario):
+    """What a human may add to the run while it runs (run.json components_live): an agent's Podman sandbox here."""
+    if scenario == "happy":
+        assert s.live_components(s.parse_args(["claude", "--backend", "podman"])) == ["browser", "service"]
+    elif scenario == "sad":
+        assert s.live_components(s.parse_args(["claude", "--backend", "bwrap"])) == []
+    else:
+        a = s.parse_args(["claude", "--backend", "podman", "--podman-url", "ssh://h/run/podman.sock"])
+        assert s.live_components(a) == []
 
 
 def test_mcp_control(scenario, tmp_path, monkeypatch):
@@ -13395,6 +13809,47 @@ def test_codex_telemetry_defaults(scenario, tmp_path, capsys):
         assert config.read_text() == first and tomllib.loads(first)["features"] == {"plugins": False}
 
 
+def test_codex_bell_defaults(scenario, tmp_path, capsys):
+    """Codex rings the terminal's bell when it asks (approval) or waits (turn done): [tui] notification_method = "bel"
+    (OSC 9 does not get through tmux), notification_condition = "always" (tmux may not tell it the focus); a value
+    the human set stays."""
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # Python 3.9 and 3.10
+        import tomli as tomllib
+    home = tmp_path / "home"
+    (home / ".codex").mkdir(parents=True)
+    config = home / ".codex/config.toml"
+    if scenario == "happy":
+        config.write_text('model = "gpt-x"\n[tui]\ntheme = "dark"\n')
+        s.codex_bell_defaults(home)
+        document = tomllib.loads(config.read_text())
+        assert document["tui"] == {"theme": "dark", "notification_method": "bel", "notification_condition": "always"}
+        assert document["model"] == "gpt-x" and "notifications" not in document["tui"]  # (on by default)
+        assert oct(config.stat().st_mode & 0o777) == "0o600"
+        first = config.read_text()
+        s.codex_bell_defaults(home)
+        assert config.read_text() == first
+    elif scenario == "sad":
+        for text in ('[tui]\nnotification_method = "osc9"\nnotification_condition = "unfocused"\n',
+                     '[tui]\nnotifications = false\n' + 'notification_method = "auto"\n'):
+            config.write_text(text)
+            s.codex_bell_defaults(home)
+            document = tomllib.loads(config.read_text())["tui"]
+            assert document["notification_method"] == tomllib.loads(text)["tui"]["notification_method"]
+            assert document.get("notifications", True) == tomllib.loads(text)["tui"].get("notifications", True)
+        config.write_text("not = = toml")
+        s.codex_bell_defaults(home)
+        assert config.read_text() == "not = = toml" and "left unchanged" in capsys.readouterr().err
+        config.write_text("tui = { theme = 1 }\n")  # an inline table: no [tui] header to add below
+        s.codex_bell_defaults(home)
+        assert tomllib.loads(config.read_text())["tui"]["theme"] == 1
+    else:  # no file yet
+        s.codex_bell_defaults(home)
+        assert tomllib.loads(config.read_text()) == {"tui": {"notification_method": "bel",
+                                                             "notification_condition": "always"}}
+
+
 
 def test_web_service_ports(scenario, tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
@@ -14316,6 +14771,80 @@ def test_check_sockets_below(scenario, monkeypatch):
         shutil.rmtree(directory, ignore_errors=True)
 
 
+def test_sockets_below_looks_through_a_large_repository_in_full():
+    """User (2026-11-29): 'warning: Workspace /path/to/sandbox-ai is too large to look through for
+    sockets (more than 20000 entries or 12 folders deep)' - their own checkout (worktrees, a virtualenv, research
+    folders: about 70000 entries, 15 folders deep). Such a tree is looked through in full now - nothing is skipped -
+    and a live socket deep in it is still found."""
+    directory = short_dir("sbl-")
+    try:
+        deep = directory
+        for level in range(20):  # deeper than the old 12
+            deep = deep / f"d{level}"
+        deep.mkdir(parents=True)
+        bulk = directory / "bulk"
+        bulk.mkdir()
+        for index in range(25000):  # more than the old 20000 entries
+            (bulk / f"f{index}").touch()
+        assert s.sockets_below(directory) == (None, True)
+        with listening_socket(deep / "s"):
+            assert s.sockets_below(directory) == (deep / "s", True)
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def test_sockets_below_stats_only_what_may_be_a_socket(monkeypatch):
+    """The scan is fast because a listing says each entry's type (d_type): regular files, folders and links are
+    never stat()ed one by one - only what may be a socket (a socket, a FIFO, a device, a type the listing does not
+    say)."""
+    directory = short_dir("sbs-")
+    try:
+        (directory / "sub").mkdir()
+        for index in range(50):
+            (directory / "sub" / f"f{index}").touch()
+        (directory / "link").symlink_to("/run")
+        os.mkfifo(directory / "fifo")
+        stated = []
+        real = s.os.lstat
+
+        def counting(path, *args, **kwargs):
+            stated.append(str(path))
+            return real(path, *args, **kwargs)
+        monkeypatch.setattr(s.os, "lstat", counting)
+        assert s.sockets_below(directory) == (None, True)
+        assert stated == [str(directory), str(directory / "fifo")]
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def test_sockets_below_stops_at_its_time_budget():
+    """A tree on a slow file system (a network mount) is not looked through for ever: past SECONDS it says so."""
+    directory = short_dir("sbt-")
+    try:
+        for index in range(3):
+            (directory / f"d{index}").mkdir()
+        ticks = iter(range(0, 1000, 10))
+        assert s.sockets_below(directory, seconds=15, clock=lambda: next(ticks)) == (None, False)
+        assert s.sockets_below(directory, seconds=10 ** 6) == (None, True)
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def test_the_too_large_warning_says_what_to_do(monkeypatch):
+    """The warning names how far it looked and what the human can do: look for sockets themselves, or give a smaller
+    folder - read-only is no way out (a socket is reached through a read-only mount too)."""
+    directory = short_dir("sbw-")
+    try:
+        monkeypatch.setattr(s, "SOCKET_SCAN_ENTRIES", 1)
+        (directory / "x").touch()
+        (directory / "y").touch()
+        text = s.check_sockets_below(directory, "Workspace", lambda text: None)
+        assert "could not be ruled out" in text and f"find {directory} -type s" in text
+        assert "smaller folder" in text and "read-only" in text and "12 folders" not in text
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
 def test_check_launcher_location(scenario, tmp_path):
     """Review 5 M2: what a sandbox gets writable that lies in or holds the launcher (a checkout, a venv) lets the
     agent change the code that runs on the host. You decide: given, with that warning."""
@@ -15132,7 +15661,7 @@ def test_nested(scenario):
 def test_nested_reserved_ids(scenario):
     ids = s.nested_reserved_ids()
     if scenario == "happy":
-        assert ids == [1, 2, 950]
+        assert ids == [1, 2, 950, 951]
     elif scenario == "sad":
         assert 0 not in ids  # the agent's own ID is never reserved: it stays the owner of what it writes
     else:
@@ -15201,7 +15730,7 @@ def test_nested_files(scenario, nested_devices_present):
 def test_nested_plan(scenario, nested_devices_present):
     if scenario == "happy":
         plan = s.nested_plan(s.parse_args(["claude", "--nested-containers"]))
-        assert plan["reserved_ids"] == [1, 2, 950] and plan["capabilities_added"] == ["SETFCAP"]
+        assert plan["reserved_ids"] == [1, 2, 950, 951] and plan["capabilities_added"] == ["SETFCAP"]
     elif scenario == "sad":
         assert s.nested_plan(s.parse_args(["claude"])) is None
     else:
@@ -15835,6 +16364,30 @@ def test_check_services(scenario, tmp_path, monkeypatch):
             s.check_services(a)
 
 
+def test_check_mcp_services(scenario, tmp_path, capsys):
+    a = s.parse_args(["claude", "--mcp", "frida", "--mcp-service", "frida:FRIDA_ADB_SERVER=android-emulator:5039"])
+    emulator = {"name": "android-emulator", "ports": [5555, 5554, 5550, 5039]}
+    if scenario == "happy":  # the service and its port are the start's: the link said, a.mcp_links set
+        a.services = [emulator]
+        assert s.check_mcp_services(a)["frida"]["port"] == 5039 and a.mcp_links
+        assert "reaches android-emulator:5039 of this start" in capsys.readouterr().err
+    elif scenario == "sad":  # no such service, or a port it does not name
+        a.services = []
+        with pytest.raises(ValueError, match="is not a service of this start"):
+            s.check_mcp_services(a)
+        a.services = [{**emulator, "ports": [5555]}]
+        with pytest.raises(ValueError, match="none of its ports"):
+            s.check_mcp_services(a)
+    else:  # none given: nothing; a probe has none; two links for one server refused
+        assert s.check_mcp_services(s.parse_args(["claude"])) == {}
+        a.services, a.probe = [emulator], True
+        with pytest.raises(ValueError, match="for an agent's start"):
+            s.check_mcp_services(a)
+        a.probe, a.mcp_service = False, [*a.mcp_service, "frida:OTHER=android-emulator:5555"]
+        with pytest.raises(ValueError, match="one link per server"):
+            s.check_mcp_services(a)
+
+
 def test_variant_base(scenario, tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     variant = tmp_path / "sandbox-ai" / "images" / "py"
@@ -15877,9 +16430,9 @@ def test_check_browser(scenario, monkeypatch):
         a.services = []
         with pytest.raises(ValueError, match="Podman backend"):
             s.check_browser(a)
-        a = s.parse_args(["claude", "--browser", "firefox", "--browser-control", "both"])
+        a = s.parse_args(["claude", "--browser", "chromium", "--browser-tor-security", "safer"])
         a.services = []
-        with pytest.raises(ValueError, match="needs Chromium"):
+        with pytest.raises(ValueError, match="has none"):
             s.check_browser(a)
     else:  # none: nothing loaded; an option of the browser without it is refused
         a = s.parse_args(["claude"])
@@ -15887,6 +16440,22 @@ def test_check_browser(scenario, monkeypatch):
         a = s.parse_args(["claude", "--browser-profile", "session"])
         with pytest.raises(ValueError, match="add --browser"):
             s.check_browser(a)
+
+
+def test_browser_session_files(scenario):
+    """browser_mcp.py goes into the session folder only when the harness gets sandbox-browser (Firefox or Tor Browser
+    that the agent drives); Chromium's agent control is the Playwright server's, and no browser has no file."""
+    if scenario == "happy":
+        a = argparse.Namespace(browser="firefox", browser_control="agent", browser_container={"name": "browser"})
+        assert s.browser_session_files(a) == {"browser_mcp.py": (ROOT / "sandbox/browser_mcp.py").read_text()}
+    elif scenario == "sad":
+        a = argparse.Namespace(browser="chromium", browser_control="agent", browser_container={"name": "browser"})
+        assert s.browser_session_files(a) == {}
+    else:  # Firefox the human alone drives, or no browser container at all
+        assert s.browser_session_files(argparse.Namespace(browser="firefox", browser_control="human",
+                                                          browser_container={"name": "browser"})) == {}
+        assert s.browser_session_files(argparse.Namespace(browser="firefox", browser_control="agent",
+                                                          browser_container=None)) == {}
 
 
 def test_load_cairn_module(scenario):
@@ -15963,6 +16532,56 @@ def test_mcp_update_fixes(scenario, monkeypatch):
         assert "--unsigned" not in command and not fix["unsigned"] and "signed catalog" in fix["missing"]
     else:
         assert command[-1] == "--unsigned" and fix["unsigned"] and "unsigned catalog" in fix["missing"]
+
+
+def test_mcp_switch_fixes(scenario, monkeypatch):
+    """An egress-all server of the start whose target is yours: the fixes mcp.switch_fixes gives for the start's
+    servers (a linked one left out: targets for its start already); none without --mcp, or from an answer that is
+    not a list."""
+    asked = []
+
+    class Fake:
+        @staticmethod
+        def definitions(project=None):
+            return {"frida": {"image": "x"}}
+
+        @staticmethod
+        def switch_fixes(servers, names):
+            asked.append(names)
+            return "nonsense" if scenario == "sad" else [{"id": "mcp-network:frida", "verdict": "offered"}]
+
+        @staticmethod
+        def start_links(a):
+            return {"frida": {}}
+    monkeypatch.setattr(s, "load_mcp_module", lambda: Fake)
+    if scenario == "happy":
+        assert s.mcp_switch_fixes(s.parse_args(["claude", "--mcp", "frida"])) == [
+            {"id": "mcp-network:frida", "verdict": "offered"}]
+        assert asked == [["frida"]]
+    elif scenario == "sad":
+        assert s.mcp_switch_fixes(s.parse_args(["claude", "--mcp", "frida"])) == []
+    else:  # linked to a service of the start, or no --mcp: nothing asked
+        assert s.mcp_switch_fixes(s.parse_args(["claude", "--mcp", "frida", "--mcp-service",
+                                                "frida:V=svc:1"])) == []
+        assert s.mcp_switch_fixes(s.parse_args(["claude"])) == [] and asked == []
+
+
+def test_offer_network_switch(scenario, monkeypatch, capsys):
+    """The start's offer of the switch: taken on a yes (the command run, True), said with its command on a no, never
+    in a dry run."""
+    item = {"id": "mcp-network:frida", "name": "frida", "verdict": "offered", "missing": "MCP server frida reaches "
+            "the whole internet but needs only 10.0.0.5:27042", "commands": [["sandbox-ai", "mcp", "set", "frida"]]}
+    monkeypatch.setattr(s, "mcp_switch_fixes", lambda a, mcp=None: [item])
+    ran = []
+    a = s.parse_args(["claude", "--mcp", "frida", *(["--dry-run"] if scenario == "edge" else [])])
+    changed = s.offer_network_switch(a, None, ["frida"], {}, terminal=True, read=lambda q: "n" if scenario == "sad"
+                                     else "", run=lambda command: ran.append(command) or (0, []))
+    if scenario == "happy":
+        assert changed is True and ran == [item["commands"][0]]
+    elif scenario == "sad":
+        assert changed is False and ran == [] and "sandbox-ai mcp set frida keeps it to that" in capsys.readouterr().err
+    else:
+        assert changed is False and ran == []
 
 
 def test_mcp_update_notes(scenario, monkeypatch):
@@ -16067,6 +16686,21 @@ def test_bare_optional(scenario):
         assert not s.bare_optional(s.option_actions()["--workspace"], ["--workspace"], 1)
     else:  # "--" ends the options: no value
         assert s.bare_optional(action, ["--browser", "--", "-p"], 1)
+
+
+def test_log_tor_browser(scenario):
+    """With Tor Browser (proxy.json "tor_browser") the connection log says once that it passes the proxy by."""
+    logged = []
+    server = types.SimpleNamespace(log=logged.append)
+    if scenario == "happy":
+        assert s.RUNTIME.log_tor_browser(server, {"tor_browser": {"socks_port": 9150}}) is True
+        assert logged[0]["event"] == "tor-browser" and logged[0]["inspected"] is False
+        assert logged[0]["socks"] == "127.0.0.1:9150" and "not inspected" in logged[0]["note"]
+    elif scenario == "sad":  # no Tor Browser: nothing said
+        assert s.RUNTIME.log_tor_browser(server, {}) is False and not logged
+    else:  # a damaged port: said without it
+        assert s.RUNTIME.log_tor_browser(server, {"tor_browser": {"socks_port": True}}) is True
+        assert logged[0]["socks"] is None
 
 
 def test_share_browser_ca(scenario, tmp_path):
@@ -18200,7 +18834,8 @@ def test_dsh_session_browser(scenario, monkeypatch):
     """DSH's web UI goes to the session browser only for a DSH web start with a browser the human sees."""
     a = s.parse_args(["dsh", "--browser"])
     a.browser_container = "agent-x-service-browser"
-    monkeypatch.setattr(s, "load_browser_module", lambda: types.SimpleNamespace(human_sees=lambda a: True))
+    monkeypatch.setattr(s, "load_browser_module", lambda: types.SimpleNamespace(
+        human_sees=lambda a: True, is_tor_browser=lambda a: getattr(a, "browser", None) == "torbrowser"))
     if scenario == "happy":
         assert s.dsh_session_browser(a)
     elif scenario == "sad":  # another agent, or no browser
@@ -18213,6 +18848,9 @@ def test_dsh_session_browser(scenario, monkeypatch):
         d = s.parse_args(["dsh", "--browser", "--", "headless", "do it"])
         d.browser_container = "agent-x-service-browser"
         assert not s.dsh_session_browser(d)
+        e = s.parse_args(["dsh", "--browser", "torbrowser"])  # (Tor Browser reaches nothing of the pod's loopback)
+        e.browser_container = "agent-x-service-browser"
+        assert not s.dsh_session_browser(e)
 
 
 def test_session_browser_opener(scenario, monkeypatch):
@@ -18418,6 +19056,27 @@ def test_unless_outlived(scenario):
     else:
         a.sandbox_outlived = None
         assert s.unless_outlived(a, lambda x: x * 2, 21) == 42
+
+
+def test_keep_ended_answers(scenario, tmp_path, monkeypatch):
+    kept = []
+    fake = SimpleNamespace(keep_ended=kept.append)
+    monkeypatch.setattr(s, "load_approvals_module", lambda: fake)
+    directory = tmp_path / "run"
+    if scenario == "happy":  # a run with an approvals folder: what it asked and what was answered is written down
+        (directory / "approvals").mkdir(parents=True)
+        s.keep_ended_answers(SimpleNamespace(control_dir=directory))
+        assert kept == [directory]
+    elif scenario == "sad":  # a failing write never stops the run's end
+        (directory / "approvals").mkdir(parents=True)
+        monkeypatch.setattr(s, "load_approvals_module", lambda: (_ for _ in ()).throw(OSError("disk full")))
+        assert s.keep_ended_answers(SimpleNamespace(control_dir=directory)) is None
+    else:  # no control directory, or one without questions: nothing is read
+        s.keep_ended_answers(SimpleNamespace(control_dir=None))
+        s.keep_ended_answers(SimpleNamespace())
+        directory.mkdir()
+        s.keep_ended_answers(SimpleNamespace(control_dir=directory))
+        assert kept == []
 
 
 def test_remove_tree(scenario, tmp_path):
@@ -21592,6 +22251,14 @@ def test_image_fix_item(scenario, tmp_path):
         assert s.image_fix_item(a, "claude", a.image)["verdict"] == "manual"  # built where that Podman runs
 
 
+def _terms_module():
+    """mcp_terms.py as it is (the license terms of a catalog entry), for the stand-in of mcp.py."""
+    spec = importlib.util.spec_from_file_location("sandbox_mcp_terms_contracts", ROOT / "sandbox" / "mcp_terms.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _catalog_mcp(entries, pending=()):
     """mcp.py stood in for: its catalogs' ENTRIES ([(prefix, entry)]), PENDING the names without a signed image."""
     class Builder:
@@ -21608,14 +22275,15 @@ def _catalog_mcp(entries, pending=()):
                            for m in entry.get("mounts", [])], "env": list(env)}
     return SimpleNamespace(catalog_entries=lambda: (entries, []), build_module=lambda: Builder,
                            start_mounts=lambda a: {}, catalog_label=lambda where: "the catalog",
-                           definition_from_entry=definition,
+                           terms_module=lambda: _terms_module(), definition_from_entry=definition,
                            folders_text=lambda name, planned: "; ".join(
                                f"{m['target']}: " + ("the start's workspace" if m["host"] == "@workspace" else m["host"])
                                for m in planned["mounts"]))
 
 
-def test_mcp_fixes(scenario, monkeypatch):
+def test_mcp_fixes(scenario, monkeypatch, tmp_path):
     monkeypatch.setattr(s, "mcp_mode_refusal", lambda a, name, definition: None)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))  # (where an acceptance of license terms is kept)
     a = SimpleNamespace(podman_url=None, mcp_mount=[], mode="medium")
     signed, unsigned = {"state": "good"}, {"state": "none"}
     if scenario == "happy":
@@ -21626,6 +22294,20 @@ def test_mcp_fixes(scenario, monkeypatch):
         assert time_fix["verdict"] == "offered" and "signed catalog" in time_fix["title"]
         assert jadx["commands"] == [["sandbox-ai", "mcp", "add", "jadx", "--build", "--yes"]]
         assert jadx["unsigned"] and jadx["security"] and s.FIXES.judge([jadx], "high")[0]["verdict"] == "refused"
+        # an entry whose license has terms (CodeQL): a license question of its own until they are accepted - once
+        terms = {"build_only": True, "name": "Some Terms", "url": "https://example.org/terms", "summary": "Open source only.",
+                 "accept_env": "SOME_TERMS_ACCEPTED", "accept_value": "1"}
+        entry = {"name": "codeql", "network": "none", "_signature": signed, "terms": terms,
+                 "env": [{"name": "SOME_TERMS_ACCEPTED", "required": True}]}
+        mcp = _catalog_mcp([("mcp", entry)], pending=("codeql",))
+        (asked_fix,) = s.mcp_fixes(a, mcp, ["codeql"])
+        assert asked_fix["terms"] and asked_fix["choice"] == "license:mcp:codeql"
+        assert asked_fix["commands"] == [["sandbox-ai", "mcp", "add", "codeql", "--build", "--yes", "--accept-terms"]]
+        assert "https://example.org/terms" in asked_fix["security"] and "Open source only." in asked_fix["security"]
+        mcp.terms_module().record(mcp.terms_module().checked(entry), "codeql", "asked")
+        (kept_fix,) = s.mcp_fixes(a, mcp, ["codeql"])
+        assert not kept_fix["terms"] and kept_fix["commands"] == [["sandbox-ai", "mcp", "add", "codeql", "--build",
+                                                                   "--yes"]]
     elif scenario == "sad":
         mcp = _catalog_mcp([("mcp", {"name": "two", "_signature": signed}), ("hub", {"name": "two", "_signature": signed}),
                             ("mcp", {"name": "bad", "digest": "sha256:x", "_signature": {"state": "bad"}})])
@@ -21722,6 +22404,63 @@ def test_login_fix(scenario, tmp_path, monkeypatch):
             assert s.login_fix(s.parse_args(["codex", "--workspace", str(tmp_path), *options])) is None, options
         monkeypatch.setattr(s, "login_state", lambda agent: ("store", "expired"))
         assert "an expired claude login" in s.login_fix(s.parse_args(["claude", "--workspace", str(tmp_path)]))["missing"]
+
+
+def test_added_login_problems(scenario, tmp_path, monkeypatch):
+    """The logins of the agents a start adds (--with, --helper) that the host lacks."""
+    monkeypatch.setattr(s, "login_state", lambda agent: ("host", "missing"))
+    if scenario == "happy":
+        a = s.parse_args(["claude", "--workspace", str(tmp_path), "--with", "codex", "--helper", "qwen"])
+        assert s.added_login_problems(a) == [("codex", "--with", "host", "missing"),
+                                             ("qwen", "--helper", "host", "missing")]
+    elif scenario == "sad":
+        monkeypatch.setattr(s, "login_state", lambda agent: ("store", None))
+        assert s.added_login_problems(s.parse_args(["claude", "--workspace", str(tmp_path), "--with", "codex"])) == []
+    else:  # its model comes another way, or it has no login of its own
+        for options in (["--with", "codex", "--offline"], ["--with", "codex", "--no-auth"], ["--with", "goose"],
+                        ["--helper", "claude"]):
+            assert s.added_login_problems(s.parse_args(["claude", "--workspace", str(tmp_path), *options])) == []
+
+
+def test_added_login_fixes(scenario, tmp_path, monkeypatch):
+    monkeypatch.setattr(s, "login_state", lambda agent: ("store", "missing" if scenario != "edge" else "expired"))
+    if scenario == "sad":
+        assert s.added_login_fixes(s.parse_args(["claude", "--workspace", str(tmp_path)])) == []
+        return
+    (item,) = s.added_login_fixes(s.parse_args(["claude", "--workspace", str(tmp_path), "--with", "codex"]))
+    assert item["id"] == "login:codex" and item["needed"] is False and item["terminal"]
+    assert item["missing"] == ("sandbox-ai's login store has " + ("no" if scenario == "happy" else "an expired")
+                               + " codex login (--with codex)")
+
+
+def test_models_note(scenario, tmp_path, capsys, monkeypatch):
+    """Where each agent's model runs, said at a start with --llm and several agents."""
+    a = s.parse_args(["claude", "--workspace", str(tmp_path), "--with", "codex"])
+    monkeypatch.setattr(s, "agents_models", lambda _a: [{"agent": "claude", "kind": "lead", "where": "x"},
+                                                        {"agent": "codex", "kind": "companion", "where": "y"}])
+    if scenario == "happy":
+        a.llm = "loc"
+        s.models_note(a)
+        assert "where each agent's model runs: claude (lead) x; codex (companion) y" in capsys.readouterr().err
+    elif scenario == "sad":
+        s.models_note(a)  # (no --llm: nothing to say)
+        assert capsys.readouterr().err == ""
+    else:
+        a.llm, a.dry_run = "loc", True
+        s.models_note(a)  # (a dry run says it in its plan)
+        assert capsys.readouterr().err == ""
+
+
+def test_refusal_ahead(scenario, tmp_path):
+    """A refusal no fix lifts, for a start whose refusal carried fixes: said before them."""
+    if scenario == "happy":
+        assert s.refusal_ahead(s.parse_args(["claude", "--workspace", str(tmp_path), "--with", "codex"])) is None
+    elif scenario == "sad":
+        a = s.parse_args(["opencode", "--workspace", str(tmp_path), "--with", "opencode2"])
+        assert "one of them per sandbox" in str(s.refusal_ahead(a))
+    else:
+        a = s.parse_args(["claude", "--workspace", str(tmp_path), "--helper", "goose"])
+        assert "Goose has no login" in str(s.refusal_ahead(a))
 
 
 def test_git_login_fixes(scenario, monkeypatch):
@@ -22060,6 +22799,96 @@ def test_recorded_reach(scenario, monkeypatch, tmp_path):
         assert s.recorded_reach(a) == [{"kind": "nothing", "what": "--offline", "source": "option"}]
 
 
+# --- the security mode changed during the run (sandbox-ai mode): the firewall's mode chain and its base -------------
+
+MODE_START = {"all": False, "nets": ["203.0.113.0/24"], "https": ["192.0.2.10/32", "198.51.100.7/32"],
+              "tcp": [["10.0.0.5", 5432]], "dns": ["192.0.2.53"], "loopback": [8080],
+              "passes": ["ct status dnat ip daddr 127.0.0.1 tcp dport 3128"], "log": False}
+
+
+def test_firewall_passes(scenario):
+    if scenario == "happy":
+        passes = s.firewall_passes({"port": 3128}, "meta mark 0x77", "192.0.2.1")
+        rules = s.firewall_rules([], [], proxy={"port": 3128, "loopback": []}, vpn_mark="meta mark 0x77",
+                                 machine_host="192.0.2.1")
+        assert len(passes) == 5 and all(f"  {rule} accept" in rules for rule in passes)
+        assert all(rt.MODE_PASS.fullmatch(rule) for rule in passes)  # the supervisor repeats each in its mode chain
+    elif scenario == "sad":
+        with pytest.raises(ValueError):
+            s.firewall_passes(machine_host="not-an-address")
+    else:  # no proxy, no VPN: neighbour discovery alone
+        assert s.firewall_passes() == [
+            "ip6 hoplimit 255 icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert }"]
+
+
+def test_start_mode_base(scenario):
+    a = s.parse_args(["claude", "--allow", "203.0.113.0/24", "--allow-tcp", "10.0.0.5:5432"])
+    hosts = {"api.anthropic.com": ["192.0.2.10"]}
+    if scenario == "happy":
+        base = s.start_mode_base(a, hosts, True)
+        assert base["nets"] == ["203.0.113.0/24"] and "192.0.2.10/32" in base["https"]
+        assert base["tcp"] == [["10.0.0.5", 5432]] and base["all"] is False
+        a.log_dir = None  # (no log directory: the firewall keeps no denied sets, and the mode chain adds to none)
+        assert base["log"] is bool(s.parse_args(["claude"]).log_dir) and s.start_mode_base(a, hosts, True)["log"] is False
+        assert rt.mode_base(base)["passes"] == base["passes"]  # as the supervisor takes it
+    elif scenario == "sad":  # without the connection proxy, for a probe: the mode changes with a restart only
+        assert s.start_mode_base(a, hosts, False) is None
+        a.probe = True
+        assert s.start_mode_base(a, hosts, True) is None
+    else:  # a VPN's match the mode chain cannot repeat: no base
+        a.vpn_mark = "meta mark 0x77; accept"
+        assert s.start_mode_base(a, hosts, True) is None
+
+
+def test_mode_base(scenario):
+    if scenario == "happy":
+        base = rt.mode_base({**MODE_START, "nets": ["203.0.113.7/24"], "tcp": [["10.0.0.5", 5432], ["10.0.0.5", 5432]]})
+        assert base["nets"] == ["203.0.113.0/24"] and base["tcp"] == [["10.0.0.5", 5432]]
+        assert base["passes"] == MODE_START["passes"] and base["log"] is False
+    elif scenario == "sad":
+        for bad in (None, {"tcp": [["10.0.0.5", 0]]}, {"passes": ["accept; flush ruleset"]}, {"nets": "all"}):
+            with pytest.raises(ValueError):
+                rt.mode_base(bad)
+    else:
+        assert rt.mode_base({}) == {"all": False, "nets": [], "https": [], "tcp": [], "dns": [], "loopback": [],
+                                    "passes": [], "log": False}
+
+
+def test_mode_base_within(scenario):
+    start = rt.mode_base(MODE_START)
+    if scenario == "happy":
+        kept = rt.mode_base_within({"https": ["192.0.2.10/32"], "passes": ["meta mark 0x1"]}, start)
+        assert kept["https"] == ["192.0.2.10/32"] and kept["nets"] == [] and kept["passes"] == start["passes"]
+    elif scenario == "sad":  # anything the start did not open: a laxer mode's network comes as an allow request
+        for more in ({"all": True}, {"https": ["198.51.100.8/32"]}, {"nets": ["0.0.0.0/0"]}, {"dns": ["1.1.1.1"]},
+                     {"loopback": [9090]}, {"tcp": [["10.0.0.5", 22]]}):
+            with pytest.raises(ValueError):
+                rt.mode_base_within(more, start)
+    else:  # a start with every destination open can be narrowed to anything
+        everything = rt.mode_base({"all": True})
+        assert rt.mode_base_within({"https": ["192.0.2.10/32"]}, everything)["all"] is False
+        assert rt.mode_base_within({"all": True}, everything)["all"] is True
+
+
+def test_mode_rules(scenario):
+    start, state = rt.mode_base(MODE_START), {"nets": set(), "https": {"203.0.113.77/32"}, "tcp": set(), "dns": set()}
+    chain = "add rule inet agent_sandbox mode "
+    if scenario == "happy":
+        lines = rt.mode_rules(rt.mode_base_within({"https": ["192.0.2.10/32"]}, start), state, start).splitlines()
+        assert lines == ["flush chain inet agent_sandbox mode",
+                         chain + "ct status dnat ip daddr 127.0.0.1 tcp dport 3128 return",
+                         chain + "ip daddr 203.0.113.77/32 tcp dport 443 return",
+                         chain + "ip daddr 192.0.2.10/32 tcp dport 443 return", chain + "drop"]
+    elif scenario == "sad":
+        with pytest.raises(ValueError):
+            rt.mode_rules(rt.mode_base_within({}, start), {"nets": {"nope"}, "https": set(), "tcp": set()}, start)
+    else:  # as the run started (or every destination): an empty chain
+        assert rt.mode_rules(None, state, start) == "flush chain inet agent_sandbox mode\n"
+        everything = rt.mode_base({"all": True})
+        assert rt.mode_rules(rt.mode_base_within({"all": True}, everything), state, everything) == \
+            "flush chain inet agent_sandbox mode\n"
+
+
 # --- the agent's intro (intro.py): /sandbox/session/INTRO.md and the line that names it -----------------------------
 # (The suite's starts go without it - conftest.py's SANDBOX_AI_INTRO=0 -: each contract here says which start it means.)
 
@@ -22176,3 +23005,1906 @@ def test_codex_own_instructions(scenario, tmp_path):
         assert s.codex_own_instructions(home) is None
         (home / ".codex/config.toml").write_text('developer_instructions = "  "\n')
         assert s.codex_own_instructions(home) is None
+
+
+# --- a companion added while the sandbox runs (agents_live.py) -------------------------------------------------------
+
+def live_record(**changes):
+    return {"backend": "podman", "image_agents": ["claude", "codex", "opencode"], "rule_hooks": False, **changes}
+
+
+def test_live_companion_refusal(scenario):
+    a = s.parse_args(["claude", "--with", "codex"])
+    if scenario == "happy":
+        assert s.live_companion_refusal(a, "codex", live_record()) is None
+    elif scenario == "sad":  # a managed configuration, another image, another backend, rule hooks, an older run
+        assert "read-only configuration" in s.live_companion_refusal(s.parse_args(["claude", "--with", "hermes"]),
+                                                                      "hermes", live_record())
+        assert "not Codex" in s.live_companion_refusal(a, "codex", live_record(image_agents=["claude"]))
+        assert "Podman" in s.live_companion_refusal(a, "codex", live_record(backend="bwrap"))
+        assert "rules hold" in s.live_companion_refusal(a, "codex", live_record(rule_hooks=True))
+    else:
+        assert "older sandbox-ai" in s.live_companion_refusal(a, "codex", live_record(image_agents=None))
+
+
+def test_live_companion_environment(scenario):
+    if scenario == "happy":
+        env = s.live_companion_environment(s.parse_args(["claude", "--with", "codex"]), "codex")
+        assert all(env[k] == v for k, v in s.TELEMETRY_ENV["codex"]["off"].items())
+        assert env["SANDBOX_AI_COMPANIONS"] == "codex"
+    elif scenario == "sad":  # nothing of the lead's own arguments, no danger switch unasked
+        env = s.live_companion_environment(s.parse_args(["codex", "--with", "claude"]), "claude")
+        assert "IS_SANDBOX" not in env
+    else:  # OpenCode: its configuration layer with telemetry off; skip-permissions its own switch
+        env = s.live_companion_environment(s.parse_args(["claude", "--with", "opencode",
+                                                         "--dangerously-skip-permissions"]), "opencode")
+        assert json.loads(env["OPENCODE_CONFIG_CONTENT"]) == s.OPENCODE_TELEMETRY_CONFIG
+        assert env["OPENCODE_PERMISSION"] == '{"*":"allow"}'
+
+
+def test_prepare_live_companion_home(scenario, tmp_path, monkeypatch):
+    home, source = tmp_path / "home", tmp_path / "auth.json"
+    home.mkdir()
+    source.write_text("{}")
+    monkeypatch.setattr(s, "auth_sources", lambda agent: [(source, s.AUTH_TARGETS[agent])])
+    if scenario == "happy":  # its defaults, never a login copied in (only a start writes a refreshed one back)
+        assert s.prepare_live_companion_home(s.parse_args(["claude", "--with", "codex"]), "codex", home) == "missing"
+        assert not (home / ".codex/auth.json").exists()
+        assert 'sandbox_mode = "danger-full-access"' in (home / ".codex/config.toml").read_text()
+    elif scenario == "sad":
+        assert s.prepare_live_companion_home(s.parse_args(["claude", "--with", "codex", "--no-auth"]), "codex",
+                                             home) == "none"
+    else:  # one of its own in the HOME is kept
+        (home / ".codex").mkdir()
+        (home / ".codex/auth.json").write_text('{"own": 1}')
+        assert s.prepare_live_companion_home(s.parse_args(["claude", "--with", "codex"]), "codex", home) == "kept"
+        assert json.loads((home / ".codex/auth.json").read_text()) == {"own": 1}
+
+
+def test_live_companion_prelude(scenario):
+    if scenario == "happy":
+        lines = s.live_companion_prelude(s.parse_args(["claude", "--with", "codex"]), "codex")
+        assert "if codex -c " in lines[0] and "login --device-auth" in lines[0] and '"$0"' not in lines[0]
+    elif scenario == "sad":
+        assert s.live_companion_prelude(s.parse_args(["claude", "--with", "codex", "--no-auth"]), "codex") == []
+    else:
+        assert s.live_companion_prelude(s.parse_args(["codex", "--with", "claude"]), "claude") == []
+
+
+# --- MCP revisions 2025-11-25 and 2026-07-28 (docs/design/mcp-protocol-2026.md; tests/test_mcp_protocol_revisions.py,
+# tests/test_mcp_requests_remembered.py) ----------------------------------------------------------------------------
+
+def test_mcp_modern(scenario):
+    meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}
+    if scenario == "happy":  # the version in params._meta
+        assert rt.mcp_modern({"method": "tools/list", "params": {"_meta": meta}})
+    elif scenario == "sad":  # a handshake-era request, an older version
+        assert not rt.mcp_modern({"method": "tools/list", "params": {}})
+        assert not rt.mcp_modern({"params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2025-11-25"}}})
+    else:  # no params object, a version that is no string
+        assert not rt.mcp_modern({"params": []}) and not rt.mcp_modern({"params": {"_meta": {
+            "io.modelcontextprotocol/protocolVersion": 2026}}}) and not rt.mcp_modern(None)
+
+
+def test_server_request_reason(scenario):
+    if scenario == "happy":  # a URL elicitation names its host
+        text = rt.server_request_reason("bank", "elicitation/create", {"mode": "url", "url": "https://login.example/"})
+        assert "login.example" in text and "browser" in text
+    elif scenario == "sad":  # an unknown method: said as it is
+        assert rt.server_request_reason("bank", "x/y", {}).endswith("asks the agent's side: x/y")
+    else:  # sampling with every server's context, odd params
+        text = rt.server_request_reason("bank", "sampling/createMessage", {"messages": [{}], "includeContext":
+                                                                           "allServers", "maxTokens": 5})
+        assert "every server" in text and "5 tokens" in text
+        assert rt.server_request_reason("bank", "roots/list", None).startswith("the MCP server bank asks")
+
+
+def test_plain_url_host(scenario):
+    if scenario == "happy":
+        assert rt.plain_url_host("https://Login.Example./a?b=c") == "login.example"
+    elif scenario == "sad":  # parsers read these differently, or they are no web page
+        for url in ("https://a.example\\@b.example/", "https://a@b.example/", "javascript:x", "https://a .example/"):
+            assert rt.plain_url_host(url) is None, url
+    else:
+        assert rt.plain_url_host(None) is None and rt.plain_url_host("https://" + "a" * 5000) is None
+
+
+def test_server_request_entry(scenario):
+    if scenario == "happy":
+        assert rt.server_request_entry("bank", "elicitation/create", {"mode": "url", "url": "https://l.example/"}) \
+            == "mcp:bank:elicitation/create@l.example"
+    elif scenario == "sad":  # a method that is no server request, a URL not named exactly
+        assert rt.server_request_entry("bank", "tools/call", {}) is None
+        assert rt.server_request_entry("bank", "elicitation/create", {"mode": "url", "url": "https://a@b/"}) is None
+    else:  # sampling and roots: the kind only; a server name that is no name
+        assert rt.server_request_entry("bank", "roots/list", None) == "mcp:bank:roots/list"
+        assert rt.server_request_entry("-bad name", "roots/list", {}) is None
+
+
+def test_server_own_rules(scenario, monkeypatch):
+    rules = {"version": 1, "mcp": [{"id": "x-command", "server": "x64dbg", "tool": "ExecuteDebuggerCommand",
+                                    "decision": "ask"}],
+             "untrusted": [{"id": "x-results", "server": "x64dbg", "tool": "*"}]}
+    servers = {"dbg": {"image": "x@sha256:" + "a" * 64, "own_rules": rules}, "plain": {"image": "y"}}
+    fake = SimpleNamespace(start_servers=lambda a: servers,
+                           endpoints_module=lambda: SimpleNamespace(rules_for=lambda r, name: {
+                               **r, "mcp": [{**i, "server": name} for i in r["mcp"]]}))
+    monkeypatch.setattr(s, "load_mcp_module", lambda: fake)
+    if scenario == "happy":  # a server's own rules, naming it as it is named here
+        found = s.server_own_rules(SimpleNamespace(mcp=["dbg", "plain"]))
+        assert [name for name, _ in found] == ["dbg"] and found[0][1]["mcp"][0]["server"] == "dbg"
+    elif scenario == "sad":  # a server without own rules, an unknown one
+        assert s.server_own_rules(SimpleNamespace(mcp=["plain", "gone"])) == []
+    else:  # no MCP servers at all: the MCP module is not even loaded
+        monkeypatch.setattr(s, "load_mcp_module", lambda: pytest.fail("loaded"))
+        assert s.server_own_rules(SimpleNamespace()) == [] and s.server_own_rules(SimpleNamespace(mcp=[])) == []
+
+
+def test_keep_at_stop_default(scenario, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    path = tmp_path / "sandbox-ai" / "defaults.json"
+    path.parent.mkdir(parents=True)
+    if scenario == "happy":
+        path.write_text(json.dumps({"version": 1, "keep_at_stop": "save"}))
+        assert s.keep_at_stop_default() == "save"
+    elif scenario == "sad":  # no file: ask
+        assert s.keep_at_stop_default() == "ask"
+    else:  # a value it does not know, or a damaged file: ask (never save unasked by mistake)
+        path.write_text(json.dumps({"version": 1, "keep_at_stop": "always"}))
+        assert s.keep_at_stop_default() == "ask"
+        path.write_text("{not json")
+        assert s.keep_at_stop_default() == "ask"
+
+
+def test_again_at_resume_default(scenario, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    path = tmp_path / "sandbox-ai" / "defaults.json"
+    path.parent.mkdir(parents=True)
+    if scenario == "happy":
+        path.write_text(json.dumps({"version": 1, "again_at_resume": "yes"}))
+        assert s.again_at_resume_default() == "yes"
+    elif scenario == "sad":  # no file: ask
+        assert s.again_at_resume_default() == "ask"
+    else:  # a value it does not know, or a damaged file: ask (never released again unasked by mistake)
+        path.write_text(json.dumps({"version": 1, "again_at_resume": "always"}))
+        assert s.again_at_resume_default() == "ask"
+        path.write_text("{not json")
+        assert s.again_at_resume_default() == "ask"
+
+
+def test_load_keep_module(scenario, monkeypatch):
+    monkeypatch.setitem(sys.modules, s.__name__, s)  # as when it runs (python -I agent_sandbox.py: __main__)
+    keep = s.load_keep_module()
+    if scenario == "happy":  # its net uses this launcher: none loaded twice
+        assert keep.module("net").launcher() is s
+    elif scenario == "sad":  # a fresh module each time: no state left from another run's question
+        assert s.load_keep_module() is not keep
+    else:
+        assert keep.SETTINGS == s.KEEP_AT_STOP
+
+
+def test_keep_at_end(scenario, tmp_path, monkeypatch):
+    asked, remembered = [], []
+    monkeypatch.setattr(s, "load_keep_module", lambda: SimpleNamespace(
+        at_end=lambda d: asked.append(d) or "done", remember_at_end=lambda d: remembered.append(d) or []))
+    a = SimpleNamespace(tmux_socket_dir=None, mcp_socket_dir=None, probe=False, control_dir=tmp_path)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(sys, "stdout", SimpleNamespace(isatty=lambda: True, write=lambda t: None, flush=lambda: None))
+    if scenario == "happy":  # a terminal start that ran: asked there
+        assert s.keep_at_end(a, 0) == "done" and asked == [tmp_path]
+    elif scenario == "sad":  # a session (tmux's terminal), an MCP server, a probe, a start that did not run: never
+        for other in (dict(tmux_socket_dir="/t"), dict(mcp_socket_dir="/m"), dict(probe=True)):
+            assert s.keep_at_end(SimpleNamespace(**{**vars(a), **other}), 0) is None
+        assert s.keep_at_end(a, None) is None and asked == []
+        # User 2026-12-01 (new network approvals lost at a restart): a session whose agent ended by itself was asked
+        # nothing and kept nothing - what its run released for the run is kept for its next resume, asked there.
+        assert remembered == [tmp_path], "a session only, no question and no terminal needed"
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: False))
+        remembered.clear()
+        assert s.keep_at_end(SimpleNamespace(**{**vars(a), "tmux_socket_dir": "/t"}), 0) is None
+        assert remembered == [tmp_path]
+        assert s.keep_at_end(SimpleNamespace(**{**vars(a), "tmux_socket_dir": "/t"}), None) is None
+        assert remembered == [tmp_path], "a start that did not run: nothing"
+    else:  # Ctrl-C at the question: nothing saved, the end of the run goes on
+        def interrupted(directory):
+            raise KeyboardInterrupt
+        monkeypatch.setattr(s, "load_keep_module", lambda: SimpleNamespace(at_end=interrupted))
+        assert s.keep_at_end(a, 0) is None
+
+
+# --- the publish check (runtime.publish_request): what the agent publishes through an API ---------------------------
+
+class FakeTextChecker:
+    """A stand-in for runtime.TextChecker: CHECKED hosts, FOUND findings, or FAILS."""
+
+    def __init__(self, checked=True, found=(), fails=None):
+        self.checked_, self.found, self.fails, self.asked = checked, list(found), fails, []
+
+    def checked(self, host):
+        if self.fails:
+            raise ValueError(self.fails)
+        return self.checked_
+
+    def ask(self, request):
+        self.asked.append(request)
+        if self.fails:
+            raise ValueError(self.fails)
+        return {"checked": True, "findings": self.found}
+
+
+def publish_server(checker, asker=None, decisions=None):
+    server = SimpleNamespace(text_checker=checker, asked=[], logged=[], asker=asker)
+    server.log = server.logged.append
+    server.asked_by = lambda record: {}
+    server.decision_for = lambda category: (decisions or {}).get(category, "ask")  # (--decide, ProxyServer's)
+
+    def http_ask(verdict, method, url, host, path, body, asked_by=None, exact=None, more=None):
+        server.asked.append({**verdict, **(more or {})})
+        return asker() if asker else {"decision": "deny", "scope": "once", "reason": "answered"}
+    server.http_ask = http_ask
+    return server
+
+
+BLOCK_FINDING = {"label": "body", "line": 2, "id": "codename", "severity": "block", "reason": "an invented codename",
+                 "shown": "the orca-7 build"}
+WARN_FINDING = {"label": "title", "line": 1, "id": "ticket", "severity": "warn", "reason": "an invented ticket",
+                "shown": "TCK-4242"}
+
+
+def test_publish_kind(scenario):
+    if scenario == "happy":
+        assert rt.publish_kind("api.github.com", "POST", "/repos/a/b/issues") == ("issue", True)
+        assert rt.publish_kind("api.github.com", "POST", "/repos/a/b/issues/3/comments") == ("comment", True)
+        assert rt.publish_kind("gitlab.example.org", "PUT", "/api/v4/projects/a/b/repository/files/x.md") == \
+            ("file", True)
+        assert rt.publish_kind("registry.npmjs.org", "PUT", "/toolkit") == ("package", True)
+        assert rt.publish_kind("upload.pypi.org", "POST", "/legacy/") == ("package", True)
+    elif scenario == "sad":
+        assert rt.publish_kind("api.github.com", "GET", "/repos/a/b/issues") == (None, False)
+        assert rt.publish_kind("api.github.com", "DELETE", "/repos/a/b/issues/1") == ("write", False)  # its body
+        assert rt.publish_kind("api.github.com", "OPTIONS", "/repos/a/b/issues") == (None, False)
+        assert rt.publish_kind("paste.example", "POST", "/api/paste") == ("write", False)
+    else:  # /legacy is PyPI's only; GitHub Enterprise's REST below /api/v3
+        assert rt.publish_kind("other.example", "POST", "/legacy") == ("write", False)
+        assert rt.publish_kind("ghe.example", "PATCH", "/api/v3/repos/a/b/pulls/2") == ("pull request", True)
+        assert rt.publish_kind("API.GitHub.com.", "post", "/gists") == ("gist", True)
+
+
+def test_publish_decoded(scenario):
+    if scenario == "happy":
+        assert rt.publish_decoded(gzip.compress(b"text"), [["Content-Encoding", "gzip"]]) == b"text"
+        assert rt.publish_decoded(b"plain", []) == b"plain"
+    elif scenario == "sad":
+        with pytest.raises(ValueError, match="br-encoded"):
+            rt.publish_decoded(b"x", [["Content-Encoding", "br"]])
+        with pytest.raises(ValueError, match="does not unpack"):
+            rt.publish_decoded(b"not gzip", [["Content-Encoding", "gzip"]])
+    else:
+        assert rt.publish_decoded(b"x", [["Content-Encoding", "identity"]]) == b"x"
+        compressed = zlib.compress(b"deflated")
+        assert rt.publish_decoded(compressed, [["Content-Encoding", "deflate"]]) == b"deflated"
+
+
+def test_publish_text_of(scenario):
+    if scenario == "happy":
+        assert rt.publish_text_of("Grüße\n".encode()) == "Grüße\n"
+    elif scenario == "sad":
+        assert rt.publish_text_of(b"PK\x03\x04\x00\x00binary") is None
+        assert rt.publish_text_of(bytes(range(128, 256)) * 4) is None
+    else:
+        assert rt.publish_text_of(b"") == ""
+
+
+def test_publish_texts(scenario):
+    json_type = [["Content-Type", "application/json"]]
+    if scenario == "happy":
+        pieces = rt.publish_texts(json.dumps({"title": "t", "body": "b\nc", "labels": ["l1"]}).encode(), json_type)
+        assert [(p["label"], p["text"]) for p in pieces] == [("title", "t"), ("body", "b\nc"), ("labels[0]", "l1")]
+        form = rt.publish_texts(b"a=1&note=hi+there", [["Content-Type", "application/x-www-form-urlencoded"]])
+        assert [(p["label"], p["text"]) for p in form] == [("a", "1"), ("note", "hi there")]
+    elif scenario == "sad":
+        with pytest.raises(ValueError, match="JSON body does not read"):
+            rt.publish_texts(b"{broken", json_type)
+        with pytest.raises(ValueError, match="names no boundary"):
+            rt.publish_texts(b"--x", [["Content-Type", "multipart/form-data"]])
+        with pytest.raises(ValueError, match="nested deeper"):
+            rt.publish_texts(b"[" * 70 + b"]" * 70, json_type)
+    else:  # base64 file contents decoded with their path; \u escapes in a GraphQL literal undone
+        content = base64.b64encode(b"line one\nline two\n").decode()
+        pieces = rt.publish_texts(json.dumps({"content": content}).encode(), json_type, "/repos/a/b/contents/d/x.md")
+        assert {"label": "content (base64)", "path": "d/x.md", "text": "line one\nline two\n"} in pieces
+        query = json.dumps({"query": 'mutation { x(t: "\\u006fk") }'}).encode()
+        assert any(p["text"] == 'mutation { x(t: "ok") }' for p in rt.publish_texts(query, json_type))
+        assert rt.publish_texts(b"\x00\x01binary", [["Content-Type", "application/zip"]]) == []
+
+
+def test_publish_label(scenario):
+    if scenario == "happy":
+        assert rt.publish_label({"line": 3, "label": "body"}) == "line 3 of body"
+    elif scenario == "sad":
+        assert rt.publish_label({}) == "line 0 of the text"
+    else:  # the label is the agent's: escaped
+        assert rt.publish_label({"line": 1, "label": "a\nb"}) == "line 1 of a%0Ab"
+
+
+def test_publish_lines(scenario):
+    if scenario == "happy":
+        assert rt.publish_lines([BLOCK_FINDING]) == ["  line 2 of body: [codename] block: an invented codename"]
+    elif scenario == "sad":
+        assert rt.publish_lines([]) == []
+    else:  # never the matched line; past PUBLISH_SHOWN only counted
+        lines = rt.publish_lines([BLOCK_FINDING] * (rt.PUBLISH_SHOWN + 2))
+        assert lines[-1] == "  ... and 2 more" and not any("orca" in line for line in lines)
+
+
+def test_publish_reason(scenario):
+    if scenario == "happy":
+        text = rt.publish_reason("issue", "api.github.com", [BLOCK_FINDING], True)
+        assert text.startswith("privacy: this issue to api.github.com was not sent: it holds what must stay private:")
+        assert "sandbox-ai-privacy-check FILE checks a text first." in text and "orca-7" not in text
+    elif scenario == "sad":
+        text = rt.publish_reason("comment", "gitlab.com", [WARN_FINDING], False)
+        assert text == ("privacy: this comment to gitlab.com holds what may be private:\n"
+                        "  line 1 of title: [ticket] warn: an invented ticket")
+    else:
+        assert "this write to h was not sent" in rt.publish_reason("write", "h", [], True)
+
+
+def test_publish_record(scenario):
+    if scenario == "happy":
+        assert rt.publish_record("h", "issue", "deny", [BLOCK_FINDING]) == {
+            "host": "h", "kind": "issue", "decision": "deny",
+            "findings": [{"where": "line 2 of body", "id": "codename", "severity": "block"}]}
+    elif scenario == "sad":
+        assert rt.publish_record("h", "file", "allow", [], unchecked="too large")["unchecked"] == "too large"
+    else:  # never the matched text; the rest counted
+        record = rt.publish_record("h", "issue", "report", [WARN_FINDING] * (rt.PUBLISH_SHOWN + 3))
+        assert record["more"] == 3 and "TCK" not in json.dumps(record)
+
+
+def test_publish_request(scenario):
+    body = [(b"{}", b'{"body": "x"}')]
+    headers = [["Host", "api.github.com"], ["Content-Type", "application/json"]]
+
+    def through(server, method="POST", path="/repos/a/b/issues", parts=body, provider=False, entry=None):
+        entry = {} if entry is None else entry
+        return list(rt.publish_request(server, path, headers, iter(parts), entry, {"connection": 1}, "api.github.com",
+                                       method, "api.github.com", path, "https://api.github.com" + path, provider)), entry
+    if scenario == "happy":  # clean: the parts pass unchanged; a warning without asking is recorded
+        assert through(publish_server(FakeTextChecker()))[0] == body
+        parts, entry = through(publish_server(FakeTextChecker(found=[WARN_FINDING])))
+        assert parts == body and entry["privacy"]["decision"] == "report"
+    elif scenario == "sad":  # blocked; asked and refused; a checker that fails refuses
+        with pytest.raises(rt.PublishRefused, match="this issue to api.github.com was not sent"):
+            through(publish_server(FakeTextChecker(found=[BLOCK_FINDING, WARN_FINDING])))
+        server = publish_server(FakeTextChecker(found=[WARN_FINDING]), asker=lambda: {"decision": "deny",
+                                                                                      "reason": "answered"})
+        with pytest.raises(rt.PublishRefused, match=r"not approved \(answered\): privacy: this issue"):
+            through(server)
+        assert server.asked[0]["privacy"]["found"][0]["line"] == "TCK-4242"
+        with pytest.raises(rt.PublishRefused, match="cannot be checked \\(gone\\), so it is refused"):
+            through(publish_server(FakeTextChecker(fails="gone")))
+    else:  # the provider, reads, unchecked hosts and pushes are never held; unreadable to an endpoint is refused
+        # --decide pushes: a warning is passed or refused without a question, recorded; a blocking finding never is
+        parts, entry = through(publish_server(FakeTextChecker(found=[WARN_FINDING]), decisions={"pushes": "allow"}))
+        assert parts == body and entry["approval"]["decision"] == "allow" and entry["privacy"]["approved"] is True
+        server = publish_server(FakeTextChecker(found=[WARN_FINDING]), decisions={"pushes": "deny"})
+        with pytest.raises(rt.PublishRefused, match="refused without a question"):
+            through(server)
+        assert server.asked == []
+        with pytest.raises(rt.PublishRefused, match="was not sent"):
+            through(publish_server(FakeTextChecker(found=[BLOCK_FINDING]), decisions={"pushes": "allow"}))
+        checker = FakeTextChecker(found=[BLOCK_FINDING])
+        assert through(publish_server(checker), provider=True)[0] == body
+        assert through(publish_server(checker), method="GET")[0] == body
+        assert through(publish_server(checker), entry={"push": {}})[0] == body
+        assert through(publish_server(FakeTextChecker(checked=False, found=[BLOCK_FINDING])))[0] == body
+        assert checker.asked == []
+        with pytest.raises(rt.PublishRefused, match="cannot be checked \\(its JSON body does not read"):
+            through(publish_server(FakeTextChecker()), parts=[(b"{", b"{")])
+        parts, entry = through(publish_server(FakeTextChecker()), path="/markdown", parts=[(b"{", b"{")])
+        assert parts == [(b"{", b"{")] and entry["privacy"]["unchecked"].startswith("its JSON body")
+
+
+def test_publish_refusal(scenario):
+    sent = []
+    client = SimpleNamespace(send=lambda data: sent.append(bytes(data)) or len(data))
+    server = publish_server(FakeTextChecker())
+    record = rt.publish_record("api.github.com", "issue", "deny", [BLOCK_FINDING])
+    if scenario == "happy":
+        rt.publish_refusal(server, client, rt.PublishRefused("privacy: refused", record), {"url": "u"}, [])
+        assert sent[0].startswith(b"HTTP/1.1 403 Forbidden") and b'"message": "sandbox-ai: privacy: refused"' in sent[0]
+        assert server.logged[0]["event"] == "denied" and server.logged[0]["privacy"] == record
+    elif scenario == "sad":  # a refusal without a record still says the ruleset
+        rt.publish_refusal(server, client, rt.PublishRefused("x"), {}, [])
+        assert server.logged[0]["ruleset"] == rt.PUBLISH_RULESET and server.logged[0]["decision"] == "deny"
+    else:  # GraphQL's clients read "errors"
+        rt.publish_refusal(server, client, rt.PublishRefused("y", record), {}, [])
+        body = json.loads(sent[0].split(b"\r\n\r\n", 1)[1])
+        assert body["errors"] == [{"message": "sandbox-ai: y"}]
+
+
+# --- every write, the answers' scopes and the throttle (privacy_writes, 2026-11-27) ----------------------------------
+
+def test_privacy_entry(scenario):
+    if scenario == "happy":
+        assert rt.privacy_entry("ticket", "api.github.com") == "privacy:ticket@api.github.com"
+    elif scenario == "sad":  # a rule id that is no plain name, a host that is none: nothing to remember
+        assert rt.privacy_entry("two words", "a.example") is None and rt.privacy_entry("x", "") is None
+    else:  # the host as the proxy names it: lower case, no final dot; an address too
+        assert rt.privacy_entry("R-1", "A.Example.") == "privacy:R-1@a.example"
+        assert rt.privacy_entry("R-1", "192.0.2.7") == "privacy:R-1@192.0.2.7"
+
+
+def test_utc_stamp(scenario):
+    if scenario == "happy":
+        assert rt.utc_stamp(0) == "1970-01-01T00:00:00Z"
+    elif scenario == "sad":
+        with pytest.raises((TypeError, ValueError)):
+            rt.utc_stamp("now")
+    else:
+        assert rt.utc_stamp(1_800_000_000.9) == "2027-01-15T08:00:00Z"
+
+
+def test_privacy_throttle(scenario, tmp_path):
+    server = SimpleNamespace(logged=[], run_dir=tmp_path)
+    server.log = server.logged.append
+    if scenario == "happy":  # made once, with the server's run directory
+        throttle = rt.privacy_throttle(server)
+        assert rt.privacy_throttle(server) is throttle and throttle.run_dir == tmp_path
+    elif scenario == "sad":  # a server without a run directory: no state file, the pause holds all the same
+        bare = SimpleNamespace(logged=[])
+        bare.log = bare.logged.append
+        throttle = rt.privacy_throttle(bare)
+        clock = [1000.0]
+        throttle.clock = lambda: clock[0]
+        assert [throttle.refused("h", "issue") for _ in range(3)][-1] == 1000.0 + rt.PRIVACY_PAUSE
+        assert throttle.paused() == 1000.0 + rt.PRIVACY_PAUSE and bare.logged[0]["event"] == "privacy-pause"
+    else:  # a pause ends by itself, and counts begin anew
+        throttle = rt.privacy_throttle(server)
+        clock = [1000.0]
+        throttle.clock = lambda: clock[0]
+        for _ in range(3):
+            throttle.refused("h", "issue")
+        clock[0] += rt.PRIVACY_PAUSE
+        assert throttle.paused() is None and server.logged[-1] == {"event": "privacy-resume", "by": "its end"}
+        assert throttle.refused("h", "issue") is None
+
+
+def test_privacy_pause_state(scenario, tmp_path):
+    if scenario == "happy":
+        later = rt.utc_stamp(time.time() + 60)
+        (tmp_path / rt.PRIVACY_PAUSE_FILE).write_text(json.dumps({"paused": True, "until": later, "pauses": 1}))
+        assert rt.privacy_pause_state(tmp_path) == {"until": later, "pauses": 1}
+    elif scenario == "sad":  # none, damaged, ended
+        assert rt.privacy_pause_state(tmp_path) is None
+        (tmp_path / rt.PRIVACY_PAUSE_FILE).write_text("{")
+        assert rt.privacy_pause_state(tmp_path) is None
+        (tmp_path / rt.PRIVACY_PAUSE_FILE).write_text(json.dumps({"paused": True, "until": "2000-01-01T00:00:00Z"}))
+        assert rt.privacy_pause_state(tmp_path) is None
+    else:  # lifted, or a time in another shape
+        (tmp_path / rt.PRIVACY_PAUSE_FILE).write_text(json.dumps({"paused": False}))
+        assert rt.privacy_pause_state(tmp_path) is None
+        (tmp_path / rt.PRIVACY_PAUSE_FILE).write_text(json.dumps({"paused": True, "until": "tomorrow"}))
+        assert rt.privacy_pause_state(tmp_path) is None
+
+
+def test_resume_writes(scenario, tmp_path):
+    if scenario == "happy":
+        assert rt.resume_writes(tmp_path, clock=lambda: 1234.5) == {"was": None}
+        assert json.loads((tmp_path / rt.PRIVACY_RESUME_FILE).read_text()) == {"time": 1234.5}
+    elif scenario == "sad":
+        with pytest.raises(ValueError, match="without the connection proxy"):
+            rt.resume_writes(tmp_path / "gone")
+    else:  # it says the pause it lifted
+        later = rt.utc_stamp(time.time() + 60)
+        (tmp_path / rt.PRIVACY_PAUSE_FILE).write_text(json.dumps({"paused": True, "until": later, "pauses": 2}))
+        assert rt.resume_writes(tmp_path)["was"] == {"until": later, "pauses": 2}
+
+
+def test_privacy_writes(scenario, tmp_path):
+    if scenario == "happy":
+        assert s.privacy_writes(s.parse_args(["claude", "--privacy-writes", "publish"])) == "publish"
+    elif scenario == "sad":  # not chosen, or an unknown value: every
+        assert s.privacy_writes(s.parse_args(["claude"])) == "every"
+        assert s.privacy_writes(SimpleNamespace(privacy_writes="sometimes")) == "every"
+    else:  # the strict modes refuse publish and hold every
+        a = s.parse_args(["claude", "--privacy-writes", "publish"])
+        refused = [why for check, why in [(c[1], c[2]) for c in s.MODES.RULES if "high" in c[0]]
+                   if check(a, s.launcher_namespace())]
+        assert any("publishing endpoint" in why for why in refused)
+
+
+# --- the agent's pre-check of a text (sandbox-ai-privacy-check) --------------------------------------------------
+
+def test_write_privacy_helper(scenario, tmp_path):
+    directory = tmp_path / "bin"
+    if scenario == "sad":
+        directory.write_text("in the way")
+        with pytest.raises(OSError):
+            s.write_privacy_helper(directory)
+        return
+    path = s.write_privacy_helper(directory)
+    if scenario == "happy":
+        assert path == directory / "sandbox-ai-privacy-check"
+        assert path.read_text() == '#!/bin/sh\nexec python3 -I /sandbox/runtime.py --internal-privacy-check "$@"\n'
+    else:  # again: unchanged, executable
+        s.write_privacy_helper(directory)
+        assert stat.S_IMODE(path.stat().st_mode) == 0o755 and len(list(directory.iterdir())) == 1
+
+
+def test_precheck_listener(scenario):
+    base = Path(tempfile.mkdtemp(prefix="pl-", dir="/tmp"))
+    try:
+        if scenario == "happy":
+            listener = rt.precheck_listener(base / "privacy" / "check.sock")
+            assert listener is not None
+            assert stat.S_IMODE(os.stat(base / "privacy").st_mode) == 0o755
+            assert stat.S_IMODE(os.stat(base / "privacy" / "check.sock").st_mode) == 0o666
+            listener.close()
+        elif scenario == "sad":  # its folder is a link someone put there: never taken over
+            (base / "elsewhere").mkdir()
+            (base / "privacy").symlink_to(base / "elsewhere")
+            assert rt.precheck_listener(base / "privacy" / "check.sock") is None
+        else:  # a folder that cannot be made: no socket, no failure
+            (base / "file").write_text("x")
+            assert rt.precheck_listener(base / "file" / "privacy" / "check.sock") is None
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def test_privacy_precheck(scenario, tmp_path):
+    out, err = io.StringIO(), io.StringIO()
+    if scenario == "happy":  # the answer printed per finding, the exit code by the worst
+        base = Path(tempfile.mkdtemp(prefix="pp-", dir="/tmp"))
+        listener = rt.listen_unix(str(base / "c.sock"))
+
+        def answer():
+            connection, _ = listener.accept()
+            while connection.recv(65536):
+                pass
+            connection.sendall(json.dumps({"ok": True, "findings": [
+                {"line": 2, "id": "codename", "severity": "block", "reason": "an invented codename"}]}).encode() + b"\n")
+            connection.close()
+        threading.Thread(target=answer, daemon=True).start()
+        try:
+            status = rt.privacy_precheck(["-"], socket_path=base / "c.sock", out=out, err=err,
+                                         stdin=io.BytesIO(b"a\nb\n"))
+        finally:
+            listener.close()
+            shutil.rmtree(base, ignore_errors=True)
+        assert status == 1 and out.getvalue() == "2: [codename] block: an invented codename\n"
+    elif scenario == "sad":  # no socket: said, nothing checked
+        assert rt.privacy_precheck(["-"], socket_path=tmp_path / "x.sock", out=out, err=err,
+                                   stdin=io.BytesIO(b"t")) == 2
+        assert err.getvalue() == rt.PRECHECK_UNAVAILABLE + "\n"
+    else:  # too large, two files, a file that is not there: refused before anything is sent
+        assert rt.privacy_precheck(["-"], socket_path=tmp_path / "x.sock", out=out, err=err,
+                                   stdin=io.BytesIO(b"x" * (rt.PRECHECK_LIMIT + 1))) == 2
+        assert "larger than 64 KiB" in err.getvalue()
+        assert rt.privacy_precheck(["a", "b"], out=out, err=err) == 2
+        assert rt.privacy_precheck([str(tmp_path / "gone")], out=out, err=err) == 2
+        assert rt.privacy_precheck(["--help"], out=out, err=err) == 0 and "usage:" in out.getvalue()
+
+
+def test_written_anew(scenario, tmp_path):
+    """A file the supervisor writes anew is read again on every change, also one within one tick of a coarse clock
+    (the same mtime): its inode and size count, and it is read again while it is young (RACY_NS)."""
+    path = tmp_path / "allow.json"
+    path.write_text("{}")
+    first = s.RUNTIME.written_anew(path, None)
+    if scenario == "happy":
+        old = (*first[:4], first[3] + s.RUNTIME.RACY_NS)  # read long after it was written
+        assert s.RUNTIME.written_anew(path, old) is None, "unchanged and settled: not read again"
+        stat = path.stat()
+        temporary = tmp_path / ".allow.json.new"
+        temporary.write_text('{"tcp": []}')
+        os.replace(temporary, path)
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))  # the same mtime: a coarse clock
+        assert s.RUNTIME.written_anew(path, old) is not None
+    elif scenario == "sad":
+        path.unlink()
+        with pytest.raises(FileNotFoundError):
+            s.RUNTIME.written_anew(path, first)
+    else:  # read just after it was written: read again next time, the content may have changed within the tick
+        assert s.RUNTIME.written_anew(path, first) is not None
+
+
+# --- a start's allowed names, each answered by itself (tests/test_start_lookup.py has the scenarios in full) --------
+
+def test_load_name_lookup_module(scenario):
+    module = s.load_name_lookup_module()
+    assert module is s.load_name_lookup_module()  # loaded once
+    if scenario == "happy":
+        assert module.look_up(["a.example.org"], getaddrinfo=lambda n, p, type=None: [(2, 1, 6, "", ("192.0.2.1", p))]) \
+            == {"a.example.org": ["192.0.2.1"]}
+    elif scenario == "sad":
+        assert module.code_of(socket.gaierror(socket.EAI_NONAME, "x")) == "no_name"
+    else:
+        assert module.look_up([]) == {}
+
+
+def test_unresolved_text(scenario):
+    failed = {"pypi.org": {"error": "no_answer", "text": "no answer from the resolver"}}
+    if scenario == "happy":
+        assert s.unresolved_text(failed, 3, "in Podman's network") == \
+            "Cannot resolve allowed host pypi.org in Podman's network: no answer from the resolver"
+    elif scenario == "sad":
+        assert "\x1b" not in s.unresolved_text({"a\x1b[2J": {"text": "x"}}, 1, "on this host")
+    else:
+        many = {f"n{i}.example.org": {"text": "t"} for i in range(10)}
+        assert s.unresolved_text(many, 12, "on this host").startswith("10 of 12 allowed names") and "2 more" in \
+            s.unresolved_text(many, 12, "on this host")
+
+
+def test_checked_answer(scenario):
+    if scenario == "happy":
+        assert s.checked_answer({"a.org": ["192.0.2.1", "192.0.2.1"]}, ["a.org"], "x") == {"a.org": ["192.0.2.1"]}
+    elif scenario == "sad":
+        for answer in ({}, {"a.org": ["accept;"]}, {"a.org": 5}, []):
+            with pytest.raises(ValueError):
+                s.checked_answer(answer, ["a.org"], "x")
+    else:
+        with pytest.raises(s.Unresolved) as failed:
+            s.checked_answer({"a.org": [], "b.org": {"error": "bogus"}}, ["a.org", "b.org"], "x")
+        assert failed.value.failed["a.org"]["error"] == "no_address" and failed.value.failed["b.org"]["error"] == "failed"
+
+
+def test_without_traceback(scenario):
+    if scenario == "happy":
+        assert s.without_traceback(["Traceback (most recent call last):", '  File "<string>", line 1, in <module>',
+                                    "    x()", "ValueError: boom"]) == ["ValueError: boom"]
+    elif scenario == "sad":
+        assert s.without_traceback([]) == []
+    else:
+        assert s.without_traceback(["Error: image not known", "    indented"]) == ["Error: image not known", "    indented"]
+
+
+def test_required_hosts(scenario):
+    if scenario == "happy":
+        assert s.required_hosts(s.parse_args(["claude"])) == s.PROVIDERS["claude"]
+    elif scenario == "sad":
+        assert s.required_hosts(s.parse_args(["claude", "--offline"])) == []
+    else:
+        assert s.required_hosts(s.parse_args(["claude", "--no-provider-defaults"])) == []
+
+
+def test_resolved_later(scenario):
+    if scenario == "happy":
+        assert s.resolved_later(s.parse_args(["claude"]))
+    elif scenario == "sad":
+        assert not s.resolved_later(s.parse_args(["claude", "--ask", "off"]))
+    else:
+        assert s.resolved_later(s.parse_args(["claude", "--ask", "off", "--egress-all-allow"]))
+
+
+def test_host_resolves(scenario):
+    if scenario == "happy":
+        assert s.host_resolves(["a.org"], lambda names, **kw: {"a.org": ["192.0.2.1"]}) == {"a.org": ["192.0.2.1"]}
+    elif scenario == "sad":
+        def broken(names, **kw):
+            raise RuntimeError("no")
+        assert s.host_resolves(["a.org"], broken) is None
+    else:
+        assert s.host_resolves(["a.org"], lambda names, **kw: {"a.org": {"error": "no_name"}}) == {}
+
+
+def test_no_dns_text(scenario):
+    exc = s.Unresolved({}, {"a.org": {"error": "no_answer", "text": "t"}}, "in Podman's network")
+    if scenario == "happy":
+        assert "This host resolves them (a.org: 192.0.2.1)" in s.no_dns_text(exc, "podman", {"a.org": ["192.0.2.1"]})
+    elif scenario == "sad":
+        assert "could not be asked" in s.no_dns_text(exc, "podman", None)
+    else:
+        vpn = s.Unresolved({}, exc.failed, "through the VPN")
+        assert "VPN's resolvers" in s.no_dns_text(vpn, "podman", None)
+
+
+def test_required_refusal(scenario):
+    failed = {"api.openai.com": {"error": "no_name" if scenario == "sad" else "no_answer", "text": "words"}}
+    exc = s.Unresolved({"pypi.org": ["192.0.2.1"]} if scenario != "edge" else {}, failed, "on this host")
+    text = s.required_refusal(s.parse_args(["codex"]), exc, ["api.openai.com"])
+    assert text.startswith("The start is refused: 1 name it cannot work without does not resolve on this host:")
+    assert "  api.openai.com: words" in text
+    assert ("DNS filter" in text) == (scenario == "sad")
+
+
+def test_unresolved_names(scenario):
+    nl = s.load_name_lookup_module()
+    said = []
+    if scenario == "happy":
+        a = s.parse_args(["codex", "--allow-host", "pypi.org"])
+        found = s.unresolved_names(a, s.Unresolved({h: ["192.0.2.1"] for h in s.PROVIDERS["codex"]},
+                                                   {"pypi.org": nl.failure("no_answer")}, "x"), say=said.append)
+        assert set(found) == set(s.PROVIDERS["codex"]) and a.pending_hosts == ["pypi.org"] and len(said) == 1
+    elif scenario == "sad":
+        a = s.parse_args(["codex"])
+        with pytest.raises(ValueError, match="cannot work without"):
+            s.unresolved_names(a, s.Unresolved({}, {"api.openai.com": nl.failure("no_name")}, "x"), say=said.append)
+    else:
+        a = s.parse_args(["codex", "--allow-host", "gone.example.org"])
+        s.unresolved_names(a, s.Unresolved({h: ["192.0.2.1"] for h in s.PROVIDERS["codex"]},
+                                           {"gone.example.org": nl.failure("no_name")}, "x"), say=said.append)
+        assert not getattr(a, "pending_hosts", None) and "does not exist" in said[0]
+
+
+def test_load_endcause_module(scenario):
+    module = s.load_endcause_module()
+    assert module is s.load_endcause_module()
+    if scenario == "happy":
+        assert module.at_end(0)["ended_by"] == "agent-exit"
+    elif scenario == "sad":
+        assert module.at_end(None)["ended_by"] == "unknown"
+    else:
+        assert module.explain(None)["ended_by"] == "unknown"
+
+
+def test_check_required_lookup(scenario):
+    a = s.parse_args(["codex"])
+    if scenario == "happy":
+        s.check_required_lookup(a, lambda names: {n: ["192.0.2.1"] for n in names})
+    elif scenario == "sad":
+        def failing(names):
+            raise s.Unresolved({}, {names[0]: {"error": "no_name", "text": "the name does not exist"}}, "x")
+        with pytest.raises(ValueError, match="cannot work without"):
+            s.check_required_lookup(a, failing)
+    else:
+        s.check_required_lookup(s.parse_args(["codex", "--offline"]), lambda names: 1 / 0)
+
+
+def test_note_start_error(scenario, tmp_path):
+    path = tmp_path / "start-error.txt"
+    if scenario == "happy":
+        s.note_start_error("The start is refused: x", {"SANDBOX_AI_START_ERROR": str(path)})
+        assert path.read_text() == "The start is refused: x"
+    elif scenario == "sad":
+        s.note_start_error("x", {"SANDBOX_AI_START_ERROR": "relative.txt"})  # never a relative path
+        assert not Path("relative.txt").exists()
+    else:
+        (tmp_path / "target").write_text("kept")
+        path.symlink_to(tmp_path / "target")
+        s.note_start_error("x", {"SANDBOX_AI_START_ERROR": str(path)})  # never through a link
+        assert (tmp_path / "target").read_text() == "kept"
+
+
+def test_say_last_words(scenario, tmp_path, monkeypatch, capsys):
+    endcause = s.load_endcause_module()
+    monkeypatch.setattr(endcause, "user_session_state", lambda runner=None: {"system": "running", "user": "stopping"})
+    monkeypatch.setattr(s, "END_RECORD", {"run": "r1", "dir": str(tmp_path), "runtime": None})
+    if scenario == "happy":
+        s.say_last_words(signal.SIGHUP)
+        assert "agent-sandbox: the supervisor got SIGHUP (its parent: " in capsys.readouterr().err
+        assert endcause.read_record(tmp_path, endcause.LAST_WORDS, run="r1")["user"] == "stopping"
+    elif scenario == "sad":
+        s.say_last_words(signal.SIGINT)  # Ctrl-C is the human's own: no last words
+        assert not (tmp_path / endcause.LAST_WORDS).exists()
+    else:
+        s.say_last_words(signal.SIGTERM)
+        s.say_last_words(signal.SIGHUP)  # said once per run
+        assert capsys.readouterr().err.count("the supervisor got") == 1
+
+
+def test_note_run_start(scenario, tmp_path, monkeypatch):
+    endcause = s.load_endcause_module()
+    monkeypatch.setattr(s, "END_RECORD", {})
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    directory = s.load_sessions_module().session_dir("q1")
+    a = s.parse_args(["claude"])
+    a.run_id, a.start_id = "run-1", "q1" if scenario != "sad" else None
+    if scenario == "happy":
+        directory.mkdir(parents=True)
+    with contextlib.ExitStack() as cleanup:
+        s.note_run_start(a, cleanup)
+        assert s.END_RECORD["run"] == "run-1" and a.start_facts["run"] == "run-1"
+        facts = endcause.read_record(directory, endcause.END_FACTS, run="run-1")
+        if scenario == "happy":
+            assert facts["pid"] == os.getpid() and s.END_RECORD["dir"] == str(directory)
+        else:  # no start's directory (a run that keeps nothing, one not made yet): nothing written, nowhere else
+            assert facts is None and s.END_RECORD["dir"] is None
+    assert s.END_RECORD == {}  # the run is over: a later run's signal is not this one's
+
+
+def test_start_end_watch(scenario, monkeypatch):
+    a = s.parse_args(["claude"])
+    if scenario == "happy":
+        monkeypatch.setattr(s, "local_engine", lambda a: True)
+        watch = s.start_end_watch(a, types.SimpleNamespace(protected={4242}))
+        try:
+            assert watch.locate() == 4242
+        finally:
+            watch.stop()
+    elif scenario == "sad":
+        monkeypatch.setattr(s, "local_engine", lambda a: False)  # macOS, --podman-url: not this kernel's processes
+        assert s.start_end_watch(a) is None
+    else:
+        monkeypatch.setattr(s, "local_engine", lambda a: True)
+        assert s.start_end_watch(s.parse_args(["claude", "--offline"])) is None  # no network: no helper
+
+
+def test_pod_gone(scenario, monkeypatch):
+    a = s.parse_args(["claude"])
+    answer = {"happy": 1, "sad": 125, "edge": 0}[scenario]
+    monkeypatch.setattr(s.subprocess, "run", lambda *args, **kw: subprocess.CompletedProcess(args, answer, b"", b""))
+    assert s.pod_gone(a, "sbx-q1") == ("sbx-q1" if scenario == "happy" else None)  # Podman's failure is no "gone"
+
+
+# --- other agents in a run with --llm (tests/test_agents_with_llm.py has the whole behaviour) ------------------------
+
+@pytest.fixture
+def llm_endpoints(tmp_path, monkeypatch):
+    """An LLM store with lm (LM Studio, this host's loopback) and plain (OpenAI-compatible, no Messages API)."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    llm = s.load_llm_module()
+    llm.save_store({"version": 1, "endpoints": {
+        "lm": {"kind": "lmstudio", "url": "http://127.0.0.1:1234", "model": "m1"},
+        "plain": {"kind": "openai-compatible", "url": "http://127.0.0.1:8000", "model": "m1"}}})
+    work = tmp_path / "w"
+    work.mkdir()
+    return lambda *argv: s.parse_args([*argv, "--workspace", str(work)])
+
+
+def test_llm_for(scenario):
+    if scenario == "happy":
+        assert s.llm_for(s.parse_args(["claude", "--llm-for", "codex=m2", "--llm-for", "qwen=provider"])) == \
+            {"codex": "m2", "qwen": "provider"}
+    elif scenario == "sad":
+        with pytest.raises(ValueError, match="AGENT=MODEL"):
+            s.llm_for(s.parse_args(["claude", "--llm-for", "codex"]))
+    else:
+        with pytest.raises(ValueError, match="given twice"):
+            s.llm_for(s.parse_args(["claude", "--llm-for", "codex=a", "--llm-for", "codex=b"]))
+
+
+def test_check_llm_for(scenario, llm_endpoints):
+    if scenario == "happy":
+        assert s.check_llm_for(llm_endpoints("claude", "--llm", "lm", "--helper", "codex", "--llm-for",
+                                             "codex=m2")) == {"codex": "m2"}
+    elif scenario == "sad":
+        with pytest.raises(ValueError, match="no --llm"):
+            s.check_llm_for(llm_endpoints("claude", "--helper", "codex", "--llm-for", "codex=m2"))
+    else:
+        assert s.check_llm_for(llm_endpoints("claude")) == {}
+
+
+def test_ask_other_agent(scenario, monkeypatch):
+    if scenario == "happy":
+        monkeypatch.setattr(s, "OTHER_AGENT_QUESTION", lambda text, choices: "p")
+        assert s.ask_other_agent("t", {"p": "x", "c": "y"}) == "p"
+    elif scenario == "sad":
+        monkeypatch.setattr(s, "OTHER_AGENT_QUESTION", None)
+        monkeypatch.setattr(s.sys.stdin, "isatty", lambda: False, raising=False)
+        assert s.ask_other_agent("t", {"p": "x"}) is None
+    else:
+        monkeypatch.setattr(s, "OTHER_AGENT_QUESTION", lambda text, choices: None)
+        assert s.ask_other_agent("t", {}) is None
+
+
+def test_provider_hosts_of(scenario):
+    if scenario == "happy":
+        assert s.provider_hosts_of("codex").startswith("api.openai.com")
+    elif scenario == "sad":
+        assert s.provider_hosts_of("goose") == "the provider of its --api-key"
+    else:
+        assert s.provider_hosts_of("nobody") == "the provider of its --api-key"
+
+
+def test_other_agent_where(scenario, llm_endpoints):
+    a = llm_endpoints("claude", "--llm", "lm", "--helper", "codex")
+    if scenario == "happy":
+        assert s.other_agent_where(a, "claude") == "local: lm:m1"
+    elif scenario == "sad":
+        assert s.other_agent_where(llm_endpoints("claude"), "claude").startswith("its provider: api.anthropic.com")
+    else:
+        a.other_agents_llm = {"codex": {"on": "provider"}}
+        assert s.other_agent_where(a, "codex").startswith("its provider: api.openai.com")
+
+
+def test_other_agent_llm(scenario, llm_endpoints, monkeypatch):
+    monkeypatch.setattr(s, "OTHER_AGENT_QUESTION", lambda text, choices: None)
+    if scenario == "happy":
+        assert s.other_agent_llm(llm_endpoints("opencode", "--llm", "lm", "--helper", "codex"), "codex", "helper") \
+            == {"on": "server", "llm": "lm:m1", "model": "m1"}
+    elif scenario == "sad":
+        with pytest.raises(ValueError, match="cannot be added to this run"):
+            s.other_agent_llm(llm_endpoints("opencode", "--llm", "plain", "--helper", "claude"), "claude", "helper")
+    else:
+        with pytest.raises(ValueError, match="lives in the lead's own sandbox"):
+            s.other_agent_llm(llm_endpoints("opencode", "--llm", "lm", "--with", "claude", "--llm-for",
+                                            "claude=provider"), "claude", "companion")
+
+
+def test_other_llm_options(scenario, llm_endpoints):
+    if scenario == "happy":
+        assert s.other_llm_options(llm_endpoints("claude", "--llm", "lm")) == ["--no-provider-defaults"]
+    elif scenario == "sad":
+        a = llm_endpoints("claude", "--llm", "lm")
+        a.vpn_bypass_tcp = ["192.168.1.9:22"]
+        assert "--vpn-bypass-tcp" not in s.other_llm_options(a), "only the way to the server"
+    else:
+        a = llm_endpoints("claude", "--llm", "lm", "--llm-param", "temperature=0.2")
+        a.vpn_bypass_host_ports = True
+        assert s.other_llm_options(a)[-1] == "--vpn-bypass-host-ports" and "temperature=0.2" in s.other_llm_options(a)
+
+
+def test_helper_agent_options(scenario, llm_endpoints):
+    a = llm_endpoints("opencode", "--llm", "lm")
+    if scenario == "happy":
+        assert s.helper_agent_options(a, "codex", "lm:m1", "helper-codex-1") == ["--profile", "sandbox-ai-llm"]
+    elif scenario == "sad":
+        assert s.helper_agent_options(a, "opencode", "lm:m1", "helper-opencode-1") == []
+    else:
+        assert s.helper_agent_options(a, "codex", "nobody:m1", "helper-codex-1") == ["--profile", "sandbox-ai-llm"]
+
+
+def test_agents_models(scenario, llm_endpoints):
+    if scenario == "happy":
+        a = llm_endpoints("claude", "--llm", "lm", "--helper", "codex")
+        a.other_agents_llm = {"codex": {"on": "server", "llm": "lm:m2", "model": "m2"}}
+        assert [item["where"] for item in s.agents_models(a)] == ["local: lm:m1", "local: lm:m2"]
+    elif scenario == "sad":
+        a = llm_endpoints("claude")
+        a.mcp_socket_dir = "/x"
+        assert s.agents_models(a) == []
+    else:
+        assert s.agents_models(llm_endpoints("claude"))[0]["llm"] is None
+
+
+def test_agents_live_where(scenario, llm_endpoints):
+    if scenario == "happy":
+        assert s.agents_live_where(llm_endpoints("claude", "--llm", "lm"), "claude") == "local: lm:m1"
+    elif scenario == "sad":
+        assert s.agents_live_where(llm_endpoints("claude", "--llm", "nobody"), "claude") is None
+    else:
+        assert s.agents_live_where(llm_endpoints("claude"), "codex").startswith("its provider")
+
+
+def test_budget_text(scenario):
+    if scenario == "happy":
+        assert s.budget_text(5.0) == "5"
+    elif scenario == "sad":
+        with pytest.raises(ValueError):
+            s.budget_text("x")
+    else:
+        assert s.budget_text(2.5) == "2.5"
+
+
+def test_companion_llm_view(scenario, llm_endpoints):
+    a = llm_endpoints("opencode", "--llm", "lm", "--with", "claude")
+    if scenario == "happy":
+        a.other_agents_llm = {"claude": {"on": "server", "llm": "lm:m2", "model": "m2"}}
+        assert s.companion_llm_view(a, "claude").llm == "lm:m2"
+    elif scenario == "sad":
+        with pytest.raises(ValueError, match="no agent --with"):
+            s.companion_llm_view(a, "qwen")
+    else:
+        assert s.companion_llm_view(a, "claude").llm == "lm"
+
+
+def test_companion_llm_environment(scenario, llm_endpoints):
+    if scenario == "happy":
+        a = llm_endpoints("opencode", "--llm", "lm", "--with", "claude")
+        a.other_agents_llm = {"claude": {"on": "server", "llm": "lm:m1", "model": "m1"}}
+        assert "ANTHROPIC_BASE_URL" in s.companion_llm_environment(a)
+    elif scenario == "sad":
+        a = llm_endpoints("qwen", "--llm", "lm", "--with", "goose")
+        a.other_agents_llm = {"goose": {"on": "server", "llm": "lm:m2", "model": "m2"}}
+        found = None
+        try:
+            found = s.companion_llm_environment(a)
+        except ValueError as exc:
+            assert "another value each" in str(exc)
+        assert found is None or isinstance(found, dict)
+    else:
+        assert s.companion_llm_environment(llm_endpoints("opencode", "--llm", "lm")) == {}
+
+
+def test_provider_agents(scenario, llm_endpoints):
+    if scenario == "happy":
+        assert s.provider_agents(llm_endpoints("claude", "--with", "codex")) == ["claude", "codex"]
+    elif scenario == "sad":
+        assert s.provider_agents(llm_endpoints("claude", "--llm", "lm", "--with", "codex")) == ["claude"]
+    else:
+        assert s.provider_agents(llm_endpoints("claude")) == ["claude"]
+
+
+def test_member_document(scenario, tmp_path):
+    document = {"version": 1, "agent": "opencode", "options": ["--dns", "--model", "x", "--qwen-enable", "web"],
+                "agent_args": ["--continue"]}
+    if scenario == "happy":
+        found = s.member_document("/p", dict(document), s.parse_args(["codex", "--team-member", "t"]))
+        assert found["options"] == ["--dns"] and found["agent"] == "codex" and found["agent_args"] == []
+    elif scenario == "sad":
+        found = s.member_document("/p", dict(document), s.parse_args(["qwen", "--team-member", "t"]))
+        assert found["options"] == ["--dns", "--qwen-enable", "web"], "the member's own agent's features stay"
+    else:
+        found = s.member_document("/p", {"version": 1, "agent": "opencode"}, s.parse_args(["codex"]))
+        assert found["options"] == [] and found["agent_args"] == []
+
+
+def test_live_companion_arguments(scenario, llm_endpoints):
+    if scenario == "happy":
+        a = llm_endpoints("opencode", "--llm", "lm", "--with", "codex")
+        a.other_agents_llm = {"codex": {"on": "server", "llm": "lm:m1", "model": "m1"}}
+        assert s.live_companion_arguments(a, "codex") == ["--profile", "sandbox-ai-llm"]
+    elif scenario == "sad":
+        assert s.live_companion_arguments(llm_endpoints("opencode", "--with", "codex"), "codex") == []
+    else:
+        a = llm_endpoints("opencode", "--llm", "lm", "--with", "claude")
+        assert s.live_companion_arguments(a, "claude") == []
+
+
+# -- the browser's display: its X socket's abstract name held by its runtime (review 2026-11-28, revtb 1) -----------
+
+def test_abstract_x_name(scenario):
+    if scenario == "happy":
+        assert rt.abstract_x_name(":42") == "\0/tmp/.X11-unix/X42"
+    elif scenario == "sad":
+        with pytest.raises(ValueError):
+            rt.abstract_x_name("host:0")
+    else:
+        with pytest.raises(ValueError):
+            rt.abstract_x_name(":")
+
+
+def test_hold_display_name(scenario):
+    number = f":{700 + os.getpid() % 200}"
+    guards, other = {}, {}
+    try:
+        if scenario == "happy":
+            guard = rt.hold_display_name(number, guards)
+            assert guards[number] is guard and rt.hold_display_name(number, guards) is guard, "held once"
+        elif scenario == "sad":  # another holds it
+            rt.hold_display_name(number, other)
+            with pytest.raises(rt.DisplayTaken, match="holds the name of this display's X socket"):
+                rt.hold_display_name(number, guards)
+        else:  # a guard closed is bound again
+            rt.hold_display_name(number, guards).close()
+            assert rt.hold_display_name(number, guards).fileno() >= 0
+    finally:
+        for guard in [*guards.values(), *other.values()]:
+            guard.close()
+
+
+def test_prove_display(scenario, monkeypatch):
+    number = f":{500 + os.getpid() % 200}"
+    folder = Path(tempfile.mkdtemp(prefix="sai-x-", dir="/tmp"))
+    monkeypatch.setattr(rt, "x_socket", lambda name: folder / f"X{name[1:]}")
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(folder / f"X{number[1:]}"))
+    server.listen(2)
+    guards = {}
+    try:
+        if scenario == "happy":
+            rt.hold_display_name(number, guards)
+            assert rt.prove_display(number, guards) is True
+        elif scenario == "sad":  # not held: someone else's (or nobody's) name
+            with pytest.raises(rt.DisplayTaken):
+                rt.prove_display(number, guards)
+        else:  # held, but Xvfb does not answer on its file socket
+            server.close()
+            rt.hold_display_name(number, guards)
+            with pytest.raises(RuntimeError, match="Xvfb does not answer"):
+                rt.prove_display(number, guards, timeout=0.2)
+    finally:
+        for guard in guards.values():
+            guard.close()
+        server.close()
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_tor_browser_record(scenario):
+    if scenario == "happy":
+        record = rt.tor_browser_record(9150)
+        assert record["event"] == "tor-browser" and record["socks"] == "127.0.0.1:9150" and not record["inspected"]
+    elif scenario == "sad":
+        assert rt.tor_browser_record(None)["socks"] is None
+    else:
+        assert rt.tor_browser_record(9150)["note"].startswith("Tor Browser, not inspected")
+
+
+# --- the day's new launcher functions (0.2.53): MCP servers of the harness, project files, mounts, option origins,
+# the agents --with in terminals of their own, the values of a preset ----------------------------------------------------
+
+def browser_args(**given):
+    """A start whose harness drives Firefox (sandbox-browser, browser_mcp.py), as browser_session_files has it."""
+    keys = dict(mcp=["radare2"], browser="firefox", browser_control="agent", browser_container={"name": "browser"})
+    return argparse.Namespace(**{**keys, **given})
+
+
+def test_stdio_mcp_names(scenario):
+    """The --mcp servers (each once, in order), then sandbox-browser where the agent drives Firefox or Tor Browser."""
+    if scenario == "happy":
+        a = s.parse_args(["claude", "--mcp", "exec", "--mcp", "fetch", "--mcp", "exec"])
+        assert s.stdio_mcp_names(a) == ["exec", "fetch"]
+    elif scenario == "sad":  # no server, no browser: nothing for the harness to start
+        assert s.stdio_mcp_names(s.parse_args(["claude"])) == []
+        assert s.stdio_mcp_names(browser_args(mcp=None, browser="chromium")) == []
+        assert s.stdio_mcp_names(browser_args(mcp=["exec"], browser_control="human")) == ["exec"]
+    else:  # the browser's own comes last, once - also when it is named already
+        assert s.stdio_mcp_names(browser_args()) == ["radare2", s.BROWSER_MCP]
+        assert s.stdio_mcp_names(browser_args(mcp=None)) == [s.BROWSER_MCP]
+        assert s.stdio_mcp_names(browser_args(mcp=[s.BROWSER_MCP, "x"])) == [s.BROWSER_MCP, "x"]
+
+
+def test_mcp_tool_timeouts_of(scenario, monkeypatch):
+    """Seconds one call of each named server may take: helpers' and teams' long wait, else the definition's
+    tool_timeout (10..3600 seconds, an integer), else the default."""
+    def defined(**servers):
+        return argparse.Namespace(project_document=None, helper_definitions=servers)
+    if scenario == "happy":
+        a = defined(exec={"tool_timeout": 630}, plain={"image": "x"})
+        names = ["exec", "plain", "helper-claude-12345678", "team-app"]
+        assert s.mcp_tool_timeouts_of(a, names) == {"exec": 630, "plain": s.DEFAULT_MCP_TOOL_TIMEOUT,
+                                                    "helper-claude-12345678": s.LONG_TOOL_TIMEOUT,
+                                                    "team-app": s.LONG_TOOL_TIMEOUT}
+    elif scenario == "sad":  # a value that is no wait counts as none; definitions that cannot be read the same
+        for bad in (9, 3601, True, "630", 60.5, None, [630]):
+            assert s.mcp_tool_timeouts_of(defined(exec={"tool_timeout": bad}), ["exec"]) == \
+                {"exec": s.DEFAULT_MCP_TOOL_TIMEOUT}, bad
+        assert s.mcp_tool_timeouts_of(defined(exec="not a definition"), ["exec"]) == {"exec": s.DEFAULT_MCP_TOOL_TIMEOUT}
+
+        def unreadable(document=None):
+            raise OSError("unreadable mcp.json")
+        monkeypatch.setattr(s, "load_mcp_module", lambda: SimpleNamespace(definitions=unreadable))
+        assert s.mcp_tool_timeouts_of(defined(), ["exec", "helper-x"]) == {"exec": s.DEFAULT_MCP_TOOL_TIMEOUT,
+                                                                          "helper-x": s.LONG_TOOL_TIMEOUT}
+    else:  # nothing named; the bounds themselves; the names' own order
+        assert s.mcp_tool_timeouts_of(defined(), []) == {}
+        a = defined(low={"tool_timeout": 10}, high={"tool_timeout": 3600}, mid={"tool_timeout": 100})
+        found = s.mcp_tool_timeouts_of(a, ["high", "mid", "low"])
+        assert found == {"high": 3600, "mid": 100, "low": 10} and list(found) == ["high", "mid", "low"]
+        assert s.mcp_tool_timeouts_of(argparse.Namespace(), ["helper-x"]) == {"helper-x": s.LONG_TOOL_TIMEOUT}
+
+
+def test_this_machine(scenario, monkeypatch):
+    if scenario == "happy":
+        monkeypatch.setattr(socket, "gethostname", lambda: "workstation")
+        assert s.this_machine() == "this machine (workstation)"
+    elif scenario == "sad":  # a host that cannot tell its name is "this machine" alone
+        def refuse():
+            raise OSError("no name")
+        monkeypatch.setattr(socket, "gethostname", refuse)
+        assert s.this_machine() == "this machine"
+    else:  # control characters and blanks of the name are dropped, a long one cut at 64, an empty one is no name
+        monkeypatch.setattr(socket, "gethostname", lambda: "a b\x1b[31m\nc" + "x" * 100)
+        said = s.this_machine()
+        assert said == "this machine (ab[31mc" + "x" * 57 + ")" and len(said) == len("this machine ()") + 64
+        monkeypatch.setattr(socket, "gethostname", lambda: " \t\n")
+        assert s.this_machine() == "this machine"
+
+
+def project_file(folder, servers):
+    file = folder / s.CONFIG_NAME
+    file.write_text(json.dumps({"mcp_servers": servers}))
+    return file
+
+
+def test_unread_project_servers(scenario, tmp_path, monkeypatch):
+    """(the project file, the missing names it defines) of a start that reads no project file; else (None, [])."""
+    work = tmp_path / "work"
+    work.mkdir()
+    file = project_file(work, {"search": {"image": "x"}, "fetch": {"image": "y"}})
+    a = argparse.Namespace(project_document=None, workspaces=[str(work)])
+    if scenario == "happy":
+        assert s.unread_project_servers(a, ["search", "nobody", "fetch"]) == (file, ["search", "fetch"])
+    elif scenario == "sad":
+        assert s.unread_project_servers(a, ["nobody"]) == (None, [])
+        a.project_document = {"options": []}  # the start reads a project file: nothing is "unread"
+        assert s.unread_project_servers(a, ["search"]) == (None, [])
+        a.project_document = None
+        for damaged in ("{not json", "[1, 2]", json.dumps({"mcp_servers": ["search"]}), json.dumps({"x": 1})):
+            file.write_text(damaged)
+            assert s.unread_project_servers(a, ["search"]) == (None, []), damaged
+    else:  # no workspace, none given as a folder, a folder without the file; a first workspace of None is "."
+        assert s.unread_project_servers(argparse.Namespace(), ["search"]) == (None, [])
+        assert s.unread_project_servers(argparse.Namespace(workspaces=[]), ["search"]) == (None, [])
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        assert s.unread_project_servers(argparse.Namespace(workspaces=[str(empty)]), ["search"]) == (None, [])
+        monkeypatch.chdir(work)
+        path, named = s.unread_project_servers(argparse.Namespace(workspaces=[None]), ["fetch"])
+        assert named == ["fetch"] and path == Path(".") / s.CONFIG_NAME
+        assert s.unread_project_servers(a, []) == (None, [])
+
+
+def test_project_fix(scenario, tmp_path, monkeypatch):
+    """The choice of starting without --no-config for servers only the unread project file defines: its commands
+    say whether the file must be trusted first."""
+    work = tmp_path / "work"
+    work.mkdir()
+    file = project_file(work, {"search": {"image": "x"}, "fetch": {"image": "y"}})
+    a = argparse.Namespace(project_document=None, workspaces=[str(work)], no_config=True)
+    key = s.config_key(file)
+    if scenario == "happy":  # a file you trusted: the start without --no-config is the whole fix
+        monkeypatch.setattr(s, "trusted_configs",
+                            lambda note=None: {str(key): hashlib.sha256(file.read_bytes()).hexdigest()})
+        fix, named = s.project_fix(a, ["search", "nobody"])
+        assert named == ["search"] and fix["id"] == f"project:{key}" and fix["choice"] == f"project:{key}"
+        assert fix["verdict"] == "offered" and fix["commands"] == [] and not fix["terminal"]
+        assert fix["options"] == {"add": [], "remove": [], "flags": ["--no-config"]}
+        assert fix["missing"] == f"the MCP server search is defined by the project file {key}, which this start " \
+                                 "does not read (--no-config)"
+        assert "you trusted" in fix["title"]
+    elif scenario == "sad":
+        assert s.project_fix(argparse.Namespace(**{**vars(a), "no_config": False}), ["search"]) == (None, [])
+        assert s.project_fix(a, ["nobody"]) == (None, [])
+        a.project_document = {"options": []}
+        assert s.project_fix(a, ["search"]) == (None, [])
+        a.project_document = None
+
+        def unreadable(path, limit=None):
+            raise OSError("gone")
+        monkeypatch.setattr(s, "read_config_bytes", unreadable)
+        assert s.project_fix(a, ["search"]) == (None, [])
+    else:  # not trusted (or changed since): trust it first, in its own command, on a terminal only; two servers
+        monkeypatch.setattr(s, "trusted_configs", lambda note=None: {str(key): "0" * 64})
+        fix, named = s.project_fix(a, ["fetch", "search"])
+        assert named == ["fetch", "search"]
+        assert fix["commands"] == [["sandbox-ai", "wizard", "trust", str(key)]] and fix["terminal"]
+        assert fix["options"]["flags"] == ["--no-config"] and fix["security"] and fix["duration"] == "seconds"
+        assert fix["missing"].startswith("the MCP servers fetch, search are defined by the project file")
+        assert "are defined" in fix["missing"] and "trust it" in fix["title"]
+
+
+def test_managed_source(scenario, tmp_path):
+    """One of sandbox-ai's own folders in your HOME (~/sandbox-ai, up to four plain names deep, no link out of it)."""
+    home = Path(os.environ["HOME"])
+    base = home / "sandbox-ai"
+    if scenario == "happy":
+        assert s.managed_source("~/sandbox-ai/apks") == str(base / "apks")
+        assert s.managed_source(str(base / "android" / "out")) == str(base / "android" / "out")
+        assert s.managed_source(base / "a" / "b" / "c" / "d.1_x") == str(base / "a" / "b" / "c" / "d.1_x")
+    elif scenario == "sad":  # the folder itself, other paths, odd names, too deep, a way out through ..
+        for source in ("~/sandbox-ai", "~/sandbox-ai/", "~/other/apks", "/etc/passwd", "~/sandbox-aix/apks",
+                       "~/sandbox-ai/.hidden", "~/sandbox-ai/-dash", "~/sandbox-ai/a b", "~/sandbox-ai/a/b/c/d/e",
+                       "~/sandbox-ai/../x", "~/sandbox-ai/x/../../y", "~/sandbox-ai/" + "a" * 65, "~/sandbox-ai/a:b"):
+            assert s.managed_source(source) is None, source
+    else:  # not there yet is fine; a link put there to make a folder elsewhere is not; a link inside it is
+        base.mkdir()
+        (base / "inside").mkdir()
+        (base / "linked").symlink_to(base / "inside")
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        (base / "escape").symlink_to(elsewhere)
+        assert s.managed_source("~/sandbox-ai/not-yet/sub") == str(base / "not-yet" / "sub")
+        assert s.managed_source("~/sandbox-ai/linked/more") == str(base / "linked" / "more")
+        assert s.managed_source("~/sandbox-ai/escape") is None
+        assert s.managed_source("~/sandbox-ai/escape/made") is None
+
+
+def test_mount_fix(scenario):
+    """A --mount source that is not there: a folder is made (sandbox-ai folder create); a name that reads like a
+    file's is shown, not made."""
+    home = Path(os.environ["HOME"])
+    if scenario == "happy":
+        fix = s.mount_fix("~/data:/mnt/data:ro", "~/data", "/mnt/data")
+        path = str(home / "data")
+        assert fix["id"] == f"folder:{path}" and fix["verdict"] == "offered" and fix["duration"] == "seconds"
+        assert fix["commands"] == [["sandbox-ai", "folder", "create", "--", path]]
+        assert fix["missing"] == f"the folder {path} of --mount ~/data:/mnt/data:ro is not there"
+    elif scenario == "sad":  # a file's name on either side, or a dot file: yours to say, so only shown
+        for value, source, dest in (("~/data.json:/mnt/d:ro", "~/data.json", "/mnt/d"),
+                                    ("~/.npmrc:/mnt/n:ro", "~/.npmrc", "/mnt/n"),
+                                    ("~/data:/mnt/d.json:ro", "~/data", "/mnt/d.json")):
+            fix = s.mount_fix(value, source, dest)
+            assert fix["verdict"] == "manual" and "yours to say" in fix["why"], value
+            assert fix["commands"] == [["mkdir", "-p", str(home / source[2:])]]
+            assert fix["missing"].endswith(f"of --mount {value} is not there") and "the folder" not in fix["missing"]
+    else:  # control characters of the value are escaped in what is said; a Path source is taken as well
+        fix = s.mount_fix("~/x\x1b[0m:/mnt/x:ro", Path("~/x\x1b[0m"), "/mnt/x")
+        assert "\x1b" not in fix["missing"] and "\\x1b" in fix["missing"]
+        assert s.mount_fix("v", "relative", "/mnt/x")["name"] == os.path.abspath("relative")
+
+
+def test_mount_there(scenario, tmp_path):
+    """True when the source of a --mount is there, False when only that is missing; any other refusal is raised."""
+    folder = tmp_path / "there"
+    folder.mkdir()
+    if scenario == "happy":
+        assert s.mount_there(f"{folder}:/mnt/x:ro") is True
+    elif scenario == "sad":
+        assert s.mount_there(f"{tmp_path / 'absent'}:/mnt/x:ro") is False
+    else:  # a refusal that is none of the missing source stays one
+        with pytest.raises(ValueError, match="give SRC:DEST"):
+            s.mount_there("no-colons")
+        with pytest.raises(ValueError, match="Mount destinations must be under"):
+            s.mount_there(f"{folder}:/etc:ro")
+        with pytest.raises(ValueError, match="ro or rw|ro|rw"):
+            s.mount_there(f"{folder}:/mnt/x:xx")
+
+
+def test_option_origin(scenario):
+    """Where the start got an option, in words, for a refusal that names it."""
+    if scenario == "happy":
+        a = argparse.Namespace(typed_tokens=["claude", "--probe", "--state-dir=/s"], project_document=None)
+        assert s.option_origin(a, "--probe") == "the start's own options"
+        assert s.option_origin(a, "--state-dir") == "the start's own options"
+        short = argparse.Namespace(typed_tokens=["claude", "-p"])  # a short form counts as its long one
+        assert s.option_origin(short, "--probe") == "the start's own options"
+    elif scenario == "sad":  # nothing is known of where it came from: the start's own options
+        assert s.option_origin(argparse.Namespace(), "--probe") == "the start's own options"
+        a = argparse.Namespace(typed_tokens=["claude"], start_tokens=["claude"], mode=None)
+        assert s.option_origin(a, "--probe") == "the start's own options"
+        after = argparse.Namespace(typed_tokens=["claude", "--", "--probe"])  # the agent's own arguments, not ours
+        assert s.option_origin(after, "--probe") == "the start's own options"
+    else:  # the project file, a preset, the security mode
+        project = argparse.Namespace(typed_tokens=["claude"], project_config="/p/.sandbox-ai.json",
+                                     project_document={"options": ["--state-dir", "/s", "--probe"]})
+        assert s.option_origin(project, "--probe") == "the project file /p/.sandbox-ai.json"
+        project.project_config = None
+        assert s.option_origin(project, "--state-dir") == "the project file"
+        preset = argparse.Namespace(typed_tokens=["claude", "--preset", "web"], project_document=None,
+                                    start_tokens=["claude", "--preset", "web", "--probe"])
+        assert s.option_origin(preset, "--probe") == "the preset web"
+        mode = argparse.Namespace(typed_tokens=["claude"], start_tokens=["claude"], mode="paranoid")
+        assert s.option_origin(mode, "--no-proxy") == "the security mode paranoid"
+        assert s.option_origin(argparse.Namespace(typed_tokens=["claude"], mode="a\x1bb"), "--x") == \
+            "the security mode a\\x1bb"
+
+
+def test_given_from(scenario):
+    if scenario == "happy":
+        a = argparse.Namespace(typed_tokens=["claude", "--probe", "--state-dir", "/s"])
+        assert s.given_from(a, "--probe", "--state-dir") == \
+            "--probe (from the start's own options), --state-dir (from the start's own options)"
+    elif scenario == "sad":
+        assert s.given_from(argparse.Namespace()) == ""
+    else:  # each option its own origin
+        a = argparse.Namespace(typed_tokens=["claude", "--probe"], project_config="/p/.sandbox-ai.json",
+                               project_document={"options": ["--state-dir", "/s"]})
+        assert s.given_from(a, "--probe", "--state-dir") == \
+            "--probe (from the start's own options), --state-dir (from the project file /p/.sandbox-ai.json)"
+        assert s.given_from(a, "--state-dir") == "--state-dir (from the project file /p/.sandbox-ai.json)"
+
+
+def tabs_args(*argv, **given):
+    """A start in a session (tmux's sockets in a folder of its own), where the agents --with get terminals."""
+    a = s.parse_args(list(argv))
+    a.tmux_socket_dir = Path("/tmp/sai-contract-tabs")
+    for name, value in given.items():
+        setattr(a, name, value)
+    return a
+
+
+def test_companion_tabs_on(scenario):
+    """tmux runs, the sandbox runs its agent (no --binary, probe, MCP socket or helper) and no --no-companion-tabs."""
+    if scenario == "happy":
+        assert s.companion_tabs_on(tabs_args("claude", "--with", "qwen")) is True
+        assert s.companion_tabs_on(s.parse_args(["claude", "--with", "qwen", "--tmux"])) is True  # this terminal's
+    elif scenario == "sad":
+        assert s.companion_tabs_on(tabs_args("claude", "--with", "qwen", "--no-companion-tabs")) is False
+        assert s.companion_tabs_on(s.parse_args(["claude", "--with", "qwen", "--no-tmux"])) is False
+        assert s.companion_tabs_on(tabs_args("claude", "--with", "qwen", "--probe")) is False
+        assert s.companion_tabs_on(tabs_args("claude", "--with", "qwen", "--binary", "/bin/true")) is False
+    else:  # an MCP socket folder (the start serves MCP) and a helper of another start have none; a helper runs its agent
+        assert s.companion_tabs_on(tabs_args("claude", "--with", "qwen", mcp_socket_dir=Path("/tmp/m"))) is False
+        assert s.companion_tabs_on(tabs_args("claude", "--with", "qwen", helper_of="lead")) is False
+        assert s.companion_tabs_on(tabs_args("claude", "--with", "qwen", tmux_socket_dir=None)) is False
+        assert s.companion_tabs_on(argparse.Namespace(probe=False, binary=None, tmux=True)) is True
+
+
+def test_companion_tab_agents(scenario):
+    if scenario == "happy":  # in their order, each once, never the lead itself
+        a = tabs_args("claude", "--with", "qwen,codex,qwen,claude")
+        assert s.companion_tab_agents(a) == ["qwen", "codex"]
+    elif scenario == "sad":
+        assert s.companion_tab_agents(tabs_args("claude", "--with", "qwen", "--no-companion-tabs")) == []
+        assert s.companion_tab_agents(s.parse_args(["claude", "--with", "qwen", "--no-tmux"])) == []
+    else:
+        assert s.companion_tab_agents(tabs_args("claude")) == []
+
+
+def test_companion_tab_view(scenario, monkeypatch):
+    """The start as the companion's own interactive start sees it: its own program, never the lead's --binary."""
+    if scenario == "happy":
+        a = tabs_args("claude", "--with", "qwen", "--model", "opus", "--mcp", "exec")
+        view = s.companion_tab_view(a, "qwen")
+        assert view.agent == "qwen" and view.companion_of == "claude" and view.binary is None
+        assert view.model is None and view.mcp == ["exec"] and view.companions == []
+        assert a.agent == "claude" and a.binary is None, "the start itself is left as it was"
+    elif scenario == "sad":
+        with pytest.raises(ValueError, match="is no agent --with of this start"):
+            s.companion_tab_view(tabs_args("claude", "--with", "qwen"), "codex")
+    else:  # the lead's --binary is not the companion's; in a run with --llm the view is the one on its model
+        a = tabs_args("claude", "--with", "qwen", binary="/opt/claude")
+        assert s.companion_tab_view(a, "qwen").binary is None and a.binary == "/opt/claude"
+        seen = []
+
+        def llm_view(start, agent):
+            seen.append(agent)
+            return SimpleNamespace(binary="/opt/x", agent=agent)
+        monkeypatch.setattr(s, "companion_llm_view", llm_view)
+        b = tabs_args("claude", "--with", "qwen")
+        b.llm = "macbook"
+        view = s.companion_tab_view(b, "qwen")
+        assert seen == ["qwen"] and view.binary is None and view.agent == "qwen"
+
+
+def test_companion_tab_command(scenario):
+    """The companion's interactive program as its own start would run it; Codex without a login signs in first."""
+    a = tabs_args("claude", "--with", "qwen,codex", "--mcp", "exec")
+    if scenario == "happy":
+        command = s.companion_tab_command(a, "qwen")
+        assert command[0] == "qwen" and all(isinstance(word, str) for word in command)
+        assert command == s.agent_command(s.companion_tab_view(a, "qwen"), "qwen")
+        assert s.companion_tab_command(a, "qwen", "/host/bin/qwen")[0] == "/host/bin/qwen"
+    elif scenario == "sad":
+        with pytest.raises(ValueError, match="is no agent --with"):
+            s.companion_tab_command(a, "opencode")
+    else:  # Codex has no login in this sandbox: the device sign-in first, then its own command in the same shell line
+        command = s.companion_tab_command(a, "codex", "/host/bin/codex")
+        assert command[:2] == ["/bin/sh", "-c"] and command[-len(command[3:]):] == command[3:]
+        script, rest = command[2], command[3:]
+        assert "device sign-in starts now" in script and script.rstrip().endswith('exec "$0" "$@"')
+        assert rest[0] == "/host/bin/codex" and any(word.startswith("mcp_servers.exec.") for word in rest)
+
+
+def test_companion_tabs(scenario):
+    """[[agent, command]] for the guard, a command each; the host's programs where Bubblewrap resolved them."""
+    if scenario == "happy":
+        a = tabs_args("claude", "--with", "qwen,opencode")
+        found = s.companion_tabs(a)
+        assert [agent for agent, _ in found] == ["qwen", "opencode"]
+        assert found == [[agent, s.companion_tab_command(a, agent)] for agent in ("qwen", "opencode")]
+    elif scenario == "sad":
+        assert s.companion_tabs(tabs_args("claude", "--with", "qwen", "--no-companion-tabs")) == []
+        assert s.companion_tabs(tabs_args("claude")) == []
+    else:  # BINARIES names some: those get their path, the others their name on PATH
+        a = tabs_args("claude", "--with", "qwen,opencode")
+        found = dict(s.companion_tabs(a, {"qwen": "/host/bin/qwen", "claude": "/host/bin/claude"}))
+        assert found["qwen"][0] == "/host/bin/qwen" and found["opencode"][0] == "opencode"
+        assert s.companion_tabs(a, {}) == s.companion_tabs(a, None) == s.companion_tabs(a)
+
+
+def test_companion_tabs_note(scenario):
+    if scenario == "happy":
+        a = tabs_args("claude", "--with", "qwen,codex", start_name="web")
+        assert s.companion_tabs_note(a) == (
+            "the agents --with each have a terminal of their own: sandbox-ai attach web --agent qwen; "
+            "sandbox-ai attach web --agent codex (the app: a tab of its own; --no-companion-tabs: none)")
+    elif scenario == "sad":  # no terminals of their own, nothing to say
+        assert s.companion_tabs_note(tabs_args("claude")) is None
+        assert s.companion_tabs_note(tabs_args("claude", "--with", "qwen", "--no-companion-tabs")) is None
+    else:  # a start in this terminal: windows of its tmux session; a session without a name says NAME
+        a = s.parse_args(["claude", "--with", "qwen,codex", "--tmux"])
+        assert s.companion_tabs_note(a) == ("the agents --with each have a window of their own in this tmux session "
+                                            "(Ctrl-b n: qwen, codex)")
+        assert "sandbox-ai attach NAME --agent qwen" in s.companion_tabs_note(tabs_args("claude", "--with", "qwen"))
+        assert "attach a_b --agent" in s.companion_tabs_note(tabs_args("claude", "--with", "qwen", start_name="a_b")), \
+            "a name is said as it is when it is printable"
+        assert "\x1b" not in s.companion_tabs_note(tabs_args("claude", "--with", "qwen", start_name="a\x1bb"))
+
+
+def needing(*unset, preset="web"):
+    return s.load_presets_module().NeedsValues(f"the preset {preset} needs values", preset, unset)
+
+
+def test_preset_value_fixes(scenario):
+    """One fix of the human's own per value nobody gave: the start's command line with --preset-value NAME=VALUE."""
+    host = ("host", {"label": "Host", "hint": "an address", "kind": "host"})
+    if scenario == "happy":
+        (fix,) = s.preset_value_fixes(needing(host), ["claude", "--preset", "web", "--fix", "--", "task"])
+        assert fix["id"] == "value:host" and fix["kind"] == "value" and fix["verdict"] == "manual"
+        assert fix["missing"] == "the preset web needs Host" and fix["title"] == "give it: --preset-value host=VALUE"
+        assert fix["commands"] == [["sandbox-ai", "claude", "--preset", "web", "--preset-value", "host=VALUE",
+                                    "--", "task"]]
+        assert fix["why"] == "only you can say it (an address); a start on a terminal asks for it"
+    elif scenario == "sad":
+        assert s.preset_value_fixes(needing(), ["claude", "--preset", "web"]) == []
+    else:  # no label or hint: the name; hint-less why; several values: one fix each; escapes; the fix options leave
+        port = ("port", {"kind": "port"})
+        found = s.preset_value_fixes(needing(port, ("x", {"label": "A\x1b[0m"})), ["claude", "-fx", "-fo", "mcp:x",
+                                                                                    "--preset", "web"])
+        assert [item["id"] for item in found] == ["value:port", "value:x"]
+        assert found[0]["missing"] == "the preset web needs port" and found[0]["why"] == \
+            "only you can say it; a start on a terminal asks for it"
+        assert "\x1b" not in found[1]["missing"]
+        assert found[0]["commands"] == [["sandbox-ai", "claude", "--preset", "web", "--preset-value", "port=VALUE"]]
+
+
+def test_plan_beside_values(scenario, monkeypatch):
+    """What the start lacks besides the values, looked at with a stand-in for each: ([fixes], mode) or ([], None)."""
+    seen = []
+    plan = {"fixes": [{"id": "image:x"}], "mode": "normal"}
+
+    def fake_launch(argv):
+        seen.append(argv)
+        print(json.dumps(plan))
+        return 0
+    monkeypatch.setattr(s, "launch", fake_launch)
+    unset = needing(("host", {"kind": "host"}), ("port", {"kind": "port"}), ("note", {}))
+    if scenario == "happy":
+        argv = ["claude", "--preset", "web", "--fix", "--dry-run", "--", "task"]
+        assert s.plan_beside_values(unset, argv) == ([{"id": "image:x"}], "normal")
+        assert seen == [["claude", "--preset", "web", "--preset-value", "host=192.0.2.1", "--preset-value",
+                         "port=8080", "--preset-value", "note=VALUE", "--fix-plan", "--", "task"]]
+    elif scenario == "sad":  # a value no stand-in can be made for; a start that is refused; one that fails to answer
+        assert s.plan_beside_values(needing(("pw", {"kind": "secret"})), ["claude"]) == ([], None) and seen == []
+        plan_status = {"code": 1}
+        monkeypatch.setattr(s, "launch", lambda argv: (print(json.dumps(plan)), plan_status["code"])[1])
+        assert s.plan_beside_values(unset, ["claude"]) == ([], None)
+
+        def exits(argv):
+            raise SystemExit(2)
+        monkeypatch.setattr(s, "launch", exits)
+        assert s.plan_beside_values(unset, ["claude"]) == ([], None)
+        monkeypatch.setattr(s, "launch", lambda argv: (print("no json"), 0)[1])
+        assert s.plan_beside_values(unset, ["claude"]) == ([], None)
+    else:  # no mode in the plan; nothing of the probe reaches this terminal's output
+        plan.pop("mode")
+        assert s.plan_beside_values(needing(("host", {})), ["claude", "-fx"]) == ([{"id": "image:x"}], None)
+        assert seen[0] == ["claude", "-fx", "--preset-value", "host=VALUE", "--fix-plan"] or \
+            seen[0] == ["claude", "--preset-value", "host=VALUE", "--fix-plan"]
+
+
+def test_preset_values_asked(scenario, monkeypatch, capsys):
+    """The values of a preset asked on a terminal, one question each, put into the command line; --fix-plan and
+    --dry-run say the plan; without a terminal (or with an empty answer) the refusal ends with the commands."""
+    monkeypatch.setattr(s, "plan_beside_values", lambda exc, argv: ([], None))
+    host = ("host", {"label": "Host", "hint": "an address", "kind": "host"})
+    unset = needing(host, ("port", {"kind": "port"}))
+    answers = iter(["10.0.0.7", " 8080 "])
+    if scenario == "happy":
+        monkeypatch.setattr(s.FIXES, "on_terminal", lambda: True)
+        monkeypatch.setattr("builtins.input", lambda: next(answers))
+        argv, status = s.preset_values_asked(unset, ["claude", "--preset", "web", "--", "task"])
+        assert status is None
+        assert argv == ["claude", "--preset", "web", "--preset-value", "host=10.0.0.7", "--preset-value",
+                        "port=8080", "--", "task"]
+        asked = capsys.readouterr().err
+        assert "the preset web needs Host (an address)" in asked and "agent-sandbox: host: " in asked
+        assert "the preset web needs port" in asked
+    elif scenario == "sad":
+        monkeypatch.setattr(s.FIXES, "on_terminal", lambda: False)
+        with pytest.raises(ValueError) as exc:
+            s.preset_values_asked(unset, ["claude", "--preset", "web"])
+        text = str(exc.value)
+        assert "the preset web needs values" in text and "sandbox-ai claude --preset web --preset-value host=VALUE" in text
+        # on a terminal an empty answer, or the end of the input, is a refusal too - no value is guessed
+        monkeypatch.setattr(s.FIXES, "on_terminal", lambda: True)
+        monkeypatch.setattr("builtins.input", lambda: "  ")
+        with pytest.raises(ValueError, match="needs values"):
+            s.preset_values_asked(unset, ["claude", "--preset", "web"])
+
+        def eof():
+            raise EOFError
+        monkeypatch.setattr("builtins.input", eof)
+        with pytest.raises(ValueError, match="--preset-value host=VALUE"):
+            s.preset_values_asked(unset, ["claude", "--preset", "web"])
+    else:  # a plan or a dry run prints JSON and asks nothing - also on a terminal; an option after "--" is the agent's
+        monkeypatch.setattr(s.FIXES, "on_terminal", lambda: True)
+        monkeypatch.setattr("builtins.input", lambda: pytest.fail("asked on a plan"))
+        argv = ["claude", "--preset", "web", "--fix-plan"]
+        assert s.preset_values_asked(unset, argv) == (argv, 0)
+        plan = json.loads(capsys.readouterr().out)
+        assert [item["id"] for item in plan["fixes"]] == ["value:host", "value:port"] and plan["mode"] == s.MODES.NAMES[2]
+        with pytest.raises(ValueError, match="needs values") as exc:
+            s.preset_values_asked(unset, ["claude", "--preset", "web", "--dry-run"])
+        assert exc.value is not None
+        said = json.loads(capsys.readouterr().out)
+        assert said["refused"] == "the preset web needs values" and len(said["fixes"]) == 2
+        # "--fix-plan" after the "--" belongs to the agent: this is a start that asks
+        monkeypatch.setattr("builtins.input", lambda: next(answers))
+        argv, status = s.preset_values_asked(needing(host), ["claude", "--", "--fix-plan"])
+        assert argv == ["claude", "--preset-value", "host=10.0.0.7", "--", "--fix-plan"] and status is None
+
+
+def test_mcp_error_text(scenario):
+    """What a failed tool call says, for its MCP log record: an error's "CODE: MESSAGE", else the text of a result."""
+    if scenario == "happy":
+        assert rt.mcp_error_text({"error": {"code": -32000, "message": "Failed to open file"}}) == \
+            "-32000: Failed to open file"
+        answer = {"result": {"isError": True, "content": [{"type": "text", "text": "no such\nfile  here"},
+                                                         {"type": "image"}, {"type": "text", "text": "again"}]}}
+        assert rt.mcp_error_text(answer) == "no such file here again"
+    elif scenario == "sad":  # nothing that says why
+        for message in (None, "text", [], {}, {"result": {}}, {"result": {"content": "x"}}, {"result": {"content": []}},
+                        {"error": {}}, {"error": "x"}, {"result": {"content": [1, {}]}},
+                        {"error": {"message": "  \n "}}):
+            assert rt.mcp_error_text(message) is None, message
+    else:  # a boolean is no code; the text is bounded, escaped and redacted
+        assert rt.mcp_error_text({"error": {"code": True, "message": "boom"}}) == "boom"
+        assert rt.mcp_error_text({"error": {"code": 5}}) == "error 5", "a code alone is still said, without a dangling colon"
+        assert rt.mcp_error_text({"error": {"message": "a\x1b[31m b"}}) == "a%1B[31m b"
+        long = rt.mcp_error_text({"error": {"code": 1, "message": "x" * 5000}})
+        assert long == "1: " + "x" * (rt.MCP_WHY_TEXT - 3)
+        secret = "ghp_" + "Z" * 36
+        said = rt.mcp_error_text({"error": {"message": f"clone failed with {secret}"}})
+        assert secret not in said and said.startswith("clone failed with")
+        many = {"result": {"content": [{"text": f"l{n}"} for n in range(30)]}}
+        assert rt.mcp_error_text(many).split() == [f"l{n}" for n in range(20)], "at most twenty parts"
+
+
+def test_companion_lines(scenario):
+    """[(agent, shell line)]: the command, then what it said and a shell in its terminal; damaged entries are left out."""
+    if scenario == "happy":
+        (found,) = rt.companion_lines([["qwen", ["qwen", "--flag", "a b"]]])
+        assert found[0] == "qwen"
+        assert found[1] == ("qwen --flag 'a b'; printf '\\nagent-sandbox: qwen exited (status %s); type qwen to start "
+                            "it again, exit closes this terminal\\n' \"$?\"; exec bash")
+    elif scenario == "sad":
+        damaged = [["bad name", ["x"]], ["Upper", ["x"]], ["1st", ["x"]], ["qwen", []], ["pi", "pi"], ["x"], "xy",
+                   ["claude", ["claude", 1]], [["a"], ["x"]], None, 5, {"qwen": ["qwen"]}, ["a", ["x"], "extra"],
+                   ["a" * 33, ["x"]]]
+        assert rt.companion_lines(damaged) == []
+    else:  # nothing; tuples; the longest name; one good entry among damaged ones keeps its place
+        assert rt.companion_lines(None) == rt.companion_lines([]) == rt.companion_lines(()) == []
+        assert [name for name, _ in rt.companion_lines((("codex", ("codex",)), ("pi", ["pi"])))] == ["pi"]
+        assert [name for name, _ in rt.companion_lines([["a" * 32, ["x"]], ["bad", []], ["goose", ["goose"]]])] == \
+            ["a" * 32, "goose"]
+
+
+def test_checker_ended(scenario):
+    """The refusal once the privacy check's process has ended (with how it ended and the way back), None while it
+    runs; never "Broken pipe"."""
+    class Process:
+        def __init__(self, codes):
+            self.codes, self.waited = list(codes), []
+
+        def poll(self):
+            return self.codes.pop(0) if len(self.codes) > 1 else self.codes[0]
+
+        def wait(self, seconds):
+            self.waited.append(seconds)
+            if self.codes[0] is None:
+                raise subprocess.TimeoutExpired("privacy.py", seconds)
+            return self.codes[0]
+    if scenario == "happy":
+        for code, how in ((-9, "SIGKILL"), (-15, "SIGTERM"), (3, "exit 3")):
+            text = rt.checker_ended(Process([code]))
+            assert f"has ended ({how};" in text and "sandbox-ai resume RUN --restart" in text
+    elif scenario == "sad":  # still running: nothing to say, and no waiting unless asked
+        running = Process([None])
+        assert rt.checker_ended(running) is None and running.waited == []
+        assert rt.checker_ended(running, wait=1) is None and running.waited == [1]
+    else:  # it ends while the proxy waits for it; a signal Python has no name for; exit 0 is an end too
+        ending = Process([None, -9])
+        assert "SIGKILL" in rt.checker_ended(ending, wait=2)
+        assert "(signal 250;" in rt.checker_ended(Process([-250]))
+        assert "(exit 0;" in rt.checker_ended(Process([0]))
+
+
+def test_decide_settings(scenario):
+    if scenario == "happy":
+        given = {"pushes": "allow", "young-packages": "deny"}
+        found = rt.decide_settings(given)
+        assert found == given and found is not given
+    elif scenario == "sad":
+        for bad in ({"pushes": "maybe"}, {"all": "allow"}, ["pushes"], None, {"pushes": None}, {"pushes": "Allow"}):
+            with pytest.raises(ValueError, match="decide takes"):
+                rt.decide_settings(bad)
+    else:  # none is a decision too; every category and value
+        assert rt.decide_settings({}) == {}
+        for category in rt.DECIDE_CATEGORIES:
+            for value in rt.DECIDE_VALUES:
+                assert rt.decide_settings({category: value}) == {category: value}
+
+
+def test_decide_text(scenario):
+    if scenario == "happy":
+        assert rt.decide_text("pushes", "deny") == "--decide pushes=deny"
+    elif scenario == "sad":  # it names what it is given, it judges nothing
+        assert rt.decide_text("x", "y") == "--decide x=y"
+    else:
+        assert rt.decide_text("young-packages", "allow").split("=") == ["--decide young-packages", "allow"]
+
+
+def test_decide_answer(scenario):
+    if scenario == "happy":
+        assert rt.decide_answer([("pushes", "allow")]) == {
+            "decision": "allow", "scope": "run", "decide": "pushes",
+            "reason": "allowed without a question: --decide pushes=allow"}
+    elif scenario == "sad":
+        assert rt.decide_answer([("pushes", "deny")])["reason"] == "refused without a question: --decide pushes=deny"
+        with pytest.raises(IndexError):
+            rt.decide_answer([])
+    else:  # two kinds decided at once: both named, the first is the record's
+        found = rt.decide_answer([("young-packages", "allow"), ("new-packages", "allow")])
+        assert found["decide"] == "young-packages"
+        assert found["reason"].endswith("--decide young-packages=allow, --decide new-packages=allow")
+
+
+def test_read_decisions(scenario, tmp_path):
+    if scenario == "happy":
+        rt.write_decisions(tmp_path, {"pushes": "deny"})
+        assert rt.read_decisions(tmp_path) == {"pushes": "deny"}
+    elif scenario == "sad":  # no file, a damaged one, one that is no decision: the start's own hold (None)
+        assert rt.read_decisions(tmp_path) is None
+        (tmp_path / rt.DECIDE_FILE).write_text("{oops")
+        assert rt.read_decisions(tmp_path) is None
+        (tmp_path / rt.DECIDE_FILE).write_text(json.dumps({"decide": {"pushes": "sure"}}))
+        assert rt.read_decisions(tmp_path) is None
+        assert rt.read_decisions(tmp_path / "gone") is None
+    else:  # an empty decision is a valid one (everything asked again); a file that is not an object
+        rt.write_decisions(tmp_path, {})
+        assert rt.read_decisions(tmp_path) == {}
+        (tmp_path / rt.DECIDE_FILE).write_text("[]")
+        assert rt.read_decisions(tmp_path) is None
+
+
+def test_write_decisions(scenario, tmp_path):
+    if scenario == "happy":
+        assert rt.write_decisions(tmp_path, {"pushes": "allow"}) == {"pushes": "allow"}
+        assert json.loads((tmp_path / rt.DECIDE_FILE).read_text())["decide"] == {"pushes": "allow"}
+        assert (tmp_path / rt.DECIDE_FILE).stat().st_mode & 0o777 == 0o644  # (the proxy runs as another user)
+    elif scenario == "sad":  # nothing is written for what is no decision
+        with pytest.raises(ValueError):
+            rt.write_decisions(tmp_path, {"pushes": "sure"})
+        assert not (tmp_path / rt.DECIDE_FILE).exists()
+    else:  # a second write replaces the first whole
+        rt.write_decisions(tmp_path, {"pushes": "allow", "young-packages": "deny"})
+        rt.write_decisions(tmp_path, {"new-packages": "allow"})
+        assert rt.read_decisions(tmp_path) == {"new-packages": "allow"}
+
+
+def decide_start(*options, **attributes):
+    """A parsed start with its --decide settings resolved the way a start does (no rulesets, no defaults file)."""
+    a = s.parse_args(["claude", *options])
+    a.rulesets = []
+    a.decide_settings, a.decide_origins = s.decide_given(a, {})
+    for key, value in attributes.items():
+        setattr(a, key, value)
+    return a
+
+
+def test_decide_option(scenario):
+    if scenario == "happy":
+        assert s.decide_option("young-packages=allow") == "young-packages=allow"
+    elif scenario == "sad":
+        for bad in ("pushes", "pushes=", "=allow", "pushes=maybe", "all=allow", ""):
+            with pytest.raises(argparse.ArgumentTypeError, match="--decide takes CATEGORY=VALUE"):
+                s.decide_option(bad)
+    else:  # written in capitals or with spaces: taken as written, in its normal form
+        assert s.decide_option(" Pushes = DENY ") == "pushes=deny"
+        assert s.decide_option("new-packages=ask") == "new-packages=ask"
+
+
+def test_decide_given(scenario):
+    if scenario == "happy":
+        a = s.parse_args(["claude", "--decide", "pushes=allow", "-dk", "young-packages=deny"])
+        assert s.decide_given(a, {}) == ({"pushes": "allow", "young-packages": "deny"},
+                                         {"pushes": "--decide", "young-packages": "--decide"})
+    elif scenario == "sad":  # nothing chosen; a damaged "decide" of the defaults is not read here (the check refuses it)
+        a = s.parse_args(["claude"])
+        assert s.decide_given(a, None) == ({}, {}) == s.decide_given(a, {"decide": ["pushes"]})
+        assert s.decide_given(a, {"decide": {"pushes": "sure", "other": "allow"}}) == ({}, {})
+    else:  # the options come after your defaults, and the later of one category wins
+        a = s.parse_args(["claude", "--decide", "pushes=ask", "--decide", "pushes=deny"])
+        found, origins = s.decide_given(a, {"decide": {"pushes": "allow", "new-packages": "deny"}})
+        assert found == {"pushes": "deny", "new-packages": "deny"}
+        assert origins == {"pushes": "--decide", "new-packages": "your defaults (decide)"}
+
+
+def test_decide_notes(scenario):
+    if scenario == "happy":
+        a = decide_start("--decide", "pushes=allow", "--mode", "high")
+        a.mode_packages = None
+        notes = s.decide_notes(a)
+        assert any(level == "warning" and "in the security mode high" in text for level, text in notes)
+        assert any("only removes the question" in text for _, text in notes)
+        assert a.decide_effective == {"pushes": "allow"}
+    elif scenario == "sad":  # the policy approves once only: an allow is not applied; no proxy: nothing to decide
+        a = decide_start("--decide", "pushes=allow", "--decide", "young-packages=deny", policy_approval_scope="once")
+        notes = s.decide_notes(a)
+        assert a.decide_effective == {"pushes": "ask", "young-packages": "deny"}
+        assert any(level == "warning" and "not applied: the administrator's policy" in text for level, text in notes)
+        b = decide_start("--decide", "pushes=allow", "--no-proxy")
+        assert [text for _, text in s.decide_notes(b)][0].startswith("--decide pushes=allow do nothing here")
+    else:  # nothing chosen, or only ask: nothing said, nothing effective beyond it
+        a = decide_start()
+        assert s.decide_notes(a) == [] and a.decide_effective == {}
+        b = decide_start("--decide", "pushes=ask")
+        assert s.decide_notes(b) == [] and b.decide_effective == {"pushes": "ask"}
+
+
+def test_decide_config(scenario):
+    if scenario == "happy":
+        assert s.decide_config(decide_start("--decide", "pushes=deny", "--decide", "young-packages=allow")) == {
+            "pushes": "deny", "young-packages": "allow"}
+    elif scenario == "sad":  # ask is the guards' own: not given to the proxy
+        assert s.decide_config(decide_start("--decide", "pushes=ask")) == {}
+        assert s.decide_config(decide_start()) == {}
+    else:  # what the policy held back is not given either (the notes are made when it is first asked)
+        a = decide_start("--decide", "pushes=allow", policy_approval_scope="once")
+        assert s.decide_config(a) == {} and a.decide_effective == {"pushes": "ask"}
+
+
+def test_decide_plan(scenario):
+    if scenario == "happy":
+        plan = s.decide_plan(decide_start("--decide", "pushes=allow", "--mode", "paranoid"))
+        assert plan["settings"] == plan["effective"] == {"pushes": "allow"}
+        assert plan["origins"] == {"pushes": "--decide"} and len(plan["warnings"]) == 1
+        assert "paranoid" in plan["warnings"][0]
+    elif scenario == "sad":
+        assert s.decide_plan(decide_start()) is None
+    else:  # only asks: the guards' own behaviour, nothing to show
+        assert s.decide_plan(decide_start("--decide", "pushes=ask", "--decide", "young-packages=ask")) is None
+
+def test_lazy_regex(scenario):
+    """runtime.LazyRegex: a pattern compiled at its first use, used as a compiled one is."""
+    lazy_class = s.RUNTIME.LazyRegex
+    if scenario == "happy":
+        lazy = lazy_class(r"token=(\w+)", re.I)
+        assert "_real" not in lazy.__dict__  # nothing compiled yet
+        assert lazy.sub(r"token=[redacted]", "a TOKEN=abc b") == "a token=[redacted] b"
+        assert lazy.flags & re.I and lazy.pattern == r"token=(\w+)" and "_real" in lazy.__dict__
+    elif scenario == "sad":
+        lazy = lazy_class("(unclosed")  # no error before the first use
+        with pytest.raises(re.error):
+            lazy.search("x")
+        with pytest.raises(AttributeError):
+            lazy_class("a").no_such_attribute
+    else:
+        lazy = lazy_class(rb"\x1b\[[0-9;]*m")  # bytes, as the terminal filters use them
+        assert lazy.sub(b"", b"\x1b[1;31mred\x1b[0m") == b"red" and lazy.search(b"plain") is None
+        assert copy.deepcopy(lazy_class("a+")).fullmatch("aaa")
+
+
+def test_once_per_run(scenario, monkeypatch):
+    """once_per_run: the same instance of a helper module for the whole run of the launcher as the program, a new one
+    at every load for anything else (a test, another program)."""
+    if scenario == "happy":
+        monkeypatch.setattr(s, "RUN_MODULES", {})
+        made = []
+        first = s.once_per_run("thing", lambda: made.append(1) or object())
+        assert s.once_per_run("thing", lambda: made.append(2) or object()) is first and made == [1]
+        assert s.once_per_run("other", object) is not first
+        assert s.load_kits_module() is s.load_kits_module() and s.load_starts_module() is s.load_starts_module()
+        assert s.load_vpn_module() is s.load_vpn_module() and s.load_canary_module() is s.load_canary_module()
+    elif scenario == "sad":
+        monkeypatch.setattr(s, "RUN_MODULES", {})
+
+        def broken():
+            raise ValueError("no module")
+        with pytest.raises(ValueError):
+            s.once_per_run("broken", broken)
+        assert s.once_per_run("broken", lambda: "now it loads") == "now it loads"  # (a failed load is not kept)
+    else:
+        assert s.RUN_MODULES is None  # (not run as __main__)
+        assert s.once_per_run("x", object) is not s.once_per_run("x", object)
+        assert s.load_kits_module() is not s.load_kits_module()
+        monkeypatch.setattr(s, "RUN_MODULES", {})
+        one = s.once_per_run("x", object)
+        monkeypatch.setattr(s, "HERE", Path("/elsewhere"))  # another folder of modules: another instance
+        assert s.once_per_run("x", object) is not one
+
+
+# --- the DNS blocklists (sandbox-ai dns-lists): their contracts are in tests/dns_lists_contracts.py ----------------
+
+import dns_lists_contracts  # noqa: E402
+
+dns_lists_contracts.bind(globals())
+
+
+def test_logger_kept(scenario):
+    """A run's log thread kept running until stop: an exception said once per kind, then it starts again."""
+    import io
+    import threading as threading_
+    stop = threading_.Event()
+    calls = []
+
+    def logger(value):
+        calls.append(value)
+        if scenario == "happy" and len(calls) == 1:
+            raise BlockingIOError(11, "Resource temporarily unavailable")
+        if scenario == "edge" and len(calls) < 4:
+            raise OSError(28, "No space left on device")
+        stop.set()  # (as a log thread ends: its stop is set)
+    err = io.StringIO()
+    old = sys.stderr
+    sys.stderr = err
+    try:
+        if scenario == "sad":  # stopped already: one look, which ends
+            stop.set()
+            s.RUNTIME.logger_kept(lambda value: calls.append(value), ("x",), stop, pause=0)
+            assert calls == ["x"] and err.getvalue() == ""
+            return
+        s.RUNTIME.logger_kept(logger, ("x",), stop, pause=0)
+    finally:
+        sys.stderr = old
+    said = err.getvalue().splitlines()
+    if scenario == "happy":
+        assert len(calls) == 2 and said == ["agent-sandbox: the logger log stopped (BlockingIOError: [Errno 11] "
+                                            "Resource temporarily unavailable); it starts again in 0 s"]
+    else:  # the same kind three times: said once
+        assert len(calls) == 4 and len(said) == 1 and "OSError" in said[0]

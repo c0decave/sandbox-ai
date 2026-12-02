@@ -51,7 +51,7 @@ CONFIG_DIR = "~/.config/sandbox-ai"
 BUILTIN = (
     ("github-persistence", N_("GitHub writes that outlive a revoked token: keys, webhooks, workflow files, Actions "
                               "secrets, collaborators")),
-    ("destructive", N_("Destroying shell commands: rm -rf outside /tmp, force pushes, hard resets, DROP TABLE, "
+    ("destructive", N_("Destructive shell commands: rm -rf outside /tmp, force pushes, hard resets, DROP TABLE, "
                        "terraform destroy")),
     ("mcp-no-credentials", N_("A credential in any argument of an MCP tool call")),
     ("secret-files", N_("The agent reading .env files, keys and cloud credentials")),
@@ -109,7 +109,8 @@ def all_rules_text(result):
         return tr("This start has no rulesets: its options alone decide what it may do.")
     lines = [tr("Each ruleset decides on its own; the strictest decision of all of them wins.")]
     for source in sources:
-        lines += ["", f"{printable(source.get('name'))} — {tr('from')} {printable(source.get('from') or '?')}"]
+        lines += ["", tr("{name} — from {source}", name=printable(source.get("name")),
+                          source=printable(source.get("from") or "?"))]
         defaults = source.get("defaults") if isinstance(source.get("defaults"), dict) else {}
         strict = [f"{printable(key)}: {printable(value)}" for key, value in defaults.items() if value != "allow"]
         if strict:
@@ -141,8 +142,8 @@ class RulesetTools(QWidget):
                                         "(sandbox-ai rules check)"))
         self.check_button.clicked.connect(lambda _=False: self.check())
         self.show_button = QPushButton(tr("All rules…"))
-        self.show_button.setToolTip(tr("Every ruleset this start would have, in order, with where each comes from: "
-                                       "the administrator's policy, the security mode, yours, these files, the "
+        self.show_button.setToolTip(tr("Show every ruleset this start would have, in order, with where each comes "
+                                       "from: the administrator's policy, the security mode, yours, these files, the "
                                        "project's (sandbox-ai rules show)"))
         self.show_button.clicked.connect(lambda _=False: self.show_all())
         self.builtin_button = QPushButton(tr("Ready-made…"))

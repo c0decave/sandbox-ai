@@ -210,8 +210,8 @@ def test_a_board_start_held_or_prepared_says_what_it_needs_and_why(board_page, u
     del logged[:]
     assert page.start() is False and not page.started
     assert said(logged, "Start: the board of", "INFO", "board")
-    assert said(logged, "The start needs on local: VPN profile nosuchvpn. Missing: VPN profile nosuchvpn.", "INFO")
-    assert said(logged, "warning shown: Not started: VPN profile nosuchvpn: make it on the VPN page", "WARNING",
+    assert said(logged, "The start needs on this computer: VPN profile nosuchvpn. Missing: VPN profile nosuchvpn.", "INFO")
+    assert said(logged, "warning shown: Not started: VPN profile nosuchvpn: make it under Credentials › VPN", "WARNING",
                 "BoardPage")
     assert said(logged, "not started, nothing can be made for it here", "INFO", "prerequisites")
     assert said(logged, "the start does not go on now", "INFO", "board")
@@ -219,7 +219,7 @@ def test_a_board_start_held_or_prepared_says_what_it_needs_and_why(board_page, u
     del logged[:]
     page = board_page.show_board("claude", ["--identity", "nobody"])
     page.start()
-    assert said(logged, "The start needs on local: identity nobody. Missing: identity nobody.", "INFO", "board")
+    assert said(logged, "The start needs on this computer: identity nobody. Missing: identity nobody.", "INFO", "board")
     assert said(logged, "start on local: making identity nobody", "INFO", "prerequisites")
     assert said(logged, "-- nobody on local: exit 0", "INFO", "board")
     assert said(logged, "Made for the start: identity nobody.", "INFO", "board"), lines(logged)

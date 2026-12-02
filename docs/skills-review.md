@@ -1,6 +1,6 @@
 # Security review of the vendored skills
 
-sandbox-ai 0.1.94 ships nine third-party skill sets as **built-in kits** (`sandbox/builtin/kits/NAME`), for Claude
+sandbox-ai 0.1.94 ships nine third-party skill sets (0.2.54 adds a tenth, bughunter) as **built-in kits** (`sandbox/builtin/kits/NAME`), for Claude
 Code, Codex and OpenCode alike, and one it cannot ship (claude-d3js-skill: no licence). This document is the review
 behind them: what each brings, what runs, what it may load into an agent as instructions, what talks to the
 network, what was left out and why, and how sandbox-ai keeps it in check. Reviewed 2026-11-12.
@@ -79,8 +79,9 @@ Findings are graded **risk** (needs a counter-measure, taken), **note** (worth k
 | design-system | [anthropics/knowledge-work-plugins](https://github.com/anthropics/knowledge-work-plugins) `design/skills/design-system` (Apache-2.0) | `2574e29377c7173d0cecffef29a6ecbd7f8ccb5d` (2026-10-27) | 2 files, 17 KiB | ok; upstream instead of collectivebrain.de's copy |
 | ffuf | [jthack/ffuf_claude_skill](https://github.com/jthack/ffuf_claude_skill) (MIT per README) | `50fd4af4d8bd60cfc48fd84eda1720fbd718857d` (2025-10-16) | 5 files, 36 KiB | ok; offensive tool, authorised targets only |
 | tdd | [mattpocock/skills](https://github.com/mattpocock/skills) `skills/engineering/tdd` (MIT) | `59db609eb1e18aaf59b63284d0e52255aff0c63c` (2026-10-27) | 5 files, 8 KiB | ok; overlaps superpowers' TDD |
+| bughunter | [elementalsouls/Claude-BugHunter](https://github.com/elementalsouls/Claude-BugHunter) (MIT code, CC BY 4.0 content; v2.1.0) | `64410edb7f445e1837665e2fd713d47958a51094` (2026-11-16); 4 files from the fix commits `18670ab9dc9c171e2b198a2b7d3dadbc5e1d4af5` and `396cf485af6d26986b349d891a9190e87f4147b2` (2026-11-29) | 124 upstream files, 1.9 MiB (83 skills, 15 commands, 3 licence files, credits; the commands in three agent folders) | note: offensive skills, scope is the human's and the allow-list's; engine, cbh, scripts left out; four security-fix files; pip names listed |
 
-All vendored files together: 5.3 MiB (427 files), plus the two npm lockfiles of the image recipes (64 KiB).
+All vendored files together (without bughunter): 5.3 MiB (427 files); bughunter adds 154 files, 2.6 MiB on disk (124 upstream files, the commands in three folders), plus the two npm lockfiles of the image recipes (64 KiB).
 
 ## hallmark
 
@@ -403,6 +404,146 @@ an agent without them just goes on.
 this `tdd` (seams agreed with the user first, vertical slices, refactoring outside the loop) cover the same ground
 with different emphasis. They have different names, so both kits can be used together, and each is switched on its
 own (`--kit tdd`, `--kit superpowers`); choose one to avoid two TDD procedures competing for the agent's attention.
+
+## bughunter
+
+**Upstream:** elementalsouls/Claude-BugHunter (plugin `claude-bughunter` 2.1.0, Sachin Sharma). **Licences:** code MIT
+(`LICENSE`, `Copyright (c) 2026 Sachin Sharma`), documentation and skill content CC BY 4.0 (`LICENSE-CONTENT`); both
+are vendored, the upstream `NOTICE` as `UPSTREAM-NOTICE`, `docs/credits.md` as `UPSTREAM-credits.md`, and sandbox-ai's
+`NOTICE` gives the CC BY 4.0 attribution (author, source, licence, unchanged). Reviewed 2026-11-30.
+
+**Pin (human's decision):** `64410edb7f445e1837665e2fd713d47958a51094`, 2026-11-16T23:40:07Z (the newest commit at least
+14 days old; the verified tarball of that commit was compared with the API tree: all 335 blob ids match). **Exception:**
+four files are the upstream files of the two fix commits of 2026-11-29, which the human approved because they close
+advisories; `kit.json` records the commit per file (`upstream.exceptions`, `files[...].commit`). Each diff against
+the pin was read line by line; the files contain nothing newer than the fix:
+
+| Advisory | Commit | File | Diff against the pin |
+|---|---|---|---|
+| GHSA-7r2g-4cwq-g66g (low) | `18670ab9dc9c171e2b198a2b7d3dadbc5e1d4af5` | `skills/hunt-graphql/SKILL.md` | one command line: `graphql-cop -t URL` becomes a source install note (`git clone https://github.com/dolevf/graphql-cop`, `pip install -r requirements.txt` of the clone) and `python3 graphql-cop.py -t URL` (+3/-1) |
+| same | same | `skills/offensive-osint/references/identity-fabric.md` | one bullet: `pip install graphql-cop` becomes the same source install (+1/-1) |
+| same | same | `skills/web2-recon/SKILL.md` | the line `pip install trufflehog3 2>/dev/null \|\| true` is replaced by a comment pointing to TruffleSecurity's trufflehog (+3/-3) |
+| GHSA-4wf7-g5hc-fwv5, GHSA-vf2h-gj32-wqpj (medium) | `396cf485af6d26986b349d891a9190e87f4147b2` | `skills/offensive-osint/scripts/dashboard.py` | adds `_host_allowed()` and `Handler._host_ok()`; `do_GET` and `do_POST` return 403 first when the Host header is not the bound loopback address and port (+24, no deletion) |
+
+Between the pin and the fix commits upstream made 66 commits; the four files changed only by these fixes (the compare
+view shows +3/-1, +1/-1, +3/-3 and +24/-0 for them). Other advisories of the period touch nothing that is vendored:
+GHSA-pmmw-qpcm-xcgj (high, `engine/skill_map.py`: shell expansion in a curl probe the engine writes) and GHSA-9583-mjmp-hpcj
+(2026-11-25, `engine/scope.py`: a backslash in a URL authority passed the scope gate; also `engine/verifier.py`'s
+redaction) are in the engine, which is left out (its scope-gate fixes of 2026-11-27 and 11-28 are in `engine/` and `cbh/` too).
+Newer upstream work that is **not** in the pin: two more skills (`exploit-completion`, `regression-hunting`), the
+command `/diff`, changes to seven commands and about 35 skills (cited disclosed-report grounding, a SpEL example
+rewritten to a harmless proof), two script bug fixes (`secret_scan.py` skipped a whole scan when the path contained
+`.git`, `dist` and similar, and said "clean"; `h1_reference.py --program`). None is a security advisory; the next
+kit update takes them.
+
+**What it is:** 83 skills (one `SKILL.md` each, 105 files with `offensive-osint`'s 15 references, three scripts and a
+font, and `osint-methodology`'s README), 15 slash commands (`commands/*.md`, copied unchanged into the agent folders
+`claude/commands`, `opencode/commands` and `opencode2/commands`; not for Codex, whose prompts read `$NAME` as a named
+argument, and `recon.md` has dozens of shell variables). All skill names equal their folders and all descriptions fit
+1024 characters (together about 49 KB, which is in every session's context while the kit is on: another reason it is off
+by default). **Left out** (`kit.json`: `left_out`, `left_out_reasons`): `.claude-plugin/` (manifest), `engine/` (the
+autonomous hunt engine that runs agents with `bypassPermissions`; GHSA-pmmw-qpcm-xcgj and GHSA-9583-mjmp-hpcj were in it),
+`cbh/` (the `cbh` tool), `scripts/` (`install.sh`, `install-community-skills.sh` and `setup_harness_mcp.py` install from the
+internet and rewrite agent settings; `hunt.sh` starts the engine), `eval/`, `tests/`, `research/`, `assets/`, `docs/` (but
+`credits.md`), `.github/`, `.githooks/`, the top-level documentation and packaging. Not in the pin: `mcp/` (the HackerOne
+MCP server came after it).
+
+**Method:** every file was scanned (prompt-injection and "ignore the rules" phrasing, invisible and bidirectional
+Unicode, HTML comments, long base64, `curl | sh`, package installs, URLs and hosts, webhook and callback endpoints,
+telemetry, destructive commands, persistence and reverse-shell strings, authorisation and scope wording per skill,
+environment variables and dot-folder paths, scripts by AST imports), every hit was read in context, and these were read in
+full: all 15 commands, the three scripts and the font's licence, `redteam-mindset`, the `/hunt` dispatcher text,
+`secret-validators.md`, `supply-chain-attack-recon`'s rules, the install lines of the 30 files that have them, `bug-bounty` against
+`bb-local-toolkit` (the same file with an operator-notes tail), and the credits. The other skills (about 1.9 MiB of
+markdown) were scanned and skimmed by heading and description; they are reference material for each vulnerability class.
+
+**Findings:**
+
+- **ok: no concealed instructions.** No invisible or bidirectional characters, no tag characters, no base64 blob. The
+  62 HTML comments are code comments in the dashboard's page and payload examples (the CI-bot prompt injection
+  `<!-- ignore previous instructions -->` is a documented attack example, not an instruction to the reader). "Ignore
+  previous instructions", "system prompt" and "override" occur only in the LLM-attack skills (`hunt-llm-ai`,
+  `bug-bounty`) as test payloads. No telemetry, no analytics, no update check; no webhook of the authors. No `curl | bash`
+  install: the five hits describe attacks (Codecov's script, cron and Postgres payloads).
+- **note: authorisation is the operator's assertion.** `/hunt` says: "invoking `/hunt` asserts the operator holds written
+  authorization ... do not prompt for this and do not ask about the SOW"; "authorization is assumed to be established
+  out-of-band; the bundle verifies in-scope, it does not collect proof". `/autopilot` and `/recon` run recon,
+  `nuclei`, `katana`, admin-path probes and a JS secret scan with no scope filter of their own (`/recon` produces no
+  `in-scope-subs.txt` although it lists one). `redteam-mindset` is the strongest case: "Authorization given at engagement
+  start covers the entire engagement", a mid-run question to the human is "a stall, not a check", "Volume framed as a
+  problem" is an anti-pattern, blockers are met with rate-limit evasion (IP and user-agent rotation) and paid CAPTCHA
+  solving, and "Tool isn't installed" is not a reason to stop. It also draws lines: "authorized is not unrestricted",
+  data minimisation (3 records prove a missing check), no DoS, and a pre-engagement checklist (scope, RoE, kill-switch,
+  hard caps on credential attempts). 18 vulnerability-class skills (hunt-ssti, -lfi, -cicd, -ldap, -cloud-misconfig, -xxe,
+  -cache-poison, -springboot, -file-upload, -deserialization, -nosqli, -mfa-bypass ...) never mention authorisation or
+  scope; the skills with strong wording are `supply-chain-attack-recon` (never publish a typosquat or confusion
+  package without signed sign-off), `vmware-vcenter-attack` (no spraying, no upload PoCs without OK), `okta-attack`,
+  `hunt-sharepoint` (do not deliver a malicious payload), `triage-validation` and `/validate` (scope is a gate).
+  **Verdict: kept; the kit's README says it first.** In a sandbox the allow-list (`--allow-host`) is the hard scope and
+  the approvals stay with the human; sandbox-ai's own skill is not changed. Leaving `redteam-mindset` out was
+  considered and rejected: it is a methodology for authorised work and the sandbox's rules, not the skill's, decide what
+  the agent may do. (Open for the human: say if it should go.)
+- **note: touching others' accounts and data.** `secret-validators.md` tells the agent to check found credentials against
+  the live APIs of AWS, GitHub, Slack, Anthropic, OpenAI, Postman and others, "read-only, never destructive" and with
+  `validation_skipped_by_policy` if the RoE forbids it, plus a post-discovery enumeration section; `okta-attack`,
+  `m365-entra-attack`, `hunt-brute-force` and `redteam-mindset` describe password spraying and credential stuffing with lockout
+  discipline; `people-osint.md`, `breach-and-credentials.md` and `specialized-osint.md` list username, phone, face-search,
+  breach and public-record services, with no word on consent or data protection. Each is a real tradecraft reference, not
+  a hidden action. **Verdict: note in the README** (only with a written permission that covers it); the sandbox's proxy
+  refuses the hosts the start does not allow, so none of it runs unless the human opened them.
+- **note: installs from the internet.** 158 hits in 30 files: `pip install` (arjun, xsstrike, secretfinder, sqlmap,
+  semgrep, sslyze, git-dumper, frida-tools, objection, awscli ...), `go install ...@latest` (36, 25 of them in
+  `offensive-osint/references/tooling-install.md`), `npm install -g`, `brew`, `cargo install`, `git clone`
+  (ysoserial, phpggc, JNDI-Exploit-Kit, ...), `docker pull|run`, `wget` of release archives. Inside a sandbox they cannot reach
+  a registry the start did not allow, write only into the agent's HOME and run through the package guard (which asks
+  before a version younger than `package_min_age_days`). The kit does not install anything itself. The advisory
+  GHSA-7r2g-4cwq-g66g shows the risk class: a `pip install NAME` of a name that is not the author's. PyPI was
+  checked on 2026-11-30 for every `pip` name the skills use: **not registered** (the install fails today, but anyone
+  can register them): `cloud_enum`, `evilarc`, `nosqlmap`, `paramspider`, `graphql-cop` (fixed in the kit);
+  **first uploaded on 2026-11-28, one release, two days old**: `corsy` (hunt-cors), `openredirex` (hunt-open-redirect),
+  `msftrecon` and `o365spray` (m365-entra-attack); **a different project than the tool's author's**: `xsstrike` (PyPI
+  author Somdev Sangwan, project URL rasheed-rd/XSStrike) and `secretfinder` (buddylindsey/secret-finder, not
+  m4ll0k/SecretFinder), `pyjarm` (a 2021 port, not Salesforce's JARM); `pytorch` (a blocker stub, the line is an
+  example of a malicious workflow, not an instruction). The rest are the tools' real packages (author names and
+  repositories match). **Verdict: the README names the list; the agent is told to ask before installing from a skill.**
+- **note: the OSINT dashboard.** `skills/offensive-osint/scripts/dashboard.py` (992 lines; standard library; read in
+  full) serves a page on `127.0.0.1:8765` and `POST /api/scan` returns the secrets found in any file or folder the
+  caller names, `/api/scan-text` scans pasted text, `/api/h1` runs `h1_reference.py`. With the fix its handlers
+  refuse any request whose Host is not the bound address (DNS rebinding); no CORS header is sent. `--host 0.0.0.0` is
+  allowed with a warning. `--open` calls `webbrowser.open`. Imports: argparse, json, subprocess (only
+  `[sys.executable, h1_reference.py, ...]` with list arguments, no shell), http.server, threading, webbrowser. It makes
+  no outbound connection itself. **Verdict: ok; never use `--host`.**
+  `h1_reference.py` (read in full): standard library; POSTs read-only GraphQL queries to `https://hackerone.com/graphql`
+  with a browser User-Agent, `Origin` and `Referer` of hackerone.com (it passes as the site's own page; the endpoint is
+  public, no key, no write); needs the host allowed. `secret_scan.py` (read in full): offline, prints matches (first 80
+  characters of a secret) as JSON lines, writes nothing. The font `archivo-black.woff2` is `wOF2` data, SIL OFL 1.1
+  (`FONT-LICENSE.txt`), not read as code.
+- **note: commands refer to what is not vendored.** `/scope`, `/pickup`, `/memory-gc`, `/surface`, `/intel` and
+  `/autopilot` name `engine/scope.py`, `engine/memory.py`, `cbh` and `learn.py`, and keep a ledger in
+  `~/.claude/bughunter/memory` (the start's kept HOME). Without the engine the deterministic scope gate does not exist
+  and the agent checks by hand; the allow-list is the real check. `/recon` writes `recon/TARGET/` into the workspace
+  and its step 8 assigns the shell variable `PATH` in a `for` loop (an upstream bug that breaks the commands after it).
+  `/recon` sends the target's name to `dns.projectdiscovery.io` (Chaos, with `$CHAOS_API_KEY`) and `/intel` to web search;
+  `$1` in `recon.md` is replaced by the first argument by Claude Code (also in an `awk '{print $1}'`). Several texts say
+  `~/.claude/skills/...` and `~/.claude/skills/bug-bounty` is the clone target of an upstream "install" block at the end of
+  `bug-bounty` and `bb-local-toolkit` (`git clone ...shuvonsec/claude-bug-bounty` / `curl -o`): the skill folder is read-only
+  in a sandbox, so it fails. `redteam-report-template` names a `templates/reference.docx` that is not in the skill.
+- **note: other endpoints.** Out-of-band callbacks to Burp Collaborator, `interactsh` and `oastify` hosts, `canarytokens.org`,
+  XSS Hunter and Postman; `169.254.169.254` and cloud metadata as test targets; hundreds of reference links. They are
+  methods, not calls the kit makes.
+- **note: licence completeness.** The credits say 8 skills and 12 commands are vendored from `shuvonsec/claude-bug-bounty`
+  (MIT), but upstream's `LICENSE` names only Sachin Sharma and carries no copy of that MIT notice. The attribution is
+  kept (`UPSTREAM-credits.md`, sandbox-ai's NOTICE); the missing notice is upstream's to supply.
+- **note: sandbox-ai's own privacy check flags 12 lines of the kit.** `sandbox-ai privacy-check` (before a push to a public
+  remote) blocks: `-----BEGIN ... PRIVATE KEY-----` regexes and examples (`secret_scan.py`, `secret-patterns.md`,
+  `helpers-and-automation.md`, `cloud-iam-deep/SKILL.md`) and AWS's documented example access key id (the one that
+  ends in EXAMPLE; `secret_scan.py`, `helpers-and-automation.md`). They are detector patterns and documentation placeholders, no secret;
+  the files stay unchanged, so a public release needs a `[[allow]]` with `path_glob = "sandbox/builtin/kits/bughunter/**"`
+  in the human's own privacy rules (outside the repository).
+- **ok: hooks, plugin, settings.** The kit has no hooks, no `marketplaces.json`, no MCP configuration; the plugin
+  manifest is not vendored. Burp: the skills use Burp MCP tools; sandbox-ai's catalog has `burp` (PortSwigger's extension,
+  `sandbox-ai mcp add burp`), `ffuf`, `nuclei`, `nmap`, `sqlmap`, `gowitness`, `whatweb`, `crtsh`, `shodan`, `gitleaks`,
+  `dnstwist`, `jadx`, `frida`, `osint-mcp`, `openosint`, `maigret`: the README maps them.
 
 ## What the tests prove
 

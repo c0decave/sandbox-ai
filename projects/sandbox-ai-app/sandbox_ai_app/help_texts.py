@@ -29,8 +29,8 @@ class Tip:
 
 
 def say(text, language=None):
-    """TEXT in LANGUAGE (default: the app's)."""
-    return text.de if (language or i18n.language()) == "de" else text.en
+    """TEXT in LANGUAGE (default: the app's; an added language's translation, else English: i18n.say)."""
+    return i18n.say(text, language)
 
 
 def both(key):
@@ -79,7 +79,8 @@ KIND_SECTIONS = {"workspace": "workspaces-mounts", "mount": "workspaces-mounts",
                  "llm": "llm", "service": "services", "network": "network", "vpn": "vpn-tor", "devices": "devices", "toolchains": "toolchains", "limits": "limits",
                  "display": "display", "browser": "browser", "cairn": "cairn", "artex": "artex", "session": "sessions",
                  "logs": "logs",
-                 "engine": "sandbox", "bridge": "bridges", "team": "page-team", "other": "page-launch"}
+                 "engine": "sandbox", "bridge": "bridges", "team": "page-team", "other": "page-launch",
+                 "companion": "page-board", "helper": "page-board"}
 KIND_DOES = {
     "workspace": ("Connected to the agent, its folder is mounted: the first at /work (the project file is written "
                   "there), further ones at /workspaces/NAME. Not connected, it does not count.",
@@ -90,17 +91,18 @@ KIND_DOES = {
               "Mit dem Agenten verbunden, erscheint der Ordner oder die Datei des Hosts unter dem angegebenen Pfad, "
               "nur lesbar, außer Sie wählen beschreibbar."),
     "home": ("Decides whether the sandbox HOME is kept between runs and how the agent's login gets in.",
-             "Bestimmt, ob das HOME der Sandbox zwischen Läufen bleibt und wie der Login des Agenten hineinkommt."),
+             "Bestimmt, ob das HOME der Sandbox zwischen Läufen bleibt und wie die Anmeldung des Agenten hineinkommt."),
     "kits": ("The kits you tick are copied into HOME at the start; memory and plugins can be switched off.",
-             "Die angehakten Kits werden beim Start ins HOME kopiert; Memory und Plugins lassen sich abschalten."),
-    "agent": ("Always on the board: which agent runs, its model and arguments. Everything else connects to it. "
-              "Tell the agent what its sandbox has (on): the start writes /sandbox/session/INTRO.md - every folder, "
+             "Die angehakten Kits werden beim Start ins HOME kopiert; Gedächtnis und Plugins lassen sich abschalten."),
+    "agent": ("Always on the board: which agent runs, its model and arguments. Everything else connects to it. Tell "
+              "the agent what its sandbox has (ticked): the start writes /sandbox/session/INTRO.md - every folder, "
               "toolchain, MCP server, service and device with where it is and how to use it, no secret, no host path "
-              "- and tells the agent to read it; cleared: --no-intro.",
-              "Immer auf dem Board: welcher Agent läuft, sein Modell und seine Argumente. Alles andere verbindet sich"
-              " mit ihm. Dem Agenten sagen, was seine Sandbox hat (an): Der Start schreibt /sandbox/session/INTRO.md "
-              "- jeden Ordner, jede Toolchain, jeden MCP-Server, Dienst und jedes Gerät mit Ort und Benutzung, kein "
-              "Geheimnis, kein Host-Pfad - und weist den Agenten an, sie zu lesen; abgewählt: --no-intro."),
+              "- and tells the agent to read it; unticked: --no-intro.",
+              "Immer auf dem Board: welcher Agent läuft, sein Modell und seine Argumente. Alles andere verbindet sich "
+              "mit ihm. Dem Agenten sagen, was seine Sandbox hat (angehakt): Der Start schreibt "
+              "/sandbox/session/INTRO.md - jeden Ordner, jede Toolchain, jeden MCP-Server, Service und jedes Gerät "
+              "mit Ort und Benutzung, kein Geheimnis, kein Host-Pfad - und weist den Agenten an, sie zu lesen; nicht "
+              "angehakt: --no-intro."),
     "approvals": ("Sets when a running sandbox asks you (Approvals page) and which rulesets allow, ask or deny.",
                   "Legt fest, wann eine laufende Sandbox Sie fragt (Seite Freigaben) und welche Regelwerke "
                   "erlauben, fragen oder ablehnen."),
@@ -108,8 +110,10 @@ KIND_DOES = {
               "request rules per host narrow what a host may receive.",
               "Immer auf dem Board: Jede Verbindung läuft hindurch. Aus (--no-proxy) nur, wo die Richtlinie es "
               "erlaubt; Anfrageregeln pro Host begrenzen, was ein Host bekommen darf."),
-    "git": ("Commit identity and push tokens; with the token proxy the agent never sees a token.",
-            "Commit-Identität und Push-Tokens; mit dem Token-Proxy sieht der Agent nie ein Token."),
+    "git": ("Sets the name and email of the agent's commits and the tokens it pushes with; with the token proxy the "
+            "agent never sees a token.",
+            "Legt Name und E-Mail der Commits des Agenten fest und die Tokens, mit denen er pusht; mit dem Token-Proxy "
+            "sieht der Agent nie ein Token."),
     "mcp": ("Connected to the agent, the server is started in its own sandbox and the agent reaches it through a "
             "relay that applies your rules.",
             "Mit dem Agenten verbunden, startet der Server in einer eigenen Sandbox, und der Agent erreicht ihn "
@@ -124,19 +128,12 @@ KIND_DOES = {
             "proxy.",
             "Öffnet nur Adresse und Port eines mit sandbox-ai llm eingetragenen Servers; sein Schlüssel bleibt "
             "beim Proxy."),
-    "network": ("Always on the board: profiles, allowed hosts, addresses, ports and DNS. Nothing else is reachable - "
-                "except the agent's provider and what another part opens: Opened by other parts lists that, "
-                "read-only, with its source (a toolchain's registries, a Git login's server, an API key's host, the "
-                "model server, an agent feature), as the launcher's check of the board says it. A host allowed here "
-                "is reached; what a ruleset decides about its requests (Approvals and rules) still holds: a request "
-                "a ruleset asks about is asked all the same.",
-                "Immer auf dem Board: Profile, erlaubte Hosts, Adressen, Ports und DNS. Sonst ist nichts erreichbar - "
-                "außer dem Anbieter des Agenten und dem, was ein anderes Teil öffnet: Von anderen Teilen geöffnet "
-                "listet das, nur lesbar, mit seiner Quelle (die Registrys einer Toolchain, der Server einer "
-                "Git-Anmeldung, der Host eines API-Schlüssels, der Modellserver, eine Agenten-Funktion), so wie es "
-                "die Prüfung des Boards durch den Launcher sagt. Ein hier erlaubter Host wird erreicht; was ein "
-                "Regelwerk über seine Anfragen entscheidet (Freigaben und Regeln), gilt trotzdem: Eine Anfrage, nach "
-                "der ein Regelwerk fragt, wird dennoch gefragt."),
+    "network": ("Always on the board. Nothing else is reachable but the agent's provider and what another part opens "
+                "(Opened by other parts lists that, with its source). A host allowed here is reached, but a ruleset "
+                "that asks about its requests still asks.",
+                "Immer auf dem Board. Sonst ist nichts erreichbar außer dem Anbieter des Agenten und dem, was ein "
+                "anderes Teil öffnet (Von anderen Teilen geöffnet listet das, mit seiner Quelle). Ein hier erlaubter "
+                "Host wird erreicht, aber ein Regelwerk, das nach seinen Anfragen fragt, fragt weiterhin."),
     "vpn": ("Every connection leaves through the profile's tunnel; a kill switch blocks the rest, and the start "
             "checks addresses and DNS first. The VPN decides the way out, not what is allowed: hosts are opened in "
             "Network, and rulesets still ask about or deny requests.",
@@ -147,67 +144,77 @@ KIND_DOES = {
                 "the task needs.",
                 "Die aufgeführten Geräte werden dem Agenten gegeben. Jedes schwächt die Isolation: Nennen Sie nur, "
                 "was die Aufgabe braucht."),
-    "toolchains": ("A toolchain is a compiler or SDK (Go, Rust, a JDK, Node, Python). Each one chosen is mounted "
-                   "read-only at /opt/toolchains/NAME, its commands on the agent's PATH - nothing is installed in the "
-                   "image. Registries lists the package registries each needs and what the start does: opened by "
-                   "itself, kept closed (the check box), or refused by the security mode high or paranoid. One the "
-                   "host's store lacks is added first: sandbox-ai toolchain add NAME.",
-                   "Eine Toolchain ist ein Compiler oder SDK (Go, Rust, ein JDK, Node, Python). Jede gewählte wird "
-                   "nur lesbar unter /opt/toolchains/NAME eingehängt, ihre Befehle im PATH des Agenten - nichts wird "
-                   "im Image installiert. Registrys listet die Paket-Registrys, die jede braucht, und was der Start "
-                   "tut: von selbst geöffnet, geschlossen gehalten (das Kästchen) oder vom Sicherheitsmodus high "
-                   "oder paranoid abgelehnt. Fehlt eine im Lager des Hosts, wird sie zuerst hinzugefügt: sandbox-ai "
-                   "toolchain add NAME."),
+    "toolchains": ("Choose the toolchains from the list; one the host's store lacks is added before the start "
+                   "(sandbox-ai toolchain add NAME), nothing is installed in the image. The row Registries says for "
+                   "each what it needs of the network and what the start does: opens it, keeps it closed (Keep the "
+                   "package registries closed), or the mode high or paranoid refuses it.",
+                   "Wählen Sie die Toolchains aus der Liste; fehlt eine im Lager des Hosts, wird sie vor dem Start "
+                   "hinzugefügt (sandbox-ai toolchain add NAME), nichts wird im Image installiert. Die Zeile Registrys "
+                   "sagt für jede, was sie vom Netzwerk braucht und was der Start tut: Er öffnet es, hält es "
+                   "geschlossen (Paket-Registrys geschlossen halten), oder der Modus high oder paranoid lehnt es ab."),
     "limits": ("Caps memory, CPUs and processes; a running sandbox of the project can get new limits at once.",
                "Begrenzt Speicher, CPUs und Prozesse; eine laufende Sandbox des Projekts kann sofort neue Grenzen "
                "bekommen."),
     "display": ("Starts a virtual display (or VNC, or your Wayland) so GUI programs and browsers can run.",
                 "Startet eine virtuelle Anzeige (oder VNC, oder Ihr Wayland), damit GUI-Programme und Browser "
                 "laufen können."),
-    "browser": ("A browser in its own container beside the agent, on the agent's network; Browser (Sandboxes & "
-                "sessions) shows it as a tab of Terminals beside the session's terminal. Its image is built once: "
+    "browser": ("A browser in its own container beside the agent, on the agent's network; Browser on the Sessions "
+                "page shows it as a tab of Terminals beside the session's terminal. Its image is built once: "
                 "sandbox-ai build browser.",
-                "Ein Browser in einem eigenen Container neben dem Agenten, im Netz des Agenten; Browser (Sandboxen & "
-                "Sitzungen) zeigt ihn als Tab unter Terminals neben dem Terminal der Sitzung. Sein Image wird einmal "
+                "Ein Browser in einem eigenen Container neben dem Agenten, im Netz des Agenten; Browser auf der Seite "
+                "Sitzungen zeigt ihn als Tab unter Terminals neben dem Terminal der Sitzung. Sein Image wird einmal "
                 "gebaut: sandbox-ai build browser."),
-    "cairn": ("Cairn's board in its own container beside the agent, on the agent's network, opened in the sandbox's "
-              "browser; the session's agents of any harness are its workers, each with its traffic light, reached "
-              "through a relay that takes only Cairn's own command lines. Its image is built once: sandbox-ai build "
-              "cairn.",
-              "Cairns Brett in einem eigenen Container neben dem Agenten, im Netz des Agenten, geöffnet im Browser "
-              "der Sandbox; die Agenten der Sitzung jedes Harness sind seine Worker, jeder mit seiner Ampel, "
-              "erreicht über ein Relay, das nur Cairns eigene Befehlszeilen annimmt. Sein Image wird einmal gebaut: "
-              "sandbox-ai build cairn."),
+    "cairn": ("Cairn's board in its own container beside the agent, opened in the sandbox's browser. The session's "
+              "agents, of any harness, are its workers (each marked by how well it does that work), reached through a "
+              "relay that takes only Cairn's own command lines. Its image is built once: sandbox-ai build cairn.",
+              "Das Cairn-Board in einem eigenen Container neben dem Agenten, geöffnet im Browser der Sandbox. Die "
+              "Agenten der Sitzung, jedes Harness, sind seine Worker (jeder danach markiert, wie gut er diese Arbeit "
+              "macht), erreicht über ein Relay, das nur Cairns eigene Befehlszeilen annimmt. Sein Image wird einmal "
+              "gebaut: sandbox-ai build cairn."),
     "artex": ("ARTEX, an AI penetration-testing platform, in its own container beside the agent, on the agent's "
               "network: its targets only what the allow-list opens; its console on this computer's 127.0.0.1 "
               "(sandbox-ai artex console: address and password). Its image is built once from the reviewed source: "
               "sandbox-ai build artex.",
               "ARTEX, eine KI-Plattform für Penetrationstests, in einem eigenen Container neben dem Agenten, im Netz "
-              "des Agenten: seine Ziele nur, was die Erlaubnisliste öffnet; seine Konsole auf 127.0.0.1 dieses "
+              "des Agenten: seine Ziele nur, was die Freigabeliste öffnet; seine Konsole auf 127.0.0.1 dieses "
               "Rechners (sandbox-ai artex console: Adresse und Passwort). Sein Image wird einmal aus dem geprüften "
               "Quelltext gebaut: sandbox-ai build artex."),
-    "session": ("tmux inside the sandbox or not; a session itself is started with Start and as session.",
-                "tmux in der Sandbox oder nicht; eine Sitzung selbst starten Sie mit Start und als Sitzung."),
+    "session": ("tmux inside the sandbox or not; a session itself is started with Start and “as session” ticked.",
+                "tmux in der Sandbox oder nicht; eine Sitzung selbst starten Sie mit Start und angehaktem „als "
+                "Sitzung“."),
     "logs": ("Where the connection and file logs go (outside the sandbox) and how much they keep.",
-             "Wohin die Verbindungs- und Dateilogs gehen (außerhalb der Sandbox) und wie viel sie behalten."),
+             "Wohin die Verbindungs- und Dateiprotokolle gehen (außerhalb der Sandbox) und wie viel sie behalten."),
     "bridge": ("Connected to the agent and given another session, a session bridge is made once the board's start "
                "runs (here, not on another host): the launcher checks it and says its warnings, you confirm, then the "
                "two sessions see each other as MCP servers bridge-PEER. It is not written into the project file.",
                "Mit dem Agenten verbunden und mit einer anderen Sitzung versehen, wird eine Sitzungsbrücke angelegt, "
-               "sobald der Start des Boards läuft (hier, nicht auf einem anderen Host): Der Starter prüft sie und "
+               "sobald der Start des Boards läuft (hier, nicht auf einem anderen Host): Der Launcher prüft sie und "
                "nennt seine Warnungen, Sie bestätigen, dann sehen die beiden Sitzungen einander als MCP-Server "
                "bridge-PEER. Sie wird nicht in die Projektdatei geschrieben."),
-    "team": ("Connected to the agent, the board's Start starts a team (sandbox-ai team start on the board's host): "
-             "a sandbox of this board's settings per member on its project folder, the lead first. Each member may "
-             "have a role (added to its first prompt) and its own model, LLM server and mode. team start checks the "
-             "team there first; the part shows the team's board, and Open on the Teams page leads to it. It is not "
+    "team": ("Connected to the agent, the board's Start starts a team (sandbox-ai team start on the board's host): a "
+             "sandbox of this board's settings per member on its project folder, the lead first. Each member may have "
+             "a role (added to its first prompt) and its own model, LLM server and mode. team start checks the team "
+             "there first; the part shows the team's task board, and Open on the Teams page leads to it. It is not "
              "written into the project file.",
              "Mit dem Agenten verbunden, startet Start des Boards ein Team (sandbox-ai team start auf dem Host des "
              "Boards): pro Mitglied eine Sandbox mit den Einstellungen dieses Boards auf seinem Projektordner, die "
              "Leitung zuerst. Jedes Mitglied kann eine Rolle haben (seinem ersten Prompt angefügt) und ein eigenes "
-             "Modell, einen eigenen LLM-Server und Modus. team start prüft das Team dort zuerst; der Teil zeigt das "
-             "Brett des Teams, und Auf der Seite Teams öffnen führt dorthin. Er wird nicht in die Projektdatei "
-             "geschrieben."),
+             "Modell, einen eigenen LLM-Server und Modus. team start prüft das Team dort zuerst; das Teil zeigt das "
+             "Aufgaben-Board des Teams, und Auf der Seite Teams öffnen führt dorthin. Es wird nicht in die Projektdatei geschrieben."),
+    "companion": ("Connected to the agent, the start gets this agent beside it in the same sandbox (--with AGENT; "
+                  "the team image with it). While the board's project runs, adding the part offers to add the agent "
+                  "to the running sandbox now, and removing it offers to take it out (asked first).",
+                  "Mit dem Agenten verbunden, bekommt der Start diesen Agenten neben sich in derselben Sandbox (--with "
+                  "AGENT; das Team-Image mit ihm). Läuft das Projekt des Boards, bietet das Hinzufügen an, den "
+                  "Agenten jetzt in die laufende Sandbox aufzunehmen, das Entfernen, ihn herauszunehmen (vorher "
+                  "gefragt)."),
+    "helper": ("Connected to the agent, the start gets this agent as its helper (--helper AGENT): a sandbox of its "
+               "own on the same /work, an MCP server the agent hands tasks with ask. While the board's project runs, "
+               "adding or removing the part offers the same on the running start (asked first).",
+               "Mit dem Agenten verbunden, bekommt der Start diesen Agenten als Helfer (--helper AGENT): eine eigene "
+               "Sandbox auf demselben /work, ein MCP-Server, dem der Agent mit ask Aufgaben gibt. Läuft das Projekt "
+               "des Boards, bietet das Hinzufügen oder Entfernen des Teils dasselbe für den laufenden Start an "
+               "(vorher gefragt)."),
     "engine": ("Podman or Bubblewrap, the image or variant, and the agent's executable.",
                "Podman oder Bubblewrap, das Image oder die Variante und die ausführbare Datei des Agenten."),
     "other": ("Holds the options of the start that no other part shows, exactly as the command line has them: the "
@@ -215,12 +222,10 @@ KIND_DOES = {
               "The board puts the part there when a command line, a preset or a project file brings such an option; "
               "its field takes them as a shell does, and an option another part owns moves to that part. The Expert "
               "view has a field for each of them. Removed, its options are gone from the start.",
-              "Enthält die Optionen des Starts, die kein anderer Teil zeigt, genau wie die Befehlszeile sie hat: den "
-              "Sicherheitsmodus, Canaries, einen Namen, Checkpoints, ein Preset von sandbox-ai, eine Option einer "
-              "anderen Version. Das Board legt den Teil an, wenn eine Befehlszeile, ein Preset oder eine "
-              "Projektdatei eine solche Option mitbringt; sein Feld nimmt sie, wie eine Shell es tut, und eine "
+              "Enthält die Optionen des Starts, die kein anderes Teil zeigt, genau wie die Befehlszeile sie hat: den "
+              "Sicherheitsmodus, Canaries, einen Namen, Sicherungspunkte, eine Vorlage von sandbox-ai, eine Option einer anderen Version. Das Board legt das Teil an, wenn eine Befehlszeile, eine Vorlage oder eine Projektdatei eine solche Option mitbringt; sein Feld nimmt sie, wie eine Shell es tut, und eine "
               "Option, die einem anderen Teil gehört, wandert zu diesem Teil. Die Ansicht Experte "
-              "hat für jede ein eigenes Feld. Wird er entfernt, sind seine Optionen aus dem Start verschwunden."),
+              "hat für jede ein eigenes Feld. Wird es entfernt, sind seine Optionen aus dem Start verschwunden."),
 }
 
 
@@ -232,6 +237,8 @@ def _kind_tips():
         cli = {"workspace": "--workspace, --workspace-ro", "mount": "--mount SRC:DEST[:ro|rw]", "mcp": "--mcp NAME", "service": "--service NAME[:KEY=VALUE,...]",
                "bridge": "sandbox-ai bridge add A B --allow CAPS",
                "team": "sandbox-ai team start NAME --agents A,B --role A=TEXT --member-model A=MODEL",
+               "companion": "--with AGENT; sandbox-ai agents add START AGENT",
+               "helper": "--helper AGENT; sandbox-ai agents add START AGENT --helper",
                "proxy": "--no-proxy, --allow-http, --no-inspect"}.get(key, options)
         found[f"kind.{key}"] = Tip(f"kind.{key}", both(kind.title), both(kind.help), Text(*KIND_DOES[key]), cli,
                                    KIND_SECTIONS[key])
@@ -243,10 +250,9 @@ def _kind_tips():
 AREA_TIPS = (
     # Start
     _tip("launch.agent", ("Agent", "Agent"),
-         ("The coding agent the sandbox runs: Claude Code, Codex, OpenCode, Hermes Agent, Qwen Code, DeepSeek "
-          "Harness or Goose, each in its own image.",
-          "Der Coding-Agent, den die Sandbox ausführt: Claude Code, Codex, OpenCode, Hermes Agent, Qwen Code, "
-          "DeepSeek Harness oder Goose, jeder in seinem eigenen Image."),
+         ("The coding agent the sandbox runs - Claude Code, Codex, OpenCode, Goose ... -, each in its own image.",
+          "Der Coding-Agent, den die Sandbox ausführt - Claude Code, Codex, OpenCode, Goose ... -, jeder in seinem "
+          "eigenen Image."),
          ("The form below shows the options of this agent; the command line follows.",
           "Das Formular darunter zeigt die Optionen dieses Agenten; die Befehlszeile folgt."),
          "sandbox-ai claude | codex | opencode | hermes | qwen | dsh | goose", "page-launch"),
@@ -263,13 +269,13 @@ AREA_TIPS = (
           "mit den Namen abgelehnt."),
          "sandbox-ai hosts run HOST -- AGENT", "hosts"),
     _tip("launch.model", ("Model", "Modell"),
-         ("The agent's own provider (cloud), or a model server registered on the chosen host, as NAME or "
-          "NAME:MODEL.",
-          "Der eigene Anbieter des Agenten (Cloud) oder ein auf dem gewählten Host registrierter Modellserver, als "
-          "NAME oder NAME:MODELL."),
-         ("A server sets --llm and empties --model; only this server adds --no-provider-defaults. A server the "
-          "agent cannot use is shown greyed out.",
-          "Ein Server setzt --llm und leert --model; nur dieser Server fügt --no-provider-defaults hinzu. Ein "
+         ("The agent's own provider (cloud), or an LLM server registered on the chosen host, as NAME or NAME:MODEL.",
+          "Der eigene Anbieter des Agenten (Cloud) oder ein auf dem gewählten Host registrierter LLM-Server, als NAME "
+          "oder NAME:MODELL."),
+         ("A server sets --llm and empties --model; the box \"only this server\" adds --no-provider-defaults. A "
+          "server the agent cannot use is shown greyed out.",
+          "Ein Server setzt --llm und leert --model; das Kästchen „nur dieser Server“ fügt --no-provider-defaults "
+          "hinzu. Ein "
           "Server, den der Agent nicht nutzen kann, wird ausgegraut gezeigt."),
          "--llm NAME[:MODEL]", "llm"),
     _tip("launch.profile", ("Profile", "Profil"),
@@ -278,7 +284,7 @@ AREA_TIPS = (
           "Ihre gespeicherten Optionssätze der Seite Board (Als Profil speichern…): Host, Agent, Optionen und "
           "Argumente, geladen mit Laden."),
          ("Load fills the whole form with the profile; nothing starts until you press a start button.",
-          "Laden füllt das ganze Formular mit dem Profil; nichts startet, bevor Sie einen Start-Knopf drücken."),
+          "Laden füllt das ganze Formular mit dem Profil; nichts startet, bevor Sie eine Start-Schaltfläche drücken."),
          "", "page-launch"),
     _tip("launch.form", ("Every option", "Alle Optionen"),
          ("All launcher options of the agent in groups: network, proxy and privacy, Git, logins, kits, display, "
@@ -309,9 +315,9 @@ AREA_TIPS = (
     _tip("launch.session", ("Session", "Sitzung"),
          ("A named sandbox that keeps running when you close the terminal or the app.",
           "Eine benannte Sandbox, die weiterläuft, wenn Sie das Terminal oder die App schließen."),
-         ("Start with as session starts it detached; attach, pause, resume and stop it on Sessions.",
-          "Start mit als Sitzung startet sie losgelöst; Verbinden, Pausieren, Fortsetzen und Stoppen auf Sandboxen & "
-          "Sitzungen."),
+         ("Start with “as session” ticked starts it detached; attach, pause, resume and stop it on Sessions.",
+          "Start mit angehaktem „als Sitzung“ startet sie im Hintergrund; Verbinden, Pausieren, Fortsetzen und "
+          "Stoppen auf der Seite Sitzungen."),
          "--session NAME", "sessions"),
     # Board
     _tip("board.palette", ("Parts", "Teile"),
@@ -329,63 +335,36 @@ AREA_TIPS = (
           "connections pass the proxy to the network.",
           "Eine Sandbox als Teile und Verbindungen. Ein Pfeil bedeutet Fluss: Ordner geben dem Agenten seine "
           "Dateien, seine Verbindungen laufen über den Proxy ins Netzwerk."),
-         ("Drag a node to move it; drag from a node's right port onto another node to connect them; Delete removes "
-          "the selection. Drag with the right or the middle mouse button to move the view; a right click opens a "
-          "menu (on a part: Properties, Cut, Copy, Paste, Remove; also Ctrl+X, Ctrl+C, Ctrl+V). Drop folders here to add them as workspace or mount, a .sandbox-ai.json to open its "
-          "project, a preset file to import it. Every change is one step of Undo. With the keyboard alone: the arrow "
-          "keys choose the next part that way (the agent first), Enter opens its properties with the keyboard in "
-          "them (OK or Cancel bring it back here), Alt and an arrow key move the chosen parts by one step of the "
-          "grid, the menu key opens the part's menu (Connect with and Disconnect from do what a drag from its port "
-          "does), Ctrl+A chooses every part.",
-          "Ziehen Sie einen Knoten, um ihn zu verschieben; ziehen Sie vom rechten Anschluss eines Knotens auf einen "
-          "anderen, um sie zu verbinden; Entf entfernt die Auswahl. Ziehen Sie mit der rechten oder der mittleren "
-          "Maustaste, um die Ansicht zu verschieben; ein Rechtsklick öffnet ein Menü (auf einem Teil: Eigenschaften, "
-          "Ausschneiden, Kopieren, Einfügen, Entfernen; auch Strg+X, Strg+C, Strg+V). Legen Sie hier Ordner ab, um "
-          "sie als Arbeitsordner oder Einbindung hinzuzufügen, eine .sandbox-ai.json, um ihr Projekt zu öffnen, eine "
-          "Vorlagen-Datei, um sie zu importieren. Jede Änderung ist ein Schritt von Rückgängig. Nur mit der Tastatur: "
-          "Die Pfeiltasten wählen das nächste Teil in dieser Richtung (zuerst den Agenten), Enter öffnet seine "
-          "Eigenschaften mit der Tastatur darin (OK oder Abbrechen bringen sie hierher zurück), Alt und eine "
-          "Pfeiltaste verschieben die gewählten Teile um einen Rasterschritt, die Menütaste öffnet das Menü des "
-          "Teils (Verbinden mit und Trennen von tun, was das Ziehen von seinem Anschluss tut), Strg+A wählt alle "
-          "Teile."),
+         ("Drag a part to move it, from its right port onto another to connect them; Delete removes the selection; a "
+          "right click opens the part's menu. Drop a folder to add it, a .sandbox-ai.json to open its project, a "
+          "preset file to import it. Keyboard: the arrow keys choose a part, Enter opens its properties, Alt+arrow "
+          "moves it, Ctrl+A chooses all. Every change is one step of Undo.",
+          "Ziehen Sie ein Teil, um es zu verschieben, von seinem rechten Anschluss auf einen anderen, um sie "
+          "zu verbinden; Entf entfernt die Auswahl; ein Rechtsklick öffnet das Menü des Teils. Legen Sie einen "
+          "Ordner ab, um ihn hinzuzufügen, eine .sandbox-ai.json, um ihr Projekt zu öffnen, eine Vorlagen-Datei, "
+          "um sie zu importieren. Tastatur: Die Pfeiltasten wählen ein Teil, Enter öffnet seine Eigenschaften, "
+          "Alt+Pfeil verschiebt es, Strg+A wählt alle. Jede Änderung ist ein Schritt von Rückgängig."),
          ".sandbox-ai.json", "page-board"),
     _tip("board.inspector", ("Inspector", "Inspektor"),
          ("The settings of the selected part, built from the launcher's own options with their help texts.",
           "Die Einstellungen des gewählten Teils, aufgebaut aus den Optionen des Launchers mit ihren Hilfetexten."),
-         ("A change applies to the board at once and is one step of Undo; Wizard (bottom left) asks the "
-          "questions again. Options that seldom need to be set are folded under More options (the agent's after "
-          "Agent without approval prompts, the network's Podman network and fixed addresses, the engine's Podman "
-          "address, executable and runtime, a bridge's limits): its line says how many of them are set, Enter or "
-          "Space opens it, it stays open or folded for that kind of part while the app runs, and a finding about "
-          "one of them opens it. It is a panel: drag its title to another edge of the window, or out of it (or use "
-          "the undock button or double-click its title: then it is a window centred over the app's, as big as what "
-          "it shows; once you moved or resized it, it comes back there) to make it a window of its own; its arrow "
-          "folds it to a strip at the edge. A click on a "
-          "part unfolds it (or shows it again, closed or floating where it was); Esc or a click on the empty board "
-          "fold it while it is docked. View > Panels shows or closes it; where it was is kept for the next start.",
-          "Eine Änderung gilt sofort auf dem Board und ist ein Schritt von Rückgängig; Wizard (links unten) "
-          "stellt die Fragen erneut. Optionen, die selten gesetzt werden müssen, sind unter Weitere Optionen "
-          "eingeklappt (beim Agenten die nach Agent ohne Rückfragen, beim Netzwerk Podman-Netz und feste Adressen, "
-          "bei der Engine Podmans Adresse, Programm und Runtime, bei einer Brücke ihre Grenzen): Ihre Zeile sagt, "
-          "wie viele davon gesetzt sind, Eingabe oder Leertaste öffnet sie, sie bleibt für diese Art von Teil offen "
-          "oder eingeklappt, solange die App läuft, und ein Befund zu einer davon öffnet sie. Er ist ein Bereich: "
-          "Ziehen Sie seinen Titel an einen anderen Rand des Fensters oder aus ihm heraus (oder nutzen Sie die "
-          "Schaltfläche zum Abdocken oder doppelklicken Sie seinen Titel: dann ist er ein Fenster mittig über dem "
-          "der App, so groß wie sein Inhalt; haben Sie ihn verschoben oder seine Größe geändert, kommt er dorthin "
-          "zurück), um ihn zu einem eigenen Fenster zu machen; sein Pfeil klappt ihn zu einem Streifen am Rand ein. "
-          "Ein Klick auf ein Teil klappt ihn "
-          "aus (oder zeigt ihn wieder, geschlossen oder schwebend, wo er war); Esc oder ein Klick auf das leere Board "
-          "klappen ihn ein, solange er angedockt ist. Ansicht > Bereiche zeigt oder schließt ihn; wo er war, bleibt "
-          "für den nächsten Start."),
+         ("A change applies to the board at once and is one step of Undo; Wizard (bottom left) asks the questions "
+          "again. Seldom needed options are folded under More options (a finding about one opens it). Drag the "
+          "panel's title to another edge or out of the window to float it; its arrow folds it to a strip; View › "
+          "Panels shows or closes it.",
+          "Eine Änderung gilt sofort auf dem Board und ist ein Schritt von Rückgängig; Wizard (links unten) stellt "
+          "die Fragen erneut. Selten nötige Optionen sind unter Weitere Optionen eingeklappt (ein Befund zu einer "
+          "öffnet sie). Ziehen Sie den Titel des Bereichs an einen anderen Rand oder aus dem Fenster, damit er "
+          "schwebt; sein Pfeil klappt ihn zu einem Streifen ein; Ansicht › Bereiche zeigt oder schließt ihn."),
          "", "page-board"),
     _tip("board.findings", ("Findings and score", "Befunde und Punktzahl"),
          ("What the launcher or the policy would refuse (✘), what makes little sense (!), and what weakens the "
           "sandbox, with a security score of 100.",
           "Was der Launcher oder die Richtlinie ablehnen würde (✘), was wenig Sinn ergibt (!) und was die Sandbox "
           "schwächt, mit einer Sicherheitspunktzahl von 100."),
-         ("Shown when you ask for it: the score's button above the board, or View > Panels. Double-click a finding "
-          "to select its part. Apply and Start refuse while there is an error.",
-          "Wird gezeigt, wenn Sie danach fragen: die Schaltfläche des Sicherheitswerts über dem Board oder Ansicht > "
+         ("Shown when you ask for it: the score's button above the board, or View › Panels. Double-click a finding to "
+          "select its part. Apply and Start refuse while there is an error.",
+          "Wird gezeigt, wenn Sie danach fragen: die Schaltfläche des Sicherheitswerts über dem Board oder Ansicht › "
           "Bereiche. Doppelklicken Sie einen Befund, um sein Teil zu wählen. Übernehmen und Starten verweigern, "
           "solange es einen Fehler gibt."),
          "", "page-board"),
@@ -435,38 +414,25 @@ AREA_TIPS = (
           "Rückgängig und Wiederholen gehen durch jede Änderung am Board dieses Projekts; Anordnen legt die Teile"
           " in Spalten; +, − und Einpassen zoomen."),
          ("Ctrl and the mouse wheel zoom too. Drag with the right or the middle mouse button to move the view; a "
-          "right click opens a menu (add a part there, select all, fit, zoom 100 %, or the node's own actions).",
+          "right click opens a menu (add a part there, select all, fit, zoom 100 %, or the part's own actions).",
           "Strg und das Mausrad zoomen ebenfalls. Ziehen Sie mit der rechten oder der mittleren Maustaste, um die "
           "Ansicht zu verschieben; ein Rechtsklick öffnet ein Menü (ein Teil dort hinzufügen, alles auswählen, "
-          "einpassen, Zoom 100 % oder die Aktionen des Knotens)."),
+          "einpassen, Zoom 100 % oder die Aktionen des Teils)."),
          "", "page-board"),
     # Sandboxes & sessions
     _tip("sandboxes.table", ("Sandboxes, sessions, MCP servers", "Sandboxen, Sitzungen, MCP-Server"),
-         ("Everything that runs or is kept on this computer and on every host, as a tree: each host (how many "
-          "starts, how many run, whether it answers), under it its starts with kind, project, agent, backend, "
-          "start time and host, and under each start what belongs to it: the MCP servers and helpers it reaches, "
-          "its Podman pod; under an MCP server the starts it serves. Rows of the current project are bold, a start "
-          "with an open question is marked asking. Rows of a host that did not answer are greyed (last seen N s "
-          "ago) and cannot be acted on.",
-          "Alles, was auf diesem Rechner und auf jedem Host läuft oder aufbewahrt wird, als Baum: jeder Host (wie "
-          "viele Starts, wie viele laufen, ob er antwortet), darunter seine Starts mit Art, Projekt, Agent, "
-          "Backend, Startzeit und Host, und unter jedem Start, was zu ihm gehört: die MCP-Server und Helfer, die er "
-          "erreicht, sein Podman-Pod; unter einem MCP-Server die Starts, die er bedient. Zeilen des aktuellen "
-          "Projekts sind fett, ein Start mit offener Frage ist als fragt markiert. Zeilen eines Hosts, der nicht "
-          "antwortete, sind ausgegraut (zuletzt vor N s gesehen) und lassen sich nicht bedienen."),
-         ("Select a start for its details and the buttons that act on it; a host's row and what hangs below a "
-          "start have no buttons (a double-click opens the row it stands for). Which groups are open is kept; "
-          "View › Fold all sections and Unfold all sections close or open them all. Ctrl+click adds a row, "
-          "Shift+click a range: Stop, Pause, Resume and Delete then act on each selected start they can act on "
-          "(one question names them), the other buttons wait for one row. The hosts are read about every 10 "
-          "seconds while the page is shown, every minute otherwise.",
-          "Wählen Sie einen Start für seine Details und die Knöpfe, die auf ihn wirken; die Zeile eines Hosts und "
-          "was unter einem Start hängt, haben keine Knöpfe (ein Doppelklick öffnet die Zeile, für die es steht). "
-          "Welche Gruppen offen sind, bleibt erhalten; Ansicht › Alle Abschnitte einklappen und Alle Abschnitte "
-          "ausklappen schließen oder öffnen alle. Strg+Klick fügt eine Zeile hinzu, Umschalt+Klick einen "
-          "Bereich: Stoppen, Pausieren, Fortsetzen und Löschen wirken dann auf jeden gewählten Start, bei dem es "
-          "geht (eine Rückfrage nennt sie), die übrigen Knöpfe warten auf eine Zeile. Die Hosts werden etwa alle 10 "
-          "Sekunden gelesen, solange die Seite zu sehen ist, sonst jede Minute."),
+         ("Everything that runs or is kept, on this computer and every host, as a tree: host, its starts, and under "
+          "each start its MCP servers, helpers and pod. Bold: the current project; asking: an open question; "
+          "greyed: a host that did not answer.",
+          "Alles, was läuft oder aufbewahrt wird, auf diesem Rechner und jedem Host, als Baum: Host, seine Starts "
+          "und unter jedem Start seine MCP-Server, Helfer und sein Pod. Fett: das aktuelle Projekt; fragt: eine "
+          "offene Frage; ausgegraut: ein Host, der nicht antwortete."),
+         ("Select a start for its details and the buttons that act on it. Ctrl+click or Shift+click selects "
+          "several: Stop, Pause, Resume and Delete then act on each (one question names them). The hosts are read "
+          "every 10 seconds while the page is shown.",
+          "Wählen Sie einen Start für seine Details und die Schaltflächen, die auf ihn wirken. Strg+Klick oder "
+          "Umschalt+Klick wählt mehrere: Stoppen, Pausieren, Fortsetzen und Löschen wirken dann auf jeden (eine "
+          "Rückfrage nennt sie). Die Hosts werden alle 10 Sekunden gelesen, solange die Seite zu sehen ist."),
          "sandbox-ai list", "sessions"),
     _tip("sandboxes.only_project", ("Only the current project", "Nur das aktuelle Projekt"),
          ("Limits the list to the sandboxes and sessions of the project open now.",
@@ -500,15 +466,15 @@ AREA_TIPS = (
          "sandbox-ai hosts run HOST -- list --json", "page-hosts"),
     _tip("sandboxes.storage", ("Optimize, Storage", "Optimieren, Speicher"),
          ("Optimize… lists what could be freed on this machine or the host chosen above, each with how much, its "
-          "command and whether it is safe while starts run; tick and Apply selected. Storage… (a session's icon) is "
+          "command and whether it is safe while starts run; tick and Apply selected…. Storage… (a session's icon) is "
           "the same for one start, with its HOME by kind and its growth.",
           "Optimieren… listet, was auf diesem Rechner oder dem oben gewählten Host frei werden könnte, jeweils mit "
-          "Menge, Befehl und ob es sicher ist, während Starts laufen; ankreuzen und Ausgewählte übernehmen. "
+          "Menge, Befehl und ob es sicher ist, während Starts laufen; ankreuzen und Ausgewählte übernehmen…. "
           "Speicher… (ein Symbol einer Sitzung) ist dasselbe für einen Start, mit seinem HOME nach Art und seinem "
           "Wachstum."),
-         ("Nothing is removed before Apply selected asks; each item runs its own command (gc --only …), that and "
+         ("Nothing is removed before Apply selected… asks; each item runs its own command (gc --only …), that and "
           "nothing else. The Size column shows each start's size at the last check, its growth on hover.",
-          "Nichts wird entfernt, bevor Ausgewählte übernehmen fragt; jeder Eintrag führt seinen eigenen Befehl aus "
+          "Nichts wird entfernt, bevor Ausgewählte übernehmen… fragt; jeder Eintrag führt seinen eigenen Befehl aus "
           "(gc --only …), das und nichts sonst. Die Spalte Größe zeigt die Größe jedes Starts bei der letzten "
           "Prüfung, sein Wachstum beim Zeigen."),
          "sandbox-ai gc --check [--home NAME]", "storage-check"),
@@ -524,7 +490,7 @@ AREA_TIPS = (
           "viel Platz das belegt, was sandbox-ai aufbewahrt, und was ein Aufräumen freigäbe. Aufräumen… entfernt "
           "Reste und aufbewahrte Starts, die länger als keep_days ungenutzt sind (keines gesetzt: 90 Tage, 14 Tage "
           "vorher angekündigt; keep_days 0: nie), MCP-Wurzeldateisysteme, die kein Server nutzt, und komprimiert "
-          "die Logs beendeter Läufe und der MCP-Server."),
+          "die Protokolle beendeter Läufe und der MCP-Server."),
          ("Clean up shows what it would remove and asks; it removes exactly that, or nothing when the list "
           "changed meanwhile. From Disk usage…, Clean up with the caches… also empties the download caches in the "
           "kept HOMEs, and HOMEs in depth… shows what in each kept HOME is big, by kind. They wait while a command "
@@ -541,7 +507,7 @@ AREA_TIPS = (
           "launcher cleans up. A session can be paused instead. Stop all… ends every start that runs here and on "
           "the hosts (or the host chosen above), after showing the list.",
           "Stoppt die gewählte Sandbox nach Rückfrage (mehrere gewählt: jede davon, nach einer Rückfrage); ihr "
-          "Launcher räumt auf. Eine Sitzung lässt sich stattdessen pausieren. Alle beenden… beendet jeden Start, "
+          "Launcher räumt auf. Eine Sitzung lässt sich stattdessen pausieren. Alle stoppen… stoppt jeden Start, "
           "der hier und auf den Hosts (oder dem oben gewählten Host) läuft, nachdem es die Liste gezeigt hat."),
          None, "sandbox-ai stop NAME, sandbox-ai stop --all", "sessions"),
     _tip("sandboxes.live", ("While it runs", "Während sie läuft"),
@@ -574,7 +540,7 @@ AREA_TIPS = (
           "check it and say its warnings - the egress direction above all - and makes it once you confirm. Show, "
           "Revoke… and Resume… act on the bridge selected.",
           "Neue Brücke… fragt, was eine Sitzung mit der anderen tun darf (message, ask, Dateien, watch), lässt den "
-          "Starter sie prüfen und seine Warnungen nennen - vor allem die Richtung, in der Daten hinausgehen - und "
+          "Launcher sie prüfen und seine Warnungen nennen - vor allem die Richtung, in der Daten hinausgehen - und "
           "legt sie an, sobald Sie bestätigen. Zeigen, Zurücknehmen… und Fortsetzen… wirken auf die gewählte "
           "Brücke."),
          "sandbox-ai bridge add | list | show | revoke | resume", "bridges"),
@@ -584,32 +550,36 @@ AREA_TIPS = (
           "with warnings, an MCP tool call, a page to open.",
           "Was laufende Sandboxen fragen, auf diesem Rechner und auf jedem Host: ein noch nicht erlaubtes Ziel, ein "
           "Push mit Warnungen, ein MCP-Werkzeugaufruf, eine zu öffnende Seite."),
-         ("The sandbox waits for your answer; without one in time the request is refused. Each question is "
-          "answered on its own: a slow host never holds up the others.",
-          "Die Sandbox wartet auf Ihre Antwort; ohne Antwort rechtzeitig wird die Anfrage abgelehnt. Jede Frage "
-          "wird für sich beantwortet: Ein langsamer Host hält die anderen nie auf."),
+         ("The sandbox waits for your answer; unanswered in time, the request fails and the question stays open. Each "
+          "question is answered on its own: a slow host never holds up the others.",
+          "Die Sandbox wartet auf Ihre Antwort; ohne rechtzeitige Antwort scheitert die Anfrage, und die Frage bleibt "
+          "offen. Jede Frage wird für sich beantwortet: Ein langsamer Host hält die anderen nie auf."),
          "--ask, sandbox-ai approvals list", "approvals"),
-    _tip("approvals.hosts", ("Questions of", "Fragen von"),
+    _tip("approvals.hosts", ("Questions from:", "Rückfragen von:"),
          ("Whose questions are listed: every host's, this machine's or one host's. Show questions on the Hosts "
           "page sets it.",
           "Wessen Fragen aufgelistet sind: die aller Hosts, die dieses Rechners oder die eines Hosts. Fragen "
           "zeigen auf der Seite Hosts stellt es ein."),
          None, "sandbox-ai hosts run HOST -- approvals list", "page-approvals"),
     _tip("approvals.scope", ("For how long", "Für wie lange"),
-         ("One button per scope, each one click: Allow once (this time only), Always allow (every same request of "
-          "this run, this session) or Always, also for later sessions (remembered for the project: its later "
-          "starts and resumed sessions too). The security mode, the administrator and the kind of question decide "
-          "which are offered; one that is off says why.",
-          "Eine Schaltfläche je Geltung, jede mit einem Klick: Einmal erlauben (nur dieses Mal), Immer erlauben "
-          "(jede gleiche Anfrage dieses Laufs, dieser Sitzung) oder Immer, auch für Folgesitzungen (für das Projekt "
-          "gemerkt: auch bei seinen späteren Starts und fortgesetzten Sitzungen). Sicherheitsmodus, Administrator "
-          "und Art der Frage bestimmen, welche angeboten werden; eine abgeschaltete sagt, warum."),
-         ("Keys: Ctrl+Return allows once, Ctrl+Shift+Return always, Ctrl+Shift+A also for later sessions; Enter in "
-          "the list always (once where only that is possible). Deny for this run (Ctrl+Shift+D) refuses it until the "
+         ("One button per scope, each one click: Allow once (this time only), Allow for this run (every same "
+          "request until this sandbox stops; a resumed session asks once whether to release its destinations again) "
+          "or Allow always (remembered for the project: its later starts and resumed sessions too). The security mode, "
+          "the administrator and the kind of question decide which are offered; one that is off says why.",
+          "Eine Schaltfläche je Geltung, jede mit einem Klick: Einmal erlauben (nur dieses Mal), Für diesen Lauf "
+          "erlauben (jede gleiche Anfrage, bis diese Sandbox stoppt; eine fortgesetzte Sitzung fragt einmal, ob ihre "
+          "Ziele wieder freigegeben werden) oder Immer erlauben (für das Projekt gemerkt: auch bei seinen späteren Starts und "
+          "fortgesetzten Sitzungen). Sicherheitsmodus, Administrator und Art der Frage bestimmen, welche angeboten "
+          "werden; eine abgeschaltete sagt, warum."),
+         ("Keys: Ctrl+Enter allows once, Ctrl+Shift+Enter for this run, Ctrl+Shift+A always; Enter in the list "
+          "answers with the main (highlighted) button (for this run on a connection or lookup, else once), only in a list you "
+          "chose yourself - never in a window that just opened. Deny for this run (Ctrl+Shift+D) refuses it until the "
           "run ends, Deny once only this time, Block always (Ctrl+Shift+K) at every later start of the project. "
           "Each acts at once; Undo takes it back for a few seconds.",
-          "Tasten: Strg+Eingabe erlaubt einmal, Strg+Umschalt+Eingabe immer, Strg+Umschalt+A auch für "
-          "Folgesitzungen; Eingabe in der Liste immer (einmal, wo nur das möglich ist). Für diesen Lauf ablehnen "
+          "Tasten: Strg+Eingabe erlaubt einmal, Strg+Umschalt+Eingabe für diesen Lauf, Strg+Umschalt+A immer; "
+          "Eingabe in der Liste antwortet mit der hervorgehobenen Hauptschaltfläche (für diesen Lauf bei einer Verbindung oder "
+          "Namensauflösung, sonst einmal), nur in einer selbst gewählten Liste - nie in einem gerade geöffneten "
+          "Fenster. Für diesen Lauf ablehnen "
           "(Strg+Umschalt+D) weist es bis zum Ende des Laufs ab, Einmal ablehnen nur dieses Mal, Immer sperren "
           "(Strg+Umschalt+K) bei jedem späteren Start des Projekts. Jedes wirkt sofort; Rückgängig nimmt es einige "
           "Sekunden lang zurück."),
@@ -619,16 +589,16 @@ AREA_TIPS = (
           "Ihre dauerhaften Antworten pro Projekt, die dieses Rechners oder eines Hosts, den Sie neben "
           "Neu laden wählen."),
          ("Forget… one, there too, and the sandbox asks again the next time.",
-          "Vergessen Sie eine mit Vergessen…, auch dort, fragt die Sandbox beim nächsten Mal wieder."),
+          "Nach Vergessen… (auch dort) fragt die Sandbox beim nächsten Mal wieder."),
          "sandbox-ai approvals remembered, sandbox-ai approvals forget", "approvals"),
     # Terminals
     _tip("terminals.tabs", ("Terminal tabs", "Terminal-Tabs"),
          ("The sandboxes started in the app, builds and logins, each in a tab: the agent in tmux window 0, a shell "
           "in window 1.",
-          "Die in der App gestarteten Sandboxen, Builds und Logins, jede in einem Tab: der Agent in tmux-Fenster 0, "
+          "Die in der App gestarteten Sandboxen, Builds und Anmeldungen, jede in einem Tab: der Agent in tmux-Fenster 0, "
           "eine Shell in Fenster 1."),
          ("Ctrl-b d detaches from a session, which keeps running; closing a tab of a one-off run ends it.",
-          "Strg-b d löst sich von einer Sitzung, die weiterläuft; das Schließen des Tabs eines einmaligen Laufs "
+          "Strg-b d trennt sich von einer Sitzung, die weiterläuft; das Schließen des Tabs eines einmaligen Laufs "
           "beendet ihn."),
          "--tmux", "page-terminals"),
     # Connections
@@ -638,10 +608,10 @@ AREA_TIPS = (
           "Wahl."),
          None, "sandbox-ai logs, --log-dir", "logs"),
     _tip("connections.filter", ("Filter", "Filter"),
-         ("Shows only requests whose host, path or method contains the text; only refused shows what was not let "
-          "through.",
-          "Zeigt nur Anfragen, deren Host, Pfad oder Methode den Text enthält; nur Abgelehntes und Fehler zeigt, was "
-          "nicht durchgelassen wurde."),
+         ("Shows only requests whose host, path or method contains the text; “only refused and errors” shows what was "
+          "not let through or failed.",
+          "Zeigt nur Anfragen, deren Host, Pfad oder Methode den Text enthält; „nur Abgelehntes und Fehler“ zeigt, "
+          "was nicht durchgelassen wurde oder scheiterte."),
          None, "", "page-connections"),
     _tip("connections.table", ("Connections", "Verbindungen"),
          ("Every connection the proxy saw: allowed, asked or refused, with method, status, target and size.",
@@ -668,7 +638,7 @@ AREA_TIPS = (
          None, "", "page-activity"),
     _tip("activity.table", ("Events", "Ereignisse"),
          ("The run's events in order; with follow on, new ones appear as they happen.",
-          "Die Ereignisse des Laufs der Reihe nach; mit mitlaufen erscheinen neue, sobald sie geschehen."),
+          "Die Ereignisse des Laufs der Reihe nach; mit Mitverfolgen erscheinen neue, sobald sie geschehen."),
          ("Select one to see everything about it below.", "Wählen Sie eines, um unten alles darüber zu sehen."),
          "", "page-activity"),
     _tip("activity.detail", ("One event", "Ein Ereignis"),
@@ -727,25 +697,23 @@ AREA_TIPS = (
           "über den gewählten Zeitraum: aus jeder Messung für eine Stunde, Minuten für eine Woche, Stunden für "
           "30 Tage."),
          None, "sandbox-ai stats usage --since 24h", "page-monitor"),
-    _tip("monitor.gauges", ("Now of the limits", "Jetzt von den Grenzen"),
-         ("What the run chosen uses now of its limits - CPUs of --cpus, memory of --memory, processes of --pids - "
+    _tip("monitor.gauges", ("Limits used now", "Auslastung der Limits jetzt"),
+         ("How much of its limits the chosen run uses now - CPUs of --cpus, memory of --memory, processes of --pids - "
           "(nothing chosen: the host's CPU busy, memory used and swap), in the warnings' colours: amber from 90 %, "
           "red above 92 % of the memory limit (the sandbox is slowed down there) or with the CPU limit holding it "
           "back half the time.",
-          "Was der gewählte Lauf jetzt von seinen Grenzen nutzt - CPUs von --cpus, Speicher von --memory, Prozesse "
-          "von --pids - (nichts gewählt: CPU belegt, Speicher belegt und Auslagerung des Hosts), in den Farben der "
-          "Warnungen: gelb ab 90 %, rot über 92 % der Speichergrenze (dort wird die Sandbox verlangsamt) oder wenn "
-          "die CPU-Grenze sie die Hälfte der Zeit bremst."),
+          "Wie viel der gewählte Lauf jetzt von seinen Grenzen nutzt - CPUs von --cpus, Speicher von --memory, "
+          "Prozesse von --pids - (nichts gewählt: CPU belegt, Speicher belegt und Auslagerung des Hosts), in den "
+          "Farben der Warnungen: gelb ab 90 %, rot über 92 % der Speichergrenze (dort wird die Sandbox verlangsamt) "
+          "oder wenn die CPU-Grenze sie die Hälfte der Zeit bremst."),
          None, "sandbox-ai top --json", "page-monitor"),
     _tip("monitor.charts", ("Charts", "Diagramme"),
          ("CPU, memory (with the 92 % slow-down and the limit), disk IO, network and processes of the run or "
-          "project chosen (nothing chosen: the host) over the window chosen, from 15 minutes to 30 days; All runs "
-          "stacks every run's CPUs and memory. From the history and every look since; a line breaks where samples "
-          "are missing.",
+          "project chosen (nothing chosen: the host), over 15 minutes to 30 days; All runs stacks every run's CPUs "
+          "and memory. A line breaks where samples are missing.",
           "CPU, Speicher (mit der Verlangsamung ab 92 % und der Grenze), Platten-IO, Netzwerk und Prozesse des "
-          "gewählten Laufs oder Projekts (nichts gewählt: des Hosts) über den gewählten Zeitraum, von 15 Minuten "
-          "bis 30 Tage; Alle Läufe stapelt CPUs und Speicher aller Läufe. Aus dem Verlauf und jedem Blick seither; "
-          "eine Linie bricht ab, wo Messungen fehlen."),
+          "gewählten Laufs oder Projekts (nichts gewählt: des Hosts), über 15 Minuten bis 30 Tage; Alle Läufe "
+          "stapelt CPUs und Speicher aller Läufe. Eine Linie bricht ab, wo Messungen fehlen."),
          ("Point at a chart for the exact values at that time; choose the window under History.",
           "Zeigen Sie auf ein Diagramm für die genauen Werte zu dieser Zeit; den Zeitraum wählen Sie unter Verlauf."),
          "sandbox-ai stats usage --since 1h --json --series", "page-monitor"),
@@ -756,8 +724,8 @@ AREA_TIPS = (
           "Speicher nahe der Grenze, ein Abbruch wegen Speichermangels, die CPU-Grenze bremst einen Lauf, ein Lauf "
           "wartet auf seine Platte, ein untätiger Lauf belegt Speicher, Prozesse nahe der Grenze, der Host hat "
           "wenig freien Speicher oder lagert aus - jeweils mit dem, was hilft."),
-         ("Do what it suggests raises the limit (sandbox-ai limits) or stops the run, after asking.",
-          "Vorschlag ausführen hebt die Grenze an (sandbox-ai limits) oder stoppt den Lauf, nach einer Rückfrage."),
+         ("Do what it suggests… raises the limit (sandbox-ai limits) or stops the run, after asking.",
+          "Vorschlag ausführen… hebt die Grenze an (sandbox-ai limits) oder stoppt den Lauf, nach einer Rückfrage."),
          "sandbox-ai limits RUN --memory 12g", "page-monitor"),
     # Files
     _tip("files.roots", ("Whose files", "Wessen Dateien"),
@@ -776,13 +744,13 @@ AREA_TIPS = (
           "host chosen above it. Links are shown with where they point but never followed.",
           "Der linke Bereich: die Dateien des gewählten Sandbox-Ordners; der rechte Bereich: dieser Rechner - oder, "
           "in beiden, ein darüber gewählter Host. Links werden mit ihrem Ziel gezeigt, aber nie verfolgt."),
-         ("Copy (F5) or Move (F6) what is selected in one pane into the other pane's folder: no mount is needed. "
-          "Tab switches panes. Drag items into the other pane or onto a folder (Shift: move); a double click opens "
-          "a file in the editor (text or hex); a right click shows Copy, Cut, Paste, Rename, Properties and more.",
+         ("Copy (F5) or Move (F6) what is selected in one pane into the other pane's folder: no mount is needed. Tab "
+          "switches panes. Drag items into the other pane or onto a folder (Shift: move); a double click opens a file "
+          "in the editor (text or hex); a right click shows Copy, Cut, Paste, Rename…, Properties… and more.",
           "Kopieren (F5) oder Verschieben (F6) bringt das in einem Bereich Gewählte in den Ordner des anderen "
           "Bereichs: Es braucht keine Einbindung. Tab wechselt den Bereich. Ziehen Sie Einträge in den anderen "
           "Bereich oder auf einen Ordner (Umschalt: verschieben); ein Doppelklick öffnet eine Datei im Editor (Text "
-          "oder Hex); ein Rechtsklick zeigt Kopieren, Ausschneiden, Einfügen, Umbenennen, Eigenschaften und mehr."),
+          "oder Hex); ein Rechtsklick zeigt Kopieren, Ausschneiden, Einfügen, Umbenennen…, Eigenschaften… und mehr."),
          "", "page-files"),
     _tip("files.replace", ("Replace existing files", "Vorhandene Dateien ersetzen"),
          ("Allows a copy to overwrite a file of the same name; off, nothing is ever replaced.",
@@ -792,7 +760,7 @@ AREA_TIPS = (
     _tip("kits.table", ("Kits", "Kits"),
          ("Skills, agents, commands, prompts, memory templates, hooks and plugins, bundled in kits: yours and "
           "sandbox-ai's built-in ones.",
-          "Skills, Agenten, Befehle, Prompts, Memory-Vorlagen, Hooks und Plugins, gebündelt in Kits: Ihre und die "
+          "Skills, Agenten, Befehle, Prompts, Gedächtnis-Vorlagen, Hooks und Plugins, gebündelt in Kits: Ihre und die "
           "eingebauten von sandbox-ai."),
          ("Select one to see what it brings; a project uses it with --kit.",
           "Wählen Sie eines, um zu sehen, was es mitbringt; ein Projekt nutzt es mit --kit."),
@@ -833,15 +801,15 @@ AREA_TIPS = (
          "sandbox-ai mcp catalog | add", "mcp"),
     # LLM servers
     _tip("llm.host", ("Whose servers", "Wessen Server"),
-         ("This machine or a host of sandbox-ai hosts: the list, Add, Check, Models and Remove act there (on a "
-          "host over SSH).",
-          "Dieser Rechner oder ein Host von sandbox-ai hosts: Liste, Hinzufügen, Prüfen, Modelle und Entfernen "
+         ("This machine or a host of sandbox-ai hosts: the list, Add…, Check, Models and Remove… act there (on a host "
+          "over SSH).",
+          "Dieser Rechner oder ein Host von sandbox-ai hosts: Liste, Hinzufügen…, Prüfen, Modelle und Entfernen… "
           "wirken dort (auf einem Host über SSH)."),
          None, "sandbox-ai hosts run HOST -- llm list", "page-llm"),
     _tip("llm.servers", ("Your LLM servers", "Ihre LLM-Server"),
-         ("The model servers registered by name (Ollama, LM Studio, llama.cpp, vLLM or another OpenAI-compatible "
+         ("The LLM servers registered by name (Ollama, LM Studio, llama.cpp, vLLM or another OpenAI-compatible "
           "server), local or reached over a VPN, with kind, URL, model, key and the agents they suit.",
-          "Die unter einem Namen eingetragenen Modellserver (Ollama, LM Studio, llama.cpp, vLLM oder ein anderer "
+          "Die unter einem Namen eingetragenen LLM-Server (Ollama, LM Studio, llama.cpp, vLLM oder ein anderer "
           "OpenAI-kompatibler Server), lokal oder über ein VPN erreicht, mit Art, URL, Modell, Schlüssel und den "
           "Agenten, zu denen sie passen."),
          ("A start uses one with --llm NAME[:MODEL]: only its address and port are opened, and the agent sees a "
@@ -895,15 +863,15 @@ AREA_TIPS = (
     _tip("credentials.overview", ("Everything configured", "Alles Eingerichtete"),
          ("Agent logins, secrets, Git and publish logins, identities and VPN profiles in one list, each with its "
           "state; what needs attention is marked.",
-          "Logins der Agenten, Geheimnisse, Git- und Veröffentlichungs-Logins, Identitäten und VPN-Profile in einer "
+          "Anmeldungen der Agenten, Geheimnisse, Git- und Veröffentlichungs-Logins, Identitäten und VPN-Profile in einer "
           "Liste, jedes mit seinem Zustand; was Aufmerksamkeit braucht, ist markiert."),
          ("A click on a row opens its tab, where it can be changed. No value of a secret is ever shown.",
-          "Ein Klick auf eine Zeile öffnet ihren Reiter, wo es sich ändern lässt. Kein Wert eines Geheimnisses wird "
+          "Ein Klick auf eine Zeile öffnet ihren Tab, wo es sich ändern lässt. Kein Wert eines Geheimnisses wird "
           "je gezeigt."),
          "sandbox-ai secrets | git-logins | publish-logins | identities | vpn", "secrets"),
     _tip("credentials.logins", ("Agent logins", "Logins der Agenten"),
          ("Each agent's login, kept on this computer outside every sandbox.",
-          "Der Login jedes Agenten, auf diesem Rechner außerhalb jeder Sandbox aufbewahrt."),
+          "Die Anmeldung jedes Agenten, auf diesem Rechner außerhalb jeder Sandbox aufbewahrt."),
          ("A sandbox gets a copy when it starts; log in once here.",
           "Eine Sandbox bekommt beim Start eine Kopie; melden Sie sich hier einmal an."),
          "sandbox-ai login AGENT", "secrets"),
@@ -922,10 +890,10 @@ AREA_TIPS = (
          "sandbox-ai vpn add | list, --vpn NAME", "vpn-tor"),
     # Teams
     _tip("team.host", ("Whose teams", "Wessen Teams"),
-         ("This machine or a host of sandbox-ai hosts: the list, Start, Post, Stop and Delete act there (on a host "
-          "over SSH).",
-          "Dieser Rechner oder ein Host von sandbox-ai hosts: Liste, Starten, Aufgabe, Stoppen und Löschen wirken "
-          "dort (auf einem Host über SSH)."),
+         ("This machine or a host of sandbox-ai hosts: the list, Start a team…, Post a task…, Stop… and Delete… act "
+          "there (on a host over SSH).",
+          "Dieser Rechner oder ein Host von sandbox-ai hosts: Liste, Team starten…, Aufgabe stellen…, Stoppen… und "
+          "Löschen… wirken dort (auf einem Host über SSH)."),
          None, "sandbox-ai hosts run HOST -- team list", "page-team"),
     _tip("team.teams", ("The teams", "Die Teams"),
          ("Each team with its members and its shared workspace; every member is a session of its own "
@@ -933,17 +901,16 @@ AREA_TIPS = (
           "Jedes Team mit seinen Mitgliedern und seinem gemeinsamen Arbeitsordner; jedes Mitglied ist eine eigene "
           "Sitzung (NAME-AGENT)."),
          None, "sandbox-ai team list", "teams"),
-    _tip("team.board", ("The board", "Das Board"),
-         ("The tasks between the members: who posted each, for whom, its state and what it asks. The board is an "
-          "MCP server of the team, in a sandbox without network.",
+    _tip("team.board", ("The task board", "Das Aufgaben-Board"),
+         ("The tasks between the members: who posted each, for whom, its state and what it asks. The task board is "
+          "an MCP server of the team, in a sandbox without network.",
           "Die Aufgaben zwischen den Mitgliedern: wer sie gestellt hat, für wen, ihr Stand und was sie verlangt. "
-          "Das Board ist ein MCP-Server des Teams, in einer Sandbox ohne Netzwerk."),
+          "Das Aufgaben-Board ist ein MCP-Server des Teams, in einer Sandbox ohne Netzwerk."),
          ("Post a task… puts one there from you.", "Aufgabe stellen… legt eine von Ihnen dort ab."),
          "sandbox-ai team show NAME, team post NAME AGENT TASK", "teams"),
     _tip("team.start", ("Start a team", "Ein Team starten"),
-         ("Two or three agents on one workspace; the first leads. The members start in a terminal, one after "
-          "the other.",
-          "Zwei oder drei Agenten auf einem Arbeitsordner; der erste leitet. Die Mitglieder starten in einem "
+         ("Two or more agents on one workspace; the first leads. The members start in a terminal, one after the other.",
+          "Zwei oder mehr Agenten auf einem Arbeitsordner; der erste leitet. Die Mitglieder starten in einem "
           "Terminal, einer nach dem anderen."),
          ("Talk to the lead afterwards: it hands the others their tasks.",
           "Sprechen Sie danach mit der Leitung: Sie verteilt die Aufgaben an die anderen."),
@@ -959,7 +926,7 @@ AREA_TIPS = (
          "sandbox-ai doctor", "sandbox"),
     _tip("system.settings", ("Settings of the app", "Einstellungen der App"),
          ("Theme, language, the system tray and the terminal; All settings… has the rest.",
-          "Farbschema, Sprache, System-Tray und Terminal; Alle Einstellungen… hat den Rest."),
+          "Farbschema, Sprache, Infobereich und Terminal; Alle Einstellungen… hat den Rest."),
          ("The theme applies at once, a new language at the next start.",
           "Das Farbschema gilt sofort, eine neue Sprache beim nächsten Start."),
          "", "app-settings"),
@@ -980,16 +947,16 @@ AREA_TIPS = (
           "Andere Rechner, deren sandbox-ai diese App über SSH verwaltet, etwa LXC-Container: für jeden, ob er "
           "antwortete (oder wann er zuletzt gesehen wurde), seine sandbox-ai-Version, die dort laufenden Starts "
           "und die wartenden Fragen."),
-         ("Add…, Edit… (whether its update uses sudo), Remove… and Test act on the list; Update and Update all "
-          "run each host's own signed update.",
+         ("Add…, Edit… (whether its update uses sudo), Remove… and Test act on the list; Update sandbox-ai and Update "
+          "all run each host's own signed update.",
           "Hinzufügen…, Bearbeiten… (ob sein Update sudo nutzt), Entfernen… und Testen wirken auf die Liste; "
-          "Aktualisieren und Alle aktualisieren führen das eigene signierte Update jedes Hosts aus."),
+          "sandbox-ai aktualisieren und Alle aktualisieren führen das eigene signierte Update jedes Hosts aus."),
          "sandbox-ai hosts list | add | set | remove | test | update", "hosts"),
     _tip("hosts.show", ("Its starts and questions", "Seine Starts und Fragen"),
          ("Show starts opens Sessions with only this host's starts, Show questions the Approvals page "
           "with only its questions.",
-          "Starts zeigen öffnet Sitzungen nur mit den Starts dieses Hosts, Fragen zeigen die Seite "
-          "Freigaben nur mit seinen Fragen."),
+          "Starts zeigen öffnet Sitzungen nur mit den Starts dieses Hosts, Fragen zeigen öffnet die "
+          "Seite Freigaben nur mit seinen Fragen."),
          ("Attach, pause, stop, allow and deny happen there, as for this computer.",
           "Verbinden, Pausieren, Stoppen, Erlauben und Ablehnen geschehen dort, wie für diesen Rechner."),
          "sandbox-ai hosts run HOST -- list", "page-hosts"),
@@ -1003,12 +970,12 @@ AREA_TIPS = (
          "sandbox-ai defaults set | unset", "page-hosts"),
     # Help
     _tip("help.search", ("Search the help", "Hilfe durchsuchen"),
-         ("Finds sections whose title or text contains every word you type, in English and German.",
-          "Findet Abschnitte, deren Titel oder Text jedes eingegebene Wort enthält, auf Englisch und Deutsch."),
+         ("Finds sections whose title or text contains every word you type, in any language of the help.",
+          "Findet Abschnitte, deren Titel oder Text jedes eingegebene Wort enthält, in jeder Sprache der Hilfe."),
          None, "", "page-help"),
     _tip("help.language", ("Language of the help", "Sprache der Hilfe"),
-         ("Shows the help in the app's language, or in English or German.",
-          "Zeigt die Hilfe in der Sprache der App oder auf Englisch oder Deutsch."),
+         ("Shows the help in the app's language, or in another one.",
+          "Zeigt die Hilfe in der Sprache der App oder in einer anderen."),
          None, "", "page-help"),
     _tip("help.tours", ("Tours", "Touren"),
          ("Guided walks through whole tasks across pages, and a tour of each page.",
@@ -1018,7 +985,7 @@ AREA_TIPS = (
           "erledigt haben."),
          "", "app-tours"),
     # Settings dialog: one per tab
-    _tip("settings.appearance", ("Appearance", "Aussehen"),
+    _tip("settings.appearance", ("Appearance", "Darstellung"),
          ("Theme, fonts and language, the guide for new board parts, the guided tour and the intro (which of the four "
           "plays).",
           "Farbschema, Schriften und Sprache, der Guide für neue Teile des Boards, die geführte Tour und das Intro "
@@ -1032,14 +999,14 @@ AREA_TIPS = (
     _tip("settings.window", ("Window", "Fenster"),
          ("The system tray, start at login, where commands run, Chromium's sandbox for terminal tabs, "
           "notifications, tabs for new sessions, debug logging.",
-          "System-Tray, Start bei der Anmeldung, wo Befehle laufen, Chromiums Sandbox für Terminal-Tabs, "
+          "Infobereich, Start bei der Anmeldung, wo Befehle laufen, Chromiums Sandbox für Terminal-Tabs, "
           "Benachrichtigungen, Tabs für neue Sitzungen, Debug-Protokoll."),
          None, "", "app-settings"),
     _tip("settings.polling", ("Polling", "Abfragen"),
          ("How often the app looks for new questions, running sandboxes and new connections.",
           "Wie oft die App nach neuen Fragen, laufenden Sandboxen und neuen Verbindungen sieht."),
-         ("Keep the question interval short: a question without an answer is refused after a timeout.",
-          "Halten Sie das Frage-Intervall kurz: Eine Frage ohne Antwort wird nach einer Frist abgelehnt."),
+         ("Keep the question interval short: an unanswered request fails after its timeout.",
+          "Halten Sie das Frage-Intervall kurz: Eine Anfrage ohne Antwort scheitert nach ihrer Frist."),
          "", "approvals"),
     _tip("settings.sandbox-ai", ("sandbox-ai", "sandbox-ai"),
          ("Which sandbox-ai the app uses: the sandbox-ai command, $SANDBOX_AI_HOME or a checkout you choose.",
@@ -1056,9 +1023,12 @@ AREA_TIPS = (
           "einmal am Tag eine Prüfung, ein neueres signiertes Release wird gemeldet), download (auch geladen und "
           "geprüft) oder auto (auch installiert, in seinem Zeitfenster, solange nichts läuft)."),
          ("Check now, Install now… and Roll back… are asked first and name what runs; afterwards Restart the app "
-          "starts the new version - the app never restarts by itself.",
+          "starts the new version - the app never restarts by itself. Below: what runs here and has an update (MCP "
+          "servers, toolchains, images; sandbox-ai outdated) with its own modes for MCP servers and toolchains.",
           "Jetzt prüfen, Jetzt installieren… und Zurückrollen… fragen erst und nennen, was läuft; danach startet "
-          "App neu starten die neue Version - die App startet nie von selbst neu."),
+          "App neu starten die neue Version - die App startet nie von selbst neu. Darunter: was hier läuft und ein "
+          "Update hat (MCP-Server, Toolchains, Images; sandbox-ai outdated) mit eigenen Modi für MCP-Server und "
+          "Toolchains."),
          "sandbox-ai update mode", "releases-update"),
     _tip("settings.new-projects", ("New projects", "Neue Projekte"),
          ("The agent, backend and preset a new board starts with, and the board's grid.",
@@ -1101,15 +1071,10 @@ AREA_TIPS = (
          None, "/etc/sandbox-ai/policy.json", "policy"),
     # The preset gallery
     _tip("gallery.cards", ("Presets", "Vorlagen"),
-         ("Ready boards by category: the app's own, sandbox-ai's presets by sandbox-ai's categories (Development, "
-          "Research & web, Local LLMs, Security analysis, Forensics & reverse engineering, Hardware & devices, "
-          "Network, Privacy & anonymity, Writing & docs, Learning, games & demos, Testing sandbox-ai) and yours (My "
-          "presets), each with a picture of its parts, its security score and what is left to fill in.",
-          "Fertige Boards nach Kategorie: die der App, die Vorlagen von sandbox-ai nach dessen Kategorien "
-          "(Entwicklung, Recherche & Web, Lokale LLMs, Sicherheitsanalyse, Forensik & Reverse Engineering, Hardware "
-          "& Geräte, Netzwerk, Datenschutz & Anonymität, Schreiben & Dokumentation, Lernen, Spiele & Demos, "
-          "sandbox-ai testen) und Ihre (Meine Vorlagen), jede mit einem Bild ihrer Teile, ihrer "
-          "Sicherheitspunktzahl und dem, was noch auszufüllen ist."),
+         ("Ready boards by category - the app's own, sandbox-ai's and yours (My presets) - each with a picture of "
+          "its parts, its security score and what is left to fill in.",
+          "Fertige Boards nach Kategorie - die der App, die von sandbox-ai und Ihre (Meine Vorlagen) - jede mit "
+          "einem Bild ihrer Teile, ihrer Sicherheitspunktzahl und dem, was noch auszufüllen ist."),
          ("One list over all hosts: each card says where the preset comes from; Host narrows it to one. Any preset "
           "starts on the board's host: one from another host is taken along with its ruleset (secrets come from "
           "the board's host). Select one to see it on the left; Create (or Enter, or a double-click) makes it the "
@@ -1264,7 +1229,7 @@ TERMS = _terms(
     ("Marketplace source", "Where the marketplace comes from: a GitHub repository (owner/repo), a Git URL or a "
      "folder.", "Woher der Marktplatz kommt: ein GitHub-Repository (owner/repo), eine Git-URL oder ein Ordner."),
     # MCP servers
-    ("Serves", "The agent starts this server is connected to.",
+    ("Serves", "The starts of agents that this server is connected to.",
      "Die Agent-Starts, mit denen dieser Server verbunden ist."),
     ("Runs", "What the server runs: its image or its command.", "Was der Server ausführt: sein Image oder seinen Befehl."),
     ("Catalog", "The catalog the server comes from (mcp: sandbox-ai-mcp, hub: axross-mcp-hub).",
@@ -1327,7 +1292,7 @@ TERMS = _terms(
      "Wo es aufbewahrt wird und welche Starts oder Server es nutzen."),
     # Hosts
     ("SSH", "The SSH address the app reaches the host at.", "Die SSH-Adresse, unter der die App den Host erreicht."),
-    ("Answers", "Whether the host answered the last time, or when it was last seen.",
+    ("Reachable", "Whether the host answered the last time, or when it was last seen.",
      "Ob der Host zuletzt geantwortet hat, oder wann er zuletzt gesehen wurde."),
     ("Running", "How many starts run there now.", "Wie viele Starts dort gerade laufen."),
     ("Questions", "How many questions of its sandboxes wait for an answer.",
@@ -1348,7 +1313,7 @@ TERMS = _terms(
     ("Canary", "The canary (a decoy file with a token) that was touched.",
      "Der Canary (eine Köderdatei mit Token), der angefasst wurde."),
     # Settings
-    ("Preset directories", "Folders with presets of your own; the gallery shows them too.",
+    ("Preset folders", "Folders with presets of your own; the gallery shows them too.",
      "Ordner mit eigenen Vorlagen; die Galerie zeigt sie auch."),
     ("Trusted projects", "Projects whose .sandbox-ai.json you trusted; a changed file is asked about again.",
      "Projekte, deren .sandbox-ai.json Sie vertraut haben; nach einer Änderung wird wieder gefragt."),
@@ -1400,9 +1365,19 @@ SETTING_TIPS = _terms(
      "Fortsetzen wieder entpackt)."),
     ("storage_logs_days", "Off (0) or days: log folders nothing was written into for that long are removed.",
      "Aus (0) oder Tage: Protokollordner, in die so lange nichts geschrieben wurde, werden entfernt."),
+    ("privacy_rules", "Your own rules for the privacy check (scrub_guard's files). A start whose rules do not read "
+     "stops.", "Ihre eigenen Regeln für die Datenschutzprüfung (Dateien von scrub_guard). Ein Start, dessen Regeln "
+     "sich nicht lesen lassen, bricht ab."),
+    ("privacy_writes", "Which writes ask you about a privacy warning: every write to a public host, or only "
+     "publishing ones. Blocking findings are always refused.", "Wann eine Datenschutz-Warnung Sie fragt: bei jedem "
+     "Schreibzugriff an einen öffentlichen Host oder nur beim Veröffentlichen. Blockierende Funde: immer abgelehnt."),
+    ("address_by_name", "An address nobody released passes for a released name once the name is proven there; "
+     "never a private address. Ask: each such address is a question.", "Eine Adresse, die niemand freigab, geht für "
+     "einen freigegebenen Namen durch, sobald der Name bewiesen ist; nie eine private. Fragen: jede solche "
+     "Adresse wird gefragt."),
     ("hide_secrets", "On: the session file views leave logins and keys out and say how many. Off (the default): "
      "listed, marked, opened only after asking.",
-     "An: die Sitzungsdatei-Ansichten lassen Logins und Schlüssel weg und sagen, wie viele. Aus (Standard): gezeigt, "
+     "An: die Sitzungsdatei-Ansichten lassen Anmeldungen und Schlüssel weg und sagen, wie viele. Aus (Standard): gezeigt, "
      "markiert, erst nach Rückfrage geöffnet."),
     ("intro", "A short animation when the app starts; Esc skips it.",
      "Eine kurze Animation beim Start der App; Esc überspringt sie."),
@@ -1411,11 +1386,11 @@ SETTING_TIPS = _terms(
      "hintereinander) oder immer das gewählte."),
     ("show_flags", "On: each option's field also shows its command-line option (--workspace, --allow-host…) and has "
      "it in its tooltip. Off: the field's name alone.",
-     "An: das Feld jeder Option zeigt auch ihre Kommandozeilen-Option (--workspace, --allow-host…) und hat sie im "
+     "An: das Feld jeder Option zeigt auch ihre Befehlszeilen-Option (--workspace, --allow-host…) und hat sie im "
      "Tooltip. Aus: nur der Name des Felds."),
     ("tray", "Closing the window keeps the app in the system tray, so questions are still answered.",
-     "Das Schließen des Fensters lässt die App im System-Tray, damit Fragen weiter beantwortet werden."),
-    ("autostart", "The app starts in the tray when you log in.", "Die App startet bei Ihrer Anmeldung im Tray."),
+     "Das Schließen des Fensters lässt die App im Infobereich, damit Fragen weiter beantwortet werden."),
+    ("autostart", "The app starts in the tray when you log in.", "Die App startet bei Ihrer Anmeldung im Infobereich."),
     ("terminal", "Where builds, logins and other commands run: in a tab of the app or in a terminal window.",
      "Wo Builds, Anmeldungen und andere Befehle laufen: in einem Tab der App oder in einem Terminalfenster."),
     ("web_without_sandbox", "Terminal tabs work without free user namespaces then, but without Chromium's "
@@ -1441,10 +1416,10 @@ SETTING_TIPS = _terms(
      "Ob ein Programm in einem Terminal-Tab (der Copy-Modus von tmux) Text in die Zwischenablage legen darf. Lesen ist "
      "nie erlaubt."),
     ("short_notices", "\"Done\" shows briefly in the window and goes by itself. Off: only the status bar and the log.",
-     "\"Erledigt\" erscheint kurz im Fenster und verschwindet von selbst. Aus: nur Statusleiste und Log."),
+     "„Erledigt“ erscheint kurz im Fenster und verschwindet von selbst. Aus: nur Statusleiste und Protokoll."),
     ("notifications", "Popups at all: off by default - questions wait on the Approvals page and every notification "
-     "goes to the log.", "Überhaupt Popups: aus als Standard - Fragen warten auf der Seite Freigaben, und jede "
-     "Benachrichtigung landet im Log."),
+     "goes to the log.", "Ob überhaupt Popups erscheinen: standardmäßig aus - Fragen warten auf der Seite Freigaben, "
+     "und jede Benachrichtigung landet im Protokoll."),
     ("notify", "A desktop notification for each new question of a sandbox.",
      "Eine Desktop-Benachrichtigung für jede neue Frage einer Sandbox."),
     ("auto_tabs", "Each session or sandbox that starts gets one tab; its MCP servers, helpers and a team's other "
@@ -1457,7 +1432,8 @@ SETTING_TIPS = _terms(
      "bekommt einen Tab."),
     ("notify_seconds", "How long a notification stays on the screen.", "Wie lange eine Benachrichtigung zu sehen ist."),
     ("notify_safeguards", "A notification when a safeguard refuses or ends something; the Safeguards tab lists all.",
-     "Eine Benachrichtigung, wenn eine Schutzmaßnahme etwas ablehnt oder beendet; der Tab listet alle."),
+     "Eine Benachrichtigung, wenn eine Schutzmaßnahme etwas ablehnt oder beendet; der Tab Schutzmaßnahmen listet "
+     "alle."),
     ("notify_style", "In the app's colours at a corner of the screen, or as the desktop's own notification.",
      "In den Farben der App an einer Ecke des Bildschirms oder als eigene Benachrichtigung des Desktops."),
     ("debug", "Logs every step with its time and result, to find a problem.",
@@ -1471,6 +1447,9 @@ SETTING_TIPS = _terms(
      "do, or one per fix. Unsigned fixes are always named.", "Wenn einem Start etwas fehlt, das sandbox-ai "
      "bereitstellen kann: eine Frage für alles, was es täte, oder eine je Korrektur. Unsigniertes wird immer "
      "genannt."),
+    ("keep_at_stop", "When a sandbox ends: ask what of its run goes into the project file, save it unasked, or "
+     "neither. Never logins or secrets.", "Wenn eine Sandbox endet: fragen, was aus ihrem Lauf in die Projektdatei "
+     "kommt, ungefragt speichern oder keines von beiden. Nie Anmeldungen oder Geheimnisse."),
     ("sandboxes_interval", "How often the list of running sandboxes is read again.",
      "Wie oft die Liste der laufenden Sandboxen neu gelesen wird."),
     ("connections_interval", "How often the connection log is read again.",
@@ -1511,7 +1490,7 @@ def term(label, language=None):
     found = _TERMS_SHOWN.get(language)
     if found is None:
         found = _TERMS_SHOWN[language] = {
-            ((i18n.TEXTS.get(key) or {}).get(language) or key): text for key, text in TERMS.items()}
+            i18n.text_in(language, key): text for key, text in TERMS.items()}
     return found.get(words) or TERMS.get(words)
 
 

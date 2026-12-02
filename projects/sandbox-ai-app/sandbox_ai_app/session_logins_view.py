@@ -79,7 +79,7 @@ def detail_rows(row):
             (tr("Plan"), printable(str(account.get("plan") or ""))),
             (tr("Account id"), printable(str(account.get("account_id") or ""))),
             (tr("Providers"), printable(", ".join(str(p) for p in providers))), (tr("Kind"), kind_text(info)),
-            (tr("Expires"), when(info.get("expires"))), (tr("Renewable to"), when(info.get("refresh_expires"))),
+            (tr("Expires"), when(info.get("expires"))), (tr("Renewable until"), when(info.get("refresh_expires"))),
             (tr("Last refresh"), when(info.get("last_refresh"))),
             (tr("Fingerprint"), printable(str(info.get("fingerprint") or ""))),
             (tr("The same login as the central one"), (tr("yes") if row.get("shares_central") else tr("no"))
@@ -132,7 +132,7 @@ class SessionLoginsBox(QWidget):
         self.list.cellActivated.connect(lambda _row, _column: self.details())
         layout.addWidget(self.list, 1)
         self.details_button = QPushButton(tr("Details…"))
-        self.details_button.setToolTip(tr("Every field of the session's login (no secret)"))
+        self.details_button.setToolTip(tr("Show every field of the session's login (no secret)"))
         self.details_button.clicked.connect(lambda _=False: self.details())
         self.import_button = QPushButton(tr("Import as central login…"))
         self.import_button.setToolTip(tr("Make this session's login the central login of its agent (sandbox-ai login "
@@ -140,8 +140,8 @@ class SessionLoginsBox(QWidget):
                                          "uses it; asked first"))
         self.import_button.clicked.connect(lambda _=False: self.import_login())
         self.use_button = QPushButton(tr("Use for a new start…"))
-        self.use_button.setToolTip(tr("Open the Board with this session's login for the start (Login from: a "
-                                      "session; --auth-from-session)"))
+        self.use_button.setToolTip(tr("Open the Board with this session's login for the start (Login from: From "
+                                      "a session…; --auth-from-session)"))
         self.use_button.clicked.connect(lambda _=False: self.use_for_start())
         self.give_button = QPushButton(tr("Give to a running sandbox…"))
         self.give_button.setToolTip(tr("Copy this session's login into another sandbox of its agent that runs on "

@@ -1,5 +1,5 @@
 """The third-party skills sandbox-ai ships as built-in kits (hallmark, superpowers, playwright-skill, hyperframes,
-security-audit, design-system, ffuf, tdd; hallmark-hook for hallmark's edit-time lint hook): vendored, reviewed
+security-audit, design-system, ffuf, tdd, bughunter; hallmark-hook for hallmark's edit-time lint hook): vendored, reviewed
 (docs/skills-review.md), pinned to an upstream commit at least 14 days old, the same files for Claude Code, Codex
 and OpenCode, off unless a start names the kit, their hooks off until approved, their telemetry off, and nothing
 fetched at run time.
@@ -31,6 +31,26 @@ kitctl = load("kitctl_for_vendored_skills", "sandbox/kitctl.py")
 AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi")
 # The latest commit date a pin may have: 14 days before the release that brought these kits (0.1.94, 2026-11-12).
 NEWEST_PIN = "2026-10-29"
+# bughunter came with 0.2.54 (2026-11-30): its pin is the newest commit at least 14 days old (2026-11-16).
+PIN_LIMIT = {"bughunter": "2026-11-16"}
+
+BUGHUNTER_SKILLS = [
+    "apk-redteam-pipeline", "bb-local-toolkit", "bb-methodology", "bug-bounty", "bugcrowd-reporting",
+    "cloud-iam-deep", "enterprise-vpn-attack", "evidence-hygiene", "hunt-api-misconfig", "hunt-aspnet",
+    "hunt-ato", "hunt-auth-bypass", "hunt-brute-force", "hunt-business-logic", "hunt-cache-poison",
+    "hunt-captcha-bypass", "hunt-cicd", "hunt-clickjacking", "hunt-cloud-misconfig", "hunt-cors",
+    "hunt-csrf", "hunt-deserialization", "hunt-dispatch", "hunt-dom", "hunt-exceptional-conditions",
+    "hunt-file-upload", "hunt-fintech-graphql", "hunt-forgot-password", "hunt-graphql", "hunt-grpc",
+    "hunt-host-header", "hunt-html-injection", "hunt-http-smuggling", "hunt-idor", "hunt-jwt-crypto",
+    "hunt-k8s", "hunt-laravel", "hunt-ldap", "hunt-lfi", "hunt-llm-ai", "hunt-mfa-bypass", "hunt-misc",
+    "hunt-nextjs", "hunt-nodejs", "hunt-nosqli", "hunt-ntlm-info", "hunt-oauth", "hunt-open-redirect",
+    "hunt-race-condition", "hunt-rag-vector", "hunt-rce", "hunt-saml", "hunt-session", "hunt-shadow-api",
+    "hunt-sharepoint", "hunt-source-leak", "hunt-spa-api", "hunt-springboot", "hunt-sqli", "hunt-ssrf",
+    "hunt-ssti", "hunt-subdomain", "hunt-tls-network", "hunt-websocket", "hunt-xss", "hunt-xxe",
+    "ios-redteam-pipeline", "m365-entra-attack", "meme-coin-audit", "mid-engagement-ir-detection",
+    "offensive-osint", "okta-attack", "osint-methodology", "recon-scope-triage", "redteam-mindset",
+    "redteam-report-template", "report-writing", "security-arsenal", "supply-chain-attack-recon",
+    "triage-validation", "vmware-vcenter-attack", "web2-recon", "web3-audit"]
 
 # kit -> (upstream repository, pinned commit, the skills it brings)
 VENDORED = {
@@ -53,6 +73,8 @@ VENDORED = {
     "ffuf": ("https://github.com/jthack/ffuf_claude_skill", "50fd4af4d8bd60cfc48fd84eda1720fbd718857d",
              ["ffuf-web-fuzzing"]),
     "tdd": ("https://github.com/mattpocock/skills", "59db609eb1e18aaf59b63284d0e52255aff0c63c", ["tdd"]),
+    "bughunter": ("https://github.com/elementalsouls/Claude-BugHunter", "64410edb7f445e1837665e2fd713d47958a51094",
+                  BUGHUNTER_SKILLS),
 }
 # Files of sandbox-ai's own in a vendored kit (kit.json lists every upstream file).
 OWN = {"kit.json", "README.md", "NOTICE"}
@@ -102,7 +124,7 @@ def test_the_vendored_files_are_exactly_the_pinned_upstream_files(kit):
     document = provenance(kit)
     assert document["upstream"]["repository"] == repository and document["upstream"]["commit"] == commit
     assert re.fullmatch(r"[0-9a-f]{40}", commit)
-    assert document["upstream"]["committed"][:10] <= NEWEST_PIN, "pins are at least 14 days old"
+    assert document["upstream"]["committed"][:10] <= PIN_LIMIT.get(kit, NEWEST_PIN), "pins are at least 14 days old"
     assert sorted(document["skills"]) == sorted(skills)
     assert document["agents"] == list(AGENTS) and document["default"] == "off"
     root = k.BUILTIN_KITS / kit
@@ -144,7 +166,7 @@ def test_the_pins_are_the_ones_the_review_names():
     for kit, (repository, commit, _) in VENDORED.items():
         assert commit in review and repository in review, kit
     for heading in ("## hallmark", "## superpowers", "## playwright-skill", "## claude-d3js-skill", "## hyperframes",
-                    "## security-audit", "## design-system", "## ffuf", "## tdd"):
+                    "## security-audit", "## design-system", "## ffuf", "## tdd", "## bughunter"):
         assert heading in review, heading
 
 
@@ -394,3 +416,88 @@ def test_the_packaging_ships_the_recipes_lockfiles_and_the_kits_markers():
     patterns = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["setuptools"]["package-data"]["sandbox_ai"]
     assert "recipes/*/*.json" in patterns and "builtin/kits/**/*" in patterns
     assert "builtin/kits/*/*/.shared-skills" in patterns  # globs leave dot files out
+
+
+# --- bughunter (Claude-BugHunter): the security-fix exceptions, the commands, the dashboard ----------------------
+
+BUGHUNTER_FIXES = {
+    "skills/hunt-graphql/SKILL.md": "18670ab9dc9c171e2b198a2b7d3dadbc5e1d4af5",
+    "skills/offensive-osint/references/identity-fabric.md": "18670ab9dc9c171e2b198a2b7d3dadbc5e1d4af5",
+    "skills/web2-recon/SKILL.md": "18670ab9dc9c171e2b198a2b7d3dadbc5e1d4af5",
+    "skills/offensive-osint/scripts/dashboard.py": "396cf485af6d26986b349d891a9190e87f4147b2",
+}
+BUGHUNTER_COMMANDS = ["autopilot", "chain", "hunt", "intel", "memory-gc", "pickup", "recon", "remember", "report", "scope",
+                      "surface", "token-scan", "triage", "validate", "web3-audit"]
+
+
+def test_bughunter_takes_exactly_four_files_from_the_security_fix_commits():
+    """Every file is from the pinned commit except the four of the fixes of 2026-11-29 (GHSA-7r2g-4cwq-g66g, GHSA-4wf7-g5hc-fwv5
+    and GHSA-vf2h-gj32-wqpj), each with the fix commit recorded; nothing of upstream's engine, cbh, scripts or mcp."""
+    document = provenance("bughunter")
+    fixed = {path: entry["commit"] for path, entry in document["files"].items() if "commit" in entry}
+    assert fixed == BUGHUNTER_FIXES
+    exceptions = {entry["commit"]: entry for entry in document["upstream"]["exceptions"]}
+    assert set(exceptions) == set(BUGHUNTER_FIXES.values())
+    for entry in exceptions.values():
+        assert entry["committed"].startswith("2026-11-29") and entry["advisory"].startswith("GHSA-")
+    assert sorted(f for entry in exceptions.values() for f in entry["files"]) == sorted(BUGHUNTER_FIXES)
+    for path in document["files"]:
+        assert not path.split("/")[0].startswith(("engine", "cbh", "scripts", "mcp", "eval", "tests", ".github")), path
+    for left in ("engine/", "cbh/", "scripts/", "mcp/"):
+        assert left in document["left_out"]
+
+
+def test_bughunter_no_longer_tells_agents_to_pip_install_the_quarantined_names():
+    root = k.BUILTIN_KITS / "bughunter"
+    banned = re.compile(r"\bpip3?\s+install\b(?:\s+-{1,2}\S+)*\s+(graphql-cop|trufflehog3)(?![\w./-])")
+    for path in root.rglob("*"):
+        if path.is_file() and path.suffix in (".md", ".py"):
+            assert not banned.search(path.read_text()), path
+    assert "git clone https://github.com/dolevf/graphql-cop" in (root / "skills/hunt-graphql/SKILL.md").read_text()
+
+
+def test_bughunter_dashboard_binds_loopback_and_checks_the_host_header_of_every_request():
+    """The OSINT dashboard returns the secrets it finds in any path it is given. Read as source, never run here: it
+    binds 127.0.0.1 by default and, since the fix of GHSA-4wf7-g5hc-fwv5, do_GET and do_POST refuse a request whose Host
+    is not the bound address (DNS rebinding) before they do anything else."""
+    import ast
+    source = (ROOT / "sandbox/builtin/kits/bughunter/skills/offensive-osint/scripts/dashboard.py").read_text()
+    tree = ast.parse(source)
+    assert 'ap.add_argument("--host", default="127.0.0.1"' in source
+    handler = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Handler")
+    methods = {n.name: n for n in handler.body if isinstance(n, ast.FunctionDef)}
+    for name in ("do_GET", "do_POST"):
+        first = methods[name].body[0]
+        assert isinstance(first, ast.If) and "_host_ok" in ast.unparse(first.test), name
+        assert isinstance(first.body[0], ast.Return), name
+    allowed = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_host_allowed")
+    assert "not host_header" in ast.unparse(allowed) and "server_address" in ast.unparse(allowed)
+    imported = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    assert not imported & {"socket", "ssl", "urllib", "requests", "http.client", "ftplib", "smtplib"}
+
+
+@pytest.mark.parametrize("agent,folder", [("claude", ".claude/commands"), ("opencode", ".config/opencode/commands"),
+                                          ("opencode2", ".config/opencode/commands")])
+def test_bughunter_commands_are_staged_read_only_for_the_agents_that_take_commands(tmp_path, agent, folder):
+    a = args(tmp_path, agent, "--kit", "bughunter")
+    plan = s.kit_plan(a)
+    assert sorted(plan["entries"]["commands"]) == sorted(f"{name}.md" for name in BUGHUNTER_COMMANDS)
+    home, staging = tmp_path / "home", tmp_path / "staging"
+    home.mkdir()
+    mounts, notes, _ = s.prepare_kits(a, home, staging)
+    mount = next(source for source, target, mode in mounts if target == f"/root/{folder}" and mode == "ro")
+    for name in BUGHUNTER_COMMANDS:
+        upstream = provenance("bughunter")["files"][f"{agent}/commands/{name}.md"]
+        assert upstream["upstream"] == f"commands/{name}.md"
+        assert hashlib.sha256((Path(mount) / f"{name}.md").read_bytes()).hexdigest() == upstream["sha256"]
+
+
+def test_bughunter_brings_no_commands_or_prompts_to_codex_and_the_others(tmp_path):
+    """Codex's prompts take $NAME as a named argument (recon.md is full of shell variables): none for Codex; the other
+    agents have no commands folder at all."""
+    for agent in AGENTS:
+        if agent in ("claude", "opencode", "opencode2"):
+            continue
+        plan = s.kit_plan(args(tmp_path, agent, "--kit", "bughunter"))
+        assert "commands" not in plan["entries"] and "prompts" not in plan["entries"]
+        assert set(BUGHUNTER_SKILLS) <= set(plan["entries"]["skills"])

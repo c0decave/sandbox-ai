@@ -3,11 +3,11 @@
   "version": 1,
   "id": "web-frontend",
   "title": "Web frontend",
-  "description": "Web apps with npm: Playwright's browsers in the sandbox on a virtual screen for your app, and a Playwright MCP browser for public pages; npm and GitHub open.",
+  "description": "Web apps with npm: Playwright's browsers in the sandbox on a virtual screen for your app, and a Playwright MCP browser for public pages; npm and GitHub open. Pushes and what the agent publishes through an API are checked against your privacy rules.",
   "translations": {
     "de": {
       "title": "Web-Frontend",
-      "description": "Web-Apps mit npm: die Browser von Playwright in der Sandbox auf einem virtuellen Bildschirm für Ihre App, und ein Playwright-MCP-Browser für öffentliche Seiten; npm und GitHub offen."
+      "description": "Web-Apps mit npm: die Browser von Playwright in der Sandbox auf einem virtuellen Bildschirm für Ihre App, und ein Playwright-MCP-Browser für öffentliche Seiten; npm und GitHub offen. Pushes und was der Agent über eine API veröffentlicht, werden mit Ihren Datenschutzregeln geprüft."
     }
   },
   "category": "development",

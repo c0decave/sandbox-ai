@@ -911,7 +911,7 @@ class PlaceholderForm(QDialog):
                 # No server yet, or another one: registered and checked here (sandbox-ai llm add, llm check); one of
                 # another host is added on the Model servers page with that host chosen.
                 new = QPushButton(tr("Add a server…"))
-                new.setToolTip(tr("Register a model server of your own (sandbox-ai llm add), then check it for "
+                new.setToolTip(tr("Register an LLM server of your own (sandbox-ai llm add), then check it for "
                                   "the agent (sandbox-ai llm check)"))
                 new.clicked.connect(lambda _=False, marker=placeholder.marker: self.new_llm(marker))
                 column.addWidget(new)

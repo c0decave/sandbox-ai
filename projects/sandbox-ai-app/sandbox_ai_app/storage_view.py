@@ -85,7 +85,7 @@ def summary_lines(result, name=None):
             lines.append(tr("packed into {size}: unpacked again when it is resumed",
                             size=size_text(packed.get("archive_bytes"))))
         logs = result.get("logs") if isinstance(result.get("logs"), dict) else {}
-        lines.append(tr("The logs of its project: {size}; {count} file(s) not written for {days} days ({old})",
+        lines.append(tr("The logs of its project: {size}; files not written for {days} days: {count} ({old})",
                         size=size_text(logs.get("bytes")), count=int(logs.get("old_files") or 0),
                         days=int(logs.get("days") or 0), old=size_text(logs.get("old_bytes"))))
         checks = result.get("checkpoints") if isinstance(result.get("checkpoints"), dict) else {}
@@ -128,13 +128,14 @@ class StorageDialog(QDialog):
         super().__init__(parent)
         self.sai, self.host, self.name, self.owner, self.applied = sai, host or "local", name, owner, applied
         self.busy, self.items, self.result = False, [], None
-        where = tr("this machine") if self.host == "local" else printable(self.host)
-        self.setWindowTitle(tr("Storage of {name} on {host}", name=printable(name), host=where) if name else
-                            tr("Optimize on {host}", host=where))
+        here, where = self.host == "local", printable(self.host)
+        self.setWindowTitle((tr("Storage of {name} on this machine", name=printable(name)) if here else
+                             tr("Storage of {name} on {host}", name=printable(name), host=where)) if name else
+                            tr("Optimize on this machine") if here else tr("Optimize on {host}", host=where))
         layout = QVBoxLayout(self)
         layout.addWidget(explanation(tr(
             "What could be freed, each with how much, whether it is safe while starts run, and the exact command "
-            "(hover a row). Tick what to do and Apply selected: it is asked first, then each command runs on its "
+            "(hover a row). Tick what to do and Apply selected…: it is asked first, then each command runs on its "
             "own. Nothing is removed before.") if not name else tr(
             "The storage of this start: its HOME by kind, the logs and checkpoints of its project, its growth since "
             "the last check, and what can be done with it - each with the expected saving and the exact command.")))
@@ -154,6 +155,7 @@ class StorageDialog(QDialog):
         self.apply_button = QPushButton(tr("Apply selected…"))
         self.apply_button.setAccessibleName(tr("Apply selected"))
         self.apply_button.setToolTip(safe_tooltip(tr(
+            "Run the command of each ticked item, one after another, on this machine - asked first") if here else tr(
             "Run the command of each ticked item, one after another, on {host} - asked first", host=where)))
         self.apply_button.clicked.connect(lambda _=False: self.apply())
         self.all_button = QPushButton(tr("Tick all"))
@@ -257,10 +259,12 @@ class StorageDialog(QDialog):
         lines = [f"• {tr(KIND_TITLES[item['kind']]) if item['kind'] in KIND_TITLES else item['what']} "
                  f"({item['start'] or '-'}): "
                  f"{size_text(item['bytes'])}\n    {item['command']}" for item in chosen]
-        where = tr("this machine") if self.host == "local" else printable(self.host)
-        text = tr("Run these {count} command(s) on {host}? What they remove is gone for good (caches and build output "
-                  "are made again when needed; compacted transcripts and packed HOMEs are read as before).",
-                  count=len(chosen), host=where) + "\n\n" + "\n".join(lines)
+        text = (tr("Run these {count} command(s) on this machine? What they remove is gone for good (caches and build "
+                   "output are made again when needed; compacted transcripts and packed HOMEs are read as before).",
+                   count=len(chosen)) if self.host == "local" else
+                tr("Run these {count} command(s) on {host}? What they remove is gone for good (caches and build output "
+                   "are made again when needed; compacted transcripts and packed HOMEs are read as before).",
+                   count=len(chosen), host=printable(self.host))) + "\n\n" + "\n".join(lines)
         if not ask_first(self, "storage-apply", tr("Apply selected"), text, tr("Apply")):
             self.status.setText(tr("Nothing changed."))
             return

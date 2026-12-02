@@ -50,6 +50,8 @@ def pytest_configure(config):
         home_guard.ensure()
         # Builds with a fake podman: no check of names first (its own tests in test_images.py turn it on).
         os.environ.setdefault("SANDBOX_AI_BUILD_NO_DNS_CHECK", "1")
+        # doctor's DNS check asks no real resolver (tests/test_start_lookup.py gives it its own).
+        os.environ.setdefault("SANDBOX_AI_DOCTOR_NO_DNS", "1")
         # Starts with --llm ask no server for its context window (test_llm.py turns it on for its fake servers).
         os.environ.setdefault("SANDBOX_AI_LLM_NO_CONTEXT_FETCH", "1")
         # A start's check of its MCP servers asks Podman for no image (the tests' images are made up; the tests of
@@ -188,6 +190,9 @@ def no_fake_host_process_outlives_the_test():
 def pytest_sessionfinish(session, exitstatus):
     """A run that changed a real login file fails, whatever else passed: the next request of an agent running these
     tests would carry a fixture token."""
+    fakes = sys.modules.get("live_fakes")
+    if fakes is not None:
+        fakes.end_all_hosts()  # (a host a finished or interrupted test did not end: nothing outlives the run)
     touched = home_guard.changed(_REAL_LOGINS) if _REAL_LOGINS else []
     if touched:
         reporter = session.config.pluginmanager.get_plugin("terminalreporter")

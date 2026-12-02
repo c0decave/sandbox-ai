@@ -32,6 +32,7 @@ import json
 import re
 import unicodedata
 
+from . import l10n
 from .files import printable, printable_text
 from .i18n import N_, tr
 from . import applog
@@ -388,7 +389,7 @@ def parse_statuses(out):
 def status_unknown(status, out, err):
     """Why `llm status` gave no list: that host's sandbox-ai does not know it yet (an update), or what it said."""
     if status == 2 and "invalid choice" in (err or ""):
-        return tr("The sandbox-ai there does not know llm status yet: update the host (Hosts › Update).")
+        return tr("The sandbox-ai there does not know llm status yet: update the host (Hosts › Update sandbox-ai).")
     return message(status, out, err)
 
 
@@ -404,9 +405,9 @@ def usage_parts(usage):
     if "vram_free_bytes" in usage:
         parts.append(tr("{size} VRAM free", size=size_text(usage["vram_free_bytes"])))
     if "kv_cache_percent" in usage:
-        parts.append(tr("KV cache {percent} %", percent=f"{usage['kv_cache_percent']:g}"))
+        parts.append(tr("KV cache {percent} %", percent=l10n.general(usage['kv_cache_percent'])))
     if "cpu_kv_cache_percent" in usage:
-        parts.append(tr("CPU KV cache {percent} %", percent=f"{usage['cpu_kv_cache_percent']:g}"))
+        parts.append(tr("CPU KV cache {percent} %", percent=l10n.general(usage['cpu_kv_cache_percent'])))
     if "requests_running" in usage or "requests_waiting" in usage:
         parts.append(tr("requests: {running} running, {waiting} waiting",
                         running=usage.get("requests_running", "?"), waiting=usage.get("requests_waiting", "?")))
@@ -428,8 +429,8 @@ def loaded_text(model):
     if model.get("context"):
         extra.append(tr("context {tokens}", tokens=model["context"]))
     if model.get("jit"):
-        extra.append(tr("JIT: LM Studio may unload it when another sandbox's model is loaded (Auto-Evict; Help > "
-                        "Keeping models loaded)"))
+        extra.append(tr("JIT: LM Studio may unload it when another sandbox's model is loaded (Auto-Evict; Help › "
+                        "Keeping models loaded on the server)"))
     return model["name"] + (f" ({'; '.join(extra)})" if extra else "")
 
 
@@ -859,7 +860,7 @@ def server_argv(fields):
     ca = fields.get("ca")
     if ca:
         if not ca.startswith("/") or "\0" in ca or not ca.isprintable():
-            raise ValueError(tr("The CA is a file with its absolute path."))
+            raise ValueError(tr("Give the CA as the absolute path of a file."))
         args.append(f"--ca={ca}")
     elif fields.get("no_ca") and fields.get("replace"):
         args.append("--no-ca")  # the CA an edited server has is dropped (--replace keeps it otherwise)
@@ -932,7 +933,7 @@ def changes(old, new):
 
 # -- what a model can do, how big it is: the tags, sorts and filters of the model choosers (model_picker.py) --
 
-TAGS = (("text", N_("text")), ("code", N_("code")), ("vision", N_("vision")), ("image", N_("image")),
+TAGS = (("text", N_("text")), ("code", N_("code")), ("vision", N_("vision")), ("image", N_("image generation")),
         ("embedding", N_("embedding")), ("reasoning", N_("reasoning")))
 # A model's name says what it is when its server does not (the fallback of model_tags).
 NAME_TAGS = (("vision", re.compile(r"(?i)(?:^|[-_./:])(?:vl|vlm|vision|llava|pixtral|moondream|minicpm-v|"
@@ -1048,7 +1049,7 @@ def size_text(value):
         return ""
     for unit, factor in (("GB", 1e9), ("MB", 1e6), ("KB", 1e3)):
         if value >= factor:
-            return f"{value / factor:.1f} {unit}"
+            return f"{l10n.decimal(value / factor, 1)} {unit}"
     return f"{value} B"
 
 

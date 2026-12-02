@@ -23,6 +23,7 @@ from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QSizePolicy, QStyledItemDelegate, QToolTip, QWidget
 
+from . import l10n
 from . import theme
 from .i18n import tr
 from .widgets import safe_tooltip
@@ -349,8 +350,7 @@ class TimeChart(QWidget):
             return ""
         point = self.points[index]
         start, end = self.window()
-        shape = "%d.%m. %H:%M" if end - start >= 86400 else "%H:%M:%S"
-        rows = [time.strftime(shape, time.localtime(point["t"]))]
+        rows = [l10n.day_time(point["t"]) if end - start >= 86400 else l10n.clock(point["t"], seconds=True)]
         for line in self.lines:
             value = line.value(point)
             if value is not None:
@@ -482,10 +482,9 @@ class TimeChart(QWidget):
         if self.height() >= 110:
             self.pen(painter, text)
             start, end = self.window()
-            shape = "%d.%m. %H:%M" if end - start >= 86400 else "%H:%M"
             for when, align in ((start, Qt.AlignmentFlag.AlignLeft), (end, Qt.AlignmentFlag.AlignRight)):
                 painter.drawText(QRectF(area.left(), area.bottom() + 2, area.width(), 16), align,
-                                 time.strftime(shape, time.localtime(when)))
+                                 l10n.day_time(when) if end - start >= 86400 else l10n.clock(when))
 
 
 # -- the gauge --

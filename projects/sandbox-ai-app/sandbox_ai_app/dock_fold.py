@@ -81,7 +81,7 @@ class DockTitleBar(QWidget):
         self.fold_button = self.button(fold.toggle)
         self.float_button = self.button(lambda: float_out(dock) if not dock.isFloating() else dock.setFloating(False))
         self.close_button = self.button(dock.close)
-        self.close_button.setToolTip(tr("Close the panel (View > Panels brings it back)"))
+        self.close_button.setToolTip(tr("Close the panel (View › Panels brings it back)"))
         self.close_button.setAccessibleName(self.close_button.toolTip())
         dock.windowTitleChanged.connect(self.set_title)
         self.vertical = None
@@ -382,7 +382,12 @@ def fit_docked(dock, window, fold=None, share=DOCK_SHARE):
     if dock.isFloating() or not dock.isVisible() or window.dockWidgetArea(dock) not in SIDES:
         return False
     fitted = dock.property(FITTED)
-    if fold is not None and (not isinstance(fitted, int) or abs(dock.width() - fitted) > 2):
+    # (not while it is still the strip it was folded to - unfolded a moment ago, not laid out yet: its width then is
+    # no width the user chose)
+    bar = dock.titleBarWidget()
+    strip = min(bar.sizeHint().width(), bar.sizeHint().height()) if bar is not None else 0
+    if fold is not None and (not isinstance(fitted, int) or abs(dock.width() - fitted) > 2) and \
+            dock.width() > 2 * strip:
         fold.sizes["width"] = dock.width()  # (not the width this gave it: the user's own, as it is now)
     own = fold.sizes["width"] if fold is not None else dock.width()
     wanted = max(own, min(least_width(dock), int(window.width() * share)))

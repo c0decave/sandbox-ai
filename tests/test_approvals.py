@@ -105,9 +105,10 @@ def test_questions_name_the_sandbox_that_asks(run, tmp_path, monkeypatch):
     monkeypatch.setattr(ap, "questions", lambda late=False, **kw: questions(run, late=late, **kw))
     assert ap.main(["list"], out=lines.append) == 0
     assert lines[0].split() == ["ID", "SANDBOX", "QUESTION"]
-    assert [cell.strip() for cell in lines[1].split("  ") if cell.strip()] == ["1-1-1", "claude-1 (~/app)", "look up pypi.org"]
+    cells = [cell.strip() for cell in lines[1].split("  ") if cell.strip()]
+    assert cells[:2] == ["1-1-1", "claude-1 (~/app)"] and cells[2].startswith("look up pypi.org (allowing opens HTTPS")
     assert lines[1].index("claude-1") == lines[0].index("SANDBOX"), "columns line up"
-    assert lines[2].startswith("answer: sandbox-ai approvals allow|deny ID")
+    assert lines[-1].startswith("answer: sandbox-ai approvals allow|deny ID")
 
 
 def test_answers(run, tmp_path):
@@ -197,6 +198,25 @@ def test_a_cut_runs_url_never_opens_in_your_browser_also_when_cuts_hold_together
                 said[-1], mode
 
 
+def test_a_cut_runs_url_is_not_opened_elsewhere_either(run, monkeypatch):
+    """The kill switch cuts the internet: here the URL stays closed (above) - but an answer from another host or the
+    web interface (--no-open: "Open here and allow", the page opened where the human is) allowed it and the page was
+    opened there, the agent's URL fetched for it past the cut. Now a cut run's browser question is listed without
+    its URL (url_refused says why: no Open anywhere), and an allow with --no-open is refused while the cut holds."""
+    monkeypatch.setattr(ap, "policy_scope", lambda: "always")
+    directory = Path(run["claude-1"]["directory"])
+    (directory / "cut.json").write_text(json.dumps({"mode": "remote", "cuts": {}}))
+    ask(run, "1-1-1", kind="browser", url="https://login.example/x")
+    listed = [entry for entry in ap.listed(runs=run) if entry["id"] == "1-1-1"]
+    assert listed and "url" not in listed[0] and "network is cut" in listed[0]["url_refused"], listed
+    with pytest.raises(ValueError, match="network is cut"):
+        ap.answer("1-1-1", "allow", runs=run, no_open=True, out=lambda line: None)
+    assert not (directory / "approvals" / "1-1-1.answer").exists()
+    (directory / "cut.json").write_text(json.dumps({"mode": "local", "cuts": {}}))  # the local network only
+    assert [entry for entry in ap.listed(runs=run) if entry["id"] == "1-1-1"][0]["url"] == "https://login.example/x"
+    ap.answer("1-1-1", "allow", runs=run, no_open=True, out=lambda line: None)
+
+
 def test_watch_notifies_once_per_question(run):
     directory = Path(run["claude-1"]["directory"]) / "approvals"
     notes, stop = [], threading.Event()
@@ -209,7 +229,7 @@ def test_watch_notifies_once_per_question(run):
     time.sleep(0.2)
     stop.set()
     thread.join(5)
-    assert notes == ["look up pypi.org\nsandbox-ai approvals allow 1-1-1"]
+    assert notes == [f"look up pypi.org ({ap.DNS_RELEASE})\nsandbox-ai approvals allow 1-1-1"]
 
 
 def test_browser_request_round_trip(run, tmp_path):
@@ -444,7 +464,8 @@ def test_remembered_and_forget(run, tmp_path):
     project = str((tmp_path / "app").resolve())
     known = ap.remembered()[project]
     assert {k: v for k, v in known.items() if k != "details"} == {
-        "hosts": ["pypi.org"], "tcp": ["192.0.2.9:5432"], "blocked_hosts": [], "blocked_tcp": []}
+        "hosts": ["pypi.org"], "tcp": ["192.0.2.9:5432"], "blocked_hosts": [], "blocked_tcp": [], "mcp_requests": [],
+        "privacy_warnings": []}
     assert set(known["details"]) == {"hosts:pypi.org", "tcp:192.0.2.9:5432"}  # each with the time it was added
     lines = []
     assert ap.main(["remembered"], out=lines.append) == 0 and lines[0] == project
@@ -563,7 +584,7 @@ def test_a_lookup_below_a_wildcard_is_matched_and_capped(tmp_path, monkeypatch):
 def test_the_answer_below_a_wildcard_keeps_to_the_policy(tmp_path, monkeypatch):
     record = wildcard_run(tmp_path)
     answered = []
-    fake = lambda ident, decision, scope, runs=None, out=None: answered.append((ident, decision, scope)) or \
+    fake = lambda ident, decision, scope, runs=None, out=None, released=None: answered.append((ident, decision, scope)) or \
         {"decision": decision}  # noqa: E731
     monkeypatch.setattr(ap, "policy_allows_host", lambda name: True)
     ap.answer_wildcard({"id": "1-2-3", "kind": "dns", "name": "api.example.org"}, record, "*.example.org", fake)
@@ -629,7 +650,7 @@ def test_the_wildcard_cap_holds_for_answers_that_arrive_together(tmp_path, monke
     assert all(ap.under_wildcard(q, record) == "*.example.org" for q in questions)  # both pass the first look
     answered, humans, start = [], [], threading.Barrier(2)
 
-    def fake(ident, decision, scope, runs=None, out=None):
+    def fake(ident, decision, scope, runs=None, out=None, released=None):
         name = next(q["name"] for q in questions if q["id"] == ident)
         time.sleep(0.2)  # resolving takes a while: the other answer arrives meanwhile
         ap.net().update_hosts(record, {name: ["192.0.2.9"]})

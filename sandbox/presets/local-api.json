@@ -25,6 +25,7 @@
     "llm": {
       "label": "OpenAI-compatible server (sandbox-ai llm list), NAME or NAME:MODEL",
       "kind": "llm",
+      "default": "api",
       "hint": "sandbox-ai llm add api --kind openai-compatible --url http://192.168.1.20:4000 --model MODEL"
     }
   },

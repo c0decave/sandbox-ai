@@ -70,8 +70,13 @@ def test_every_list_of_the_app_offers_its_pages_actions(window):
                    *s.transfer_buttons.values(), *s.manage_buttons.values()]:
         assert widgets.button_text(button) in found, widgets.button_text(button)
     a = window.approvals
-    assert texts(a.open)[:6] == button_texts(a.allow_button, a.allow_run_button, a.allow_always_button, a.deny_button,
-                                             a.deny_once_button, a.block_button)
+    # (0.2.29: Allow the name stands where its button does, after the three allows; its scopes one level down -
+    # since 2026-11-28 inside Release more there, its first entry All addresses of NAME: tests/test_approvals_release)
+    # (0.2.54: All of this kind - one answer for every question of its kind in the run - after the denies, before
+    # Block always)
+    assert [text for text in texts(a.open) if not text.startswith(" ")][:8] == [
+        *button_texts(a.allow_button, a.allow_run_button, a.allow_always_button), "Release more",
+        *button_texts(a.deny_button, a.deny_once_button), "All of this kind", *button_texts(a.block_button)]
     assert texts(a.always)[0] == "Forget…"
     assert texts(a.blocked.table)[:4] == button_texts(*a.blocked.buttons.values())
     assert texts(a.allowed.table)[0] == "Revoke…"
@@ -111,14 +116,14 @@ def test_every_list_of_the_app_offers_its_pages_actions(window):
     k = window.kits
     assert widgets.button_text(k.use_button) in texts(k.table)
     act = window.activity
-    assert texts(act.table) == ["Show in Connections", "Show in Files"]
+    assert texts(act.table) == ["Show in Connections", "Show in the File manager"]
     assert texts(act.safeguards.tree) == ["Copy the fix", "Refresh"]
     assert texts(act.canaries.tree)[:3] == ["Canaries of the run", "Show the tokens…", "Resume…"]
     assert texts(window.traffic.table)[:2] == ["Open in a window", "Export…"]
     t = window.team
     assert texts(t.table)[:2] == ["Talk to the lead", "Post a task…"]
     assert texts(window.terminals.list) == ["Open terminal", "Refresh"]
-    assert texts(window.board.findings) == ["Show the part"]
+    assert texts(window.board.findings) == ["Details…", "Show the part"]  # (Details…: what a double click opens)
     files = window.files
     from sandbox_ai_app.files import Entry
     files.right.chosen = lambda: [Entry("notes.txt", "file", 3, 0.0, mode=0o100644)]

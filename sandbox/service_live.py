@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""sandbox-ai service: a service (--service) for a start while it runs.
+
+  sandbox-ai service add START NAME[:KEY=VALUE,...] [--keep] [--json]
+  sandbox-ai service remove START NAME [--json]
+
+`add` gives the running start START the container a start with --service NAME[:...] gives: services.check on the
+start's own options with it (the image recorded and pinned, its user, ports, devices, secrets and variables; not
+with Bubblewrap, another machine's Podman or Tor; the administrator's policy, the start's security mode and the run's
+now), services.prepare (the image there by its ID, its init, its secrets' values), services.create_command and
+services.start_member - created, initialised, proven to be in the pod's user namespace and behind the run's VPN kill
+switch, only then started - in the run's pod, on the agent's network: its firewall, proxy, approvals, kill switch.
+The supervisor (control op "component") refuses what its policy and mode refuse and a port a program of the agent
+listens on already (at a start nothing does yet), and says when the ready port answers. The service's name is put
+into the sandbox's /etc/hosts (the run's session folder: changed in place, as the containers mount it), so the agent
+reaches it at NAME:PORT as at localhost:PORT. It is in the start's history, the run's activity, report and run.json
+(`sandbox-ai list`), in keep's list (--service for the project file; --keep: the start's own options at once), and goes
+with the run (its output kept).
+
+The agent was started without it: `$SANDBOX_AI_SERVICES` (a start's) does not name it; the agent's intro
+(/sandbox/session/INTRO.md, when the run has one) does - tell it. `remove` ends one added while it runs.
+
+--json prints one object: {"ok": true, ...} or {"ok": false, "error", "code", "restart"} (code: refused, restart -
+only a new start gives it -, paused, not-running, failed).
+
+Standard library only.
+"""
+import argparse
+import contextlib
+import importlib.util
+import json
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import time
+
+HERE = Path(__file__).resolve().parent
+COMPONENT = "service"
+_live = None
+
+
+def live():
+    """browser_live.py: the running start's checks, its supervisor's op, the run's records - shared."""
+    global _live
+    if _live is None:
+        spec = importlib.util.spec_from_file_location("sandbox_browser_live_for_services", HERE / "browser_live.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        _live = loaded
+    return _live
+
+
+def services():
+    return live().services()
+
+
+def launcher():
+    return live().launcher()
+
+
+def printable(text):
+    return live().printable(text)
+
+
+def refused(*args, **kwargs):
+    return live().Refused(*args, **kwargs)
+
+
+def name_of(spec):
+    return str(spec).partition(":")[0]
+
+
+def wait_ready(service, ask, sleep=time.sleep, clock=time.monotonic):
+    """Until the service's ready port answers in the sandbox (the supervisor looks, as await_services does at a
+    start); None when it does or it waits for none, else what did not come up."""
+    port = services().ready_port(service)
+    if port is None:
+        return None
+    deadline = clock() + max(1, min(int(service.get("ready_timeout") or 60), 600))
+    while not ask({"op": "component", "action": "ready", "component": COMPONENT, "port": port}).get("ready"):
+        if clock() > deadline:
+            return f"it did not accept connections on port {port} within {service.get('ready_timeout')} s"
+        sleep(0.25)
+    return None
+
+
+def hosts_names(path, name, add=True):
+    """NAME on the loopback lines of the sandbox's hosts file PATH (or off them), changed in place. Where the agent
+    reads it: the launcher binds the run's session/hosts over /etc/hosts of the agent's container (and the browser's
+    and each service's); Firejail inside runs --noprofile without --private-etc, so its mount namespace has that same
+    bind - one file (one inode) for every reader. A file put in its place (rename) would not reach them; written in
+    place it does, as `sandbox-ai net allow` writes the names it pins (net.update_hosts, under the same lock)."""
+    with open(path, "r+", encoding="utf-8") as stream:
+        lines = stream.read().split("\n")
+        changed = []
+        for line in lines:
+            words = line.split()
+            if words and words[0] in ("127.0.0.1", "::1"):
+                words = [w for w in words if w != name] + ([name] if add else [])
+                line = " ".join(words)
+            changed.append(line)
+        stream.seek(0)
+        stream.write("\n".join(changed))
+        stream.truncate()
+
+
+def loopback_names(path):
+    """The names on the loopback lines of the sandbox's hosts file PATH (set(): none, or it cannot be read)."""
+    try:
+        lines = Path(path).read_text(encoding="utf-8").split("\n")
+    except (OSError, UnicodeError):
+        return set()
+    return {name for line in lines for name in line.split()[1:] if line.split()[:1] in (["127.0.0.1"], ["::1"])}
+
+
+def without(options, name):
+    """(OPTIONS without their --service NAME[:...], the spec they had for NAME or None)."""
+    kept, own, index = [], None, 0
+    while index < len(options):
+        token = options[index]
+        head, _, value = token.partition("=")
+        if head == "--service":
+            spec = value or (options[index + 1] if index + 1 < len(options) else "")
+            if name_of(spec) == name:
+                own = spec
+                index += 1 if value else 2
+                continue
+        kept.append(token)
+        index += 1
+    return kept, own
+
+
+def keep_options(entry, option):
+    """OPTION (--service SPEC) into the saved options of the start ENTRY, in place of a --service of that name."""
+    sessions = live().mcp().starts_module().module("sessions")
+    with sessions.session_lock(entry["id"]):
+        data = sessions.load(entry["id"])
+        kept, _ = without(list(data["options"]), name_of(option[1]))
+        if kept + option == data["options"]:
+            return False
+        data["options"] = kept + list(option)
+        sessions.save(entry["id"], data)
+    return True
+
+
+def add(start, spec, keep=False, out=print, run=None, sleep=time.sleep):
+    """`sandbox-ai service add START NAME[:KEY=VALUE,...]`: see the module's text. NAME alone: the start's own
+    --service NAME:... (the Board added it after the run began). {"ok", "start", "run", "name", "container", "ports",
+    "kept", "agent_told", "message"}."""
+    run = run or subprocess.run
+    bl, l = live(), launcher()
+    entry, record, data = bl.target(start, ["--service", str(spec)], component=COMPONENT, what="a service")
+    # The start's own --service of that name (its options may have it, its run not): this one takes its place.
+    options, own = without([str(word) for word in data.get("options") or []], name_of(spec))
+    spec = own if own and ":" not in str(spec) else str(spec)
+    data, option = {**data, "options": options}, ["--service", spec]
+    shown, name = printable(entry["name"]), name_of(spec)
+    running = {item.get("name"): item for item in record.get("services") or [] if isinstance(item, dict)}
+    if name in running or (name == "browser" and record.get("browser")):
+        raise refused(f"{shown} runs a service named {printable(name)} already: sandbox-ai service remove {shown} "
+                      f"{printable(name)} first")
+    a = bl.arguments(entry, record, data, option)
+    try:
+        found = services().check(a, l.launcher_namespace())
+    except ValueError as exc:
+        raise refused(str(exc)) from None
+    service = next((item for item in reversed(found) if item["name"] == name), None)
+    if service is None:
+        raise refused(f"--service {printable(spec)}: not a service of this start")
+    taken = {port for item in running.values() for port in item.get("ports") or []}
+    clash = sorted(set(service["ports"]) & taken)
+    if clash:
+        raise refused(f"--service {printable(name)}: port {clash[0]} is a port of the service "
+                      f"{printable(next(n for n, item in running.items() if clash[0] in (item.get('ports') or [])))} "
+                      "of this run")
+    a.services = [service]  # (the run's others run already: only this one is prepared and started)
+    try:
+        services().prepare(a, l.launcher_namespace(), run)
+    except ValueError as exc:
+        raise refused(str(exc), "refused", fixes=getattr(exc, "fixes", None)) from None
+    pod = record.get("pod") or l.pod_name(a, record["run"])
+    session = Path(record.get("session_dir") or "")
+    if not record.get("session_dir") or not (session / "hosts").is_file():
+        restart = bl.restart_words(entry["name"], option)
+        raise refused(f"{shown}: its session folder is not there; restart it with the service: sandbox-ai "
+                      f"{shlex.join(restart)}", "restart", restart)
+
+    if name in loopback_names(session / "hosts") | {"localhost", "agent-sandbox", pod}:
+        # (its name goes onto the loopback lines and off them again at remove: never one the sandbox has already)
+        raise refused(f"--service {printable(name)}: that name is the sandbox's own (its /etc/hosts has it on the "
+                      "loopback): give the service another name")
+
+    def ask(request):
+        try:
+            return bl.mcp().net_module().ask(record["directory"], request)
+        except ValueError as exc:
+            raise refused(f"its supervisor: {printable(exc)}") from None
+    container = services().container_name(pod, service)
+    with bl.mcp().run_lock(record):
+        current = bl.mcp().starts_module().read_json(bl.run_json(record)) or {}
+        if any(isinstance(item, dict) and item.get("name") == name for item in current.get("services") or []):
+            raise refused(f"{shown} got a service named {printable(name)} meanwhile")
+        ask({"op": "component", "action": "add", "component": COMPONENT, "ports": list(service["ports"]),
+             "ca": False})
+        try:
+            services().start_member(a, pod, service, session, l.launcher_namespace(), run,
+                                    services().enforceable(a, l.launcher_namespace()))
+        except ValueError as exc:
+            raise refused(f"the service {printable(name)} did not start: {printable(exc)}", "failed") from None
+        try:  # (started: whatever fails from here, the container goes - never one without its record)
+            why = wait_ready(service, ask, sleep)
+        except BaseException:
+            bl.remove(a, record, container, run)
+            raise
+        if why:
+            kept_log = bl.remove(a, record, container, run)
+            raise refused(f"the service {printable(name)} did not come up ({why}); it was removed"
+                          + (f" - its output: {kept_log}" if kept_log else ""), "failed")
+        try:
+            with bl.mcp().net_module().hosts_lock(record):  # (net allow writes the same file under this lock)
+                hosts_names(session / "hosts", name)
+        except OSError as exc:
+            bl.remove(a, record, container, run)
+            raise refused(f"the service {printable(name)}: the sandbox's hosts file could not be changed "
+                          f"({printable(exc)}); it was removed", "failed") from None
+        entry_record = {**services().record_entries(a, pod)[0], "live": True,
+                        "added": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        others = [item for item in current.get("services") or [] if isinstance(item, dict)]
+        added = [item for item in current.get("components_added") or [] if isinstance(item, dict)
+                 and not (item.get("component") == COMPONENT and item.get("name") == name)]
+        bl.mcp().starts_module().rewrite_json(bl.run_json(record), {
+            "services": others + [entry_record],
+            "components_added": added + [{"component": COMPONENT, "name": name, "option": option,
+                                          "time": entry_record["added"]}]})
+    ports = ", ".join(f"localhost:{port}" for port in service["ports"]) or "no port"
+    bl.note_event(entry, record, "component-add", f"{name} ({ports})", COMPONENT)
+    told = module_intro().refresh(record)
+    kept = False
+    if keep:
+        try:
+            kept = keep_options(entry, option) or True
+        except (OSError, ValueError) as exc:
+            out(f"  not kept for its later starts: {printable(exc)}")
+    l.LOG.info("services", f"service add {entry['name']}: {shlex.join(option)}" + (" (kept)" if kept else ""))
+    message = (f"{shown} has the service {printable(name)} now ({ports}; also {printable(name)}:PORT; its output: "
+               f"podman logs {container})" + (", kept for its later starts" if kept else "") + ". The agent was "
+               "started without it: $SANDBOX_AI_SERVICES does not name it, " + (
+                   f"its intro ({module_intro().PATH}) does" if told else "its intro does not (none in this run)")
+               + " - tell it.")
+    out(message)
+    out("  " + services().UNCHECKED)
+    return bl.mcp().project_note(a, {"ok": True, "start": entry["name"], "run": record.get("run"), "name": name,
+                                     "container": container, "ports": service["ports"], "kept": bool(kept),
+                                     "agent_told": told, "message": message}, out)
+
+
+def module_intro():
+    return live().module("intro")
+
+
+def remove(start, name, out=print, run=None):
+    """`sandbox-ai service remove START NAME`: a service added while it runs ended now (its output kept), its name
+    out of the sandbox's hosts file and run.json. A service of the start's own is ended with the start."""
+    run = run or subprocess.run
+    bl = live()
+    entry, record, _ = bl.target(start, ["--service", name], need_live=False, component=COMPONENT, what="a service")
+    shown = printable(entry["name"])
+    found = next((item for item in record.get("services") or [] if isinstance(item, dict)
+                  and item.get("name") == name), None)
+    if found is None:
+        raise refused(f"{shown} runs no service named {printable(name)}")
+    if not found.get("live"):
+        raise refused(f"the service {printable(name)} is one of {shown}'s start: it ends with the start (to start "
+                      f"without it: sandbox-ai resume {shown} --restart --drop-option service=VALUE, its value as the "
+                      "start's options have it)")
+    container = found.get("container")
+    if not isinstance(container, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,200}-service-[a-z0-9_.-]+",
+                                                          container):
+        raise refused(f"{shown}: the container of the service {printable(name)} is not known")
+    from types import SimpleNamespace
+    a = SimpleNamespace(podman_url=None, backend="podman", control_dir=Path(record["directory"]), run_id=record["run"])
+    with bl.mcp().run_lock(record):
+        kept = bl.remove(a, record, container, run)
+        with contextlib.suppress(OSError), bl.mcp().net_module().hosts_lock(record):
+            hosts_names(Path(record.get("session_dir") or "") / "hosts", name, add=False)
+        current = bl.mcp().starts_module().read_json(bl.run_json(record)) or {}
+        bl.mcp().starts_module().rewrite_json(bl.run_json(record), {
+            "services": [item for item in current.get("services") or [] if isinstance(item, dict)
+                         and item.get("name") != name],
+            "components_added": [item for item in current.get("components_added") or [] if isinstance(item, dict)
+                                 and not (item.get("component") == COMPONENT and item.get("name") == name)]})
+    with contextlib.suppress(ValueError):
+        bl.mcp().net_module().ask(record["directory"], {"op": "component", "action": "remove", "component": COMPONENT})
+    bl.note_event(entry, record, "component-remove", name, COMPONENT)
+    module_intro().refresh(record)
+    message = f"{shown}: the service {printable(name)} was stopped" + (f" (its output: {kept})" if kept else "")
+    out(message)
+    return {"ok": True, "start": entry["name"], "run": record.get("run"), "name": name, "removed": True,
+            "message": message}
+
+
+def parser():
+    p = argparse.ArgumentParser(prog="sandbox-ai service", formatter_class=live().module("agents_live").help_style,
+                                description="A service (--service) for a start while it runs: the same container "
+                                            "beside the agent, on its network, as a start gives it.")
+    commands = p.add_subparsers(dest="command", required=True)
+    adding = commands.add_parser("add", help="start a service beside a running start now")
+    adding.add_argument("start", metavar="START", help="the running start (sandbox-ai list)")
+    adding.add_argument("spec", metavar="NAME[:KEY=VALUE,...]", help="as --service takes it (image=, port=, ...)")
+    adding.add_argument("--keep", action="store_true", help="also put --service into the start's options (its later "
+                                                            "starts)")
+    adding.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
+    removing = commands.add_parser("remove", help="end a service added while the start runs")
+    removing.add_argument("start", metavar="START")
+    removing.add_argument("name", metavar="NAME")
+    removing.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
+    return p
+
+
+def main(argv, out=print):
+    args = parser().parse_args(argv)
+    talk = (lambda line: print(line, file=sys.stderr)) if args.json else out
+    try:
+        result = add(args.start, args.spec, args.keep, out=talk) if args.command == "add" else \
+            remove(args.start, args.name, out=talk)
+    except (OSError, ValueError, RuntimeError) as exc:
+        if args.json:
+            out(json.dumps({"ok": False, "error": printable(exc), "code": getattr(exc, "code", "refused"),
+                            "restart": getattr(exc, "restart", None)}, indent=2))
+        else:
+            print(f"sandbox-ai service: {printable(exc)}", file=sys.stderr)
+        return 1
+    if args.json:
+        out(json.dumps(result, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

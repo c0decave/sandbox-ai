@@ -29,7 +29,7 @@ SKILL_TEMPLATE = SOURCE / "sandbox-ai.md.in"
 EXAMPLE_TEMPLATE = SOURCE / "sandbox-example.md.in"
 FACTS = SOURCE / "agents.json"
 SECTIONS = SOURCE / "agents"
-KEYS = ("title", "memory", "skills", "mcp_live", "skill_reload", "helper", "example_kits")
+KEYS = ("title", "memory", "skills", "mcp_live", "mcp_in_place", "skill_reload", "helper", "example_kits")
 # What a feature block needs to be kept: the module that brings the feature (the skill names its commands only once
 # sandbox-ai has them; a test parses every command line of the skill with the real parsers).
 FEATURES = {"toolchains": SANDBOX / "toolchains.py"}
@@ -64,19 +64,26 @@ def blocks(text, present):
     return result
 
 
+def mcp_restart(fact):
+    """The restart that gives the agent a server attached while it runs: inside its sandbox where `kits
+    restart-agent` hands the agent its live servers (mcp.restart_in_place: mcp_in_place), else a new start."""
+    return KIT_RESTART if fact["mcp_in_place"] else RESTART
+
+
 def mcp_live(fact):
     """What the skill says of an MCP server attached while the agent runs."""
     if fact["mcp_live"] == "maybe":
         return (f"{fact['title']} may take up a server added while it runs: look for it in `/mcp`; if it is not "
-                f"listed, the human starts you again in place ({RESTART}).")
+                f"listed, the human starts you again in place ({mcp_restart(fact)}).")
     return (f"You read your MCP servers only when you start: a server attached while you run is yours once the "
-            f"human starts you again in place ({RESTART}); until then you do not see it.")
+            f"human starts you again in place ({mcp_restart(fact)}); until then you do not see it.")
 
 
 def mcp_live_short(fact):
+    restart = mcp_restart(fact).split("`")[1]
     if fact["mcp_live"] == "maybe":
-        return "look for it in `/mcp`; if it is not there: `sandbox-ai resume NAME --restart`"
-    return f"{fact['title']} sees it after `sandbox-ai resume NAME --restart`, the conversation continues"
+        return f"look for it in `/mcp`; if it is not there: `{restart}`"
+    return f"{fact['title']} sees it after `{restart}`, the conversation continues"
 
 
 def bridge_live(fact):

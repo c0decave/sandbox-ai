@@ -22,7 +22,7 @@ exposed.json) is refused, and the launcher never gives a sandbox ~/.cache/sandbo
 record certifies itself: the check finds damaged, partial or accidentally changed copies, not a writer with your
 user's rights (who could rewrite the record, or the package itself, too).
 
-Then it executes `python3 -I <copy>/sandbox/main.py ARGS` (the .pyz: with the Python that runs it; the AppImage:
+Then it executes `python3 -I <copy>/sandbox/main.py ARGS` (through launcher/main.py, which runs it from its cached bytecode, when the copy has it; the .pyz: with the Python that runs it; the AppImage:
 with the copy's own Python), or, in the AppImage, the app (sandbox-ai-app) with PySide6 from the AppImage.
 """
 import os
@@ -599,7 +599,10 @@ def command_line(manifest, top, args, source, environ, argv0):
                 environ["SANDBOX_AI_APP_PACKAGE_LAUNCHER"] = environ["APPIMAGE"]
             app = os.path.join(home, "projects", "sandbox-ai-app")
             return python, [python, "-I", "-c", APP_STARTER, pyside, app, *args]
-    return python, [python, "-I", main_py, *args]
+    # launcher/main.py runs main.py from its cached bytecode (the package's, compiled when it was built): 6 ms of every
+    # command compiling main.py anew; a tree without it runs main.py itself.
+    stub = os.path.join(home, "sandbox", "launcher", "main.py")
+    return python, [python, "-I", stub if os.path.isfile(stub) else main_py, *args]
 
 
 def package_source():

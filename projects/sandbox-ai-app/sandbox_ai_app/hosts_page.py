@@ -107,6 +107,9 @@ def version_text(info):
         return tr("unreachable") if info.get("error") else ""
     # its own update mode (sandbox-ai update mode; 0.1.122 on, read from its version --verbose)
     mode = "; " + tr("updates: {mode}", mode=info["update_mode"]) if info.get("update_mode") in UPDATE_MODES else ""
+    # what runs there and has an update, as its last `sandbox-ai outdated` found (0.2.2 on; hosts run HOST -- outdated)
+    if isinstance(info.get("outdated"), int) and not isinstance(info["outdated"], bool) and info["outdated"] > 0:
+        mode += "; " + tr("outdated: {count}", count=info["outdated"])
     if info.get("kind") in ("checkout", "pip", "package"):
         return f"{info['version']} ({info['kind']})" + mode + others
     version = f"{info['version']} ({kind_text(info['kind'])})" if others and info.get("kind") in ("user", "system") \
@@ -221,12 +224,16 @@ def security_steps_down(old, new, canary_default=None):
         elif key == "canaries":
             found.append(tr("no canaries of {categories} any more", categories=", ".join(map(printable, before))))
         elif key in ("subnet", "subnet6"):
-            found.append(tr("the network of every later start: {setting} from {old} to {new}", setting=key,
+            found.append(tr("the network of every later start: {setting} {old} → {new}", setting=key,
                             old=printable(before) if before else tr("sandbox-ai's default"),
                             new=printable(after) if after else tr("sandbox-ai's default")))
         elif key == "preset_dirs":
             added = after if isinstance(after, (list, tuple)) else [after] if after else []
             found.append(tr("presets read from {dirs} too", dirs=", ".join(map(printable, added))))
+        elif key == "privacy_rules":
+            found.append(tr("your own privacy rules in {folder} no longer used", folder=printable(before)))
+        elif key == "privacy_writes":
+            found.append(tr("privacy warnings asked on publishing endpoints only"))
         elif isinstance(before, int):
             found.append(tr("kept starts unused for {days} days removed with their HOME (instead of {before})",
                             days=after, before=before))
@@ -517,7 +524,7 @@ class WebPanel(QWidget):
         layout.addWidget(explanation(tr("The host's web interface (sandbox-ai web there): who may log in, its "
                                         "certificate and the service itself. Passwords and TOTP codes are typed in a "
                                         "terminal, never through the app.")))
-        self.users = table([tr("Login"), tr("Since")], stretch=0, compact=(1,))
+        self.users = table([tr("column|Login"), tr("Since")], stretch=0, compact=(1,))
         self.users.setAccessibleName(tr("Logins of the web interface"))
         self.users.itemSelectionChanged.connect(self.update_buttons)
         layout.addWidget(self.users, 1)
@@ -528,7 +535,8 @@ class WebPanel(QWidget):
             widget.setAccessibleName(text.rstrip("…"))
             widget.clicked.connect(lambda _=False: slot())
             return widget
-        self.refresh_button = button(tr("Refresh"), tr("sandbox-ai web user list on the host"), self.refresh)
+        self.refresh_button = button(tr("Refresh"), tr("Read the web interface's users again "
+                                                       "(sandbox-ai web user list on the host)"), self.refresh)
         self.add_button = button(tr("Add login…"), tr("sandbox-ai web user add NAME in a terminal: a password (12 or "
                                                        "more characters) and a TOTP code from your app"), self.add)
         self.reset_button = button(tr("New password…"), tr("sandbox-ai web user reset NAME in a terminal: a new "
@@ -558,13 +566,15 @@ class WebPanel(QWidget):
         self.renew_button = button(tr("Renew certificate…"), tr("sandbox-ai web cert --renew: a new certificate with "
                                                                "another fingerprint; asked first"),
                                    lambda: self.certificate(True))
-        self.vendor_button = button(tr("Fetch xterm.js"), tr("sandbox-ai web vendor in a terminal: the terminals' "
-                                                            "xterm.js from registry.npmjs.org, pinned and checked"),
+        self.vendor_button = button(tr("Fetch xterm.js"), tr("Download the terminals' xterm.js from "
+                                                             "registry.npmjs.org, pinned and checked (sandbox-ai web "
+                                                             "vendor, in a terminal)"),
                                     self.vendor)
-        self.serve_button = button(tr("Run the service…"), tr("sandbox-ai web serve in a terminal tab: it runs as "
-                                                             "long as that terminal does"), self.serve)
+        self.serve_button = button(tr("Run the service…"), tr("Start the web interface in a terminal tab; "
+                                                              "it runs as long as that terminal does "
+                                                              "(sandbox-ai web serve)"), self.serve)
         # the address to open, once the service runs (through an SSH tunnel for another host's loopback)
-        self.open_button = button(tr("Open in the browser"), tr("The web interface's address in your browser"),
+        self.open_button = button(tr("Open in the browser"), tr("Open the web interface in your browser"),
                                   self.open_service)
         self.open_button.setVisible(False)
         self.service_url = None
@@ -804,7 +814,7 @@ class HostsPage(QWidget):
         split = QSplitter()
         left = QWidget()
         left_layout = QVBoxLayout(left)
-        self.table = table([tr("Host"), tr("SSH"), tr("Answers"), tr("sandbox-ai"), tr("Running"), tr("Questions"),
+        self.table = table([tr("Host"), tr("SSH"), tr("Reachable"), tr("sandbox-ai"), tr("Running"), tr("Questions"),
                             tr("Storage")], stretch=0, compact=(2, 3, 4, 5, 6))
         self.table.setAccessibleName(tr("Hosts"))
         multi_select(self.table)  # several at once (Ctrl, Shift): Remove… takes them all, the rest acts on one
@@ -817,9 +827,10 @@ class HostsPage(QWidget):
             widget.setAccessibleName(name or text.rstrip("…"))
             widget.clicked.connect(lambda _=False: slot())
             return widget
-        self.starts_button = button(tr("Show starts"), tr("The Sessions page with this host's starts only"),
+        self.starts_button = button(tr("Show starts"), tr("Open the Sessions page with this host's starts only"),
                                     lambda: self.host() and self.show_starts.emit(self.host()))
-        self.questions_button = button(tr("Show questions"), tr("The Approvals page with this host's questions only"),
+        self.questions_button = button(tr("Show questions"), tr("Open the Approvals page with this host's questions "
+                                                                "only"),
                                        lambda: self.host() and self.show_questions.emit(self.host()))
         self.refresh_button = button(tr("Refresh"), tr("Look at every host now (their starts and questions)"),
                                      self.refresh, tr("Refresh the hosts"))
@@ -829,21 +840,24 @@ class HostsPage(QWidget):
                                   tr("Edit the host"))
         self.remove_button = button(tr("Remove…"), tr("Forget the host (sandbox-ai hosts remove); asked first"),
                                     self.remove, tr("Remove the host"))
-        self.test_button = button(tr("Test"), tr("SSH, the host's sandbox-ai and its doctor (sandbox-ai hosts test)"),
+        self.test_button = button(tr("Test"), tr("Test SSH, the host's sandbox-ai and its doctor (sandbox-ai hosts "
+                                                 "test)"),
                                   self.test, tr("Test the host"))
         # The storage check of the host (sandbox-ai gc --check there): what could be freed, ticked and applied
         self.optimize_button = button(tr("Optimize…"), tr(
             "What could be freed on this host - each with how much, its command and whether it is safe while starts "
             "run; tick and apply, asked first (sandbox-ai gc --check)"), self.optimize, tr("Optimize the host"))
-        self.update_button = button(tr("Update sandbox-ai"), tr("sandbox-ai update on this host (its own signed "
-                                                                "update; sudo for a system installation)"),
+        self.update_button = button(tr("Update sandbox-ai"), tr("Update sandbox-ai on this host: its own signed "
+                                                                "update, with sudo for a system installation "
+                                                                "(sandbox-ai update there)"),
                                     self.update_host, tr("Update the host"))
-        self.update_all_button = button(tr("Update all"), tr("sandbox-ai update on every host of the list, one after "
-                                                             "the other"), self.update_all)
+        self.update_all_button = button(tr("Update all"), tr("Update sandbox-ai on every host of the "
+                                                             "list, one after the other"), self.update_all)
         # hosts update --from-here: this machine's copy instead of the signed release (asked first, like an install)
         self.from_here_button = button(tr("Update from here…"), tr(
-            "hosts update --from-here: this machine's sandbox-ai, as the installation the host has (the user's own or "
-            "the system's): for a host that cannot reach the release server, or before a release is published"),
+            "Install this machine's sandbox-ai on the host, as the installation it has (the user's own or the "
+            "system's): for a host that cannot reach the release server, or before a release is published (sandbox-ai "
+            "hosts update --from-here)"),
             self.update_from_here, tr("Update the host from this machine's copy"))
         self.install_button = button(tr("Install…"), tr("Install sandbox-ai on this host: for the SSH user or every "
                                                         "user, as root, with sudo or without, from this machine's copy "
@@ -881,10 +895,9 @@ class HostsPage(QWidget):
         self.storage_box = QCheckBox(tr("Check its storage in the background"))
         self.storage_box.setAccessibleName(tr("Check the host's storage in the background"))
         self.storage_box.setToolTip(safe_tooltip(tr(
-            "The app runs the storage check on this host (sandbox-ai gc --check there, over SSH) in the background, "
-            "as for this machine: at its start and then as the host's own Storage setting says (weekly by default); "
-            "it applies the host's storage rules and says above the threshold what could be freed there. On by "
-            "default for the hosts the app uses (the Sessions page found starts there).")))
+            "Checks this host's storage in the background over SSH (sandbox-ai gc --check there): at the app's "
+            "start, then as the host's Storage setting says (weekly by default), and says when more than its "
+            "threshold could be freed. On by default for the hosts where the Sessions page found starts.")))
         self.storage_box.toggled.connect(self.storage_toggled)
         self.storage_note = plain_label(role="secondary", selectable=True)
         self.storage_note.setAccessibleName(tr("The host's last storage check"))
@@ -918,7 +931,7 @@ class HostsPage(QWidget):
         self.doctor_backend.addItems(["podman", "bwrap", "both"])
         self.doctor_backend.setAccessibleName(tr("Backend"))
         self.doctor_backend.setToolTip(tr("Which backend the host is checked for (sandbox-ai doctor --backend)"))
-        self.doctor_button = button(tr("Check"), tr("sandbox-ai doctor on the host, for the backend chosen"),
+        self.doctor_button = button(tr("Check"), tr("Run sandbox-ai doctor on the host, for the backend chosen"),
                                     self.check_host, tr("Check the host"))
         doctor_row.addWidget(self.doctor_backend)
         doctor_row.addWidget(self.doctor_button)
@@ -932,8 +945,8 @@ class HostsPage(QWidget):
         self.updates.setReadOnly(True)
         self.updates.setFont(MONO)
         self.updates.setAccessibleName(tr("Updates"))
-        self.updates.setPlaceholderText(tr("Update or Update all: each host's own sandbox-ai update, signed, as "
-                                           "install.sh installed it there."))
+        self.updates.setPlaceholderText(tr("Update sandbox-ai or Update all: each host's own sandbox-ai update, "
+                                           "signed, as install.sh installed it there."))
         self.tabs.addTab(self.updates, tr("Updates"))
         # defaults (sandbox-ai defaults there): what every start on the host uses unless it says otherwise
         defaults = QWidget()
@@ -960,7 +973,7 @@ class HostsPage(QWidget):
         canary_row.addWidget(self.canary_list, 1)
         self.keep = QCheckBox(tr("Remove kept starts unused for"))
         self.keep.setAccessibleName(tr("Remove kept starts after a while"))
-        self.keep.setToolTip(tr("Unchecked: kept starts never expire (keep_days 0). Without keep_days on the host they "
+        self.keep.setToolTip(tr("Unticked: kept starts never expire (keep_days 0). Without keep_days on the host they "
                                 "go after 90 days unused (sandbox-ai's default: Clean up… and the daily pass)"))
         self.keep_days = QSpinBox()
         self.keep_days.setAccessibleName(tr("Days"))
@@ -999,6 +1012,7 @@ class HostsPage(QWidget):
         self.tabs.addTab(self.web, tr("Web interface"))
         self.tabs.currentChanged.connect(lambda _index: self.web.set_host(
             self.host(), load=self.tabs.currentWidget() is self.web))
+        widgets.whole_tabs(self.tabs)  # (its four tabs whole in every language: Polish's were cut by 6 px)
         split.addWidget(right)
         # The list gets a share of its own, about as wide as the host's tabs beside it (review 6: at 1280 px it was
         # 255 px wide and showed only "Host, SSH, An…"); both grow alike with the window.
@@ -1523,8 +1537,8 @@ class HostsPage(QWidget):
 
         def done(result, error):
             if error is not None:  # not known what was applied: the defaults read again say it
-                warn(self, tr("Defaults"), tr("Not known how much was saved on {host}: {error}. The values read "
-                                              "again show what it has now.", host=self.label(name),
+                warn(self, tr("Defaults"), tr("Not known which of the defaults were saved on {host}: {error}. "
+                                              "The values read again show what it has now.", host=self.label(name),
                                               error=printable_text(str(error))), modal=False)
             else:
                 applied, refused, said = result
@@ -1557,7 +1571,7 @@ class HostsPage(QWidget):
         self.versions = result or {}
         waiting = [name for name, info in self.versions.items() if info and info.get("update")]
         self.status.setText(tr("Updates for: {hosts}", hosts=", ".join(waiting)) if waiting else
-                            tr("Every host answered is up to date."))
+                            tr("Every host that answered is up to date."))
         self.load_hosts()
 
     def busy_updating(self):

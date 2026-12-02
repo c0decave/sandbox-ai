@@ -102,7 +102,7 @@ def test_the_column_says_per_server_and_host_whether_it_is_for_all_hosts(qapp, s
     assert cell["lm"].text() == "yes: 1 of 2 hosts ready"
     assert cell["ol"].text() == "" and cell["gpu"].text() == "from box"
     tip = cell["lm"].toolTip()
-    assert "Key to: ct1" in tip
+    assert "Key sent to: ct1" in tip
     assert "ct1: copied, in sync, key LLM_KEY sent, reachable from there" in tip
     assert "ct2: not copied yet: ct2 did not answer over SSH (255)" in tip
     assert "Managed from box" in cell["gpu"].toolTip()

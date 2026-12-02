@@ -53,7 +53,8 @@ from .files import printable, printable_text
 from .i18n import tr
 from .markdown_view import LONG_RUN, LONG_WORD, ImageSource, MarkdownView, is_markdown
 from .widgets import (
-    MONO, FlowLayout, ask_first, background, button, confirm, plain_label, safe_tooltip, set_enabled, shown_as_text,
+    MONO, FlowLayout, ask_first, background, button, confirm, key_text, plain_label, safe_tooltip, set_enabled,
+    shown_as_text,
 )
 
 BYTES_PER_LINE = 16
@@ -66,6 +67,8 @@ REPLACE_KEY = "Ctrl+Alt+F" if sys.platform == "darwin" else "Ctrl+H"
 # what is shown may then differ from what a compiler or a shell reads.
 INVISIBLE = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\u061c\ufeff]")
 CONTROL = re.compile("[\x00-\x08\x0b\x0e-\x1f\x7f-\x9f]")
+ODD = re.compile(INVISIBLE.pattern[:-1] + CONTROL.pattern[1:])  # (either: one pass says whether there is any)
+ASCII_CONTROLS = bytes([*range(0, 9), 11, *range(14, 32), 127])  # (CONTROL's, the ASCII ones)
 
 
 def in_lines(text):
@@ -102,6 +105,15 @@ def join_text(text, bom, newline):
 
 def text_warning(text):
     """What the human should know about TEXT before trusting what is shown, or ""."""
+    # (a clean text - nearly every one - is told in one quick pass: 5 MiB of ASCII 31 ms -> 4 ms by deleting the few
+    # control bytes of the encoded text and comparing the lengths, other text 31 -> 15 ms by one class of both; the
+    # first of them is found as before only when there is one)
+    if text.isascii():
+        data = text.encode("ascii")
+        if len(data.translate(None, ASCII_CONTROLS)) == len(data):
+            return ""
+    elif not ODD.search(text):
+        return ""
     found = INVISIBLE.search(text) or CONTROL.search(text)
     if not found:
         return ""
@@ -478,11 +490,6 @@ class HexView(QAbstractScrollArea):
             self.go(found[0])
         self.setFocus(Qt.FocusReason.MouseFocusReason)
         event.accept()
-
-
-def key_text(key):
-    """KEY (a standard key or "Ctrl+H") as this system writes it (macOS: ⌘F)."""
-    return QKeySequence(key).toString(QKeySequence.SequenceFormat.NativeText)
 
 
 class FindBar(QWidget):
@@ -1342,7 +1349,10 @@ class EditorWindow(QDialog):
                     return False
             applog.log("INFO", "files", f"editor: saving {self.place()} as {printable(name)} "
                                         f"({files.size_text(len(data))})")
-            background(lambda: root.write_file(relative, data, None, mode=mode), owner=self, work=True,
+            # (a name that was free: a new file only - the folder may be an agent's, which can put a file or a link of
+            # that name there between the look and the write; the write never replaces what it did not see)
+            fresh = found is None
+            background(lambda: root.write_file(relative, data, None, mode=mode, create_only=fresh), owner=self, work=True,
                        done=lambda result, err: self.saved_as(result, err, data, relative, name))
             return True
 
@@ -1440,7 +1450,11 @@ class EditorWindow(QDialog):
             return False
         self.busy(False)
         if error is not None:
-            self.say(tr("Not saved: {error}", error=printable(error)), True)
+            said = tr("Not saved: {error}", error=printable(error))
+            if in_place:  # (the file itself was written - asked first because of this: it may be cut short, not as it was)
+                said += "\n" + tr("It was written in place: the file may be left half written. Save again, or Reload "
+                                  "shows what it holds now.")
+            self.say(said, True)
             return False
         self.identity, self.original = result, data
         if self.contents() != data:  # typed while the save ran (or while it asked): not saved, still to be

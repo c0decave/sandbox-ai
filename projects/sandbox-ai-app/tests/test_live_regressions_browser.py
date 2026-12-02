@@ -275,7 +275,8 @@ def test_the_browser_of_the_context_menu_opens_as_a_tab_in_the_app(window, env, 
     assert server.connections == 1
 
 
-def test_every_reason_it_does_not_open_is_a_dialog_and_in_the_log(window, env, sessions, logged):  # noqa: F811
+def test_every_reason_it_does_not_open_is_a_dialog_and_in_the_log(window, env, sessions, logged,  # noqa: F811
+                                                                    monkeypatch):
     """User: "Bei einer Session, die auch im Board einen Browser hat, auf Browser geklickt (Sitzung & Sessions → rechte
     Maustaste → Browser), aber es passiert nichts. Wo sollte der Browser dann überhaupt aufgehen? Brauchen wir nicht
     eine Kategorie wie Browser links und dann so etwas wie die Terminal-Fenster? Oder dass die Browser bei Terminals
@@ -284,7 +285,10 @@ def test_every_reason_it_does_not_open_is_a_dialog_and_in_the_log(window, env, s
     tooltip) or nothing came: a click did nothing. Now the entry can be clicked for every start that has a browser or has it in its options, and
     the reason is a real dialog (not a notice that goes by itself) and a line in app.log: a session whose options
     have the browser but whose run was started without it (the Board's browser part added later), a run whose
-    browser only the agent drives, and a display socket that is not this user's alone."""
+    browser only the agent drives, and a display socket that is not this user's alone. (2026-11-27: a run of an
+    older sandbox-ai, which cannot take its browser while it runs, is asked "Restart with it" - declined here; one that
+    can is offered "Start its browser now": test_browser_start_app.py.)"""
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", False)  # (the restart offered for added-later: declined)
     later = sessions(name="added-later", run="claude-0a0a0a0a", browser=False)
     agent = sessions(name="agent-only", run="claude-0b0b0b0b", control="agent")
     foreign = sessions(name="open-folder", run="claude-0c0c0c0c")
@@ -305,6 +309,20 @@ def test_every_reason_it_does_not_open_is_a_dialog_and_in_the_log(window, env, s
         assert browser_tabs(window) == [] and own_windows() == []
         said = [e for e in logged if e["where"] == "browser" and session.name in e["message"]]
         assert said and expected[session.name] in said[-1]["message"], said
+
+
+def test_a_session_the_listing_has_not_read_yet_still_knows_its_browser_option(window, sessions):  # noqa: F811
+    """The complete run of 2026-11-28: under load "added-later" was told "This start has no browser of its own" - the
+    Browser entry asked for the session's options as the listing last read them, and it had not read this one yet.
+    Its options come from its own file then."""
+    later = sessions(name="added-later", run="claude-0a0a0a0a", browser=False)
+    page = window.sandboxes
+    instance = select(page, f"session:{later.name}")
+    window.sai.__dict__["_session_starts"] = {}  # (not read yet)
+    assert window.sai.session_start(instance.ident) is None
+    assert any(option in ("--browser", "-bw") for option in window.sai.session_options(instance.ident))
+    assert page.wants_browser(instance)
+    assert window.sai.session_options("no-such-session") == []
 
 
 def terminal_tab(window, env, name):  # noqa: F811
@@ -341,7 +359,8 @@ def test_the_browser_tab_sits_beside_its_terminal_and_moves_to_a_window_and_back
     panel = tabs.widget(1)
     assert wait(lambda: "Connected" in panel.status.text(), 10), panel.status.text()
     menu = [entry[0] if entry else None for entry in terminals.tab_actions(1)]
-    assert menu == ["Open in its own window", "Focus in Sessions", None, "Close tab", "Close other tabs"]
+    assert menu == ["Open in its own window", "Reconnect", "Other browser…", "Stop its browser", "Focus in Sessions", None,
+                    "Close tab", "Close other tabs"]
     assert terminals.tab_actions(0)[0][0] == "Rename…", "a terminal tab keeps its own menu"
     actions = {entry[0]: entry for entry in terminals.tab_actions(1) if entry}
     actions["Open in its own window"][3]()
@@ -350,14 +369,14 @@ def test_the_browser_tab_sits_beside_its_terminal_and_moves_to_a_window_and_back
     assert frame is not window and frame.isVisible() and frame.windowTitle() == f"Browser: {session.name}"
     area = (window.screen() or QtWidgets.QApplication.primaryScreen()).availableGeometry()
     assert area.intersects(frame.frameGeometry()), "on the app's screen"
-    assert not panel.back.isHidden() and "Esc closes this window" in panel.note.text()
+    assert not panel.back.isHidden() and "Esc closes this window" in panel.strip.toolTip()
     assert server.connections == 1 and "Connected" in panel.status.text(), "the same connection"
     page.open_browser(page.instances[f"session:{session.name}"])  # asked again: its window, no tab
     assert tabs.count() == 2 and server.connections == 1
     panel.back.click()
     assert [tabs.tabText(i) for i in range(tabs.count())] == [session.name, f"Browser: {session.name}", other.name]
     assert tabs.widget(1) is panel and panel.back.isHidden() and not frame.isVisible()
-    assert "Esc closes" not in panel.note.text(), "in a tab every key is the browser's"
+    assert "Esc closes" not in panel.strip.toolTip(), "in a tab every key is the browser's"
     actions = {entry[0]: entry for entry in terminals.tab_actions(1) if entry}
     actions["Focus in Sessions"][3]()
     assert window.current_page() == "sandboxes" and page.current().key == f"session:{session.name}"
@@ -488,3 +507,139 @@ def test_the_boards_browser_part_to_a_session_whose_browser_opens_in_its_tab(win
     panel = tabs[0][2]
     assert wait(lambda: "Connected" in panel.status.text(), 10), panel.status.text()
     assert server.connections == 1 and panel.control == "human"
+
+
+def test_the_browser_tab_maximised_fills_the_app_framed_and_comes_back(window, env, sessions,  # noqa: F811
+                                                                       display, wait):
+    """User (2026-11-28): "vergrößern oder z.b. sogar maximieren in der app aber immernoch mit rahmen, damit man sieht
+    das man in der ai sandbox ist" - the real app: its browser tab maximised (its Maximise button) fills the app's
+    window, the frame says it is the AI sandbox's browser; the tab row keeps its place and its menu; Shift+F11 puts it
+    back into its tab, connected all along; closed while maximised, nothing is left over the window."""
+    session = sessions()
+    server = display(session.vnc)
+    page = window.sandboxes
+    read_now(page)
+    terminal_tab(window, env, session.name)
+    page.open_browser(page.instances[f"session:{session.name}"])
+    tabs = window.terminals.tabs
+    panel = tabs.widget(1)
+    assert wait(lambda: "Connected" in panel.status.text(), 10), panel.status.text()
+    assert panel.frame_text().startswith(f"AI sandbox {session.name}: its browser (Chromium)")
+    assert "127.0.0.1 in this browser is the sandbox's own loopback" in panel.note.text(), "where 127.0.0.1 is"
+    panel.maximise.click()
+    assert panel.maximised() and panel.overlay.geometry() == window.rect() and panel.isVisible()
+    assert tabs.tabText(1) == f"Browser: {session.name}" and V.panel_of(tabs.widget(1)) is panel
+    assert [entry[0] if entry else None for entry in window.terminals.tab_actions(1)][0] == "Open in its own window"
+    assert window.terminals.views() == [tabs.widget(0)], "its held place is no terminal"
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QKeyEvent
+    QtWidgets.QApplication.sendEvent(panel.view, QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_F11,
+                                                           Qt.KeyboardModifier.ShiftModifier, ""))
+    assert tabs.widget(1) is panel and not panel.maximised() and server.connections == 1
+    panel.toggle_maximised()
+    actions = {entry[0]: entry for entry in window.terminals.tab_actions(1) if entry}
+    actions["Close tab"][3]()
+    assert tabs.count() == 1 and panel.down
+    assert not window.findChildren(QtWidgets.QWidget, "browserMaximised") or all(
+        not w.isVisible() for w in window.findChildren(QtWidgets.QWidget, "browserMaximised"))
+
+
+# == 2026-11-29: the browser in Terminals, in the session's parts, reconnecting ======================================
+
+def browser_group(window, index):  # noqa: F811
+    from sandbox_ai_app import widgets as W
+    group = next(entry for entry in window.terminals.tab_actions(index) if isinstance(entry, W.MenuGroup))
+    return group, {entry[0]: entry for entry in group.entries}
+
+
+def test_a_terminal_tabs_menu_has_the_browser_with_choose_reconnect_and_stop(window, env, sessions, display,  # noqa: F811
+                                                                              wait, monkeypatch):
+    """User (2026-11-29): "Man kann bei Terminals den Browser noch nicht auswählen - zwischen Firefox, Chromium, Tor
+    Browser." - the terminal tab's right click has Browser > Open, Reconnect, Other browser…, Stop; for a session that
+    has none, Start its browser… and Other browser… ask which browser opens now (the one dialog of Sessions' Browser)."""
+    from sandbox_ai_app import browser_start
+    has = sessions()
+    none = sessions(name="no-browser", run="claude-0f0f0f0f", browser=False,
+                    options=["--backend", "podman", "--browser", "chromium"])
+    record = json.loads((none.run_dir / "run.json").read_text())  # (a sandbox-ai that can start it while it runs)
+    (none.run_dir / "run.json").write_text(json.dumps({**record, "components_live": ["browser"]}))
+    server = display(has.vnc)
+    page = window.sandboxes
+    read_now(page)
+    terminal_tab(window, env, has.name)
+    terminal_tab(window, env, none.name)
+    group, entries = browser_group(window, 0)
+    assert group.title == "Browser" and list(entries) == ["Open its browser", "Reconnect", "Other browser…",
+                                                          "Stop its browser"]
+    assert all(entry[1] for entry in entries.values()), {k: v[2] for k, v in entries.items()}
+    entries["Open its browser"][3]()
+    panel = browser_tabs(window)[0][2]
+    assert wait(lambda: panel.client.ready, 10)
+    assert server.connections == 1
+    entries["Reconnect"][3]()  # (the same list: its callbacks act on the session of this tab)
+    assert wait(lambda: server.connections == 2 and "Reconnected" in panel.status.text(), 10), panel.status.text()
+    # a session with no browser: the choice is offered, Stop and Reconnect say why not
+    _group, nothing = browser_group(window, 1 if window.terminals.tabs.tabText(1) == none.name else 2)
+    assert nothing["Start its browser…"][1] and not nothing["Stop its browser"][1]
+    assert nothing["Stop its browser"][2] == "It has no browser now."
+    seen = []
+    monkeypatch.setattr(widgets, "exec_dropped", lambda dialog: seen.append(dialog) or QtWidgets.QDialog.DialogCode.Rejected)
+    nothing["Other browser…"][3]()
+    assert seen and isinstance(seen[0], browser_start.OptionsDialog), "the dialog: which browser opens now"
+    assert list(seen[0].radio) == ["chromium", "firefox", "torbrowser"]
+
+
+def test_a_sessions_browser_is_a_part_with_its_kind_and_who_drives_it_and_its_actions(window, env, sessions,  # noqa: F811
+                                                                                       monkeypatch):
+    """User (2026-11-29): "Der Browser fehlt in der Sitzungsübersicht - wir wollen alles sehen, was die Session gerade
+    bietet." - the running session's browser is a row of its parts (kind as people name it, who drives it, its state)
+    with Open, Reconnect, Other browser…, Stop on its right click."""
+    from sandbox_ai_app import session_components as SC
+    session = sessions(control="both")
+    page = window.sandboxes
+    instance = select(page, f"session:{session.name}")
+    item = {"kind": "browser", "name": "firefox", "state": "running", "detail": {"browser": "firefox",
+                                                                              "control": "both"}, "expected": True,
+            "option": ["--browser", "firefox"], "how": "start", "container": "pod-service-browser"}
+    fields = SC.row_fields("local", item)
+    assert fields["cells"][:3] == ["Browser", "Firefox ESR", "Firefox ESR, used by you and the agent"], fields["cells"]
+    assert fields["icon"] == "browser"
+    page.component_of["row"] = (instance.key, item)
+
+    class Row:
+        def data(self, _column, _role):
+            return "row"
+    monkeypatch.setattr(page, "component_at", lambda row: (instance, item))
+    menu = page.part_menu(Row())
+    texts = [entry[0] for entry in menu if isinstance(entry, tuple)]
+    assert texts[:5] == ["Show on the Board", "Show its browser", "Reconnect", "Other browser…", "Stop its browser"], texts
+
+
+def test_reconnect_of_a_browser_tab_works_after_the_tries_are_used_up_and_says_so(window, env, sessions, display,  # noqa: F811
+                                                                                   wait, monkeypatch):
+    """User (2026-11-29): "Wenn ich auf 'Neu verbinden' klicke, passiert scheinbar nichts." - the cause: a Reconnect
+    started from the tries an earlier loss had used up (RETRIES), so the same message came back at once and nothing
+    was tried; and a connection that worked looked the same after the click as before. Now Reconnect (the button, the
+    tab's right click) starts from the first try, says "Reconnecting…" (the button too) and "Reconnected" after."""
+    monkeypatch.setattr(V, "RETRY_MS", 20)
+    monkeypatch.setattr(V, "RETRIES", 2)
+    session = sessions()
+    server = display(session.vnc)
+    page = window.sandboxes
+    read_now(page)
+    page.open_browser(page.instances[f"session:{session.name}"])
+    panel = browser_tabs(window)[0][2]
+    assert wait(lambda: panel.client.ready, 10)
+    # the browser's display goes (its container restarts) and stays away until the tries are used up
+    server.close()
+    session.vnc.unlink()
+    panel.client.close()
+    panel.lost("The browser's display was closed (the run ended?)")
+    assert wait(lambda: panel.retries >= 2 and panel.link_state == V.LINK_LOST, 10), panel.status.text()
+    given_up = panel.status.text()
+    server = display(session.vnc)  # it comes back
+    actions = {entry[0]: entry for entry in window.terminals.tab_actions(window.terminals.tabs.indexOf(panel)) if entry}
+    actions["Reconnect"][3]()
+    assert panel.status.text() != given_up and panel.link_state in (V.LINK_WAIT, V.LINK_INFO, V.LINK_OK)
+    assert wait(lambda: panel.client.ready and server.connections == 1, 10), panel.status.text()
+    assert "Reconnected" in panel.status.text() and panel.again.isEnabled()

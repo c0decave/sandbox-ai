@@ -90,6 +90,8 @@ GIT_TIMEOUT = 300
 SNAPSHOT_FILES = 50000       # files of a workspace the summary looks at
 SNAPSHOT_BYTES = 4 << 30
 OUTPUT_TAIL = 40             # lines of the run's output in the summary
+OUTPUT_LOG_LIMIT = 16 << 20  # bytes of a run's output.log before it is copied to output.log.1 and emptied (it ran unbound)
+OUTPUT_LOG_CHECK = 5         # seconds between two looks at its size while the run goes on
 TIMER_NAME = "sandbox-ai-schedule"
 LAUNCHD_LABEL = "ai.sandbox-ai.schedule"
 # The start's own options a schedule sets itself: given among the OPTIONS they are refused.
@@ -1306,12 +1308,36 @@ def stop_process(process, start_name, run=subprocess.run):
             process.wait(wait)
 
 
+def wait_bounding(process, limit, output):
+    """process.wait(LIMIT), but looked at every OUTPUT_LOG_CHECK seconds: the log OUTPUT (the run's stdout and stderr,
+    opened for appending) past OUTPUT_LOG_LIMIT is copied to OUTPUT.1 (replacing the older one) and emptied in place
+    (bridge.bound_log). subprocess.TimeoutExpired as process.wait raises it when LIMIT has passed."""
+    deadline = time.monotonic() + limit
+    while True:
+        left = deadline - time.monotonic()
+        try:
+            return process.wait(max(0, min(left, OUTPUT_LOG_CHECK)))
+        except subprocess.TimeoutExpired:
+            if left <= OUTPUT_LOG_CHECK:
+                raise
+        with contextlib.suppress(Exception):
+            load_module("bridge", "sandbox_ai_bridge_for_schedule").bound_log(output, limit=OUTPUT_LOG_LIMIT)
+
+
 def tail(path, lines=OUTPUT_TAIL):
+    """The last LINES lines of the log PATH (redacted); of the older part PATH.1 too when the run's log was cut lately
+    and the end of it is short (wait_bounding)."""
     try:
         with open(path, "rb") as stream:
             stream.seek(0, 2)
-            stream.seek(max(0, stream.tell() - (256 << 10)))
+            size = stream.tell()
+            stream.seek(max(0, size - (256 << 10)))
             text = stream.read().decode("utf-8", "replace")
+        if len(text.splitlines()) < lines and os.path.isfile(f"{path}.1"):
+            with open(f"{path}.1", "rb") as older:
+                older.seek(0, 2)
+                older.seek(max(0, older.tell() - (256 << 10)))
+                text = older.read().decode("utf-8", "replace") + text
     except OSError:
         return ""
     return redact(printable("\n".join(text.splitlines()[-lines:]), 64 << 10))
@@ -1400,7 +1426,9 @@ def run_once(name, reason="now", due=None, clock=now, run=subprocess.run, popen=
             save_state(name, state)
             output = directory / "output.log"
             env = run_environment(schedule)
-            fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            # (appending: bound_output empties the file in place while the run goes on, its writers write on)
+            fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0),
+                         0o600)
             try:
                 LOG.info("schedule", f"{name}: run {run_id} starts {start_name} ({reason})")
                 process = popen([*main_command(), *argv], cwd=workdir, env=env, stdin=subprocess.DEVNULL,
@@ -1409,7 +1437,7 @@ def run_once(name, reason="now", due=None, clock=now, run=subprocess.run, popen=
                 os.close(fd)
             begun = time.monotonic()
             try:
-                status = process.wait(schedule["limit"])
+                status = wait_bounding(process, schedule["limit"], output)
                 entry["status"] = "ok" if status == 0 else "failed"
             except subprocess.TimeoutExpired:
                 stop_process(process, start_name, run)

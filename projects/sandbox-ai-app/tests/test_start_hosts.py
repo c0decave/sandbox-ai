@@ -225,8 +225,8 @@ def ui(qapp, sai, monkeypatch):
     monkeypatch.setattr(widgets, "SHOWN", [])
     asked = []
 
-    def ask_first(parent, action, title, text, accept, detail=None, details=None):
-        asked.append((action, text))
+    def ask_first(parent, action, title, text, accept, detail=None, details=None, keep=None):
+        asked.append((action, text))  # (KEEP: what a stopped start got during its run - stop_keep, asked with it)
         return True
     for target in (module, board_view):
         monkeypatch.setattr(target, "ask_first", ask_first)

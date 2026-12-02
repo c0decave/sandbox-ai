@@ -45,6 +45,22 @@ def module(name):
     return loaded
 
 
+def server_folders_text(item):
+    """" - its `/work` is your `/work`; ..." of a server ITEM's folders (server_folders), "" without any."""
+    said = []
+    for folder in item.get("folders") or []:
+        if not isinstance(folder, dict):
+            continue
+        target = plain(folder.get("target"))
+        if folder.get("yours"):
+            said.append(f"its `{target}` is your `{plain(folder['yours'])}`")
+        else:
+            said.append(f"its `{target}` is a folder of the host that you do not see (not your `{target}`): put "
+                        "a file there through the human, or ask for the server's folder to be your workspace "
+                        f"(sandbox-ai mcp set {plain(item.get('name'))} --mount {target}=default)")
+    return (" - " + "; ".join(said)) if said else ""
+
+
 def plain(value, limit=200):
     """VALUE as one line of the file: printable characters only, no Markdown that would start a block."""
     text = "".join(char if char.isprintable() else "?" for char in str(value))[:limit]
@@ -67,6 +83,38 @@ def toolchain_item(entry, opened, closed, why=None):
     return {"name": entry["name"], "version": entry.get("version"), "sandbox": f"/opt/toolchains/{entry['name']}",
             "commands": sorted(entry.get("commands") or {}), "opened": list(opened), "closed": list(closed),
             "why_closed": why if closed else None}
+
+
+def server_folders(a, name, launcher, mcp=None):
+    """[{"target", "yours"}] of the folders MCP server NAME's sandbox mounts for the start A: TARGET where the server
+    sees it, YOURS where the agent sees the same folder (its /work for the start's first workspace, a further
+    workspace's or --mount's path), None for a folder of the host the agent does not see. No host path. The user,
+    2026-11-29: radare2 opened none of the agent's /work/... paths - its /work was another folder."""
+    mcp = mcp or module("mcp")
+    definition = mcp.definitions().get(name)
+    if not isinstance(definition, dict) or not definition.get("mounts"):
+        return []
+    given = {}
+    for value in getattr(a, "mcp_mount", None) or []:
+        with contextlib.suppress(ValueError):
+            server, target, host, mode = mcp.parse_start_mount(value)
+            if server == name:
+                given[target] = {"host": host, "mode": mode}
+    chosen = mcp.start_folders(a, name, definition, given or None) or {}
+    seen = {os.path.realpath(os.path.expanduser(host)): dest for host, dest in launcher.workspace_targets(a)}
+    for value in getattr(a, "mount", None) or []:
+        with contextlib.suppress(ValueError):
+            source, dest, _mode = launcher.parse_mount(value)
+            seen.setdefault(os.path.realpath(os.path.expanduser(source)), dest)
+    found = []
+    for mount in definition["mounts"]:
+        if not isinstance(mount, dict) or not isinstance(mount.get("target"), str):
+            continue
+        host = (chosen.get(mount["target"]) or {}).get("host") or mount.get("host")
+        yours = seen.get(os.path.realpath(os.path.expanduser(host))) if isinstance(host, str) and \
+            os.path.isabs(os.path.expanduser(host)) else None
+        found.append({"target": mount["target"], "yours": yours})
+    return found
 
 
 def resources(a, launcher):
@@ -93,15 +141,46 @@ def resources(a, launcher):
             opened, closed = registries(entry, plan=plan)
             toolchains.append(toolchain_item(entry, opened, closed, why))
     servers = [] if getattr(a, "mcp_socket_dir", None) else list(dict.fromkeys(getattr(a, "mcp", None) or []))
+    items = []
+    loaded = None
+    for name in servers:
+        mounted = []
+        with contextlib.suppress(Exception):  # (only a hint: a definition that cannot be read lists the name alone)
+            # (the launcher's own copy of mcp.py when it has one: a copy of our own would load agent_sandbox.py a second
+            # time to read a server's definition - about 40 ms of a start with an MCP server)
+            loaded = loaded or (getattr(launcher, "load_mcp_module", None) or (lambda: module("mcp")))()
+            mounted = server_folders(a, name, launcher, loaded)
+        items.append({"name": name, **({"folders": mounted} if mounted else {})})
     services = [{"name": service["name"], "reachable_at": [f"localhost:{port}" for port in service.get("ports") or []]}
                 for service in getattr(a, "services", None) or []]
     try:
         devices = [{"path": path, "kind": kind} for path, kind in launcher.devices(a)]
     except (OSError, ValueError):
         devices = []
-    return {"version": 1, "agent": a.agent, "folders": folders, "toolchains": toolchains,
-            "mcp": [{"name": name} for name in servers], "services": services, "devices": devices,
-            "gpu": getattr(a, "gpu", None) or None, "offline": bool(getattr(a, "offline", False))}
+    found = {"version": 1, "agent": a.agent, "folders": folders, "toolchains": toolchains,
+             "mcp": items, "services": services, "devices": devices,
+             "gpu": getattr(a, "gpu", None) or None, "offline": bool(getattr(a, "offline", False))}
+    with contextlib.suppress(Exception):  # DNS blocklists the human ticked hold in this run
+        if launcher.dns_lists_plan(a)["settings"]:
+            found["dns_lists"] = True
+    container = getattr(a, "browser_container", None)
+    if container:
+        found["browser"] = browser_item({"kind": container.get("kind"), "control": container.get("control")})
+    return found
+
+
+def browser_item(record):
+    """The sandbox's browser as the file names it (run.json "browser": a start's, or `sandbox-ai browser start`'s),
+    or None."""
+    if not isinstance(record, dict) or record.get("kind") not in ("chromium", "firefox", "torbrowser"):
+        return None
+    control = record.get("control") if record.get("control") in ("human", "agent", "both") else "human"
+    drives, bidi = control in ("agent", "both"), record["kind"] in ("firefox", "torbrowser")
+    # (Firefox and Tor Browser: WebDriver BiDi and the MCP server sandbox-browser - browser.BIDI_URL, MCP_SERVER)
+    return {"kind": record["kind"], "control": control,
+            "cdp": "http://127.0.0.1:9222" if drives and not bidi else None,
+            "bidi": "ws://127.0.0.1:9222/session" if drives and bidi else None,
+            "mcp": "sandbox-browser" if drives and bidi else None}
 
 
 def shown_registry(value):
@@ -142,12 +221,16 @@ def text(state):
                   "Each is in your MCP configuration under its name: call its tools as any MCP tool. One added while "
                   "you run is listed once your MCP configuration is read again (a restart of you, done by the human, "
                   "where your harness needs one).", ""]
-        lines += [f"- {plain(item['name'])}" for item in servers] + [""]
+        if any(item.get("folders") for item in servers):
+            lines += ["A server works in its own sandbox: a path you pass to a server's tool is read in the server's "
+                      "own container, where only the folders named below are - give it the path the server sees.",
+                      ""]
+        lines += [f"- {plain(item['name'])}" + server_folders_text(item) for item in servers] + [""]
     services = state.get("services") or []
     if services:
         lines += ["## Services", "",
                   "Containers that run beside you and share your network: reach each at its address. "
-                  "`$SANDBOX_AI_SERVICES` lists them too.", ""]
+                  "`$SANDBOX_AI_SERVICES` lists those of your start (one added while you run is only here).", ""]
         for item in services:
             where = ", ".join(plain(address) for address in item.get("reachable_at") or []) or "no port"
             lines.append(f"- {plain(item['name'])}: {where}")
@@ -160,11 +243,50 @@ def text(state):
         if state.get("gpu"):
             lines.append(f"- GPU: {plain(state['gpu'])}")
         lines.append("")
+    item = state.get("browser")
+    if isinstance(item, dict):
+        name = {"chromium": "Chromium", "firefox": "Firefox ESR", "torbrowser": "Tor Browser"}.get(item.get("kind"),
+                                                                                                  "a browser")
+        lines += ["## Browser", ""]
+        if item.get("bidi"):  # Firefox, Tor Browser: WebDriver BiDi (browser_mcp.py)
+            lines.append(f"- {name} runs beside you, on your network. Drive it with the tools of the MCP server "
+                         f"`{plain(item.get('mcp') or 'sandbox-browser')}` (browser_navigate, browser_snapshot, "
+                         "browser_click, browser_type, browser_take_screenshot, browser_evaluate, browser_tabs ...), "
+                         "or "
+                         f"through its WebDriver BiDi at `{plain(item['bidi'])}` (one session at a time: the MCP "
+                         "server holds it while it runs). From a shell, or when your MCP configuration does not name "
+                         "it (it was added while you run): `python3 /sandbox/session/browser_mcp.py --call "
+                         "browser_navigate '{\"url\": \"https://example.org\"}'` (each call a session of its own, "
+                         "its refs with it). Launch no browser of your own.")
+            if item.get("kind") == "torbrowser":
+                lines.append("- Tor Browser's connections go to Tor past the connection proxy: what you send there "
+                             "is not inspected or logged, by design - use it only for what the task needs. Leave its "
+                             "settings as they are (its security level above all); sites can tell it is driven.")
+        elif item.get("kind") == "torbrowser":  # (yours never: its SocksPort and its group are out of your reach)
+            lines.append("- Tor Browser runs beside you for the human only, on a SocksPort of its own that you cannot "
+                         "reach: do not try; its traffic is not inspected or logged, by design.")
+        else:
+            lines.append(f"- {name} runs beside you, on your network. Drive it through its DevTools at "
+                         f"`{plain(item['cdp'])}` (Chrome DevTools Protocol: Playwright's connect_over_cdp, "
+                         "Puppeteer's connect)." if item.get("cdp") else
+                         f"- {name} runs beside you for the human only: you cannot reach it.")
+        lines.append("")
+    variables = [name for name in state.get("variables") or [] if isinstance(name, str)]
+    if variables:  # (sandbox-ai secrets give RUN NAME --env: the names only, never a value)
+        lines += ["## Variables given while you run", "",
+                  "Secrets the human gave you as variables after you started. Your own environment does not have "
+                  "them: new shells do (every `bash -c`, a login shell); in a shell opened before run "
+                  "`. /opt/toolchains/env.sh` first.", ""]
+        lines += [f"- `{plain(name)}`" for name in variables]
+        lines.append("")
     lines += ["## Network", "",
               "No network at all (offline)." if state.get("offline") else
               "Only what sandbox-ai allows is reachable; anything else is asked about or refused. A refused "
               "connection is the sandbox's rule, not an error of yours: say what you need instead of working around "
               "it. More: the sandbox-ai skill.", ""]
+    if state.get("dns_lists") and not state.get("offline"):
+        lines[-1:] = ["A refusal \"on the DNS blocklist NAME\" means a list the human ticked holds that name: ask the "
+                      "human; do not work around it.", ""]
     return "\n".join(lines)
 
 
@@ -232,6 +354,16 @@ def current(record, state, loaders=None):
         run = json.loads((directory / "run.json").read_text())
         if isinstance(run.get("mcp_servers"), list):
             now["mcp"] = [{"name": name} for name in run["mcp_servers"] if isinstance(name, str)]
+        if "browser" in run:  # the browser it has now (a start's, or one added or stopped while it runs)
+            now["browser"] = browser_item(run.get("browser"))
+        if any(isinstance(item, dict) and item.get("live") for item in run.get("services") or []):
+            # the services it has now: the start's and those added while it runs (sandbox-ai service add)
+            now["services"] = [{"name": str(item.get("name")), "reachable_at": [
+                f"localhost:{port}" for port in item.get("ports") or [] if isinstance(port, int)]}
+                for item in run["services"] if isinstance(item, dict) and isinstance(item.get("name"), str)]
+    with contextlib.suppress(Exception):  # the variables given while it runs (secret_env_live: their names only)
+        now["variables"] = [item["name"] for item in (loaders.get("variables") or
+                                                       module("secret_env_live").shown)(record) if not item["revoked"]]
     return now
 
 

@@ -46,10 +46,29 @@ def test_the_distribution_is_sandbox_ai_app_with_both_commands_and_the_gui_extra
     assert set(project["optional-dependencies"]) == {"gui"}
     tool = pyproject()["tool"]["setuptools"]
     assert tool["package-dir"] == {"sandbox_ai": "sandbox", "sandbox_ai_app": "projects/sandbox-ai-app/sandbox_ai_app"}
-    assert tool["packages"] == ["sandbox_ai", "sandbox_ai_app"]
+    assert tool["packages"] == ["sandbox_ai", "sandbox_ai_app", "sandbox_ai_app.lang"]
     tomllib = pytest.importorskip("tomllib")
     own = tomllib.loads((ROOT / "projects/sandbox-ai-app/pyproject.toml").read_text())
     assert tool["package-data"]["sandbox_ai_app"] == own["tool"]["setuptools"]["package-data"]["sandbox_ai_app"]
+    assert own["tool"]["setuptools"]["packages"] == ["sandbox_ai_app", "sandbox_ai_app.lang"]
+
+
+def test_the_added_languages_ship_in_the_wheel_the_sdist_and_the_bundle():
+    """Polish and Finnish (sandbox_ai_app/lang/*.py, sandbox/web/lang/*.js) are a package and package data of the
+    wheel, in the sdist (MANIFEST.in's grafts) and among the bundle's release files."""
+    import fnmatch
+    files = sorted(p.relative_to(ROOT).as_posix() for p in (APP_PACKAGE / "lang").glob("*.py"))
+    web = sorted(p.relative_to(ROOT).as_posix() for p in (ROOT / "sandbox/web/lang").glob("*.js"))
+    assert {"pl.py", "fi.py", "pl_help.py", "fi_tours.py"} <= {Path(f).name for f in files}, files
+    assert {Path(f).name for f in web} == {"pl.js", "fi.js"}, web
+    tool = pyproject()["tool"]["setuptools"]
+    assert "sandbox_ai_app.lang" in tool["packages"]
+    globs = tool["package-data"]["sandbox_ai"]
+    assert all(any(fnmatch.fnmatch(name[len("sandbox/"):], glob) for glob in globs) for name in web), globs
+    manifest = (ROOT / "MANIFEST.in").read_text()
+    assert "graft sandbox/web" in manifest and "graft projects/sandbox-ai-app/sandbox_ai_app" in manifest
+    released = set(load("make_dist_languages", ROOT / "scripts/make_dist.py").release_files())
+    assert not [name for name in files + web if name not in released]
 
 
 def test_the_gui_extra_pins_pyside6_exactly_and_old_enough():

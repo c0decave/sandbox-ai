@@ -29,7 +29,8 @@
     "vpn": {
       "label": "VPN profile (sandbox-ai vpn list)",
       "kind": "vpn",
-      "hint": "once: sandbox-ai vpn add NAME --wireguard wg.conf (or --openvpn FILE, --tailscale --exit-node HOST, --tor --socks after sandbox-ai build tor); sandbox-ai vpn check NAME tries it alone"
+      "default": "anon",
+      "hint": "anon, a Tor profile, is made for you when it is not there (asked once); your own VPN: sandbox-ai vpn add NAME --wireguard wg.conf (or --openvpn FILE, --tailscale --exit-node HOST) and --preset-value vpn=NAME; sandbox-ai vpn check NAME tries it alone"
     },
     "echo": {
       "label": "A web host that answers with the address it sees (HTTPS)",

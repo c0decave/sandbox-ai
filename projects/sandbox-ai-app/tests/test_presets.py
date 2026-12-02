@@ -201,7 +201,7 @@ def test_own_presets_save_export_import(tmp_path, monkeypatch):
     ({"agent_args": ["--api-key", "x"]}, "agent arguments"),
     ({"options": ["--secret-env", "ghp_" + "x1" * 18]}, "looks like a secret"),  # a made-up token
     ({"notes": ["token sk-live-abcdef"]}, "looks like a secret"),
-    ({"options": ["--copy-auth"]}, "copies a login in"),
+    ({"options": ["--copy-auth"]}, "copies a login into the sandbox"),
     ({"options": ["--workspace", "/etc"]}, "--workspace"),
     ({"options": ["--no-such-option"]}, "does not know"),
     ({"rules": {"version": 1, "http": [{"id": "x", "host": "a.example", "decision": "perhaps"}]}}, "decision"),
@@ -214,6 +214,8 @@ def test_own_presets_save_export_import(tmp_path, monkeypatch):
     ({"options": ["--llm-traffic=all"]}, "--llm-traffic all"),
     ({"options": ["--token-proxy", "--git-token-file", "https://git.example.org=/home/u/.config/tok"]},
      "--git-token-file"),
+    # The launcher's own word to a team's member (review 24h: sandbox-ai's presets refuse it, the app's took it)
+    ({"options": ["--team-member", "web"]}, "--team-member"),
 ])
 def test_imports_are_checked_and_secrets_refused(tmp_path, change, reason):
     sai = backend.SandboxAI()

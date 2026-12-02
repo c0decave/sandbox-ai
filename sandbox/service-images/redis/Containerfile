@@ -1,0 +1,12 @@
+# Redis 7.4.5 (the official Alpine image) for the presets with a cache: a Redis beside the agent
+#
+# Build it once: sandbox-ai images build-image redis --builtin redis (the start offers it). Nothing is added to the
+# image: the FROM below names an exact release (Redis 7.4.5 on Alpine, released 2025-07), which images build-image pulls
+# once and records pinned by the digest it got. Like every image of yours it is marked UNCHECKED: sandbox-ai has not
+# reviewed Redis's image.
+#
+# As a service (--service cache:image=redis,port=6379,user=999:1000,data=/data) it runs beside the agent in the
+# sandbox's pod: no capabilities, a read-only root, user 999:1000 (the redis user of this Alpine image), its data in
+# memory, its network the sandbox's.
+FROM docker.io/library/redis:7.4.5-alpine
+USER 999:1000

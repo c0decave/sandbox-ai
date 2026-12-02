@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
+import threading
 
 from PySide6.QtCore import QByteArray, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
@@ -50,6 +51,19 @@ def source(name):
                 text = ""
         _sources[name] = text
     return text
+
+
+def warm():
+    """Every drawing's file read into the cache by a thread of its own (a file read lets the others go on): the Board's
+    first paint finds them there instead of reading each one as it asks for the kind's icon (~10 ms, more on a cold
+    disk). The start of the app calls it; what it reads is what source() reads."""
+    def read():
+        try:
+            for path in sorted(FOLDER.glob("*.svg")):
+                source(path.stem)
+        except OSError:
+            pass  # (the ones not read are read when asked for)
+    threading.Thread(target=read, name="board-icons", daemon=True).start()
 
 
 def name_of(kind):

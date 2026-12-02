@@ -69,6 +69,26 @@ def test_a_service_whose_optional_value_is_left_empty_is_left_out(sai):
     assert B.placeholders(board) == []
 
 
+def test_an_optional_value_left_empty_takes_only_its_own_other_option(sai):
+    """A preset's optional MCP server left empty (firmware-iot's and software-analysis' Ghidra, 0.2.9): its own
+    --mcp-mount goes with it, the other options of the part Other options stay. Before, the part's whole list went for
+    one token of it - binwalk lost the preset's folder (--mcp-mount binwalk:/work=FOLDER:ro) and read the workspace."""
+    board = B.from_argv(sai, "claude", ["--mcp", "binwalk", "--mcp-mount", "binwalk:/work=/srv/firmware:ro",
+                                        "--mcp", "<text:ghidra>", "--mcp-mount", "<text:ghidra>:/work=/srv/firmware:ro"])
+    assert "--mcp-mount" in board.extra, "the Board keeps --mcp-mount on the part Other options"
+    B.drop(board, ["<text:ghidra>"])
+    assert board.extra == ["--mcp-mount", "binwalk:/work=/srv/firmware:ro"]
+    assert [node.props["name"] for node in board.of_kind("mcp")] == ["binwalk"]
+    assert B.placeholders(board) == []
+    # the part goes when its last option went (as before), and stays untouched when none of its tokens is meant
+    alone = B.from_argv(sai, "claude", ["--mcp-mount", "<text:ghidra>:/work=/srv/firmware:ro"])
+    B.drop(alone, ["<text:ghidra>"])
+    assert alone.first("other") is None and alone.extra == []
+    kept = B.from_argv(sai, "claude", ["--mcp-mount", "binwalk:/work=/srv/firmware:ro"])
+    B.drop(kept, ["<text:ghidra>"])
+    assert kept.extra == ["--mcp-mount", "binwalk:/work=/srv/firmware:ro"]
+
+
 def test_a_service_always_names_its_image(sai):
     """2026-11-15, live: a service without image= silently took its name as its image, which confused the user. The
     board writes image= always, even when it is the name; a part with no image yet names its own (the launcher's
@@ -356,7 +376,7 @@ def test_a_containerfile_build_asks_for_network_and_for_a_review_of_an_agent_wri
     try:
         i18n.set_language("de")
         german = images_page.BuildImageDialog(page, [], local=True, writable=writable)
-        assert "Netzwerk dieses Computers" in german.network.text() and "kein Netzwerk" in german.network_note.text()
+        assert "Netzwerk dieses Rechners" in german.network.text() and "kein Netzwerk" in german.network_note.text()
         german.deleteLater()
     finally:
         i18n.set_language("en")
@@ -372,5 +392,5 @@ def test_a_variant_on_your_image_is_marked_in_the_list(qapp, sai, monkeypatch):
     page.show_images([{"agent": "claude", "variant": True, "target": "pyv", "present": True,
                        "image": "localhost/claude-sandbox-pyv:latest", "base_image": "py"}])
     shown = [(page.images.item(0, c).text(), page.images.item(0, c).toolTip()) for c in range(page.images.columnCount())]
-    assert any("on your image py (UNCHECKED)" in text or "on your image py (UNCHECKED)" in tip for text, tip in shown)
+    assert any("based on your image py (UNCHECKED)" in text or "based on your image py (UNCHECKED)" in tip for text, tip in shown)
     page.deleteLater()

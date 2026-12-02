@@ -74,7 +74,7 @@ def review_detail(review, change):
              f"{tr('Why it matters')}: {printable(change.get('why'))}",
              f"{tr('Decision')}: {decision_text(change)}"]
     if not change.get("restorable"):
-        lines.append(tr("Restore: not possible here - {why}; the start's checkpoint may have it (Sessions > "
+        lines.append(tr("Restore: not possible here - {why}; the start's checkpoint may have it (Sessions › "
                         "Checkpoints…)", why=printable(change.get("why_not") or tr("no before-state recorded"))))
     lines.append("")
     lines += [printable(line) for line in change.get("diff") or []]
@@ -268,7 +268,7 @@ class WorkspaceReviewView(QWidget):
 
 def seen_text(entry):
     if not entry.get("seen"):
-        return tr("not seen since")
+        return tr("not seen since it was pinned")
     if entry.get("differs"):
         return tr("{time}: {count} differ", time=short_time(entry["seen"]), count=entry["differs"])
     return tr("{time}: as pinned", time=short_time(entry["seen"]))

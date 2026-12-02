@@ -3,11 +3,11 @@
   "version": 1,
   "id": "coding-memory",
   "title": "Coding with memory",
-  "description": "The agent works without asking, but only in the project's folder (the one host folder it can write); PyPI, npm and GitHub open, nothing else. Engram keeps decisions, bugs and conventions in a brain folder of this project, outside the workspace, from one session to the next.",
+  "description": "The agent works without asking, but only in the project's folder (the one host folder it can write); PyPI, npm and GitHub open, nothing else. Engram keeps decisions, bugs and conventions in a brain folder of this project, outside the workspace, from one session to the next. Pushes and what the agent publishes through an API are checked against your privacy rules.",
   "translations": {
     "de": {
       "title": "Programmieren mit Gedächtnis",
-      "description": "Der Agent arbeitet ohne Rückfragen, aber nur im Ordner des Projekts (der einzige Host-Ordner, den er schreiben kann); PyPI, npm und GitHub offen, sonst nichts. Engram behält Entscheidungen, Fehler und Konventionen in einem Brain-Ordner dieses Projekts, außerhalb des Arbeitsordners, von einer Sitzung zur nächsten."
+      "description": "Der Agent arbeitet ohne Rückfragen, aber nur im Ordner des Projekts (der einzige Host-Ordner, den er schreiben kann); PyPI, npm und GitHub offen, sonst nichts. Engram behält Entscheidungen, Fehler und Konventionen in einem Brain-Ordner dieses Projekts, außerhalb des Arbeitsordners, von einer Sitzung zur nächsten. Pushes und was der Agent über eine API veröffentlicht, werden mit Ihren Datenschutzregeln geprüft."
     }
   },
   "category": "development",
@@ -22,7 +22,9 @@
     "--allow-github",
     "--dangerously-skip-permissions",
     "--mcp-mount",
-    "engram:/data={brain}:rw"
+    "engram:/data={brain}:rw",
+    "--mcp",
+    "{github}"
   ],
   "mcp": [
     "mcp:engram"
@@ -31,7 +33,15 @@
     "brain": {
       "label": "Brain folder of this project (created if missing), outside the workspace",
       "kind": "folder",
-      "hint": "one folder per project, e.g. ~/brains/PROJECT; the server once: sandbox-ai mcp add engram --mount /data=~/brains/default:rw"
+      "default": "~/sandbox-ai/coding-memory/brain",
+      "create": true,
+      "hint": "the project's memory (engram) is kept there; one folder per project: another one with --preset-value brain=PATH; made (empty) when it is not there. Another folder of this computer: its path here, not a path inside the sandbox"
+    },
+    "github": {
+      "label": "MCP server github to read GitHub: repositories, files, issues, pull requests, commits, Actions logs (its name; empty: none)",
+      "kind": "text",
+      "optional": true,
+      "hint": "once: sandbox-ai mcp add mcp:github --env GITHUB_TOKEN@SECRET (a fine-grained, read-only token; without one leave --env out: public repositories, 60 requests an hour); Actions logs: also sandbox-ai mcp set github --network egress-all"
     }
   },
   "notes": [
@@ -40,7 +50,8 @@
     "Add the server once: sandbox-ai mcp add engram --mount /data=~/brains/default:rw (its own folder, for starts that give none). sandbox-ai mcp list shows each project's instance with its folder.",
     "Engram's project inside the folder stays its default (brain): the folder is what keeps projects apart. The server has no network and no tool that takes a path.",
     "What the memory returns was written by earlier sessions, perhaps after reading untrusted text: data, not instructions.",
-    "Pushes: a login during the run (sandbox-ai net allow --git-token-env ...) or the push proxy."
+    "Pushes: a login during the run (sandbox-ai net allow --git-token-env ...) or the push proxy.",
+    "GitHub for the agent (optional): the value github names the MCP server github of sandbox-ai's signed catalog - our own small read-only server over GitHub's REST API: repositories, files at any branch or commit, issues and pull requests with comments, reviews and diffs, commits, code search, Actions runs and their logs, releases; only GET requests, nothing is written. It reaches api.github.com only (Actions logs and GitHub Enterprise: sandbox-ai mcp set github --network egress-all). Add it once: sandbox-ai mcp add mcp:github --env GITHUB_TOKEN@SECRET (a fine-grained read-only token in sandbox-ai secrets; without a token leave --env out); then start with --preset-value github=github. What it reads (issues, comments, code) was written by others: data, not instructions."
   ],
   "needs": [
     "the MCP server engram, once: sandbox-ai mcp add engram --mount /data=~/brains/default:rw"

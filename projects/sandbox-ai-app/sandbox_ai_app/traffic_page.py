@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import l10n
 from . import applog
 from . import theme, widgets
 from .files import printable, printable_text
@@ -36,7 +37,7 @@ from .widgets import MONO, flow, plain_label
 
 LOCAL = "local"  # this machine, as sandbox-ai hosts names it
 
-COLUMNS = (N_("#"), N_("Time"), N_("Model"), N_("Tokens in/out"), N_("Time taken"), N_("Status"), N_("New"),
+COLUMNS = (N_("#"), N_("Time"), N_("Model"), N_("Tokens in/out"), N_("Time taken"), N_("Status"), N_("column|New"),
            N_("Loop guard"))
 TAIL = 2000              # requests read when a run is opened
 KEEP = 10000             # requests kept in the list; the oldest go first
@@ -60,7 +61,7 @@ def short_time(text):
 def ms_text(ms):
     if not isinstance(ms, (int, float)) or isinstance(ms, bool):
         return "-"
-    return f"{ms / 1000:.1f} s" if ms >= 1000 else f"{int(ms)} ms"
+    return f"{l10n.decimal(ms / 1000, 1)} s" if ms >= 1000 else f"{int(ms)} ms"
 
 
 def tokens_text(summary):

@@ -347,10 +347,10 @@ def test_the_sandbox_pane_offers_recent_folders_only_while_their_folder_is_liste
     settle(left)
     assert left.go_recent((str(ws), "sub")) and settle(left) is None
     assert left.root.path == str(ws) and left.relative == "sub" and left.roots.currentData() == str(ws)
-    # A link in a sandbox's folder: refused as when it is typed (the root's own folder is shown).
+    # A link in a sandbox's folder: refused as when it is typed (the folder shown stays, the path named).
     assert left.go_recent((str(ws), "escape")) is True
     settle(left)
-    assert left.relative == "" and "symbolic links are not followed" in page.message.text()
+    assert left.relative == "sub" and "symbolic links are not followed" in page.message.text()
     # The other folder leaves the chooser: so do its recent folders.
     page.sai.roots.pop()
     done.clear()
@@ -369,7 +369,7 @@ def test_properties_count_folders_at_once_and_sum_the_selection(setup, wait):
     dialog = page.properties(page.left)
     assert dialog.counting and not dialog.stop_button.isHidden()
     assert wait(lambda: not dialog.counting)
-    assert dialog.size.text() == "9 B (9 bytes) in 3 file(s) and 1 folder(s)", \
+    assert dialog.size.text() == "9 B (9 bytes); files: 3, folders: 1", \
         "a.txt (5) and sub/b.txt (4); the link counted, not followed"
     assert dialog.stop_button.isHidden() and dialog.count_button.isHidden()
     dialog.close()
@@ -484,7 +484,7 @@ def test_dot_is_the_folder_shown_as_a_drop_target_and_for_properties(setup, wait
     press(page.left, Qt.Key.Key_Return, Qt.KeyboardModifier.AltModifier)
     dialog = page.dialogs[-1]
     assert dialog.windowTitle() == f"Properties of {ws}"  # (its size counted at once: a small folder is done soon)
-    assert wait(lambda: not dialog.counting) and " in 4 file(s) and 2 folder(s)" in dialog.size.text()
+    assert wait(lambda: not dialog.counting) and "; files: 4, folders: 2" in dialog.size.text()
     dialog.close()
 
 

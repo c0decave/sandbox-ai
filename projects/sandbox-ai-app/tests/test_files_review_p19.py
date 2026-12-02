@@ -165,8 +165,8 @@ def test_a_report_of_moved_and_kept_items_names_both(qapp, setup):
     moved = files.Result(files=2, directories=1, bytes=10, moved=True)
     kept = files.Result(files=1, directories=1, bytes=5, kept="The source was kept: 1 item(s) were not copied.")
     lines = page.report([moved, kept], [], moved=True)
-    assert "moved" in lines[0] and "2 file" in lines[0], lines
-    assert "1 file" in lines[1] and "copied" in lines[1] and "moved" not in lines[1], lines
+    assert "moved" in lines[0] and "files: 2" in lines[0], lines
+    assert "files: 1" in lines[1] and "copied" in lines[1] and "moved" not in lines[1], lines
 
 
 # -- a cut whose paste was not done --

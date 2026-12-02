@@ -349,6 +349,16 @@
         }
         return lines.join("\n");
       },
+      // The last ROWS rows of the screen (the app looks for a question an agent waits for an answer to there).
+      tail: function (rows) {
+        const buffer = term.buffer.active;
+        const lines = [];
+        for (let i = Math.max(0, buffer.length - (term.rows || rows)); i < buffer.length; i++) {
+          const line = buffer.getLine(i);
+          lines.push(line ? line.translateToString(true) : "");
+        }
+        return lines.join("\n");
+      },
       type: function (text) {
         if (typeof term.input === "function") {
           term.input(text, true);

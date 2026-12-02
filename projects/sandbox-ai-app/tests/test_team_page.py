@@ -74,7 +74,7 @@ def test_a_team_its_board_and_every_action(qapp, sai, monkeypatch, host):
     assert sai.asked[-1] == (host, ("team", "list")) and cells(page.table) == ["review"]
     page.table.selectRow(0)
     assert sai.asked[-1] == (host, ("team", "show", "--json", "--", "review"))
-    assert cells(page.members) == ["review-claude", "review-codex"] and cells(page.members, 1) == ["leads", "member"]
+    assert cells(page.members) == ["review-claude", "review-codex"] and cells(page.members, 1) == ["lead", "member"]
     assert cells(page.board, 4) == ["write the tests\\x1b[2J", "and the docs"], "a member's text is shown printable"
     assert cells(page.board, 3) == ["done", "open"]
     page.attach()
@@ -92,7 +92,7 @@ def test_a_team_its_board_and_every_action(qapp, sai, monkeypatch, host):
     page.stop()
     page.delete()
     assert [t for t, _, _ in widgets.SHOWN[-2:]] == ["Stop", "Delete"]
-    assert "their HOMEs and the board are removed" in widgets.SHOWN[-1][1]
+    assert "their HOMEs and the task board are removed" in widgets.SHOWN[-1][1]
     assert not [a for h, a in sai.asked if a[:2] in (("team", "stop"), ("team", "delete"))]
     monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
     page.stop()

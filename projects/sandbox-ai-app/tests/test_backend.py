@@ -549,6 +549,22 @@ def test_what_was_allowed_always_is_listed_and_forgotten(sai, tmp_path):
     assert sai.forget_remembered("--x", "pypi.org")[0] == 2
 
 
+def test_an_mcp_servers_request_allowed_always_is_listed_and_forgotten(sai, tmp_path):
+    """MCP 2026 (docs/design/mcp-protocol-2026.md): "Always allow" of a server's request is remembered for the
+    project (mcp:SERVER:METHOD[@HOST]); Remembered lists it, Forget takes it back (sandbox-ai approvals forget)."""
+    approvals = sai.module("approvals")
+    if "mcp_request" not in approvals.remember.__code__.co_varnames:
+        pytest.skip("this sandbox-ai remembers no MCP server requests")
+    project = tmp_path / "project"
+    project.mkdir()
+    entry = "mcp:bank:elicitation/create@login.example"
+    approvals.remember(project, mcp_request=entry, details={"question": "1-1-1"})
+    assert sai.remembered() == [(str(project.resolve()), entry, "mcp-request")]
+    status, out, err = sai.forget_remembered(str(project.resolve()), entry)
+    assert status == 0, err
+    assert sai.remembered() == []
+
+
 def test_question_context_resolves_names_and_finds_the_runs_connections(sai, tmp_path):
     workspace = tmp_path / "project"
     workspace.mkdir()

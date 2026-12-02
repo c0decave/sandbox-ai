@@ -334,6 +334,11 @@ def logged_in():
      ["approvals", "deny", "12-3-4", "--scope", "run"]),
     ("POST", "/api/hosts/ct1/approvals/12-3-4", {"decision": "deny", "scope": "always", "confirm": True},
      ["approvals", "deny", "12-3-4", "--scope", "always"]),
+    # one answer for every question of its kind in the run (approvals allow|deny ID --all-of-kind)
+    ("POST", "/api/hosts/ct1/approvals/12-3-4", {"decision": "allow", "scope": "run", "all_of_kind": True},
+     ["approvals", "allow", "12-3-4", "--scope", "run", "--all-of-kind"]),
+    ("POST", "/api/hosts/ct1/approvals/12-3-4", {"decision": "deny", "all_of_kind": True},
+     ["approvals", "deny", "12-3-4", "--all-of-kind"]),
     # a browser question whose link the user opened: allowed without opening a browser on that host
     ("POST", "/api/hosts/ct1/approvals/12-3-4", {"decision": "allow", "scope": "once", "no_open": True},
      ["approvals", "allow", "12-3-4", "--scope", "once", "--no-open"]),
@@ -521,11 +526,13 @@ def logged_in():
     # management: rename, a start's history, gc (preview, then confirmed), untaint, answers given before
     ("POST", "/api/hosts/ct1/starts/web/rename", {"new": "web-2"}, ["rename", "web", "web-2"]),
     ("GET", "/api/hosts/ct1/starts/web/history", None, ["list", "--history", "web", "--json"]),
+    ("GET", "/api/hosts/ct1/starts/web/why", None, ["why", "web"]),
     ("GET", "/api/hosts/ct1/gc", None, ["gc", "--dry-run", "--json"]),
     ("GET", "/api/hosts/ct1/gc/30", None, ["gc", "--dry-run", "--json", "--older-than=30"]),
     ("POST", "/api/hosts/ct1/gc", {"older_than": 30, "confirm": True}, ["gc", "--json", "--older-than=30"]),
     ("POST", "/api/hosts/ct1/gc", {"older_than": None, "confirm": True}, ["gc", "--json"]),
     ("POST", "/api/hosts/ct1/net/web/untaint", {"confirm": True}, ["net", "untaint", "web"]),
+    ("POST", "/api/hosts/ct1/net/web/resume-writes", {"confirm": True}, ["net", "resume-writes", "web"]),
     ("POST", "/api/hosts/ct1/approvals/12-3-4", {"decision": "allow", "scope": "always", "confirm": True},
      ["approvals", "allow", "12-3-4", "--scope", "always"]),
     ("GET", "/api/hosts/ct1/approvals-history", None, ["approvals", "history"]),
@@ -877,6 +884,8 @@ def test_each_action_is_one_fixed_command(logged_in, method, path, data, args):
     ("POST", "/api/hosts/ct1/kits/team/remove-plugin", {"plugin": "egm@sandbox-ai", "confirm": "true"}, 400),
     ("POST", "/api/hosts/ct1/net/web/untaint", {}, 400),
     ("POST", "/api/hosts/ct1/net/--all/untaint", {"confirm": True}, 400),
+    ("POST", "/api/hosts/ct1/net/web/resume-writes", {}, 400),
+    ("POST", "/api/hosts/ct1/net/--all/resume-writes", {"confirm": True}, 400),
     ("POST", "/api/hosts/ct1/gc", {}, 400),
     ("POST", "/api/hosts/ct1/gc", {"older_than": -1, "confirm": True}, 400),
     ("POST", "/api/hosts/ct1/gc", {"older_than": "--dry-run", "confirm": True}, 400),
@@ -1499,9 +1508,13 @@ def test_static_files_only_the_listed_ones(logged_in):
     svc = logged_in.svc
     status, headers, body = svc.handle("GET", "/", {"Host": "localhost:8443"}, b"", "192.0.2.1")
     assert status == 200 and b"/static/app.js" in body and dict(headers)["Content-Type"].startswith("text/html")
-    for path in ("/static/app.js", "/static/i18n.js", "/static/app.css", "/static/themes.json", "/static/icon.svg"):
+    for path in ("/static/app.js", "/static/i18n.js", "/static/app.css", "/static/themes.json", "/static/icon.svg",
+                 "/static/lang/pl.js", "/static/lang/fi.js"):
         assert svc.handle("GET", path, {"Host": "localhost:8443"}, b"", "192.0.2.1")[0] == 200, path
-    for path in ("/static/../webui.py", "/static/webui.py", "/static/vendor/../../hosts.py", "/etc/passwd"):
+    assert dict(svc.handle("GET", "/static/lang/pl.js", {"Host": "localhost:8443"}, b"", "192.0.2.1")[1])[
+        "Content-Type"].startswith("text/javascript")
+    for path in ("/static/../webui.py", "/static/webui.py", "/static/vendor/../../hosts.py", "/etc/passwd",
+                 "/static/lang/xx.js", "/static/lang/../webui.py", "/static/lang/", "/static/lang/pl.py"):
         assert svc.handle("GET", path, {"Host": "localhost:8443"}, b"", "192.0.2.1")[0] == 404, path
     themes = json.loads((ROOT / "sandbox/web/themes.json").read_text())["themes"]
     assert {"light", "dark", "hacker"} <= set(themes) and all("colors" in t for t in themes.values())
@@ -2464,6 +2477,11 @@ CONFIRM_CASES = {
                                                          "confirm": True},
                         ["net", "allow", "web", "--allow-shared-wildcard=*.blob.core.windows.net"]),
     "net-untaint": ("POST", "/api/hosts/ct1/net/web/untaint", {}, ["net", "untaint", "web"]),
+    "net-resume-writes": ("POST", "/api/hosts/ct1/net/web/resume-writes", {}, ["net", "resume-writes", "web"]),
+    # a laxer security mode for a running start (its dry run, a read, says it is one), and a restart with a mode
+    "mode-laxer": ("POST", "/api/hosts/ct1/mode/web", {"mode": "low"}, ["mode", "web", "low", "--yes", "--json"]),
+    "mode-restart": ("POST", "/api/hosts/ct1/mode/web", {"mode": "high", "restart": True},
+                     ["mode", "web", "high", "--yes", "--restart", "--json"]),
     "workspace-writable": ("POST", "/api/hosts/ct1/workspaces/web", {"directory": "/home/u/src", "read_only": False},
                            ["workspace", "add", "web", "/home/u/src"]),
     "workspace-force": ("POST", "/api/hosts/ct1/workspaces/web/remove", {"workspace": "other", "force": True},
@@ -2493,6 +2511,17 @@ CONFIRM_CASES = {
                     ["kits", "detach", "web", "fresh", "--json"]),
     "agent-restart": ("POST", "/api/hosts/ct1/starts/web/agent-restart", {},
                       ["kits", "restart-agent", "web", "--json"]),
+    "agents-add": ("POST", "/api/hosts/ct1/starts/web/agents", {"agent": "codex"},
+                   ["agents", "add", "--json", "--", "web", "codex"]),
+    "browser-start": ("POST", "/api/hosts/ct1/starts/web/browser", {"kind": "chromium"},
+                      ["browser", "start", "--json", "--", "web", "chromium"]),
+    "service-add": ("POST", "/api/hosts/ct1/starts/web/services", {"spec": "db:image=postgres,port=5432"},
+                    ["service", "add", "--json", "--", "web", "db:image=postgres,port=5432"]),
+    "team-from-session": ("POST", "/api/hosts/ct1/starts/web/team", {}, ["team", "from-session", "--json", "--", "web"]),
+    "team-member-add": ("POST", "/api/hosts/ct1/teams/crew/members", {"agent": "codex"},
+                        ["team", "add-member", "--no-login-question", "--json", "--", "crew", "codex"]),
+    "team-member-remove": ("POST", "/api/hosts/ct1/teams/crew/members/remove", {"member": "codex"},
+                           ["team", "remove-member", "--json", "--", "crew", "codex"]),
     "mcp-attach": ("POST", "/api/hosts/ct1/mcp/files/attach", {"start": "web"},
                    ["mcp", "attach", "files", "web", "--json"]),
     "mcp-restart": ("POST", "/api/hosts/ct1/mcp/files/attach", {"start": "web", "restart": True},
@@ -2512,6 +2541,16 @@ CONFIRM_CASES = {
     "mcp-stop": ("POST", "/api/hosts/ct1/mcp/files/stop", {}, ["mcp", "stop", "files"]),
     "mcp-update": ("POST", "/api/hosts/ct1/mcp-update", {"names": ["files"]},
                    ["mcp", "update", "files", "--json", "--yes"]),
+    # what runs and has an update (sandbox-ai outdated, mcp restart, the modes of what runs)
+    "mcp-instance-restart": ("POST", "/api/hosts/ct1/mcp/files/restart", {"older": True},
+                             ["mcp", "restart", "files", "--json", "--older"]),
+    # a target released for a running server (sandbox-ai mcp allow; tests/test_web_mcp_targets.py)
+    "mcp-allow": ("POST", "/api/hosts/ct1/mcp/files/allow", {"kind": "tcp", "value": "10.0.0.5:22"},
+                  ["mcp", "allow", "files", "--allow-tcp=10.0.0.5:22", "--json"]),
+    "outdated-update": ("POST", "/api/hosts/ct1/outdated", {"update": True},
+                        ["outdated", "--update", "--yes", "--json"]),
+    "outdated-mode": ("POST", "/api/hosts/ct1/outdated-mode", {"category": "toolchain", "mode": "auto"},
+                      ["defaults", "set", "toolchain_update_mode", "auto"]),
     "mcp-detach": ("POST", "/api/hosts/ct1/starts/web/mcp-live/remove", {"server": "files"},
                    ["mcp", "detach", "files", "web", "--live", "--json"]),
     "mcp-unsigned": ("POST", "/api/hosts/ct1/mcp", {"entry": "hub:binwalk", "unsigned": True},
@@ -2588,15 +2627,19 @@ CONFIRM_CASES = {
                  ["mcp", "copy", "files", "--from", "local", "--to", "ct1", "--json"]),
     # a running start may spend more than its budgets (sandbox-ai spend raise)
     "spend-raise": ("POST", "/api/hosts/ct1/spend/web/raise", {"usd": "5"}, ["spend", "raise", "web", "5"]),
+    "dns-lists-allow": ("POST", "/api/hosts/ct1/dns-lists/allow", {"names": ["ads.example.com"], "everywhere": True},
+                        ["dns-lists", "allow", "ads.example.com", "--everywhere"]),
 }
 # The actions whose command runs on this machine, not on the host they are about.
 RUN_HERE = {"host-install", "host-uninstall", "mcp-copy"}
 READS = (["defaults", "show", "--json"], ["limits", "web", "--show", "--json"], ["secrets", "list"],
          ["publish-logins", "list", "--json"], ["identities", "show", "--json", "work"], ["mcp", "list", "--json"],
-         ["llm", "show", "gw", "--json"])
+         ["llm", "show", "gw", "--json"], ["mode", "web", "low", "--dry-run", "--json"])
 # The POST routes that end, remove or weaken nothing (each of the others names its NEEDS_CONFIRM actions): a new route
 # has to be put here or in the table, deliberately.
-SAFE_POSTS = {r"/api/hosts", r"/api/hosts-status", r"/api/hosts/(?P<host>[^/]+)/test",
+SAFE_POSTS = {r"/api/hosts/(?P<host>[^/]+)/dns-lists/enable", r"/api/hosts/(?P<host>[^/]+)/dns-lists/disable",
+              r"/api/hosts/(?P<host>[^/]+)/dns-lists/sync", r"/api/hosts/(?P<host>[^/]+)/dns-lists/mute",
+              r"/api/hosts/(?P<host>[^/]+)/dns-lists/forget", r"/api/hosts", r"/api/hosts-status", r"/api/hosts/(?P<host>[^/]+)/test",
               r"/api/hosts/(?P<host>[^/]+)/fix-plan",  # (what a start lacks: read only, nothing is made)
               # (mcp check: each server started as a start would, asked for its tools, stopped again if the check
               # started it - nothing ends that was running, nothing is removed or weakened)
@@ -2609,6 +2652,10 @@ SAFE_POSTS = {r"/api/hosts", r"/api/hosts-status", r"/api/hosts/(?P<host>[^/]+)/
               r"/api/hosts/(?P<host>[^/]+)/llm/(?P<name>[^/]+)/check",
               r"/api/hosts/(?P<host>[^/]+)/vpn/(?P<name>[^/]+)/check", r"/api/hosts/(?P<host>[^/]+)/kits",
               r"/api/hosts/(?P<host>[^/]+)/devices/(?P<name>[^/]+)/remove",
+              # an agent added while it runs ended again: it narrows (agents remove)
+              r"/api/hosts/(?P<host>[^/]+)/starts/(?P<name>[^/]+)/agents/remove",
+              # a service added while it runs taken out again: it narrows (service remove)
+              r"/api/hosts/(?P<host>[^/]+)/starts/(?P<name>[^/]+)/services/remove",
               # Keep records a decision and writes no file; show only reads
               r"/api/hosts/(?P<host>[^/]+)/workspace-review/keep", r"/api/hosts/(?P<host>[^/]+)/mcp-tools/show"} | {
     r"/api/hosts/(?P<host>[^/]+)" + tail for tail in (
@@ -2643,6 +2690,10 @@ def confirming(logged_in):
                                                                                 "user": "u", "secret": "S"}],
                                                                        "publish": []}), "")
     logged_in.runner.answers[("mcp", "list")] = (0, json.dumps([{"name": "files"}]), "")
+    # (sandbox-ai mode web low --dry-run: laxer than its medium, so the change is asked first)
+    logged_in.runner.answers[("mode", "web", "low", "--dry-run")] = (0, json.dumps({
+        "was": "medium", "mode": "low", "confirm": True, "refused": None,
+        "opens": [{"kind": "hosts", "values": ["pypi.org"], "text": "HTTPS to pypi.org"}]}), "")
     logged_in.runner.answers[("board", "import")] = (0, json.dumps({"problems": [], "board": "demo"}), "")
     return logged_in
 
@@ -2736,6 +2787,10 @@ def test_what_weakens_nothing_needs_no_confirmation(confirming):
     ({"package_min_age_days": 30}, "package_min_age_days", None, True),
     ({"package_min_age_days": 0}, "package_min_age_days", None, False),
     ({"package_min_age_days": 3}, "package_min_age_days", 3, False),
+    # decide: an allow of a kind that was not allowed passes more without a question; ask and deny do not
+    ({}, "decide", {"pushes": "allow"}, True), ({"decide": {"pushes": "allow"}}, "decide", {"pushes": "allow"}, False),
+    ({"decide": {"pushes": "deny"}}, "decide", {"pushes": "allow", "young-packages": "deny"}, True),
+    ({}, "decide", {"pushes": "deny", "young-packages": "ask"}, False), ({"decide": {"pushes": "allow"}}, "decide", None, False),
     # what the logs keep of reads and downloads: no protection either way
     ({}, "file_reads", "off", False), ({"file_reads": "files"}, "file_reads", None, False),
     ({}, "connection_bodies", "all", False), ({"connection_bodies": "all"}, "connection_bodies", "text", False),
@@ -2745,6 +2800,9 @@ def test_what_weakens_nothing_needs_no_confirmation(confirming):
     # the subnet: any change of the network of every later start
     ({}, "subnet", "10.9.0.0/24", True), ({"subnet": "10.9.0.0/24"}, "subnet", None, True),
     ({"subnet": "10.9.0.0/24"}, "subnet", "10.9.0.0/24", False),
+    # privacy_rules: your own rules gone, or another folder in their place; a first one is no step down
+    ({}, "privacy_rules", "/home/u/not-public", False), ({"privacy_rules": "/a"}, "privacy_rules", None, True),
+    ({"privacy_rules": "/a"}, "privacy_rules", "/b", True), ({"privacy_rules": "/a"}, "privacy_rules", "/a", False),
 ])
 def test_a_default_is_lowered_by_any_step_down_from_what_the_host_has(logged_in, now, key, value, lowers):
     """W3: compared with `defaults show` on that host: mode lax < low < medium < high < paranoid, telemetry off <
@@ -3815,7 +3873,7 @@ const cell = (r, cls) => r.all().find(n => (n.className || "").split(" ").includ
   result.sameRow = row("local 1-1") === kept;
   result.background = calls.filter(c => c.method === "GET").map(c => [c.path, c.headers["X-Background"] || null]);
   // Allow answers at once (no question in the row, not for "always" either); the note says it, with Undo
-  button(kept, "Always, also for later sessions").fire("click"); await settle();
+  button(kept, "Allow always").fire("click"); await settle();
   result.asked = Boolean(kept.all().find(n => n.className === "confirm"));
   result.postedAtOnce = calls.filter(c => c.method === "POST").length;
   const note = main.all().find(n => (n.className || "").includes("approval-note"));
@@ -3896,8 +3954,9 @@ def test_the_approvals_table_is_kept_between_polls(tmp_path):
                               "https://login.example.org/device?code=1"]
     assert result["badLink"] is False, "a javascript: URL is no link, and offers no Allow of any kind"
     assert "not opened anywhere" in result["badText"]
-    labels = [["once", "Allow once"], ["run", "Always allow"], ["always", "Always, also for later sessions"]]
-    assert result["options"] == [[[*l, False] for l in labels],
+    labels = [["once", "Allow once"], ["run", "Allow for this run"], ["always", "Allow always"]]
+    # (a connection's first answer is Allow for this run, primary - user 2026-11-27; a page to open keeps once first)
+    assert result["options"] == [[[*labels[1], False], [*labels[0], False], [*labels[2], False]],
                                  [["once", "Open here and allow", False], [*labels[1], True], [*labels[2], True]],
                                  []], "one button per scope; what the question cannot get is off; a bad link has none"
     assert not result["selects"], "no scope box any more: one button per scope (user 2026-11-19)"
@@ -3910,9 +3969,9 @@ def test_the_approvals_table_is_kept_between_polls(tmp_path):
     assert result["background"][:2] == [["/api/approvals", None], ["/api/approvals/all", "1"]], \
         "the page's own load counts; every state is read in the background"
     assert not result["asked"] and result["postedAtOnce"] == 1, "no question first: the click answers"
-    assert "Always allowed, also for later sessions: connect to pypi.org:443" in result["note"] and result["undo"]
+    assert "Allowed always (this project, later starts too): connect to pypi.org:443" in result["note"] and result["undo"]
     assert "Allow always: pypi.org" in result["note"], "an always says what it keeps"
-    assert result["browserButtons"] == ["Open here and allow", "Always allow", "Always, also for later sessions",
+    assert result["browserButtons"] == ["Open here and allow", "Allow for this run", "Allow always",
                                         "Deny for this run", "Deny once"], "never a plain Allow (it opens there)"
     assert result["opened"] == [["https://login.example.org/device?code=1", "_blank", "noopener,noreferrer"]]
     assert result["denyLabels"] == ["run", "once"], "the Deny button says what it does"
@@ -3965,13 +4024,13 @@ const row = (k) => rows().find(r => key(r) === k);
   result.timedOutButtons = row("local 1-2").all().filter(n => n.tagName === "button").map(b => b.textContent);
   tabs().find(t => t.textContent.startsWith("Refused")).fire("click");
   result.refusedButtons = row("local 1-4").all().filter(n => n.tagName === "button").map(b => b.textContent);
-  button(row("local 1-4"), "Always allow").fire("click"); await settle();
+  button(row("local 1-4"), "Allow for this run").fire("click"); await settle();
   tabs().find(t => t.textContent.startsWith("Allowed (")).fire("click");
   result.allowedButtons = row("local 1-3").all().filter(n => n.tagName === "button").map(b => b.textContent);
   button(row("local 1-3"), "Ask again").fire("click"); await settle();
   // the timed-out lookup whose name has no address: a short notice that closes by itself, and the note line
   tabs().find(t => t.textContent.startsWith("Timed out")).fire("click");
-  button(row("local 1-5"), "Always allow").fire("click"); await settle();
+  button(row("local 1-5"), "Allow for this run").fire("click"); await settle();
   result.errorToast = toasts().filter(t => t.includes("has no address"));
   result.timers = vm.runInContext("__timers", context);
   result.note = main.all().find(n => (n.className || "").includes("approval-note")).textContent;
@@ -3999,16 +4058,20 @@ def test_the_approvals_tabs_every_state_answers_and_errors_in_passing(tmp_path):
     assert result["tabs"] == ["Open (1)", "Allowed (1)", "Refused (1)", "Timed out (2)", "All (5)"]
     assert result["shown"] == ["local 1-1"]
     assert result["timedOut"] == ["local 1-2", "local 1-5"]
-    assert result["timedOutButtons"] == ["Allow once", "Always allow", "Always, also for later sessions",
-                                         "Deny for this run", "Deny once", "Block always"]
-    assert result["refusedButtons"] == ["Always allow", "Always, also for later sessions", "Ask again"]
+    assert result["timedOutButtons"] == ["Allow for this run", "Allow once", "Allow always",
+                                         "Deny for this run", "Deny once", "Block always",
+                                         # Release more, last in a connection's row (a bare address: only Add a
+                                         # release… is on): tests/test_web_release_from_question.py
+                                         "All addresses of the name", "The domain and every name below it",
+                                         "Add a release…"]
+    assert result["refusedButtons"] == ["Allow for this run", "Allow always", "Ask again"]
     assert result["allowedButtons"] == ["Deny for this run", "Ask again"]
     assert ["/api/hosts/local/approvals/1-4", {"decision": "allow", "scope": "run"}] in result["posts"]
     assert ["/api/hosts/local/approvals/1-3/ask-again", {}] in result["posts"]
     assert len(result["errorToast"]) == 1 and "Not done" in result["errorToast"][0]
     assert any(1500 <= ms <= 12000 for ms in result["timers"]), result["timers"]
     assert "has no address" in result["note"]
-    assert result["bulk"][:5] == ["Allow once (2)", "Always allow (2)", "Always, also for later sessions (2)",
+    assert result["bulk"][:5] == ["Allow once (2)", "Allow for this run (2)", "Allow always (2)",
                                   "Deny for this run (2)", "Ask again (0)"]
     assert sorted(path for path, _ in result["bulkPosts"]) == ["/api/hosts/local/approvals/1-1",
                                                               "/api/hosts/local/approvals/1-2"]
@@ -4033,7 +4096,7 @@ const row = (k) => rows().find(r => key(r) === k);
       closed: "gone.example.org does not exist (Name or service not known) - nothing was opened and the question is closed" };
   };
   await vm.runInContext("pages.approvals(__main)", context); await settle();
-  button(row("local 1-7"), "Always allow").fire("click"); await settle();
+  button(row("local 1-7"), "Allow for this run").fire("click"); await settle();
   result.note = main.all().find(n => (n.className || "").includes("approval-note")).textContent;
   result.toasts = (document.getElementById("toasts") || new Node("x")).children.map(t => [t.className, t.textContent]);
   result.rows = rows().filter(r => !r.hidden).map(key);
@@ -4048,7 +4111,7 @@ def test_an_allow_that_closes_the_question_of_a_name_that_does_not_exist_is_said
     page says so in its note line and a notice that goes by itself - never as "allowed", never as an error."""
     result = run_driver(tmp_path, CLOSED_DRIVER, "closed")
     assert "Closed, not allowed: gone.example.org does not exist (Name or service not known)" in result["note"]
-    assert "Always allowed" not in result["note"]
+    assert "Allowed for this run" not in result["note"] and "Allowed always" not in result["note"]
     assert [c for c, _ in result["toasts"]] == ["toast info"], result["toasts"]
     assert result["rows"] == [], "the question is gone from the list"
 
@@ -4123,9 +4186,9 @@ const allows = (r) => r.all().filter(n => n.tagName === "button" && n.attributes
   // one click each, with its scope
   button(row("local 1-1"), "Allow once").fire("click"); await settle();
   result.notes = [main.all().find(n => (n.className || "").includes("approval-note")).textContent];
-  button(row("local 1-2"), "Always allow").fire("click"); await settle();
+  button(row("local 1-2"), "Allow for this run").fire("click"); await settle();
   result.notes.push(main.all().find(n => (n.className || "").includes("approval-note")).textContent);
-  button(row("local 1-3"), "Always, also for later sessions").fire("click"); await settle();
+  button(row("local 1-3"), "Allow always").fire("click"); await settle();
   result.notes.push(main.all().find(n => (n.className || "").includes("approval-note")).textContent);
   // keys in a focused row: r always allows, p also for later sessions; p where it is off sends nothing
   const before = calls.filter(c => c.method === "POST").length;
@@ -4134,7 +4197,7 @@ const allows = (r) => r.all().filter(n => n.tagName === "button" && n.attributes
   row("local 1-6").fire("keydown", { key: "r" }); await settle();
   row("local 1-7").fire("keydown", { key: "p" }); await settle();
   result.posts = calls.filter(c => c.method === "POST").map(c => [c.path, JSON.parse(c.body)]);
-  // an answered one: Always allow or Always, also for later sessions (off where it is kept for the run only)
+  // an answered one: Allow for this run or Allow always (off where it is kept for the run only)
   const tabs = () => main.all().filter(n => n.attributes.role === "tab");
   tabs().find(t => t.textContent.startsWith("Refused")).fire("click");
   result.past = [allows(row("local 2-1")), allows(row("local 2-2"))];
@@ -4150,33 +4213,79 @@ const allows = (r) => r.all().filter(n => n.tagName === "button" && n.attributes
 
 @pytest.mark.skipif(not shutil.which("node"), reason="needs node")
 def test_the_approvals_rows_have_one_button_per_scope(tmp_path):
-    """User 2026-11-19 (as in the app): Allow once, Always allow (this run) and Always, also for later sessions
+    """User 2026-11-19 (as in the app): Allow once, Allow for this run and Allow always
     (remembered for the project) - each its own button, one click; a scope the question cannot get is off and says
     why (a request at most for the run, a canary's alarm once); keys a, r, p; the note names the scope; an answered
     one offers the two that keep; the bulk buttons count the rows each fits."""
     result = run_driver(tmp_path, BUTTONS_DRIVER, "buttons")
     assert [[text, off] for text, off, _ in result["connect"]] == [
-        ["Allow once", False], ["Always allow", False], ["Always, also for later sessions", False]]
-    assert result["connect"][0][2].endswith("(a)") and result["connect"][1][2].endswith("(r)") \
+        ["Allow for this run", False], ["Allow once", False], ["Allow always", False]]
+    assert result["connect"][1][2].endswith("(a)") and result["connect"][0][2].endswith("(r)") \
         and result["connect"][2][2].endswith("(p)"), "each says its key"
     assert [off for _, off, _ in result["http"]] == [False, False, True]
     assert "at most for the rest of this run" in result["http"][2][2]
     assert [off for _, off, _ in result["canary"]] == [False, True, True] and "canary" in result["canary"][1][2]
-    assert result["row"] == ["a r p d", "a: allow once, r: always allow, p: always, also for later sessions, d: deny"]
+    assert result["row"] == ["a r p d", "a: allow once, r: allow for this run, p: allow always, d: deny for this run"]
     assert [note.split(":")[0] for note in result["notes"]] == [
-        "Allowed once", "Always allowed in this run (this session)", "Always allowed, also for later sessions"]
+        "Allowed once", "Allowed for this run (until this sandbox stops)", "Allowed always (this project, later starts too)"]
     assert result["offKey"] == 0, "a key of a button that is off sends nothing"
     assert result["posts"] == [["/api/hosts/local/approvals/1-1", {"decision": "allow", "scope": "once"}],
                                ["/api/hosts/local/approvals/1-2", {"decision": "allow", "scope": "run"}],
                                ["/api/hosts/local/approvals/1-3", {"decision": "allow", "scope": "always"}],
                                ["/api/hosts/local/approvals/1-6", {"decision": "allow", "scope": "run"}],
                                ["/api/hosts/local/approvals/1-7", {"decision": "allow", "scope": "always"}]]
-    assert [[text, off] for text, off, _ in result["past"][0]] == [["Always allow", False],
-                                                                   ["Always, also for later sessions", False]]
-    assert [[text, off] for text, off, _ in result["past"][1]] == [["Always allow", False],
-                                                                   ["Always, also for later sessions", True]]
-    assert result["bulk"][:5] == ["Allow once (2)", "Always allow (2)", "Always, also for later sessions (1)",
+    assert [[text, off] for text, off, _ in result["past"][0]] == [["Allow for this run", False],
+                                                                   ["Allow always", False]]
+    assert [[text, off] for text, off, _ in result["past"][1]] == [["Allow for this run", False],
+                                                                   ["Allow always", True]]
+    assert result["bulk"][:5] == ["Allow once (2)", "Allow for this run (2)", "Allow always (1)",
                                   "Deny for this run (2)", "Ask again (1)"]
+
+
+KIND_DRIVER = FAKE_DOM + r"""
+const rows = () => body.all().filter(n => n.attributes["data-id"]);
+const row = (id) => rows().find(r => r.attributes["data-id"] === id);
+const kinds = (r) => r.all().filter(n => n.tagName === "button" && n.attributes["data-all-of-kind"]).map(b => [b.attributes["data-all-of-kind"], b.textContent, "disabled" in b.attributes, b.attributes.title || ""]);
+(async () => {
+  const result = {};
+  vm.runInContext('state.me = { user: "admin", csrf: "c" }; state.page = "approvals"; state.host = "local";', context);
+  const q = (id, extra) => Object.assign({ host: "local", id, run: "r1", sandbox: "web", kind: "http", question: `download ${id}`, seconds_left: 40, max_scope: "run", state: "open" }, extra);
+  const choices = [{ decision: "allow", scope: "run", enabled: true, why: "", category: "young-packages", all_of_kind: true },
+                   { decision: "deny", scope: "run", enabled: true, why: "", category: "young-packages", all_of_kind: true }];
+  let open = [q("1-1", { category: "young-packages", kind_choices: choices }), q("1-2"),
+    q("1-3", { category: "pushes", kind_choices: [{ ...choices[0], enabled: false, why: "the administrator's policy approves at most once" }, choices[1]] })];
+  answer = (method, path) => {
+    if (method === "GET" && path === "/api/approvals") return { questions: open, errors: {} };
+    if (method === "GET" && path === "/api/approvals/all") return { questions: open, errors: {} };
+    if (method === "GET") return {};
+    open = open.filter(x => path !== `/api/hosts/local/approvals/${x.id}`);
+    return { output: "done" };
+  };
+  await vm.runInContext("pages.approvals(__main)", context); await settle();
+  result.kinds = kinds(row("1-1")); result.none = kinds(row("1-2")); result.held = kinds(row("1-3"));
+  button(row("1-1"), "Allow all of this kind in this run").fire("click"); await settle();
+  button(row("1-3"), "Deny all of this kind in this run").fire("click"); await settle();
+  result.posts = calls.filter(c => c.method === "POST").map(c => [c.path, JSON.parse(c.body)]);
+  result.note = main.all().filter(n => (n.className || "").includes("approval-note")).map(n => n.textContent);
+  console.log(JSON.stringify(result));
+})().catch(e => { console.error(e.stack); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_a_question_of_a_kind_offers_to_answer_the_whole_kind_for_the_run(tmp_path):
+    """Allow all of this kind in this run / Deny all of this kind in this run, on a question the list says is of a
+    kind (young-packages, new-packages, pushes); off, saying why, under a policy that approves once; none on a question
+    of no kind (a known malicious package, a connection); one click sends decision, scope run and all_of_kind."""
+    result = run_driver(tmp_path, KIND_DRIVER, "kinds")
+    assert [[d, text, off] for d, text, off, _ in result["kinds"]] == [
+        ["allow", "Allow all of this kind in this run", False], ["deny", "Deny all of this kind in this run", False]]
+    assert result["none"] == []
+    assert [[d, off] for d, _, off, _ in result["held"]] == [["allow", True], ["deny", False]]
+    assert "administrator's policy" in result["held"][0][3]
+    assert result["posts"] == [["/api/hosts/local/approvals/1-1", {"decision": "allow", "scope": "run", "all_of_kind": True}],
+                               ["/api/hosts/local/approvals/1-3", {"decision": "deny", "scope": "run", "all_of_kind": True}]]
+    assert any(note.startswith("Denied all of this kind for this run") for note in result["note"])
 
 
 QUESTIONS_DRIVER = FAKE_DOM + r"""
@@ -4285,7 +4394,7 @@ def test_questions_toasts_countdowns_keys_and_the_sessions_end(tmp_path):
     assert result["countdowns"] == [["local 4-1", "30 s"], ["ct1 4-2", "18 s"], ["ct1 4-3", "no time limit"],
                                     ["ct1 4-4", "33 s"], ["ct1 4-5", "no time limit"]], "a slow host's age is taken off"
     assert result["userinfo"] == [False, ["Deny once"], True], "a user part makes no link, the real host is named"
-    assert result["refused"][0] == ["Allow once", "Always allow", "Always, also for later sessions",
+    assert result["refused"][0] == ["Allow once", "Allow for this run", "Allow always",
                                     "Deny for this run", "Deny once"] and result["refused"][1] is False
     assert result["refused"][2] and result["refusedOff"] == [True, True, True], "no allow: each off, saying why"
     assert result["docs"] == ["https://docs.example.org/a@b", True, True], "an @ in the path is fine"
@@ -4631,12 +4740,13 @@ def test_the_page_splits_options_confirms_in_place_and_keeps_the_starts_table(tm
     assert result["asking"] == ["Delete web on ct1?Yes, delete itCancel", "Cancel"], "Cancel has the focus"
     assert result["cancelled"] == [True, 0], "Cancel puts back what was there, nothing is sent"
     assert result["yes"] == [[["POST", "/api/x", '{"confirm":true}']], True]
-    assert result["buttons"] == [["Attach", "Shell", "Pause", "Stop", "Network…", "Resources…", "Rename…", "Export",
-                                  "Duplicate…", "More…", "History", "Checkpoints…", "Memory…", "Session files…",
-                                  "Storage…"],
-                                 ["Stop", "Attach to…", "History"],
-                                 ["Resume", "Delete", "Rename…", "Export", "Duplicate…", "More…", "History",
-                                  "Checkpoints…", "Memory…", "Session files…", "Storage…"]], \
+    assert result["buttons"] == [["Attach", "Shell", "Pause", "Stop", "Network…", "Resources…", "Security mode…",
+                                  "Rename…", "Export",
+                                  "Duplicate…", "More…", "History", "Parts…", "Logs…", "Checkpoints…", "Memory…",
+                                  "Session files…", "Storage…"],
+                                 ["Stop", "Attach to…", "History", "Logs…"],
+                                 ["Resume", "Delete", "Rename…", "Export", "Duplicate…", "More…", "History", "Why…",
+                                  "Logs…", "Checkpoints…", "Memory…", "Session files…", "Storage…"]], \
         "an MCP server has no Pause, Network, Resources or Rename"
     assert "Stop web on ct1?" in result["stopAsk"] and "its HOME is kept" in result["stopAsk"]
     same, asking, names, polled = result["refreshed"]
@@ -4862,7 +4972,7 @@ def test_prompts_stale_rows_queued_refreshes_retired_cards_and_the_fleet(tmp_pat
     assert result["fleet"] == [["local", "local"], ["ct1", "ct1 · remote"]], "the host on every row, a remote one says so"
     assert result["badge"] == [True, False] and result["fleetAddress"] == "#starts@all"
     assert result["fleetStale"] == ["", "stale", True]
-    for part in ("First steps", "1 problem(s), 1 warning(s)", "Add a host", "Start one below"):
+    for part in ("First steps", "problems: 1, warnings: 1", "Add a host", "Start one below"):
         assert part in result["firstRun"], (part, result["firstRun"])
 
 
@@ -5250,7 +5360,7 @@ def test_the_doctor_is_readable_by_area_with_its_commands_to_copy(tmp_path):
     assert result["groupOf"] == ["Agents", "Engine", "Engine", "System", "Project", "Agents"]
     assert result["commands"] == ["podman system migrate", "sandbox-ai build claude", "sudo modprobe tun", "",
                                   "loginctl enable-linger you", "sysctl -w x=1", "apt install podman", ""]
-    assert result["summary"] == "2 problem(s), 1 warning(s), 2 fine: each says how to fix it. 2 not checked."
+    assert result["summary"] == "Problems: 2, warnings: 1, fine: 2. Each says how to fix it. 2 not checked."
     assert result["open"] == [["Engine", [["fail", "Podman"]]],
                               ["Agents", [["fail", "a check of a newer doctor"], ["warn", "Login claude"]]]]
     assert result["headings"] == ["h2", "h2"]
@@ -6531,7 +6641,7 @@ def test_round_four_of_the_page(tmp_path):
     assert result["notice"] == [None, "it failed"]
     english, german, plain, unknown = result["codes"]
     assert english == "There is no host ct9 (any more): choose another one, or add it on the page Hosts.no such host"
-    assert german.startswith("Es gibt (nicht mehr) den Host ct9") and german.endswith("no such host")
+    assert german.startswith("Den Host ct9 gibt es (nicht mehr)") and german.endswith("no such host")
     assert plain == "boom" and unknown == "x"
     assert result["guard"] == ["LLM servers on ct1"], "the doctor's late answer drew nothing"
     in_slot, board, attach = result["teamCard"]
@@ -6542,7 +6652,7 @@ def test_round_four_of_the_page(tmp_path):
                                    ["POST", "/api/hosts/ct1/teams/review/stop", {"confirm": True}]]
     assert result["teamStart"] == [{"kind": "team-start", "host": "ct1", "team": "duo", "agents": "opencode,codex",
                                     "workspace": "/srv/x", "options": '["--mode","high"]'}]
-    assert result["buildTargets"] == ["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "all", "team", "cairn", "artex", "vpn", "tor", "browser", "data"]
+    assert result["buildTargets"] == ["claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi", "all", "team", "cairn", "artex", "vpn", "tor", "browser", "torbrowser", "data"]
     ask, before = result["imageAsk"]
     assert ask.startswith("Build /home/u/t.sh of ct1 into data?") and before == 0
     assert "Remove the variant data on ct1" in result["imageRemoveAsk"]
@@ -6695,7 +6805,7 @@ const posts = () => calls.filter(c => c.method !== "GET").map(c => [c.path, JSON
   vm.runInContext('state.logsOf = null', context);
   starts = [];
   await vm.runInContext("pages.logs(__main)", context); await settle();
-  result.logsNone = [posts(), main.textContent.includes("Choose a start's project, a log directory or a project folder on ct1.")];
+  result.logsNone = [posts(), main.textContent.includes("Choose a start's project, a log folder or a project folder on ct1.")];
   // Activity: the first running start (a run by its name, a session by --session), a project path instead
   calls.length = 0; main.children = [];
   starts = [{ name: "web", kind: "session", state: "stopped", workspace: "/srv/web", directory: "/d" }, { name: "plain", kind: "run", state: "running", workspace: "/srv/plain", directory: null }];
@@ -6710,7 +6820,7 @@ const posts = () => calls.filter(c => c.method !== "GET").map(c => [c.path, JSON
   result.activityProject = posts();
   calls.length = 0; main.children = []; starts = [];
   await vm.runInContext("pages.activity(__main)", context); await settle();
-  result.activityNone = [posts(), main.textContent.includes("Choose a start, or a project, log directory or sandbox HOME on ct1.")];
+  result.activityNone = [posts(), main.textContent.includes("Choose a start, or a project, log folder or sandbox HOME on ct1.")];
   // Projects on an older host (review 5 W2): the page stays, the list's place says to update it
   calls.length = 0; main.children = [];
   answer = (method, path) => (path.endsWith("/projects") ? { __status: 409, __error: "sandbox-ai 0.1.77 on ct1 does not know wizard trust --list",
@@ -7354,6 +7464,20 @@ def test_agent_intro_is_a_default_that_lowers_nothing(logged_in):
     status, out = logged_in("POST", "/api/hosts/ct1/defaults", {"key": "agent_intro", "value": None})
     assert status == 200 and logged_in.runner.calls[-1] == ("ct1", ["defaults", "unset", "agent_intro"])
     assert any(test(["defaults", "set", "agent_intro", "false"]) for _, _, test in w.NEWER), "an older host says so"
+
+
+def test_your_privacy_rules_folder_is_a_default_an_older_host_says_it_does_not_know(logged_in):
+    """privacy_rules: set as the path given (that host checks every rule file); removing it is asked first (see the
+    lowering cases); a host older than 0.2.21 is told to update, as is privacy-check --text."""
+    status, out = logged_in("POST", "/api/hosts/ct1/defaults", {"key": "privacy_rules", "value": "/home/u/not-public"})
+    assert status == 200, out
+    assert logged_in.runner.calls[-1] == ("ct1", ["defaults", "set", "privacy_rules", '"/home/u/not-public"'])
+    status, out = logged_in("POST", "/api/hosts/ct1/defaults", {"key": "privacy_rules", "value": 7})
+    assert status == 400 and "privacy_rules is the absolute path" in out["error"]
+    gate = [entry for entry in w.NEWER if entry[2](["defaults", "set", "privacy_rules", '"/x"'])]
+    assert gate and gate[0][0] == (0, 2, 21)
+    assert any(test(["privacy-check", "--text", "-"]) for _, _, test in w.NEWER)
+    assert not any(test(["privacy-check", "/work"]) for since, _, test in w.NEWER if since == (0, 2, 21))
 
 # -- the names of a host's secrets and VPN profiles offered where a field takes one (offerNames: a <datalist>) --
 

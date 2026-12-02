@@ -6,7 +6,10 @@ an identity, a tool of the host) is a Missing: a ValueError that says what today
 fixes. One fix is a dict:
 
   id        KIND:NAME (image:claude, mcp:jadx, toolchain:go@1.24, login:codex, tool:podman)
-  kind      image, variant, mcp, mcp-update, toolchain, login, identity, kit, plugin, secret, vpn, llm, service, tool, host,
+  kind      image, variant, mcp, mcp-update, mcp-network, toolchain, login, identity, kit, plugin, secret, vpn, llm, service, tool, host,
+            value (a value of a preset that only you can say - a task, a target: manual, with the command that gives
+            it; a start on a terminal asks for it), folder (a --mount's folder that is not there: made, empty), project (the workspace's project file, which a
+            start with --no-config does not read: the start without it, the file trusted first where it is not),
             option (a change of the start's own options)
   name      the thing's name
   missing   what is not there, in words ("the image of claude (localhost/claude-sandbox:latest) is not built")
@@ -19,8 +22,9 @@ fixes. One fix is a dict:
   network   True: the fix opens network for the sandbox or a server beside it
   terminal  True: its command talks to the human (a login): run on a terminal only, its output not captured
   needed    False: the start goes on without it too (a login: the agent asks for it itself)
-  options   {"add": [words], "remove": [option names]}: a fix that changes the start's own options instead of the
-            host (add --with claude); the start goes on with them. None for every other fix
+  options   {"add": [words], "remove": [option names], "flags": [option names]}: a fix that changes the start's own
+            options instead of the host (add --with claude; start without --dns): "remove" takes each option out with
+            its value, "flags" each one that takes none; the start goes on with them. None for every other fix
   choice    the name of the question this fix is one answer of: fixes with the same choice are alternatives (add
             the agent, or take another worker) - one is chosen by the human (its letter on a terminal, its id with
             --fix-only), never by "all" or --fix
@@ -61,7 +65,7 @@ CHOOSE = ("c", "choose", "w", "waehlen", "wählen")
 # The sandbox-ai commands a fix may be (their first word): what the app and the web interface run of a plan a host
 # answered - never anything else that host's answer names.
 COMMANDS = ("build", "images", "mcp", "toolchain", "identities", "login", "vpn", "plugins", "kits", "hosts", "llm",
-            "secrets", "publish-logins")
+            "secrets", "publish-logins", "folder", "wizard")
 
 
 class Missing(ValueError):
@@ -85,6 +89,8 @@ def fix(kind, name, missing, title, commands=(), duration="", unsigned=False, se
     if options:
         change = {"add": [str(word) for word in options.get("add") or []],
                   "remove": [str(word) for word in options.get("remove") or []]}
+        if options.get("flags"):  # (only where a fix takes out an option without a value)
+            change["flags"] = [str(word) for word in options["flags"]]
     verdict = "refused" if refused else "manual" if manual or not (commands or change) else "offered"
     return {"id": str(ident or f"{kind}:{name}"), "kind": kind, "name": str(name), "missing": str(missing),
             "title": str(title),
@@ -97,8 +103,8 @@ def fix(kind, name, missing, title, commands=(), duration="", unsigned=False, se
 
 def start_options(argv, items):
     """ARGV (a start's: the agent, its options, "--", the agent's own arguments) as the fixes ITEMS change it: each
-    fix's options removed (--name VALUE and --name=VALUE, wherever they stand before the "--") and its words added
-    at the end of the options. A fix without "options" changes nothing."""
+    fix's options removed (--name VALUE and --name=VALUE, wherever they stand before the "--"; a flag of "flags"
+    alone) and its words added at the end of the options. A fix without "options" changes nothing."""
     at = argv.index("--") if "--" in argv else len(argv)
     options, rest = list(argv[:at]), list(argv[at:])
     for item in items:
@@ -107,6 +113,8 @@ def start_options(argv, items):
         for word in options:
             if skip:
                 skip = False
+            elif word in change.get("flags", ()):
+                continue
             elif word in change.get("remove", ()):
                 skip = True
             elif not any(word.startswith(name + "=") for name in change.get("remove", ())):
@@ -179,7 +187,8 @@ def what(item):
     "build it: sandbox-ai build claude (~5 min)"."""
     commands = " && ".join(command_text(command) for command in item["commands"])
     if item.get("options") and not commands:  # (a change of the start's own options: the words it adds)
-        commands = " ".join(item["options"]["add"]) or "without " + " ".join(item["options"]["remove"])
+        commands = " ".join(item["options"]["add"]) or "without " + " ".join(
+            [*item["options"].get("flags", []), *item["options"]["remove"]])
     return (item["title"] + marks(item) + (f": {commands}" if commands else "")
             + (f" ({item['duration']})" if item["duration"] else ""))
 
@@ -231,10 +240,17 @@ def block(fixes):
             and not (item.get("choice") and item["verdict"] == "offered") for command in item["commands"]]
 
 
-def refusal(message, fixes, flag="--fix", again="start again"):
+def refusal(message, fixes, flag="--fix", again="start again", listed=False):
     """What a refusal with FIXES says: MESSAGE (the refusal as before), then the complete block of commands that fix
-    it, one per line, and the option that does them without asking; what the mode refuses with its laxer mode."""
+    it, one per line, and the option that does them without asking; what the mode refuses with its laxer mode.
+    LISTED: the list of everything missing was said already (asked about on a terminal): not said twice."""
     lines = [str(message)]
+    # MESSAGE is the refusal that came first; where more is missing than it names, everything is said at once (the
+    # user, 2026-11-29: one refusal was shown, and the next only once it was solved) - the list a terminal gets.
+    needed = [item for item in fixes if item["needed"]]
+    if not listed and len({item["missing"] for item in needed}) > 1:
+        lines.append("Everything that is missing:")
+        lines += listing(needed)
     commands = block(fixes)
     if commands:
         lines.append("What fixes it (copy these lines), then " + again + ":")
@@ -248,7 +264,9 @@ def refusal(message, fixes, flag="--fix", again="start again"):
     changes = [item for item in fixes if item["verdict"] == "offered" and item.get("options")]
     if changes:  # (a choice only you make: never taken by --fix; --fix-only ID names one)
         lines.append("Start it one of these ways instead:" if len(changes) > 1 else "Start it this way instead:")
-        lines += [f"  {item['start'] or what(item)}" for item in changes]
+        # (one that needs a command of yours first - a project file to look at and trust - with it, in its order)
+        lines += ["  " + " && ".join([*map(command_text, item["commands"]), item["start"]]) if item["start"]
+                  else f"  {what(item)}" for item in changes]
     chosen = [item for item in fixes if item["verdict"] == "offered" and item.get("choice") and not item.get("options")]
     for item in chosen:  # (a fix only you choose - a Tor profile for a VPN profile you named: never taken by --fix)
         lines.append(f"{item['missing']}: or, if you want it so, {what(item)}"
@@ -281,8 +299,11 @@ def recognised(message):
     text = str(message)
     for match in SECRET_SET.finditer(text):
         name = match["name"]
-        said = re.search(r"(?:no secret %s\b|the secret %s \([^)]*\) is missing)" % (re.escape(name), re.escape(name)),
-                         text[:match.start()])
+        # (an MCP server's: "needs the variable NAME: set it, or keep it with ...", "takes V from the secret NAME, which
+        # is not there: ...")
+        said = re.search(r"(?:no secret %s\b|the secret %s \([^)]*\) is missing|MCP server \S+ needs the variable %s:"
+                         r"|MCP server \S+ takes \S+ from the secret %s, which is not there)"
+                         % ((re.escape(name),) * 4), text[:match.start()])
         if said and name not in {item["name"] for item in found}:
             found.append(secret_fix(name))
     return found
@@ -367,7 +388,9 @@ def ask(fixes, questions="all", read=None, out=say, about="this start"):
 def runnable(command):
     """COMMAND as it is run here: `sandbox-ai ...` is this installation's own dispatcher."""
     if command and command[0] == "sandbox-ai":
-        return [sys.executable, "-I", str(HERE / "main.py"), *command[1:]]
+        # (launcher/main.py runs main.py from its cached bytecode: 6 ms of every command; a copy without it runs main.py)
+        stub = HERE / "launcher" / "main.py"
+        return [sys.executable, "-I", str(stub if stub.is_file() else HERE / "main.py"), *command[1:]]
     return list(command)
 
 
@@ -478,7 +501,8 @@ def resolve(message, fixes, mode="medium", questions="all", fix_all=False, only=
     else:
         chosen = []
     if not chosen:
-        raise ValueError(refusal(message, fixes, flag=flag, again=again))
+        raise ValueError(refusal(message, fixes, flag=flag, again=again,
+                                 listed=bool(terminal) and not (only or fix_all)))
     if fix_all or only:
         out(f"{about} needs what is not there yet ({flag}{'' if fix_all else '-only'}: done now, without asking):")
         for line in listing(fixes):
@@ -489,7 +513,7 @@ def resolve(message, fixes, mode="medium", questions="all", fix_all=False, only=
             and item.get("choice") not in answered]
     if left:  # (declined, manual or refused: what was chosen is done, the start needs the rest too)
         raise ValueError(refusal("Not started: " + "; ".join(dict.fromkeys(item["missing"] for item in left)), left,
-                                 flag=flag, again=again))
+                                 flag=flag, again=again, listed=True))
     return done
 
 

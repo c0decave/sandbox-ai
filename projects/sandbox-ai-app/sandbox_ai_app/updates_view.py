@@ -15,10 +15,10 @@ GUI thread never waits for the network.
 """
 from __future__ import annotations
 
-import time
 
 from PySide6.QtWidgets import QComboBox, QFormLayout, QHBoxLayout, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
+from . import l10n
 from . import backend
 from .files import printable, printable_text
 from .i18n import N_, tr
@@ -31,7 +31,7 @@ MODES = (("off", N_("off - nothing is checked unless asked")),
 
 
 def when_of(seconds):
-    return time.strftime("%Y-%m-%d %H:%M", time.localtime(seconds)) if isinstance(seconds, (int, float)) else \
+    return (l10n.date_time(seconds) or "-") if isinstance(seconds, (int, float)) else \
         tr("never")
 
 
@@ -106,6 +106,10 @@ class UpdatesPanel(QWidget):
         layout.addLayout(buttons)
         self.status = plain_label(role="secondary", selectable=True)
         layout.addWidget(self.status)
+        # What runs here and has an update (sandbox-ai outdated): MCP servers, toolchains, images, the Burp jar
+        self.outdated = OutdatedPanel(sai, window) if getattr(sai, "has_outdated", lambda: False)() else None
+        if self.outdated is not None:
+            layout.addWidget(self.outdated)
         layout.addStretch()
         self.show_data(None)
         self.refresh()
@@ -149,7 +153,7 @@ class UpdatesPanel(QWidget):
             lines.append(tr("Next check: none (mode off)") if data["mode"] == "off" else
                          tr("Next check: after {when}", when=when_of(data.get("next_check"))))
             if data.get("downloaded"):
-                lines.append(tr("Downloaded and checked: {version} (Install now installs it)",
+                lines.append(tr("Downloaded and checked: {version} (Install now… installs it)",
                                 version=printable(data["downloaded"])))
             if isinstance(data.get("waiting"), dict) and data["waiting"].get("text"):
                 lines.append(printable(data["waiting"]["text"]))
@@ -256,8 +260,9 @@ class UpdatesPanel(QWidget):
     def roll_back(self):
         target = printable((self.data or {}).get("rollback") or "")
         if not target or not ask_first(self, "update-rollback", tr("Roll back"),
-                                       tr("Go back to sandbox-ai {version} (the version kept before)? download "
-                                          "and auto leave the version you leave out from then on.", version=target),
+                                       tr("Go back to sandbox-ai {version} (the version kept before)? From then "
+                                          "on, the update modes download and auto skip the version you leave.",
+                                          version=target),
                                        tr("Roll back")):
             return
         self.run_change("rollback", False, target)
@@ -297,6 +302,165 @@ class UpdatesPanel(QWidget):
         if self.main_window is not None and hasattr(self.main_window, "update_ended"):
             self.main_window.update_ended(version, 0)  # "Restart the app" offered; never restarted by itself
         self.refresh()
+
+
+OUTDATED_MODES = (("off", N_("off - nothing by itself")), ("notify", N_("notify - a notice (the default)")),
+                  ("ask", N_("ask - also the question: update now?")),
+                  ("auto", N_("auto - taken in the update window when nothing uses it")))
+KIND_TITLES = {"mcp": N_("MCP server"), "mcp-instance": N_("older instance"), "toolchain": N_("toolchain"),
+               "image": N_("kind|image"), "burp": N_("Burp extension")}
+
+
+def outdated_lines(data):
+    """The lines of what `sandbox-ai outdated` found, in words: one per item (its kind, name, what, the command)."""
+    lines = [tr("{kind} {name}: {what} - {command}", kind=tr(KIND_TITLES.get(item["kind"], item["kind"])),
+                name=item["name"], what=item["what"], command=item["command"]) for item in data["items"]]
+    read = tr("as the catalogs were read {when}", when=when_of(data["read"])) if data.get("read") else \
+        tr("the catalogs were not read yet: Check now reads them")
+    return [tr("Nothing outdated; {read}.", read=read) if not lines else
+            tr("{count} outdated; {read}:", count=len(lines), read=read), *lines]
+
+
+class OutdatedPanel(QWidget):
+    """Settings › Updates, below the update mode: what runs here and has an update (`sandbox-ai outdated --json`) -
+    MCP servers whose catalog pins a newer image, instances still on the old one, toolchain lines with a newer
+    version, images a rebuild is advised for, the Burp jar; Check now (--refresh: the catalogs read now), Update all…
+    (asked first: outdated-update) and the modes mcp_update_mode / toolchain_update_mode with Set… (asked first:
+    outdated-mode). Every command in the background."""
+
+    def __init__(self, sai, window=None, parent=None):
+        super().__init__(parent)
+        self.sai, self.main_window, self.data = sai, window, None
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 12, 0, 0)
+        layout.addWidget(plain_label(tr("What runs here: MCP servers, toolchains, images"), role="section"))
+        form = QFormLayout()
+        self.modes = {}
+        for category, label in (("mcp", tr("MCP servers")), ("toolchain", tr("Toolchains"))):
+            combo = QComboBox()
+            combo.setAccessibleName(tr("Update mode of {what}", what=label))
+            for value, text in OUTDATED_MODES:
+                combo.addItem(tr(text), value)
+            self.modes[category] = combo
+            form.addRow(label, combo)
+        self.set_button = QPushButton(tr("Set…"))
+        self.set_button.clicked.connect(lambda _=False: self.set_modes())
+        form.addRow("", self.set_button)
+        layout.addLayout(form)
+        self.state = plain_label(tr("Reading…"), selectable=True)
+        self.state.setWordWrap(True)
+        layout.addWidget(self.state)
+        buttons = QHBoxLayout()
+        self.check_button = QPushButton(tr("Check now"))
+        self.check_button.setToolTip(safe_tooltip(tr("Read the catalogs now (each signature checked): sandbox-ai "
+                                                     "outdated --refresh")))
+        self.check_button.clicked.connect(lambda _=False: self.check_now())
+        self.update_button = QPushButton(tr("Update all…"))
+        self.update_button.setToolTip(safe_tooltip(tr("Take what can be taken now: MCP servers, toolchains, the Burp "
+                                                      "jar (sandbox-ai outdated --update); images are only named")))
+        self.update_button.clicked.connect(lambda _=False: self.update_all())
+        for button in (self.check_button, self.update_button):
+            buttons.addWidget(button)
+        buttons.addStretch()
+        layout.addLayout(buttons)
+        self.status = plain_label(role="secondary", selectable=True)
+        layout.addWidget(self.status)
+        self.show_data(None)
+        self.refresh()
+
+    def buttons(self):
+        return [self.set_button, self.check_button, self.update_button]
+
+    def refresh(self):
+        background(self.sai.outdated, owner=self, timeout=200, what="outdated --json",
+                   done=lambda result, error: self.read(result, error))
+
+    def read(self, result, error):
+        if error is not None:
+            self.state.setText(tr("Could not read what is outdated: {error}", error=printable_text(error)))
+            return
+        self.show_data(result)
+
+    def show_data(self, data):
+        self.data = data if isinstance(data, dict) else None
+        if self.data is None:
+            self.update_button.setEnabled(False)
+            return
+        for category, combo in self.modes.items():
+            combo.setCurrentIndex(max(0, combo.findData(self.data["modes"].get(category))))
+        self.state.setText("\n".join(printable_text(line) for line in outdated_lines(self.data)))
+        self.update_button.setEnabled(any(item["kind"] != "image" for item in self.data["items"]))
+
+    def check_now(self):
+        self.status.setText(tr("Reading the catalogs…"))
+        background(lambda: self.sai.outdated(refresh=True), owner=self, source=self.buttons(), timeout=950,
+                   what="outdated --refresh", done=lambda result, error: self.checked(result, error))
+
+    def checked(self, result, error):
+        if error is not None:
+            self.status.setText(printable_text(error)[-500:])
+            return
+        self.status.setText(tr("Checked."))
+        self.show_data(result)
+        if self.main_window is not None and hasattr(self.main_window, "outdated_found"):
+            self.main_window.outdated_found(result)
+
+    def update_all(self):
+        items = [item for item in (self.data or {}).get("items") or [] if item["kind"] != "image"]
+        if not items:
+            return
+        if not ask_first(self, "outdated-update", tr("Update all"),
+                         tr("Take these updates now: {list}? MCP servers get the newer image their catalog pins, "
+                            "toolchains the newest version of their line (each signature checked again); a running "
+                            "instance keeps its old image until it is restarted (the MCP page's Restart).",
+                            list="; ".join(f"{item['name']} ({item['what']})" for item in items[:12])),
+                         tr("Update")):
+            return
+        self.status.setText(tr("Updating…"))
+        background(self.sai.outdated_update, owner=self, work=True, source=self.buttons(), timeout=3700,
+                   what="outdated --update", done=lambda result, error: self.updated(result, error))
+
+    def updated(self, result, error):
+        if error is not None:
+            warn(self, tr("Update all"), printable_text(error)[-1500:])
+            self.status.setText(tr("Not done."))
+            return
+        data, errors = result
+        self.status.setText("; ".join(errors) if errors else tr("Done."))
+        self.show_data(data)
+        self.refresh()
+        if self.main_window is not None and hasattr(self.main_window, "outdated_found"):
+            self.main_window.outdated_found(data)
+
+    def set_modes(self):
+        wanted = {category: combo.currentData() for category, combo in self.modes.items()}
+        now = (self.data or {}).get("modes") or {}
+        changed = {category: mode for category, mode in wanted.items() if mode != now.get(category)}
+        if not changed:
+            self.status.setText(tr("Nothing changed."))
+            return
+        text = "; ".join(tr("{what}: {mode}", what=tr("MCP servers") if category == "mcp" else tr("Toolchains"),
+                            mode=mode) for category, mode in changed.items())
+        if not ask_first(self, "outdated-mode", tr("Update mode"),
+                         tr("Set the update mode of what runs here: {list}? auto takes a signed update in the update "
+                            "window when nothing uses it (never in the security modes high and paranoid).",
+                            list=text), tr("Set")):
+            return
+
+        def work():
+            for category, mode in changed.items():
+                self.sai.set_outdated_mode(category, mode)
+            return self.sai.outdated()
+        background(work, owner=self, work=True, source=self.buttons(), timeout=300, what="defaults set",
+                   done=lambda result, error: self.modes_set(result, error))
+
+    def modes_set(self, result, error):
+        if error is not None:
+            warn(self, tr("Update mode"), printable_text(error))
+            self.status.setText(tr("Not done."))
+            return
+        self.status.setText(tr("Saved."))
+        self.show_data(result)
 
 
 def fit_in_form(label):

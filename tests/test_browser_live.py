@@ -204,3 +204,426 @@ def test_a_profile_folder_of_yours_is_kept_between_starts(tmp_path, browser_imag
         if turn == 1:
             (profile / "sandbox-ai-live-marker").write_text("from the first start")
     assert (profile / "sandbox-ai-live-marker").read_text() == "from the first start"
+
+
+
+LATER = r"""
+python3 -I - <<'EOF'
+import json, time, urllib.request
+for _ in range(240):  # (the human adds the browser while this runs: sandbox-ai browser start NAME --control both)
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:9222/json/version", timeout=5) as answer:
+            print("RESULT cdp", json.loads(answer.read()).get("Browser", "?").replace(" ", "_"), flush=True)
+            break
+    except OSError:
+        time.sleep(1)
+else:
+    print("RESULT cdp none", flush=True)
+request = urllib.request.Request("http://127.0.0.1:9222/json/new?http://198.51.100.7:8080/later", method="PUT")
+try:
+    with urllib.request.urlopen(request, timeout=10) as answer:
+        print("RESULT opened", answer.status, flush=True)
+except OSError as exc:
+    print("RESULT opened none", type(exc).__name__, flush=True)
+EOF
+sleep 30
+"""
+
+
+def test_live_a_browser_added_to_a_running_start(tmp_path, browser_image):
+    """browser-runtime-live: a kept start begun WITHOUT --browser gets it while it runs (sandbox-ai browser start NAME
+    --control both): the container joins the run's pod (its label, a read-only root), its VNC socket answers RFB where
+    `sandbox-ai list` names it, the agent - started without knowing - reaches its DevTools, a page it opens outside
+    the allow-list goes to the connection proxy (the run's CA trusted, its log), and `browser stop` ends it. At the
+    run's end its output is kept and its display folder is gone."""
+    name = f"browser-live-later-{os.getpid()}"
+    work, logs = tmp_path / "work", tmp_path / "logs"
+    work.mkdir()
+    command = [str(ROOT / "sandbox-ai"), "claude", "--image", IMAGE, "--workspace", str(work), "--no-config",
+               "--no-auth", "--no-tmux", "--keep", "--ask", "off", "--log-dir", str(logs), "--name", name,
+               "--binary", "/bin/sh", "--", "-c", LATER]
+    process = subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               start_new_session=True)
+    added, greeting, inspect, stopped, path = None, b"", {}, None, None
+    try:
+        deadline = time.monotonic() + 240
+        while time.monotonic() < deadline:
+            added = subprocess.run([str(ROOT / "sandbox-ai"), "browser", "start", name, "--control", "both",
+                                    "--json"], capture_output=True, text=True, timeout=600)
+            if added.returncode == 0 or "does not run" not in added.stdout + added.stderr:
+                break
+            time.sleep(2)
+        assert added is not None and added.returncode == 0, (added.stdout + added.stderr) if added else "not tried"
+        container = json.loads(added.stdout)["container"]
+        inspect = json.loads(subprocess.run([PODMAN, "inspect", container], capture_output=True, text=True).stdout)[0]
+        path = run_dir_socket(name)
+        assert path is not None, "no VNC socket listed for the run"
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(30)
+            client.connect(str(path))
+            greeting = client.recv(12)
+        time.sleep(20)  # (the agent finds the DevTools and opens its page)
+        stopped = subprocess.run([str(ROOT / "sandbox-ai"), "browser", "stop", name], capture_output=True,
+                                 text=True, timeout=300)
+    finally:
+        stdout, stderr = finish(process)
+        subprocess.run([str(ROOT / "sandbox-ai"), "delete", name, "--yes"], capture_output=True, timeout=300)
+    report = f"exit {process.returncode}\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+    found = results(stdout)
+    assert greeting.startswith(b"RFB 003."), report
+    assert inspect["HostConfig"]["ReadonlyRootfs"] is True and inspect["Config"]["Labels"].get(
+        "sandbox-ai.service") == "browser", report
+    assert "Chrom" in found.get("cdp", ""), "the agent did not reach the browser added later\n" + report
+    assert stopped is not None and stopped.returncode == 0, (stopped.stdout + stopped.stderr) if stopped else report
+    logged = "\n".join(p.read_text(errors="replace") for p in logs.rglob("connections-*.jsonl"))
+    assert "198.51.100.7" in logged, "the browser's page did not pass the connection proxy\n" + logged[-3000:]
+    assert any(p.name.startswith("service-browser-") for p in logs.iterdir()), "the browser's output was not kept"
+    assert path is not None and not path.parent.exists(), "its display folder outlived the run"
+
+
+SERVICE_LATER = r"""
+python3 -I - <<'EOF'
+import time, urllib.request
+for _ in range(240):  # (the human adds the service while this runs: sandbox-ai service add NAME web)
+    try:
+        with urllib.request.urlopen("http://web:8080/", timeout=5) as answer:
+            print("RESULT web", answer.status, flush=True)
+            break
+    except OSError:
+        time.sleep(1)
+else:
+    print("RESULT web none", flush=True)
+print("RESULT hosts", " ".join(line.split()[-1] for line in open("/etc/hosts") if line.startswith("127.0.0.1")),
+      flush=True)
+EOF
+sleep 5
+"""
+
+
+def test_live_a_service_added_to_a_running_start(tmp_path):
+    """service-runtime-live: a kept start begun WITHOUT --service gets one while it runs (sandbox-ai service add NAME
+    web:image=web,port=8080 - sandbox-ai's own showcase-web, built once): its container joins the run's pod, and the
+    agent - under Firejail, started without knowing - reaches it by its NAME at web:8080 (the hosts file changed in
+    place reaches its /etc/hosts); service remove ends it."""
+    built = subprocess.run([str(ROOT / "sandbox-ai"), "images", "build-image", "web", "--builtin", "showcase-web"],
+                           capture_output=True, text=True, timeout=3600)
+    assert built.returncode == 0 or "already" in built.stdout + built.stderr, \
+        built.stdout[-3000:] + built.stderr[-3000:]
+    name = f"service-live-later-{os.getpid()}"
+    work, logs = tmp_path / "work", tmp_path / "logs"
+    work.mkdir()
+    command = [str(ROOT / "sandbox-ai"), "claude", "--image", IMAGE, "--workspace", str(work), "--no-config",
+               "--no-auth", "--no-tmux", "--keep", "--ask", "off", "--log-dir", str(logs), "--name", name,
+               "--binary", "/bin/sh", "--", "-c", SERVICE_LATER]
+    process = subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               start_new_session=True)
+    added, removed = None, None
+    try:
+        deadline = time.monotonic() + 240
+        while time.monotonic() < deadline:
+            added = subprocess.run([str(ROOT / "sandbox-ai"), "service", "add", name, "web:image=web,port=8080",
+                                    "--json"], capture_output=True, text=True, timeout=900)
+            if added.returncode == 0 or "does not run" not in added.stdout + added.stderr:
+                break
+            time.sleep(2)
+        assert added is not None and added.returncode == 0, (added.stdout + added.stderr) if added else "not tried"
+        time.sleep(10)
+    finally:
+        stdout, stderr = finish(process)
+        removed = subprocess.run([str(ROOT / "sandbox-ai"), "service", "remove", name, "web"], capture_output=True,
+                                 text=True, timeout=300)
+        subprocess.run([str(ROOT / "sandbox-ai"), "delete", name, "--yes"], capture_output=True, timeout=300)
+    report = f"exit {process.returncode}\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+    found = results(stdout)
+    assert found.get("web", "").startswith("200"), "the agent did not reach the service by its name\n" + report
+    assert "web" in found.get("hosts", "").split(), report
+    assert any(p.name.startswith("service-web-") for p in logs.iterdir()), "the service's output was not kept"
+
+
+MCP_CHANGED_LATER = r"""
+python3 -I - <<'EOF'
+import json, socket, time
+def call():
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(60)
+        client.connect("/run/sandbox-mcp/demo/server.sock")
+        stream = client.makefile("rwb")
+        for message in ({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "live", "version": "1"}}},
+                {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "version", "arguments": {}}}):
+            stream.write((json.dumps(message) + "\n").encode())
+            stream.flush()
+            if message.get("id") == 1:
+                stream.readline()
+        return json.loads(stream.readline() or b"{}")
+for index in range(90):  # (the human changes the server's limits while this runs: sandbox-ai mcp change demo NAME)
+    try:
+        answer = call()
+        print("RESULT call%02d" % index, "ok" if "result" in answer else "error", flush=True)
+    except (OSError, ValueError) as exc:
+        print("RESULT call%02d" % index, "failed", type(exc).__name__, flush=True)
+    time.sleep(2)
+EOF
+"""
+
+
+def test_live_an_mcp_servers_limits_changed_while_its_start_runs(tmp_path):
+    """mcp-change-live: a kept start with --mcp demo (the built-in server, in a sandbox of its own) gets other limits
+    for it while it runs (sandbox-ai mcp change demo NAME --limits memory=1g): its own instance demo.HASH is started,
+    the run's relay is switched to it (run.json mcp_instances), the agent - under Firejail, never restarted - keeps
+    calling through the same socket and its calls after the change are answered by the new instance."""
+    name = f"mcp-change-live-{os.getpid()}"
+    work, logs = tmp_path / "work", tmp_path / "logs"
+    work.mkdir()
+    command = [str(ROOT / "sandbox-ai"), "claude", "--image", IMAGE, "--workspace", str(work), "--no-config",
+               "--no-auth", "--no-tmux", "--keep", "--ask", "off", "--log-dir", str(logs), "--name", name,
+               "--mcp", "demo", "--binary", "/bin/sh", "--", "-c", MCP_CHANGED_LATER]
+    process = subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               start_new_session=True)
+    changed = None
+    try:
+        deadline = time.monotonic() + 240
+        while time.monotonic() < deadline:
+            changed = subprocess.run([str(ROOT / "sandbox-ai"), "mcp", "change", "demo", name, "--limits",
+                                      "memory=1g", "--json"], capture_output=True, text=True, timeout=900)
+            if changed.returncode == 0 or "does not run" not in changed.stdout + changed.stderr:
+                break
+            time.sleep(2)
+        assert changed is not None and changed.returncode == 0, (changed.stdout + changed.stderr) if changed else \
+            "not tried"
+        result = json.loads(changed.stdout)
+        assert result["changed"] and result["instance"].startswith("demo."), result
+        listed = subprocess.run([str(ROOT / "sandbox-ai"), "mcp", "list", "--json"], capture_output=True, text=True,
+                                timeout=120)
+        assert result["instance"] in listed.stdout, listed.stdout[-3000:]
+    finally:
+        stdout, stderr = finish(process)
+        subprocess.run([str(ROOT / "sandbox-ai"), "mcp", "stop", "demo"], capture_output=True, timeout=300)
+        subprocess.run([str(ROOT / "sandbox-ai"), "delete", name, "--yes"], capture_output=True, timeout=300)
+    report = f"exit {process.returncode}\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+    calls = [value for key, value in sorted(results(stdout).items()) if key.startswith("call")]
+    assert calls and calls[-1] == "ok" and calls[-2] == "ok", "the agent's calls after the change\n" + report
+
+
+SECRET_LATER = r"""
+for i in $(seq 1 120); do  # (the human gives a secret as a variable while this runs: secrets give NAME --env)
+  got=$(bash -c 'printf %s "${LIVE_SECRET_CHECK:-}"')
+  if [ -n "$got" ]; then
+    echo "RESULT shell $(printf %s "$got" | sha256sum | cut -c1-16)"
+    echo "RESULT own ${LIVE_SECRET_CHECK:-unset}"
+    break
+  fi
+  sleep 1
+done
+sleep 3
+"""
+
+
+def test_live_a_secret_given_as_a_variable_while_it_runs(tmp_path):
+    """secret-env-runtime-live: a kept start begun WITHOUT --secret-env gets a secret as a variable while it runs
+    (sandbox-ai secrets give NAME SECRET --env --as LIVE_SECRET_CHECK): a new `bash -c` of the agent - under
+    Firejail, the image's bash, BASH_ENV - has the real value, the agent's own environment does not; nothing the run
+    wrote holds the value (its logs, activity, report, history) - only the files meant for it."""
+    import hashlib
+    import secrets as random
+    value = "live-" + random.token_hex(16)
+    env = {**os.environ, "SANDBOX_AI_SECRETS": "file", "SANDBOX_AI_SECRETS_PLAIN": "1"}
+    secret = f"LIVE_CHECK_{os.getpid()}"
+    kept = subprocess.run([str(ROOT / "sandbox-ai"), "secrets", "set", secret], input=value + "\n",
+                          capture_output=True, text=True, timeout=60, env=env)
+    assert kept.returncode == 0, kept.stdout + kept.stderr
+    name = f"secret-live-later-{os.getpid()}"
+    work, logs = tmp_path / "work", tmp_path / "logs"
+    work.mkdir()
+    command = [str(ROOT / "sandbox-ai"), "claude", "--image", IMAGE, "--workspace", str(work), "--no-config",
+               "--no-auth", "--no-tmux", "--keep", "--ask", "off", "--log-dir", str(logs), "--name", name,
+               "--binary", "/bin/sh", "--", "-c", SECRET_LATER]
+    process = subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               start_new_session=True, env=env)
+    given = None
+    try:
+        deadline = time.monotonic() + 240
+        while time.monotonic() < deadline:
+            given = subprocess.run([str(ROOT / "sandbox-ai"), "secrets", "give", name, secret, "--env", "--as",
+                                    "LIVE_SECRET_CHECK"], capture_output=True, text=True, timeout=300, env=env)
+            if given.returncode == 0 or "does not run" not in given.stdout + given.stderr:
+                break
+            time.sleep(2)
+        assert given is not None and given.returncode == 0, (given.stdout + given.stderr) if given else "not tried"
+        assert value not in given.stdout + given.stderr
+        time.sleep(8)
+    finally:
+        stdout, stderr = finish(process)
+        subprocess.run([str(ROOT / "sandbox-ai"), "delete", name, "--yes"], capture_output=True, timeout=300)
+        subprocess.run([str(ROOT / "sandbox-ai"), "secrets", "delete", secret], capture_output=True,
+                       timeout=60, env=env)
+    report = f"exit {process.returncode}\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+    found = results(stdout)
+    assert found.get("shell") == hashlib.sha256(value.encode()).hexdigest()[:16], "a new shell lacks it\n" + report
+    assert found.get("own") == "unset", "the agent's own environment changed?\n" + report
+    leaked = [str(path) for path in logs.rglob("*") if path.is_file() and value.encode() in path.read_bytes()]
+    assert leaked == [], f"the value in the run's logs: {leaked}"
+    assert value not in stderr
+
+
+WAITS = r"""
+sleep 240
+"""
+
+WINDOWS = r"""
+import importlib.util, struct, sys
+spec = importlib.util.spec_from_file_location("x", "/sandbox-browser/x11_size.py")
+x11 = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(x11)
+display = x11.Display(":42")
+print("SIZE", *display.current_size())
+for window in display.top_windows():
+    reply = display.request(14, 0, struct.pack("<I", window))
+    print("WINDOW", *struct.unpack_from("<hhHH", reply, 12))
+"""
+
+
+def desktop_sizes(path, act, wait=30):
+    """The sizes the VNC server at PATH names (DesktopSize), after ACT(): [(width, height)], the first its handshake's."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("display_size_for_live", ROOT / "tests" / "test_browser_display_size.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.rfb_size_changes(path, act, wait)
+
+
+def test_live_the_browsers_display_follows_the_size_asked_for(tmp_path, browser_image):
+    """browser-resize-live (the user, 2026-11-28: "vergrößern oder z.b. sogar maximieren"): a running start's browser
+    (sandbox-ai browser start NAME chromium) at 1280x800; `sandbox-ai browser size NAME 1920x1080` resizes its X screen
+    - Xvfb's RandR in the real image - and x11vnc tells the viewer (DesktopSize 1920x1080, what the app's view gets);
+    Chromium's window fills the new screen; a size beyond the largest is refused."""
+    name = f"browser-live-size-{os.getpid()}"
+    work, logs = tmp_path / "work", tmp_path / "logs"
+    work.mkdir()
+    command = [str(ROOT / "sandbox-ai"), "claude", "--image", IMAGE, "--workspace", str(work), "--no-config",
+               "--no-auth", "--no-tmux", "--keep", "--ask", "off", "--log-dir", str(logs), "--name", name,
+               "--binary", "/bin/sh", "--", "-c", WAITS]
+    process = subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               start_new_session=True)
+    sized, sizes, windows, refused, container = None, [], "", None, None
+    try:
+        deadline = time.monotonic() + 240
+        while time.monotonic() < deadline:
+            added = subprocess.run([str(ROOT / "sandbox-ai"), "browser", "start", name, "chromium", "--json"],
+                                   capture_output=True, text=True, timeout=600)
+            if added.returncode == 0 or "does not run" not in added.stdout + added.stderr:
+                break
+            time.sleep(2)
+        assert added.returncode == 0, added.stdout + added.stderr
+        container = json.loads(added.stdout)["container"]
+        path = run_dir_socket(name)
+        assert path is not None, "no VNC socket listed for the run"
+        time.sleep(10)  # (Chromium maps its window)
+
+        def resize():
+            nonlocal sized
+            sized = subprocess.run([str(ROOT / "sandbox-ai"), "browser", "size", name, "1920x1080", "--json"],
+                                   capture_output=True, text=True, timeout=120)
+        sizes = desktop_sizes(path, resize)
+        time.sleep(3)
+        windows = subprocess.run([PODMAN, "exec", container, "/usr/bin/python3", "-I", "-c", WINDOWS],
+                                 capture_output=True, text=True, timeout=60).stdout
+        refused = subprocess.run([str(ROOT / "sandbox-ai"), "browser", "size", name, "3000x2000"],
+                                 capture_output=True, text=True, timeout=60)
+    finally:
+        stdout, stderr = finish(process)
+        subprocess.run([str(ROOT / "sandbox-ai"), "delete", name, "--yes"], capture_output=True, timeout=300)
+    report = f"exit {process.returncode}\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+    assert sized is not None and sized.returncode == 0, (sized.stdout + sized.stderr if sized else "") + report
+    assert sizes and sizes[0] == (1280, 800) and sizes[-1] == (1920, 1080), f"{sizes}\n{report}"
+    assert "SIZE 1920 1080" in windows and "WINDOW 0 0 1920 1080" in windows, windows + report
+    assert refused is not None and refused.returncode == 1 and "at the most" in refused.stderr, refused.stderr
+
+
+# The agent takes the abstract name of the browser's X socket before a browser is added (review 2026-11-28, revtb 1),
+# keeps it for 90 seconds (says whether anything connected), lets it go, then - after the second browser came up -
+# tries it again: refused to connect, refused to bind.
+SQUAT = r"""
+python3 -I - <<'PY'
+import socket, threading, time
+name = "\0/tmp/.X11-unix/X42"
+squat = socket.socket(socket.AF_UNIX)
+squat.bind(name)
+squat.listen(8)
+print("RESULT squatting yes", flush=True)
+got = []
+def take():
+    while True:
+        try:
+            connection, _ = squat.accept()
+        except OSError:
+            return
+        got.append(1)
+        connection.close()
+threading.Thread(target=take, daemon=True).start()
+time.sleep(90)
+squat.close()
+print("RESULT reached", len(got), flush=True)
+time.sleep(90)
+probe = socket.socket(socket.AF_UNIX)
+try:
+    probe.connect(name)
+    print("RESULT connect accepted", flush=True)
+except OSError as exc:
+    print("RESULT connect", type(exc).__name__, flush=True)
+try:
+    socket.socket(socket.AF_UNIX).bind(name)
+    print("RESULT bind taken-by-agent", flush=True)
+except OSError as exc:
+    print("RESULT bind", exc.errno, flush=True)
+PY
+sleep 30
+"""
+
+
+def test_live_the_agent_cannot_take_the_browsers_display(tmp_path, browser_image):
+    """browser-x-socket-live (review 2026-11-28, revtb 1): abstract socket names are the network namespace's, which
+    the agent shares with the browser, and X clients try the display's abstract name before its file socket. The
+    agent holds "@/tmp/.X11-unix/X42" first: `sandbox-ai browser start NAME chromium` does not start a display on it
+    (`browser status` says why), and nothing of the browser's container ever connects to the agent. Once the agent
+    lets it go, the next browser's runtime holds the name: the agent's connection there is refused (it is no listener)
+    and its bind fails (EADDRINUSE: 98)."""
+    name = f"browser-live-x-{os.getpid()}"
+    work, logs = tmp_path / "work", tmp_path / "logs"
+    work.mkdir()
+    command = [str(ROOT / "sandbox-ai"), "claude", "--image", IMAGE, "--workspace", str(work), "--no-config",
+               "--no-auth", "--no-tmux", "--keep", "--ask", "off", "--log-dir", str(logs), "--name", name,
+               "--binary", "/bin/sh", "--", "-c", SQUAT]
+    process = subprocess.Popen(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               start_new_session=True)
+    status, second = None, None
+    try:
+        time.sleep(20)  # (the agent binds the name first)
+        deadline = time.monotonic() + 240
+        while time.monotonic() < deadline:
+            added = subprocess.run([str(ROOT / "sandbox-ai"), "browser", "start", name, "chromium", "--json"],
+                                   capture_output=True, text=True, timeout=600)
+            if added.returncode == 0 or "does not run" not in added.stdout + added.stderr:
+                break
+            time.sleep(2)
+        time.sleep(20)  # (its runtime finds the name taken, says so and ends)
+        status = subprocess.run([str(ROOT / "sandbox-ai"), "browser", "status", name, "--json"],
+                                capture_output=True, text=True, timeout=60)
+        subprocess.run([str(ROOT / "sandbox-ai"), "browser", "stop", name], capture_output=True, timeout=300)
+        time.sleep(80)  # (the agent let the name go)
+        second = subprocess.run([str(ROOT / "sandbox-ai"), "browser", "start", name, "chromium", "--json"],
+                                capture_output=True, text=True, timeout=600)
+    finally:
+        stdout, stderr = finish(process)
+        subprocess.run([str(ROOT / "sandbox-ai"), "delete", name, "--yes"], capture_output=True, timeout=300)
+    report = f"exit {process.returncode}\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+    found = results(stdout)
+    assert found.get("squatting") == "yes", report
+    assert status is not None and status.returncode == 0, report
+    display = json.loads(status.stdout).get("display") or {}
+    assert display.get("refused") is True and "holds the name of this display's X socket" in display.get("why", ""), \
+        status.stdout + report
+    assert found.get("reached") == "0", "a client of the browser's container connected to the agent\n" + report
+    assert second is not None and second.returncode == 0, (second.stdout + second.stderr if second else "") + report
+    assert found.get("connect") == "ConnectionRefusedError" and found.get("bind") == "98", report

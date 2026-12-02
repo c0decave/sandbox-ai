@@ -429,6 +429,22 @@ def endpoint(name, path=None):
     store = load_store(path)
     if name not in store["endpoints"]:
         known = ", ".join(sorted(store["endpoints"])) or "none yet"
+        usual = KINDS.get(name) or {}
+        if usual.get("port"):
+            # A server named for its kind (ollama, lmstudio, llamacpp, vllm), the way every LLM preset names its own:
+            # added at the kind's usual address on this host's loopback - the server runs here. Another address (a
+            # machine of your network) is yours to name with llm add, the text says so.
+            url = f"http://127.0.0.1:{usual['port']}"
+            raise missing_error(
+                f"no LLM endpoint {name} (known: {known}); add one with: sandbox-ai llm add {name} --kind {name} "
+                f"--url {url} (or the address of your server)",
+                "llm", name, f"the LLM server {name} is not added on this host",
+                f"add it at its usual address on this host, {url} ({usual['label']} must run here; a server at "
+                f"another address: sandbox-ai llm add {name} --kind {name} --url URL; its model is the one it lists "
+                "when it lists exactly one, else yours to name: --llm NAME:MODEL)",
+                [["sandbox-ai", "llm", "add", name, "--kind", name, "--url", url]], duration="seconds",
+                security=f"the sandbox may reach port {usual['port']} of this host's loopback (that one port, "
+                         "Podman only): the server there answers the agent's requests")
         raise missing_error(
             f"no LLM endpoint {name} (known: {known}); add one with: sandbox-ai llm add {name} --kind KIND --url URL",
             "llm", name, f"the LLM server {name} is not added on this host", "add it with its kind and address",
@@ -3297,8 +3313,15 @@ def selection(a, path=None):
     if not model:
         listed = f"; listed: {', '.join(found['models'][:10])}" if found["models"] else \
             f"; see: sandbox-ai llm models {name}"
-        raise ValueError(f"--llm {name}: name a model as --llm {name}:MODEL (or add the endpoint with --model)"
-                         + listed)
+        raise missing_error(
+            f"--llm {name}: name a model as --llm {name}:MODEL (or add the endpoint with --model)" + listed,
+            "llm", name, f"the LLM server {name} has no model chosen" + (" (it lists several)" if found["models"] else
+                                                                       " (it lists none)"),
+            "see what it offers, then name one",
+            [["sandbox-ai", "llm", "models", name]], ident=f"llm:{name}:model",
+            manual=f"which model it works with is yours to choose: start with --llm {name}:MODEL (a preset: "
+                   f"--preset-value llm={name}:MODEL), or keep one: sandbox-ai llm add {name} --kind "
+                   f"{found.get('kind', 'KIND')} --url {found.get('url', 'URL')} --model MODEL --replace")
     if getattr(a, "agent", None) and not getattr(a, "no_llm_profile", False):
         # The model profile of this agent and model applies to this start (model_profile): the mark, on a copy; with
         # --use-case the use case's settings for the pair too.

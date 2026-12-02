@@ -218,6 +218,8 @@ def test_what_passes_unjudged_is_only_what_describes_the_server():
     for method in ("resources/read", "resources/subscribe", "resources/unsubscribe", "prompts/get",
                    "completion/complete", "tasks/get", "tasks/cancel", "sampling/createMessage", "x"):
         assert acts(method), method
+    # server/discover (MCP 2026-07-28) describes the server as initialize does (docs/design/mcp-protocol-2026.md).
     for method in ("initialize", "ping", "logging/setLevel", "tools/list", "tools/call", "resources/list",
-                   "resources/templates/list", "prompts/list", "tasks/list", "notifications/initialized"):
+                   "resources/templates/list", "prompts/list", "tasks/list", "notifications/initialized",
+                   "server/discover"):
         assert not acts(method), method

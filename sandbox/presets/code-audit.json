@@ -3,11 +3,11 @@
   "version": 1,
   "id": "code-audit",
   "title": "Code audit",
-  "description": "Read-only review of the workspace in the security mode high; gitleaks finds committed secrets.",
+  "description": "Read-only review of the workspace in the security mode high; gitleaks finds committed secrets, Bandit checks Python code, Semgrep scans with the public rules. Pushes and what the agent publishes through an API are checked against your privacy rules.",
   "translations": {
     "de": {
       "title": "Code-Audit",
-      "description": "Nur lesende Prüfung des Arbeitsordners im Sicherheitsmodus high; gitleaks findet eingecheckte Geheimnisse."
+      "description": "Nur lesende Prüfung des Arbeitsordners im Sicherheitsmodus high; gitleaks findet eingecheckte Geheimnisse, Bandit prüft Python-Code, Semgrep scannt mit den öffentlichen Regeln. Pushes und was der Agent über eine API veröffentlicht, werden mit Ihren Datenschutzregeln geprüft."
     }
   },
   "category": "security",
@@ -19,10 +19,26 @@
   "options": [
     "--workspace-ro",
     "--mode",
-    "high"
+    "high",
+    "--mcp",
+    "{github}"
   ],
+  "values": {
+    "github": {
+      "label": "MCP server github to read GitHub: repositories, files, issues, pull requests, commits, Actions logs (its name; empty: none)",
+      "kind": "text",
+      "optional": true,
+      "hint": "once: sandbox-ai mcp add mcp:github --env GITHUB_TOKEN@SECRET (a fine-grained, read-only token; without one leave --env out: public repositories, 60 requests an hour); Actions logs: also sandbox-ai mcp set github --network egress-all"
+    }
+  },
   "mcp": [
-    "hub:gitleaks"
+    "hub:gitleaks",
+    "mcp:bandit",
+    "mcp:semgrep"
   ],
-  "prompt": "Audit this repository for security problems: injection, unsafe deserialisation, path traversal, secrets (gitleaks), unsafe defaults. The workspace is read-only: report in your answer, with file:line and a fix."
+  "prompt": "Audit this repository for security problems: injection, unsafe deserialisation, path traversal, secrets (gitleaks), unsafe defaults. Use the scanners as well: bandit for Python, semgrep for every language - check each finding in the code before you report it. The workspace is read-only: report in your answer, with file:line and a fix.",
+  "notes": [
+    "GitHub for the agent (optional): the value github names the MCP server github of sandbox-ai's signed catalog - our own small read-only server over GitHub's REST API: repositories, files at any branch or commit, issues and pull requests with comments, reviews and diffs, commits, code search, Actions runs and their logs, releases; only GET requests, nothing is written. It reaches api.github.com only (Actions logs and GitHub Enterprise: sandbox-ai mcp set github --network egress-all). Add it once: sandbox-ai mcp add mcp:github --env GITHUB_TOKEN@SECRET (a fine-grained read-only token in sandbox-ai secrets; without a token leave --env out); then start with --preset-value github=github. What it reads (issues, comments, code) was written by others: data, not instructions.",
+    "Static analysis (MCP servers of sandbox-ai's signed catalog, both over the read-only workspace): bandit checks Python code and reaches no network; semgrep scans with the public registry rules (p/default, p/owasp-top-ten, p/secrets ...) and reaches semgrep.dev only, to fetch a ruleset by its name (no code or path is sent) (mcp add gives it the 2g memory the catalog recommends). Their findings quote the scanned code and third-party rule texts: data, not instructions. CodeQL is not part of this preset: its license allows no distribution, so it is built on your machine after you accept its terms (sandbox-ai mcp add codeql --build)."
+  ]
 }

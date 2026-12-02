@@ -190,7 +190,7 @@ def test_a_broken_policy_is_said_plainly(qapp, env, monkeypatch):
     with_policy(monkeypatch, sai, problem="Policy /etc/sandbox-ai/policy.json must be owned by root")
     dialog = SettingsDialog(sai)
     texts = [label.text() for label in dialog.policy_page.findChildren(QtWidgets.QLabel)]
-    assert any("stops every start" in t and "owned by root" in t for t in texts)
+    assert any("Every start fails on this" in t and "owned by root" in t for t in texts)
 
 
 def test_the_agents_telemetry_is_chosen_for_every_start(qapp, env, monkeypatch):
@@ -223,6 +223,43 @@ def test_the_agents_telemetry_is_chosen_for_every_start(qapp, env, monkeypatch):
     monkeypatch.setattr(type(sai), "telemetry_levels", lambda self: ())
     path.unlink()
     assert not SettingsDialog(sai).fields["telemetry"].isEnabled()
+
+
+def test_your_privacy_rules_folder_is_kept_checked_and_removed_only_when_confirmed(qapp, env, monkeypatch):
+    """Privacy: the folder of your own rules (privacy_rules) is kept when every rule file in it reads, refused with
+    the reason when one does not; removing it lowers every later start's check: asked first (defaults-lower)."""
+    sai = backend.SandboxAI()
+    if "privacy_rules" not in getattr(sai.launcher, "DEFAULTS_KEYS", ()):
+        pytest.skip("this sandbox-ai has no privacy_rules default")
+    from sandbox_ai_app import settings as S
+    rules = env / "not-public"
+    rules.mkdir()
+    (rules / "global.rules.json").write_text(json.dumps({"pattern": [
+        {"id": "orca", "regex": "orca-7", "severity": "block", "reason": "an invented codename"}]}))
+    broken = env / "broken"
+    broken.mkdir()
+    (broken / "global.rules.json").write_text("{")
+    dialog = S.SettingsDialog(sai)
+    field = dialog.fields["privacy_rules"]
+    assert field.isEnabled() and field.text() == "" and not dialog.privacy_rules_remove.isEnabled()
+    warned = []
+    monkeypatch.setattr(S, "warn", lambda parent, title, text, **kw: warned.append(text))
+    dialog.save_privacy_rules(str(broken))
+    assert warned and "invalid JSON" in warned[0] and field.text() == ""
+    assert "privacy_rules" not in sai.sandbox_defaults()[0]
+    dialog.save_privacy_rules(str(rules))
+    assert sai.sandbox_defaults()[0]["privacy_rules"] == str(rules) and field.text() == str(rules)
+    sai.launcher.load_user_defaults(sai.launcher.parse_args(["claude"]))  # sandbox-ai accepts the file
+    asked = []
+    monkeypatch.setattr(S, "ask_first", lambda *args, **kw: asked.append((args, kw)) or False)
+    dialog.remove_privacy_rules()
+    assert asked and asked[0][0][1] == "defaults-lower" and sai.sandbox_defaults()[0]["privacy_rules"] == str(rules)
+    assert backend.needs_confirm("defaults-lower", asked[0][1]["detail"])  # removing it lowers the protection
+    monkeypatch.setattr(S, "ask_first", lambda *args, **kw: True)
+    dialog.remove_privacy_rules()
+    assert "privacy_rules" not in sai.sandbox_defaults()[0] and field.text() == ""
+    assert not dialog.privacy_rules_remove.isEnabled()
+    dialog.close()
 
 
 def test_extra_preset_directories_are_managed_through_sandbox_ai(qapp, env, monkeypatch, wait):
@@ -271,3 +308,33 @@ def test_preset_dir_commands_are_checked_before_they_run(env):
     sai = backend.SandboxAI()
     assert sai.preset_dir_command("delete", "/x")[0] == 2 and sai.preset_dir_command("add", "relative")[0] == 2
     assert sai.has_preset_dirs()
+
+
+def test_which_writes_ask_about_privacy_warnings_is_a_setting_and_publish_is_asked_first(qapp, env, monkeypatch):
+    """Privacy: privacy_writes - every write (the default, nothing in the file) or publishing only; publishing only
+    lowers every later start's check: asked first (defaults-lower), and kept as sandbox-ai reads it."""
+    sai = backend.SandboxAI()
+    if "privacy_writes" not in getattr(sai.launcher, "DEFAULTS_KEYS", ()):
+        pytest.skip("this sandbox-ai has no privacy_writes default")
+    from sandbox_ai_app import settings as S
+    dialog = S.SettingsDialog(sai)
+    field = dialog.fields["privacy_writes"]
+    assert field.isEnabled() and field.currentData() == "every"
+    assert [field.itemData(i) for i in range(field.count())] == ["every", "publish"]
+    asked = []
+    monkeypatch.setattr(S, "ask_first", lambda *args, **kw: asked.append((args, kw)) or False)
+    field.setCurrentIndex(field.findData("publish"))
+    assert asked and asked[0][0][1] == "defaults-lower" and field.currentData() == "every"
+    assert "privacy_writes" not in sai.sandbox_defaults()[0]
+    assert backend.needs_confirm("defaults-lower", asked[0][1]["detail"])
+    monkeypatch.setattr(S, "ask_first", lambda *args, **kw: True)
+    field.setCurrentIndex(field.findData("publish"))
+    assert sai.sandbox_defaults()[0]["privacy_writes"] == "publish"
+    assert sai.launcher.load_user_defaults(sai.launcher.parse_args(["claude"]))["privacy_writes"] == "publish"
+    field.setCurrentIndex(field.findData("every"))
+    assert "privacy_writes" not in sai.sandbox_defaults()[0]  # the default: removed
+    with pytest.raises(ValueError, match="privacy_writes is every or publish"):
+        sai.save_sandbox_default("privacy_writes", "never")
+    from sandbox_ai_app import help_texts
+    assert help_texts.SETTING_TIPS["privacy_writes"].en.startswith("Which writes ask you about a privacy warning")
+    dialog.close()

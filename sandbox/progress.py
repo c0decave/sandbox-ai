@@ -17,6 +17,24 @@ import subprocess
 import sys
 import time
 
+
+def _lazy_regex():
+    """LazyRegex (lazyre.py: a pattern compiled at its first use, not at import), the one copy of this process."""
+    import sys
+    loaded = sys.modules.get("sandbox_ai_lazyre")
+    if loaded is None:
+        import importlib.util
+        import os
+        spec = importlib.util.spec_from_file_location(
+            "sandbox_ai_lazyre", os.path.join(os.path.dirname(os.path.realpath(__file__)), "lazyre.py"))
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_lazyre", loaded)
+    return loaded.LazyRegex
+
+
+LazyRegex = _lazy_regex()
+
 PREFIX = "agent-sandbox"
 SLOW = 5  # seconds: a step that took longer says how long
 LINE = 150  # characters of a line of a command's output, at most
@@ -24,13 +42,13 @@ STEP_LINES = 3  # lines of a build step's own output shown (the rest counted)
 TAIL = 40  # lines of the output kept, shown whole when the command fails
 
 # Masked wherever they appear: NAME=VALUE / NAME: VALUE of a credential, and tokens of the usual forms.
-SECRET_SETTING = re.compile(r"(?i)\b([A-Za-z0-9_.-]*(?:token|secret|passw(?:or)?d|api[_-]?key|authorization|"
+SECRET_SETTING = LazyRegex(r"(?i)\b([A-Za-z0-9_.-]*(?:token|secret|passw(?:or)?d|api[_-]?key|authorization|"
                             r"credential|private[_-]?key)[A-Za-z0-9_.-]*)(\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|\S+)")
-SECRET_TOKEN = re.compile(r"\b(?:hf_[A-Za-z0-9]{30,}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36}|pypi-AgE[A-Za-z0-9_-]{50,}|[rs]k_live_[0-9A-Za-z]{20,}|"
+SECRET_TOKEN = LazyRegex(r"\b(?:hf_[A-Za-z0-9]{30,}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36}|pypi-AgE[A-Za-z0-9_-]{50,}|[rs]k_live_[0-9A-Za-z]{20,}|"
                           r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|"
                           r"sk-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|"
                           r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,})")
-URL_PASSWORD = re.compile(r"(\b[a-z][a-z0-9+.-]*://[^\s/:@]+:)[^\s/@]+@")
+URL_PASSWORD = LazyRegex(r"(\b[a-z][a-z0-9+.-]*://[^\s/:@]+:)[^\s/@]+@")
 
 
 def scrub(text, secrets=()):
@@ -120,7 +138,7 @@ def phase_of(text):
 
 # Tor's bootstrap as the VPN container says it (vpn_runtime.wait_bootstrap), of the start's VPN or relayed from an
 # MCP server's own Tor (mcp.wait_for_socket): "vpn: tor: bootstrapped 69% (Loading relay descriptors), attempt 1 of 3".
-TOR_LINE = re.compile(r"(?:MCP server ([^:]{1,80}): )?vpn: tor: (bootstrapped|still at) ([0-9]{1,3})%(.{0,160})")
+TOR_LINE = LazyRegex(r"(?:MCP server ([^:]{1,80}): )?vpn: tor: (bootstrapped|still at) ([0-9]{1,3})%(.{0,160})")
 
 
 def tor_detail(text):

@@ -27,10 +27,11 @@ Everything below opens something for the agent's sandbox. What only narrows it i
 | `--offline` | option, profile `offline` | nothing (wins over every other) |
 | `--vpn-bypass-host-ports`, `--vpn-bypass-tcp` | option (Tor) | named ports past Tor |
 | Project file `.sandbox-ai.json` "options" | file, trusted by hash (`wizard trust`) | every start of the project |
-| Approvals "always" (`approved.json`) | an answer "Always, also for later sessions" | names and TCP targets, every start of the project |
+| Approvals "always" (`approved.json`) | an answer "Allow always" | names and TCP targets, every start of the project |
 | Implied by other options | `--toolchain` (its registries, unless `--toolchain-offline`), `--git-token-*`/`--git-credentials` (its server; github.com: `--allow-github`), `--api-key HOST=...`, publish logins, `--llm` (its server), `--AGENT-enable` features | the names/ports each needs |
 | Your defaults `defaults.json` | file | no allowances: only `subnet`/`subnet6`, `mode`, `ask_timeout` ... |
 | Preset (`--preset NAME`, ready setups) | option | its options join the start's (any of the above) |
+| A released name's other addresses (`--address-by-name verified`, the default) | any name above, its port 443 | an address nobody released passes once it proves the name (certificate and Host, or the host's resolver); listed apart as *passed by name* ([address-by-name.md](address-by-name.md)) |
 
 ### 1.2 What is added while it runs (run allowances)
 
@@ -38,8 +39,8 @@ Everything below opens something for the agent's sandbox. What only narrows it i
 |---|---|---|
 | `sandbox-ai net allow RUN ...` (the same options as the start, plus Git logins and `--api-key`) | CLI; app: Sandboxes page › Allow…; web: Network card › Allow… | until it ends; with `--keep` also written into the project file |
 | `net revoke` | CLI; app: Sandboxes › Revoke…, Approvals › Allowed now › Revoke…; web: Network card › Revoke | takes back what the run added (never the start's) |
-| An answer to a question: Allow once / Always allow (the run) / Always, also for later sessions (the project) | app: Approvals › Questions, the Questions window, notifications; web: Approvals; CLI `approvals allow --scope` | once, the run, or `approved.json` |
-| Blocked list: Allow for this run / Always, also for later sessions… / Ask again / Deny for this run | app: Approvals (Refused tab); web: Network card › Refused during this run, Approvals | the run, or the project (file or ruleset exception) |
+| An answer to a question: Allow once / Allow for this run / Allow always (the project) | app: Approvals › Questions, the Questions window, notifications; web: Approvals; CLI `approvals allow --scope` | once, the run, or `approved.json` |
+| Blocked list: Allow for this run / Allow always… / Ask again / Deny for this run | app: Approvals (Refused tab); web: Network card › Refused during this run, Approvals | the run, or the project (file or ruleset exception) |
 | `net show --keep` / `--keep-all` | CLI; app: What it may reach… › Keep for later starts…; web: Network card › Keep for later starts… | moves the run's allowances into the project file |
 | `net allow --public-only --keep` | CLI | into `approved.json`, not the project file |
 | `git-logins give`, `secrets give --api-key` | CLI; app: Credentials › Give to a running sandbox… | the run (`--keep`: later starts) |
@@ -83,9 +84,10 @@ part of the agent's allowances and is not listed with them.
    Board shows the options, not what they mean, and not those of a start made elsewhere (CLI, web, a team).
 2. **One word, two scopes.** The questions' "Always allow" is for the run (user's wording, 2026-11-19); the Blocked
    list's "Allow always…" was for the project - in German both read "Immer erlauben". The run scope itself has two
-   labels: "Always allow" (questions) and "Allow for this run" (Blocked list).
+   labels: "Always allow" (questions) and "Allow for this run" (Blocked list). (Fixed 2026-11-27: Allow once /
+   Allow for this run / Allow always everywhere - docs/reviews/released-holds-2026-11-27.md, proposal 1.)
 3. **Two stores keep "for later starts"**: the project file (`net allow --keep`, `net show --keep`, the Blocked
-   list's "always" for a destination) and `approved.json` (an answer "Always, also for later sessions", `net allow
+   list's "always" for a destination) and `approved.json` (an answer "Allow always", `net allow
    --public-only --keep`). They are shown in different places (the file nowhere as allowances; `approved.json` under
    Remembered), forgotten in different ways (edit and re-trust the file; Forget…), and a user cannot tell which one
    holds a destination.
@@ -137,7 +139,7 @@ Few concepts, one place:
 - App › Sandboxes: "Allowed during the run" is **What it may reach…** (the whole `net show`), also in a terminal tab's
   "While it runs" menu and the help.
 - Web › Network card: **From its start** (Kind, What, Why, Holds for) above "Allowed during this run".
-- The project scope's button reads **Always, also for later sessions…** in the Blocked list as on the questions
+- The project scope's button reads **Allow always…** (before 2026-11-27: Always, also for later sessions…) in the Blocked list as on the questions
   (problem 2's collision; English and German).
 
 ## 5. Decided (user, 2026-11-24)
@@ -145,7 +147,7 @@ Few concepts, one place:
 | # | Proposal | Decision | What was built (branch feature/net-proposals) |
 |---|---|---|---|
 | A | Call `--allow-PRESET` **host sets** | approved | "Host set" / "Host-Set" in `--help` ("Host set: allow ..."), `net allow --help` and `net`'s usage (`--allow-SET`), the app (Allow… dialog: a "Host sets (TCP/443)" heading; the setup wizard's row; the Help), the web (Network card: "Host sets"), the READMEs, the skill source (scripts/skill_source) and the tours; the options are unchanged. "Preset" now means only a start template (`--preset NAME`). The video narration source (docs/video/storyboard.py) is updated; the videos `network`, `app-web` and the app-pages series' `approvals` need a re-render |
-| B | One run-scope label | **rejected**: "Always allow" stays for the run | - |
+| B | One run-scope label | rejected then; **built 2026-11-27** (the user's complaint): Allow for this run everywhere, Allow always the project's | feature/answers-scope |
 | C | One store for "later starts" | **rejected**: `approved.json` stays | - |
 | D | Git logins and API keys during a run only from Credentials | approved | The app's Allow… dialog has no Git login field; its *Git login or API key…* closes it (what was typed is kept as a draft) and opens Credentials for the host. Credentials › Git logins › Give to a running sandbox… with no login chosen gives one whose token is in a variable, a secret or a file (`git-logins give --env/--secret/--file`): nothing the dialog could do is lost. The web's Network card has no Git login or API key fields; its *Git login or API key…* opens the page Logins at *Give to a running sandbox* (a Git login, an API key, for a running start, that start chosen; the same `net allow` request as before, with the into-the-sandbox question). `sandbox-ai net allow --git-token-*`/`--api-key` stay on the command line |
 | E | One app view of what a sandbox may reach | approved | Sessions › What it may reach… (and a terminal tab's While it runs) opens Approvals › Inspection › Allowed now for that run (this machine's or a host's start); it has Revoke…, Untaint… (only for a tainted run), Keep for later starts…, Keep everything for later starts… and Copy as text (the plain text of `sandbox-ai net show RUN`, read on its host). The separate text window is gone |

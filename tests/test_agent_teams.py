@@ -49,7 +49,7 @@ def test_a_task_goes_from_the_lead_to_a_member_and_back(tmp_path):
     assert member.wait_for_task("codex", 0)["again"] is True, "codex gets it again until it reports"
     assert lead.wait_for_answer(1, 0)["state"] == "working"
     member.done(1, "12 tests, all pass")
-    assert lead.wait_for_answer(1, 0) == {"id": 1, "state": "done", "answer": "12 tests, all pass"}
+    assert lead.wait_for_answer(1, 0) == {"id": 1, "state": "done", "answer": "12 tests, all pass", "by": "codex"}
     assert lead.board()["tasks"] == [{"id": 1, "from": "claude", "to": "codex", "state": "done",
                                       "task": "write the tests"}]
     with pytest.raises(ValueError, match="done already"):
@@ -160,7 +160,8 @@ def test_start_runs_one_session_per_agent_with_its_role(tmp_path):
         calls.append(argv)
         return subprocess.CompletedProcess(argv, 0, "", "")
     lines = []
-    assert team.start("app", ["claude", "codex", "opencode"], tmp_path, ["--allow-pypi", "--with", "opencode"],
+    # (--with a member is refused before any member starts: tests/test_agents_with_llm.py)
+    assert team.start("app", ["claude", "codex", "opencode"], tmp_path, ["--allow-pypi", "--with", "hermes"],
                       lines.append, run) == 0
     assert [argv[3] for argv in calls] == ["claude", "codex", "opencode"]
     for argv, agent in zip(calls, ("claude", "codex", "opencode")):
@@ -182,9 +183,18 @@ def test_the_boards_definition_is_an_offline_mcp_server(tmp_path):
                lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "", ""))
     mcp = load("mcp_for_team_tests", "mcp.py")
     definition = mcp.definitions()["team-app"]
-    assert definition["command"] == ["python3", "-I", "/opt/sandbox-ai/team_board.py", "--members", "codex,claude"]
+    # Its members are in the board's members file (members can join and leave while it runs; its definition - the
+    # identity of its running server - stays the same): docs/AGENTS_LIVE_API.md.
+    assert definition["command"] == ["python3", "-I", "/opt/sandbox-ai/team_board.py", "--members-file", "members.json"]
+    assert json.loads((team.teams_dir() / "app/board/members.json").read_text()) == {
+        "team": "app", "lead": "codex", "members": ["codex", "claude"]}
     assert "--offline" in definition["options"] and definition["workspace"] == str(team.teams_dir() / "app/board")
     assert mcp.validated({"team-app": definition}, "test")  # it passes the checks of every definition
+    # A team of an older version keeps its fixed list (its running server's definition is unchanged).
+    data = team.load("app")
+    data.pop("live_members")
+    team.write_record("app", data)
+    assert mcp.definitions()["team-app"]["command"][-2:] == ["--members", "codex,claude"]
 
 
 def test_names_agents_and_options_are_checked(tmp_path):
@@ -195,7 +205,7 @@ def test_names_agents_and_options_are_checked(tmp_path):
     for agents in (["claude"], ["claude", "claude"], ["claude", "gemini"]):
         with pytest.raises(ValueError, match="--agents"):
             team.start("x", agents, tmp_path, [], print, run)
-    for options in (["--session=a"], ["--workspace", "/x"], ["-s", "a"], ["-w", "/x"], ["-W"], ["-N", "n"],
+    for options in (["--session=a"], ["--workspace", "/x"], ["-s", "a"], ["-w", "/x"], ["-N", "n"],
                     ["--mcp-socket-dir", "/x"], ["--config", "/c.json"]):
         with pytest.raises(ValueError, match="chooses these itself"):
             team.start("y", ["claude", "codex"], tmp_path, options, print, run)
@@ -242,7 +252,8 @@ def test_post_show_stop_and_delete(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(argv, 0, "", "")
     running = {"claude": "running", "codex": "running"}
     assert team.stop("app", lines.append, run, running) == 0
-    assert calls == [["stop", "app-codex"], ["stop", "app-claude"], ["stop", "team-app"]]
+    # (what the members got was asked about once for the team before: each member's own stop saves nothing more)
+    assert calls == [["stop", "app-codex", "--no-keep"], ["stop", "app-claude", "--no-keep"], ["stop", "team-app"]]
     with pytest.raises(ValueError, match="--yes"):
         team.delete("app", False, lines.append, run, running)
     # A member that cannot be stopped: stop says so, delete keeps the team.

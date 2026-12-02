@@ -106,8 +106,8 @@ def test_gc_lines_name_caches_and_compressed_logs():
     lines = gc_lines({"caches": [{"name": "claude-big", "path": ".cache/pip", "bytes": 300 << 20}],
                       "compacted": {"compressed": [{"path": "/x", "bytes": 1 << 30}], "split": []}})
     assert lines == ["the download caches in 1 kept HOME(s), 300 MiB: claude-big .cache/pip",
-                     "compressed, nothing removed: 1 log(s) of ended runs and the older part of 0 large shared "
-                     "log(s), 1 GiB"]
+                     "compressed, nothing removed (1 GiB): logs of ended runs: 1; older parts of large shared logs: "
+                     "0"]
 
 
 def test_usage_lines_say_the_default_expiry_and_old_log_folders():
@@ -174,7 +174,7 @@ def test_disk_usage_then_clean_up_with_the_caches(window, env, monkeypatch, wait
     assert (home / "scratch" / "data.bin").exists() and (home / ".claude" / "projects" / "t.jsonl").exists()
     assert wait(lambda: list(logs.glob("*.jsonl.gz")), 30)
     shown = "\n".join(text for _, text, _ in widgets.SHOWN)
-    assert "the download caches in 1 kept HOME(s)" in shown and "compressed, nothing removed: 1 log(s)" in shown
+    assert "the download caches in 1 kept HOME(s)" in shown and "compressed, nothing removed (" in shown
     packed = next(logs.glob("*.jsonl.gz"))
     assert len(gzip.decompress(packed.read_bytes()).splitlines()) == 2000
 

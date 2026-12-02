@@ -63,7 +63,10 @@ class LiveDevices(QWidget):
         self.picker.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.picker.setAccessibleName(tr("Device to add now"))
         self.picker.lineEdit().setPlaceholderText(tr("{path} or {usb}", path="/dev/ttyUSB0", usb="usb:2e8a:000a"))
-        self.picker.setToolTip(safe_tooltip(tr("The devices {host} has and {run} has not; a path under /dev or "
+        self.picker.setToolTip(safe_tooltip(tr("The devices this computer has and {run} has not; a path under /dev or "
+                                               "usb:VENDOR:PRODUCT[:SERIAL] may be typed", run=printable(run))
+                                            if DP.here(self.host) else
+                                            tr("The devices {host} has and {run} has not; a path under /dev or "
                                                "usb:VENDOR:PRODUCT[:SERIAL] may be typed", host=DP.host_name(self.host),
                                                run=printable(run))))
         self.add_button = QPushButton(tr("Add device now…"))
@@ -71,7 +74,9 @@ class LiveDevices(QWidget):
         self.add_button.clicked.connect(lambda _=False: self.add_now())
         self.refresh_button = QPushButton(tr("Refresh"))
         self.refresh_button.setAutoDefault(False)
-        self.refresh_button.setToolTip(safe_tooltip(tr("Read the devices of {host} and of {run} again",
+        self.refresh_button.setToolTip(safe_tooltip(tr("Read the devices of this computer and of {run} again",
+                                                       run=printable(run)) if DP.here(self.host) else
+                                                    tr("Read the devices of {host} and of {run} again",
                                                        host=DP.host_name(self.host), run=printable(run))))
         self.refresh_button.clicked.connect(lambda _=False: self.reload(refresh=True))
         row = QHBoxLayout()

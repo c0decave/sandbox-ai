@@ -1,14 +1,22 @@
 #!/usr/bin/env python3
 """sandbox-ai approvals: answer what running sandboxes ask.
 
-  sandbox-ai approvals [list] [--state open|timeout|allowed|refused|all] [--json]
-                                                 the questions of every running sandbox (default: the open ones)
+  sandbox-ai approvals [list] [--state open|timeout|allowed|refused|all] [--json] [--no-ended]
+                                                 the questions of every running sandbox (default: the open ones);
+                                                 answered ones also of runs that ended (30 days), marked ended
   sandbox-ai approvals show ID                   one question in full: a tool call's arguments as it will send them
   sandbox-ai approvals allow ID [--scope once|run|always] [--no-open]   (any question: open, timed out, answered)
+  sandbox-ai approvals allow ID --name [--scope once|run|always]    a connection's NAME: every address that proves it
+  sandbox-ai approvals allow ID --domain [DOMAIN] [--scope run|always] [--yes]
+                                                 its DOMAIN and every name below it (as net allow --allow-domain)
   sandbox-ai approvals deny ID [--scope run|once]
+  sandbox-ai approvals allow|deny ID --all-of-kind   this answer for every question of its kind in this run (the open
+                                                 ones, and the rest of the run: young-packages, new-packages, pushes)
+  sandbox-ai approvals kinds [RUN] [CATEGORY=ask|allow|deny ...] [--json]   the run's decisions per kind, or set them
   sandbox-ai approvals history [RUN]             questions and their answers
   sandbox-ai approvals remembered [--json]        what was allowed "always", per project
-  sandbox-ai approvals forget PROJECT ENTRY       forget one of them (a host name or IP:PORT)
+  sandbox-ai approvals forget PROJECT ENTRY       forget one of them (a host name, IP:PORT, privacy:RULE@HOST,
+                                                 domain:DOMAIN: out of the project file ...)
   sandbox-ai approvals blocked [RUN] [--json]     what a running sandbox refused, newest first: why, and what to do
   sandbox-ai approvals decided [RUN] [--json]     the decisions a running sandbox remembers for the run
   sandbox-ai approvals ask-again ID               forget what the run decided about question ID: asked again
@@ -29,12 +37,22 @@ that try fails ("not answered yet - the human may still allow it; retry later"),
 as timed out (list --state timeout): answered later, its answer counts at once for the request's next try (a name is
 pinned for the run), and the next try waits for the same question again - nothing is refused at once for being
 unanswered. On a question answered already, allow ID (--scope run by default) and deny ID change what the run
-decided, for the rest of it, and ask-again ID forgets it; allow ID --scope always on a request or
-MCP tool call writes an exception rule into the ruleset that held it (yours in place; a preset's or someone else's
+decided, for the rest of it, and ask-again ID forgets it; allow ID --scope always on a privacy warning
+remembers that rule's id to that host for the project (privacy:RULE@HOST: its later starts pass that warning to that
+host without a question; never the whole rule set, never another host); on another request or
+MCP tool call it writes an exception rule into the ruleset that held it (yours in place; a preset's or someone else's
 as a copy of your own), on a connection it keeps the address in the project (net allow --keep), on a lookup the name as an answer to the open question does (approved.json; only public addresses, then and at later starts). The name in a connection question is the
 one the agent sends: what is allowed is the address, and "always" keeps the name only when the sandbox
 proved it (its own pin, or the real server's certificate on the approved connection); the question says
-which it will be.
+which it will be. Where the name can be proven, the question offers the NAME too (--name): allowed for the run it is
+released as --allow-host NAME is (pinned, its addresses opened), and every other address of it passes without a
+question once it proves to be NAME (address_by_name: its certificate, or the host's resolver where the proxy does not
+open the connection); always also keeps the name for the project. A wildcard is never offered as an answer: --domain
+[DOMAIN] (the human's own choice, the app's right-click menu Release more) releases the claimed name's domain and every
+name below it as `net allow RUN --allow-domain DOMAIN` does (always: --keep, the project file), and --name on a name
+the agent only claims releases it for the run or always as `net allow --allow-host NAME --public-only` does; the
+waiting connection goes on where the release covers it (a name only where the connection proves it). A question
+about a name asked about before in the run says so and counts ("NAME again, at another address: ...").
 
 One question, one prompt: while the desktop app or the web interface (`sandbox-ai web`, with a page open) watches
 the questions, it says so with a heartbeat in ~/.local/state/sandbox-ai/approvals-watchers/PID.json, and the
@@ -42,6 +60,14 @@ launcher shows no notification of its own - for a question, a browser request, a
 something, a limit reached (no buttons, no plain notification either): the watcher shows it, or keeps it on its
 pages. A canary's alarm is always shown. A heartbeat older than 15 seconds,
 or of a process that is gone, counts no more.
+
+One answer for a whole kind: a question of the package guard about a young version or a brand-new name, and a push (or
+a publishing write) with privacy warnings, is one of three kinds (young-packages, new-packages, pushes). "Allow all of
+this kind in this run" (allow|deny ID --all-of-kind, the buttons of the app and the web interface) answers it, the
+other open questions of its kind and every later one of the run the same way, without a question and recorded - what
+`--decide CATEGORY=allow|deny` does from the start; `approvals kinds RUN CATEGORY=ask` takes it back. A known malicious
+package version is no kind: its question is always its own, and an allow never covers more than that one download.
+The administrator's policy that approves at most once holds an "allow all" back.
 
 A sandbox started with --ask allow asks nobody: every question is answered "allow" at once, for the run (or the
 narrower scope the administrator's policy and the run's security mode allow; never "always"), by the launcher on
@@ -68,11 +94,31 @@ from pathlib import Path
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
+
+
+def _lazy_regex():
+    """LazyRegex (lazyre.py: a pattern compiled at its first use, not at import), the one copy of this process."""
+    import sys
+    loaded = sys.modules.get("sandbox_ai_lazyre")
+    if loaded is None:
+        import importlib.util
+        import os
+        spec = importlib.util.spec_from_file_location(
+            "sandbox_ai_lazyre", os.path.join(os.path.dirname(os.path.realpath(__file__)), "lazyre.py"))
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_lazyre", loaded)
+    return loaded.LazyRegex
+
+
+LazyRegex = _lazy_regex()
 
 LOADING = threading.RLock()  # the lazily loaded helper modules below
 
@@ -113,7 +159,7 @@ REQUEST_LIMIT = 8192  # one browser request from the sandbox: {"url": ...}
 # reads as github.com but opens evil.example.
 URL = re.compile(r"https?://(?![^/?#]*@)[!-~]{1,4000}")
 HOST = re.compile(r"(?=.{1,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z0-9-]{1,63}")
-TCP = re.compile(r"(?:[0-9.]{7,15}|\[[0-9a-f:.]{2,45}\]):[0-9]{1,5}")
+TCP = LazyRegex(r"(?:[0-9.]{7,15}|\[[0-9a-f:.]{2,45}\]):[0-9]{1,5}")
 
 
 def shown(value, limit=300):
@@ -236,8 +282,62 @@ def watched(now=None):
 
 
 # The answers a prompt offers (choices): (decision, scope, label). Browser requests and canaries have their own.
+# One name per scope everywhere (the app, the web interface, this notification, the CLI's help and outputs, the Help):
+# Allow once (this one connection), Allow for this run (until this sandbox stops), Allow always (this project, its
+# later starts too); Deny for this run, Block always.
 CHOICES = (("allow", "once", "Allow once"), ("allow", "run", "Allow for this run"), ("allow", "always", "Allow always"),
-           ("deny", "run", "Block"), ("deny", "always", "Block always"))
+           ("deny", "run", "Deny for this run"), ("deny", "always", "Block always"))
+# How long an answer holds, in its button's words (what `approvals allow|deny` says after an answer).
+HELD = {("allow", "once"): "Allow once: this one connection or request",
+        ("allow", "run"): "Allow for this run: until this sandbox stops (a resumed session asks once whether to "
+                          "release its destinations again)",
+        ("allow", "always"): "Allow always: this project, its later starts too",
+        ("deny", "once"): "Deny once: this time only",
+        ("deny", "run"): "Deny for this run: until this sandbox stops",
+        ("deny", "always"): "Block always: this project, its later starts too"}
+# What releasing a name opens (a lookup question, its buttons, the note after the answer): HTTPS of its addresses only.
+DNS_RELEASE = "allowing opens HTTPS (port 443) of its addresses only"
+
+
+# The kinds of question one answer can cover for the whole run (runtime.DECIDE_CATEGORIES: a test keeps them alike), and
+# the buttons that offer it.
+DECIDE_CATEGORIES = ("young-packages", "new-packages", "pushes")
+KIND_CHOICES = (("allow", "Allow all of this kind in this run"), ("deny", "Deny all of this kind in this run"))
+KIND_ONCE = ("the administrator's policy approves at most once: an allow for the rest of the run is not given - "
+             "answer each question")
+NO_KIND = ("no kind that can be decided for all: only a young package version, a brand-new package and a push or "
+           "publishing write with privacy warnings are asked about by kind; a known malicious package is never covered")
+
+
+def question_category(question):
+    """The kind QUESTION is one of (DECIDE_CATEGORIES: young-packages, new-packages, pushes), or None - also for a
+    download of a known malicious package version, which is always its own question."""
+    value = question.get("category") if isinstance(question, dict) else None
+    return value if value in DECIDE_CATEGORIES and not malicious_package(question) else None
+
+
+def kind_choices(question, record=None, widest=None):
+    """The answers that cover QUESTION's whole kind for the run, as buttons ([{"decision", "scope": "run", "label",
+    "enabled", "why", "reason", "category", "all_of_kind": True}]); [] for a question that is of none."""
+    category = question_category(question)
+    if category is None:
+        return []
+    if widest not in SCOPES:
+        try:
+            widest = policy_scope()
+        except (OSError, ValueError):
+            widest = "once"
+    return [{"decision": decision, "scope": "run", "label": label, "category": category, "all_of_kind": True,
+             "enabled": not (decision == "allow" and widest == "once"),
+             "why": KIND_ONCE if decision == "allow" and widest == "once" else
+             f"--decide {category}={decision} from now on, and the open questions of this kind answered",
+             "reason": "policy" if decision == "allow" and widest == "once" else ""}
+            for decision, label in KIND_CHOICES]
+
+
+def held_text(decision, scope):
+    """How long the answer DECISION with SCOPE holds, named as its button is (HELD), else ""."""
+    return HELD.get((decision, scope), "")
 OWN_CHOICES = {"browser": (("allow", "once", "Open"), ("deny", "once", "Ignore")),
                "canary": (("allow", "once", "Continue"), ("deny", "run", "Stop the sandbox"))}
 SCOPE_WORDS = {"once": "once", "run": "for the run", "always": "always"}
@@ -287,6 +387,21 @@ def choices(question, record=None, widest=None):
                 reason, why = "secret", "a request is approved at most for the run (the same kind of value to the " \
                                         "same host is then not asked about again); for every run of the project: " \
                                         f"{shown(secret_of(question)['allow'], 300)}"
+            elif scope == "always" and kind == "mcp" and question.get("server_request") and \
+                    not request_entry(question.get("remember")):
+                reason, why = "request", "this request of the server's cannot be named exactly (its URL reads " \
+                                         "differently to different parsers, or it goes to several hosts): approved " \
+                                         "at most for the run"
+            elif scope == "always" and kind == "mcp" and question.get("server_request"):
+                pass  # remembered for the project (answer: approved.json "mcp_requests")
+            elif scope == "always" and privacy_question(question) and not privacy_entries(question):
+                reason, why = "request", "this warning's rule id cannot be remembered (not a plain name): approved " \
+                                         "at most for the run"
+            elif scope == "always" and privacy_question(question) and (
+                    SCOPES.index(scope) > SCOPES.index(widest) or SCOPES.index(scope) > SCOPES.index(cap)):
+                reason, why = by_policy if SCOPES.index(scope) > SCOPES.index(widest) else by_mode
+            elif scope == "always" and privacy_question(question):
+                pass  # remembered for the project (answer: approved.json "privacy_warnings")
             elif scope == "always" and kind in ("http", "mcp", "tool"):
                 reason, why = "request", "requests and tool calls are approved at most for the run; to allow them " \
                                          "always, write a rule"
@@ -306,7 +421,9 @@ def choices(question, record=None, widest=None):
                 reason, why = by_mode
         enabled = not reason
         if enabled and decision == "allow" and scope == "once" and kind == "dns":
-            reason, why = "dns-pinned", "a name stays pinned for the run"
+            reason, why = "dns-pinned", f"a name stays pinned for the run; {DNS_RELEASE}"
+        elif enabled and decision == "allow" and scope == "run" and kind == "dns":
+            reason, why = "dns-https", DNS_RELEASE
         elif enabled and decision == "allow" and scope == "always" and kind == "connect":
             text = always(question).removeprefix("; Allow always: ")
             if not text:  # a question of an older sandbox: the address is what is remembered
@@ -315,12 +432,154 @@ def choices(question, record=None, widest=None):
             reason, why = "remembers", f"remembers {text}"
         elif enabled and decision == "allow" and scope == "always" and kind == "dns":
             reason, why = "remembers", f"remembers the name {shown(question.get('name'), 253)}"
+        elif enabled and decision == "allow" and scope == "always" and kind == "mcp" and question.get("server_request"):
+            reason, why = "remembers", f"remembers {shown(question.get('remember'), 400)} for the project: the " \
+                                       "server's same request is not asked about at its later starts"
+        elif enabled and decision == "allow" and scope == "always" and privacy_question(question):
+            reason, why = "remembers", f"remembers {shown(', '.join(privacy_entries(question)), 400)} for the " \
+                                       "project: this warning to this host is not asked about at its later starts"
         found.append({"decision": decision, "scope": scope, "label": label, "enabled": enabled, "why": why,
                       "reason": reason})
-    return found
+    return found + name_choices(question, found)
+
+
+NAME_LABELS = {"once": "Allow the name once", "run": "Allow the name for this run",
+               "always": "Allow the name always"}
+
+
+def name_offer(question):
+    """The NAME a connection QUESTION offers beside its address ({"name", "proof", "claimed"}: runtime.NameRelease.offer),
+    or None."""
+    offer = question.get("name_offer") if isinstance(question, dict) and question.get("kind") == "connect" else None
+    if not isinstance(offer, dict) or not isinstance(offer.get("name"), str) or not HOST.fullmatch(offer["name"]) or \
+            offer.get("proof") not in NAME_PROOFS:
+        return None
+    return offer
+
+
+NAME_PROOFS = {"certificate": "its certificate, checked on this connection",
+               "resolver": "this host's resolver, asked when you answer"}
+
+
+def name_choices(question, found):
+    """The answers that allow the NAME of a connection question (every address that proves to be it), once, for the
+    run, always - each with the caps of the same scope for the address (FOUND: choices()); [] where none is offered."""
+    offer = name_offer(question)
+    if offer is None:
+        return []
+    caps = {entry["scope"]: entry for entry in found if entry["decision"] == "allow"}
+    extra = []
+    for scope in SCOPES:
+        cap = caps.get(scope, {})
+        capped = not cap.get("enabled", False)
+        why = cap.get("why") if capped else (
+            f"also every other address that proves to be {shown(offer['name'], 253)} ({NAME_PROOFS[offer['proof']]})"
+            + ("; remembered for the project" if scope == "always" else "; until this sandbox stops - a stopped session "
+                                                                         "asks again when it is resumed" if scope == "run"
+               else ""))
+        extra.append({"decision": "allow", "scope": scope, "label": NAME_LABELS[scope], "enabled": not capped,
+                      "why": why, "reason": cap.get("reason", "") if capped else "name", "name": offer["name"]})
+    return extra
+
+
+def claimed_name(question):
+    """The host name a connection QUESTION names (its TLS server name or the Host of plain HTTP: the agent's claim,
+    never proof), lower case, or None (a bare address)."""
+    if not isinstance(question, dict) or question.get("kind") != "connect":
+        return None
+    host = question.get("host")
+    host = host.lower().rstrip(".") if isinstance(host, str) else None
+    return host if host and HOST.fullmatch(host) and not TCP.fullmatch(host) and \
+        not re.fullmatch(r"[0-9.]+", host) else None
+
+
+def domain_levels(name):
+    """The domains a release from a question may name for NAME ("The domain D and every name below it"): its parents
+    from the nearest to its registrable domain - for a.b.cdn.example.com b.cdn.example.com, cdn.example.com,
+    example.com -, or NAME itself where it is a registrable domain (example.com). Never a public suffix or anything at
+    or above one (co.uk, github.io), never a top-level domain; a level below a shared service (myname.github.io: anyone
+    can rent a name below github.io) is offered with its risk, asked first, as --allow-shared-wildcard is. [{"domain",
+    "shared": the shared suffix or None}], [] for a name without such a level (or while the public suffix list cannot
+    be read: every wildcard is refused then)."""
+    name = str(name or "").lower().rstrip(".")
+    if not HOST.fullmatch(name) or "_" in name:
+        return []
+    r = runtime()
+    try:
+        listed = r.PublicSuffixList.load()
+    except ValueError:
+        return []
+    labels = name.split(".")
+    levels = []
+    for start in range(1, len(labels) - 1):
+        domain = ".".join(labels[start:])
+        if listed is not None and listed.public(domain):
+            break  # (github.io itself: a public suffix of the list's PRIVATE section)
+        try:
+            _, shared = r.wildcard_reach("*." + domain)
+        except ValueError:
+            break  # a registry's public suffix at or below it (co.uk), a top-level domain
+        levels.append({"domain": domain, "shared": shared})
+    if not levels and len(labels) >= 2:
+        public = listed is not None and listed.public(name)
+        try:
+            _, shared = r.wildcard_reach("*." + name)
+        except ValueError:
+            return []
+        if not public:
+            levels.append({"domain": name, "shared": shared})
+    return levels
+
+
+def default_domain(name):
+    """The domain `approvals allow ID --domain` releases without a value: NAME's registrable domain (the widest of
+    domain_levels), or None."""
+    levels = domain_levels(name)
+    return levels[-1]["domain"] if levels else None
+
+
+ORDINAL_ENDS = {1: "st", 2: "nd", 3: "rd"}
+
+
+def ordinal(number):
+    """2nd, 3rd, 4th, 11th, 21st."""
+    number = int(number)
+    end = "th" if 10 <= number % 100 <= 20 else ORDINAL_ENDS.get(number % 10, "th")
+    return f"{number}{end}"
+
+
+def again_of(question):
+    """{"name", "count", "released"?, "allowed"?} of a connection QUESTION about a name the run asked about before, or
+    whose name is released or was allowed in another question (the supervisor's "again"), else None."""
+    again = question.get("again") if isinstance(question, dict) and question.get("kind") == "connect" else None
+    if not isinstance(again, dict) or not isinstance(again.get("name"), str) or not HOST.fullmatch(again["name"]):
+        return None
+    count = again.get("count")
+    return {"name": again["name"], "count": count if isinstance(count, int) and not isinstance(count, bool) and
+            0 < count < 10 ** 6 else 1,
+            **({"released": shown(again["released"], 260)} if isinstance(again.get("released"), str) else {}),
+            **({"allowed": True} if again.get("allowed") is True else {})}
+
+
+def again_note(question):
+    """"; NAME again, at another address: release the name to end these questions (the 4th question for this name)"
+    for a question about a name asked about before (again_of); a released name whose address did not prove to be it
+    says that instead. "" otherwise."""
+    again = again_of(question)
+    if again is None:
+        return ""
+    name = shown(again["name"], 253)
+    text = f"; {name} again, at an address that did not prove to be it (the name is released)" if again.get(
+        "released") else f"; {name} again, at another address: release the name to end these questions"
+    return text + (f" (the {ordinal(again['count'])} question for this name)" if again["count"] >= 2 else "")
 
 
 _pins = []
+
+
+def noun_of(kind):
+    """What the entries of an MCP list of KIND (an mcp-tools question's "list") are called."""
+    return {"prompts": "prompt", "resources": "resource", "resourceTemplates": "resource template"}.get(kind, "tool")
 
 
 def pins_module():
@@ -355,6 +614,59 @@ def approved_for(workspace, blocked=False):
 
 def blocked_for(workspace):
     return approved_for(workspace, blocked=True)
+
+
+def privacy_question(question):
+    """QUESTION is about privacy warnings in a write (runtime.publish_request: kind http, the "privacy" details)."""
+    return isinstance(question, dict) and question.get("kind") == "http" and isinstance(question.get("privacy"), dict) \
+        and question.get("ruleset") == "privacy-check"
+
+
+def privacy_entries(question):
+    """What "Allow always" of the privacy question QUESTION remembers (privacy:RULE@HOST, runtime.PRIVACY_ENTRY: each
+    warning's rule id to the question's host), or [] when one cannot be named."""
+    privacy = question.get("privacy") if isinstance(question, dict) else None
+    values = privacy.get("remember") if isinstance(privacy, dict) else None
+    if not isinstance(values, list) or not values or not all(privacy_entry_valid(v) for v in values):
+        return []
+    host = str(privacy.get("host") or "")
+    return list(dict.fromkeys(v for v in values)) if all(v.rsplit("@", 1)[1] == host for v in values) else []
+
+
+def privacy_entry_valid(value):
+    """VALUE names a privacy warning allowed always (privacy:RULE@HOST, runtime.PRIVACY_ENTRY)."""
+    return isinstance(value, str) and runtime().PRIVACY_ENTRY.fullmatch(value) is not None
+
+
+def privacy_for(workspace):
+    """The privacy warnings allowed always for the project WORKSPACE (privacy:RULE@HOST): the run's broker lets a write
+    whose warnings are all of them through without a question."""
+    try:
+        data = json.loads(approved_file().read_text())
+    except (OSError, ValueError, RecursionError):
+        return []
+    entry = data.get(str(Path(workspace).resolve())) if isinstance(data, dict) else None
+    values = entry.get("privacy_warnings") if isinstance(entry, dict) and \
+        isinstance(entry.get("privacy_warnings"), list) else []
+    return [v for v in values if privacy_entry_valid(v)]
+
+
+def request_entry(value):
+    """Whether VALUE names a server's request "Allow always" remembered (runtime.MCP_REQUEST_ENTRY: mcp:SERVER:METHOD
+    or mcp:SERVER:METHOD@HOST)."""
+    return isinstance(value, str) and runtime().MCP_REQUEST_ENTRY.fullmatch(value) is not None
+
+
+def requests_for(workspace, server=None):
+    """The server requests allowed always for the project WORKSPACE ("mcp:SERVER:METHOD[@HOST]"; SERVER's only when
+    given): the run's relay lets them through where no rule decides (runtime.McpGateway.decide_request)."""
+    try:
+        data = json.loads(approved_file().read_text())
+    except (OSError, ValueError, RecursionError):
+        return []
+    entry = data.get(str(Path(workspace).resolve())) if isinstance(data, dict) else None
+    values = entry.get("mcp_requests") if isinstance(entry, dict) and isinstance(entry.get("mcp_requests"), list) else []
+    return [v for v in values if request_entry(v) and (server is None or v.split(":", 2)[1] == server)]
 
 
 def valid_tcp(value):
@@ -415,9 +727,9 @@ def approved_store():
         os.replace(temporary, path)
 
 
-def remember(workspace, host=None, tcp=None, blocked=False, details=None):
+def remember(workspace, host=None, tcp=None, blocked=False, details=None, mcp_request=None, privacy=None):
     with approved_store() as data:
-        remember_in(data, workspace, host, tcp, blocked, details)
+        remember_in(data, workspace, host, tcp, blocked, details, mcp_request, privacy)
 
 
 def detail_key(field, value):
@@ -425,9 +737,39 @@ def detail_key(field, value):
     return f"{field}:{value}"
 
 
-def remember_in(data, workspace, host=None, tcp=None, blocked=False, details=None):
+def remember_in(data, workspace, host=None, tcp=None, blocked=False, details=None, mcp_request=None, privacy=None):
     """Remember HOST or TCP as allowed (or, BLOCKED, as blocked) always for WORKSPACE; one excludes the other.
-    DETAILS ({"added", "question", "kind", "verified", "destination", "why"}) say where it came from."""
+    MCP_REQUEST: a server's request allowed always ("mcp:SERVER:METHOD[@HOST]", never blocked). PRIVACY: privacy
+    warnings allowed always (a list of privacy:RULE@HOST, never blocked). DETAILS ({"added", "question", "kind",
+    "verified", "destination", "why"}) say where it came from."""
+    if privacy is not None:
+        values = list(privacy) if isinstance(privacy, (list, tuple)) else [privacy]
+        if blocked or not values or not all(privacy_entry_valid(v) for v in values):
+            raise ValueError(f"not a privacy warning to remember: {shown(values)}")
+        entry = data.setdefault(str(Path(workspace).resolve()), {"hosts": [], "tcp": []})
+        kept = entry.setdefault("privacy_warnings", [])
+        notes = entry.get("details")
+        if not isinstance(notes, dict):
+            notes = entry["details"] = {}
+        for value in values:
+            if value not in kept:
+                kept.append(value)
+            notes[detail_key("privacy_warnings", value)] = {
+                "added": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **(details or {})}
+        return
+    if mcp_request is not None:
+        if not request_entry(mcp_request) or blocked:
+            raise ValueError(f"not a server request to remember: {shown(mcp_request)}")
+        entry = data.setdefault(str(Path(workspace).resolve()), {"hosts": [], "tcp": []})
+        values = entry.setdefault("mcp_requests", [])
+        if mcp_request not in values:
+            values.append(mcp_request)
+        notes = entry.get("details")
+        if not isinstance(notes, dict):
+            notes = entry["details"] = {}
+        notes[detail_key("mcp_requests", mcp_request)] = {
+            "added": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **(details or {})}
+        return
     if host is not None and not HOST.fullmatch(host):
         raise ValueError(f"not a host name to remember: {shown(host)}")
     if tcp is not None and not valid_tcp(tcp):
@@ -458,28 +800,69 @@ def remembered():
         return {}
     result = {}
     for project in sorted(data) if isinstance(data, dict) else []:
-        entry, blocked = approved_for(project), blocked_for(project)
-        if entry["hosts"] or entry["tcp"] or blocked["hosts"] or blocked["tcp"]:
+        entry, blocked, asked = approved_for(project), blocked_for(project), requests_for(project)
+        warnings, domains = privacy_for(project), kept_domains_for(project)
+        if entry["hosts"] or entry["tcp"] or blocked["hosts"] or blocked["tcp"] or asked or warnings or domains:
             known = data[project].get("details") if isinstance(data[project], dict) else None
             listed = {detail_key(field, value) for field, values in (
                 ("hosts", entry["hosts"]), ("tcp", entry["tcp"]), ("blocked_hosts", blocked["hosts"]),
-                ("blocked_tcp", blocked["tcp"])) for value in values}
+                ("blocked_tcp", blocked["tcp"]), ("mcp_requests", asked), ("privacy_warnings", warnings),
+                ("kept_domains", domains))
+                for value in values}
             details = {key: value for key, value in (known.items() if isinstance(known, dict) else [])
                        if key in listed and isinstance(value, dict)}
             result[project] = {**entry, "blocked_hosts": blocked["hosts"], "blocked_tcp": blocked["tcp"],
-                               "details": details}
+                               "mcp_requests": asked, "privacy_warnings": warnings,
+                               **({"kept_domains": domains} if domains else {}), "details": details}
     return result
+
+
+DOMAIN_ENTRY = LazyRegex(r"domain:((?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{1,63})")
+
+
+def kept_domains_for(workspace):
+    """["domain:D", ...]: the domains released "always" from a question of the project WORKSPACE (approvals allow ID
+    --domain --scope always): kept in its project file as --allow-domain D, recorded here so that remembered lists
+    them and forget takes them out again."""
+    try:
+        data = json.loads(approved_file().read_text())
+    except (OSError, ValueError, RecursionError):
+        return []
+    entry = data.get(str(Path(workspace).resolve())) if isinstance(data, dict) else None
+    values = entry.get("kept_domains") if isinstance(entry, dict) else None
+    return [v for v in values if isinstance(v, str) and DOMAIN_ENTRY.fullmatch(v)] if isinstance(values, list) else []
+
+
+def remember_domain(workspace, domain, details=None):
+    """Record "domain:DOMAIN" as kept in WORKSPACE's project file from a question (kept_domains_for)."""
+    value = f"domain:{domain}"
+    if not DOMAIN_ENTRY.fullmatch(value):
+        raise ValueError(f"not a domain to remember: {shown(domain)}")
+    with approved_store() as data:
+        entry = data.setdefault(str(Path(workspace).resolve()), {"hosts": [], "tcp": []})
+        kept = entry.setdefault("kept_domains", [])
+        if value not in kept:
+            kept.append(value)
+        notes = entry.get("details")
+        if not isinstance(notes, dict):
+            notes = entry["details"] = {}
+        notes[detail_key("kept_domains", value)] = {"added": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                                    **(details or {})}
 
 
 def origin_of(details, field="tcp"):
     """What the entry of FIELD (hosts, tcp, blocked_...) is and where it came from, for `remembered`: "name,
     verified by its certificate; added TIME from question ID (connect to IP:PORT)"; what came from a question
     is escaped (see shown)."""
-    kind = "name" if field.endswith("hosts") else "address"
+    kind = "name" if field.endswith("hosts") else "MCP server request" if field == "mcp_requests" else \
+        "privacy warning" if field == "privacy_warnings" else \
+        "domain and every name below it, kept in the project file (--allow-domain)" if field == "kept_domains" else \
+        "address"
     if not isinstance(details, dict) or not details:
         return f"{kind}; added before sandbox-ai kept details"
     what = {"certificate": "name, verified by its certificate", "pinned": "name, pinned by sandbox-ai",
-            "lookup": "name, from a lookup question"}.get(details.get("verified"), kind)
+            "lookup": "name, from a lookup question",
+            "name": "name, allowed as a name from a connection question"}.get(details.get("verified"), kind)
     if details.get("why"):
         what += f" ({shown(details['why'], 200)})"
     text = f"{what}; added {shown(details.get('added', '?'), 40)}"
@@ -491,15 +874,20 @@ def origin_of(details, field="tcp"):
 
 
 def forget(project, value):
-    """Remove VALUE (a host name or IP:PORT) from what PROJECT has approved "always"; True if it was there.
+    """Remove VALUE (a host name, IP:PORT or a server's request mcp:SERVER:METHOD[@HOST]) from what PROJECT has
+    approved "always"; True if it was there. "domain:D" (a domain released always from a question): --allow-domain D
+    taken out of the project's trusted .sandbox-ai.json (net.drop_from_project; ValueError while that file is not
+    what you trusted - nothing changes then), and its record here.
     Running sandboxes keep what they loaded at their start until they end (`sandbox-ai net revoke`)."""
     key = str(Path(project).expanduser().resolve())
+    domain = DOMAIN_ENTRY.fullmatch(value) if isinstance(value, str) else None
+    dropped = bool(net().drop_from_project(key, domain.group(1))) if domain else False
     with approved_store() as data:
         entry = data.get(key)
         if not isinstance(entry, dict):
-            return False
-        found = False
-        fields = ("hosts", "tcp", "blocked_hosts", "blocked_tcp")
+            return dropped
+        found = dropped
+        fields = ("hosts", "tcp", "blocked_hosts", "blocked_tcp", "mcp_requests", "privacy_warnings", "kept_domains")
         for field in fields:
             values = entry.get(field) if isinstance(entry.get(field), list) else []
             if value in values:
@@ -578,6 +966,21 @@ def mcp_runs(state_root=None):
             for path in servers}
 
 
+def asking_runs():
+    """[(name, record)] of everything that asks: the running sandboxes, the MCP servers' state directories and the
+    session bridges. A list, not a dict: an MCP server's own sandbox registers as run mcp-NAME (its proxy asks into
+    that run's folder) and its state directory is mcp-NAME too (its gateway's tool-call questions) - merged into one
+    dict, the second hid the first, and `approvals allow` answered none of the run's questions (the user, 2026-11-29:
+    "no open question 1795961618-347965308-6" for every http question of mcp-search). The same folder once."""
+    found, seen = [], set()
+    for name, record in (*net().running().items(), *mcp_runs().items(), *bridge_runs().items()):
+        folder = os.path.realpath(str(record.get("directory") or ""))
+        if folder not in seen:
+            seen.add(folder)
+            found.append((name, record))
+    return found
+
+
 def bridge_runs(state_root=None):
     """{"bridge-ID": record} of the session bridges (sandbox-ai bridge) whose broker asks: their approvals directory
     (questions of kind bridge: a call across a bridge, every write with its diff), named as a run's is."""
@@ -646,12 +1049,24 @@ def result_state(result):
     return "refused"
 
 
+def answered_at(path):
+    """When the answer in PATH (a question's .done, or its .answer not yet applied) was given, as the questions' own
+    times are written (2026-12-01T10:00:00Z): the file's modification time - the answer is the last thing written to
+    it, and a decision changed later (allow|deny ID, ask-again ID: mark_changed) writes it again, which is an answer
+    too. The question's own "time" is when it was ASKED, which says nothing of when it was answered (the user,
+    2026-12-01: the Allowed tab "in a strange order"). None when it cannot be read."""
+    try:
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(path.stat().st_mtime))
+    except (OSError, ValueError, OverflowError):
+        return None
+
+
 def questions(runs=None, answered=False, late=False):
     """[(run, record, question)] of the running sandboxes, MCP servers and bridges: the open ones (a try waits for
     the answer); LATE: also those nobody answered in time, still answerable ("state": "timeout"); ANSWERED: every
     question, the answered ones with their "result". Each question carries its "state" (STATES)."""
     found = []
-    for name, record in (runs if runs is not None else {**net().running(), **mcp_runs(), **bridge_runs()}).items():
+    for name, record in (runs.items() if runs is not None else asking_runs()):
         directory = Path(record["directory"]) / "approvals"
         try:
             files = sorted(directory.glob("*.json"))
@@ -676,6 +1091,7 @@ def questions(runs=None, answered=False, late=False):
                     pass
                 result = question.get("result") if isinstance(question.get("result"), dict) else {}
                 question["state"] = result_state(result)
+                question["answered"] = answered_at(done)
             elif path.with_suffix(".answer").exists():
                 if not answered:
                     continue
@@ -687,6 +1103,7 @@ def questions(runs=None, answered=False, late=False):
                 question["state"] = "allowed" if given.get("decision") == "allow" else "refused"
                 question["result"] = {k: given.get(k) for k in ("decision", "scope")} | {"reason": "answered"}
                 question["applying"] = True
+                question["answered"] = answered_at(path.with_suffix(".answer"))
             else:
                 state = question_state(path) if question.get("kind") != "browser" else {}
                 if state.get("state") == "timeout":
@@ -782,6 +1199,29 @@ def secret_shown(secret):
             **({"allow": shown(secret["allow"], 600)} if isinstance(secret.get("allow"), str) else {})}
 
 
+def privacy_of(question):
+    """What the publish check found in a text the agent publishes through an API (kind "http", its "privacy": {"host",
+    "kind", "found": [{"where", "id", "severity", "reason", "line"}]}), or None. The line is for the human alone: the
+    question file lies where the agent cannot read."""
+    privacy = question.get("privacy") if isinstance(question, dict) and question.get("kind") == "http" else None
+    found = privacy.get("found") if isinstance(privacy, dict) else None
+    return privacy if isinstance(found, list) and found and all(isinstance(item, dict) for item in found) else None
+
+
+def privacy_text(privacy, method, url):
+    """The publish check's question in one line: publish what, where, despite which warnings - each with the line it
+    found (escaped: it is the agent's text)."""
+    said = [f"{shown(f.get('where'), 120)} [{shown(f.get('id'), 120)}] {shown(f.get('reason'), 200)}: "
+            f"{shown(f.get('line'), 200)}" for f in privacy["found"][:8]]
+    verb = "send" if privacy.get("kind") == "write" else "publish"  # (a write that is no publishing endpoint's)
+    rules = ", ".join(dict.fromkeys(shown(f.get("id"), 120) for f in privacy["found"][:8]))
+    host = shown(privacy.get("host"), 253)
+    # What an answer covers (ApprovalBroker.key, privacy_entries): the human must know before choosing.
+    return (f"{verb} this {shown(privacy.get('kind'), 40)} to {host} despite privacy warnings ({shown(method, 20)} "
+            f"{shown(url, 500)}): " + "; ".join(said) + f" - allowed for the run, later texts with warnings of "
+            f"{rules} to {host} pass unasked until the run ends; always: also at later starts of the project")
+
+
 def describe(question):
     """One line about QUESTION and who asks; everything the agent chose is escaped (see shown)."""
     return what(question) + because(question) + asked_by(question)
@@ -804,6 +1244,25 @@ def always(question):
         return f"; Allow always: {name} if its certificate proves it on this connection, else {address} (address only)"
     why = remembers.get("why") or "the name is the agent's claim and could not be verified"
     return f"; Allow always: {address} (address only: {shown(why, 200)})"
+
+
+def https_only(question):
+    """"; NAME is released for HTTPS (port 443) only: this port asks" for a connection question to an address of a
+    name released for the run on another port, or over UDP (the supervisor's "https_only"), else ""."""
+    name = question.get("https_only")
+    if not isinstance(name, str) or not name:
+        return ""
+    return f"; {shown(name, 253)} is released for HTTPS (port 443) only: this port asks"
+
+
+def name_note(question):
+    """"; Allow the name: NAME at every address that proves to be it (...)" for a connection question that offers its
+    name, else ""."""
+    offer = name_offer(question)
+    if offer is None:
+        return ""
+    return f"; Allow the name: {shown(offer['name'], 253)} at every address that proves to be it " \
+           f"({NAME_PROOFS[offer['proof']]})"
 
 
 def because(question):
@@ -838,14 +1297,17 @@ def asked_by(question):
 def what(question):
     """What QUESTION asks for."""
     kind = question.get("kind")
+    if kind == "mode":  # no question: `sandbox-ai mode` changed the run's security mode (its supervisor recorded it)
+        return f"security mode {shown(question.get('was'), 20)} -> {shown(question.get('mode'), 20)}"
     if kind == "connect":
         host, protocol = question.get("host"), question.get("protocol")
         text = f"connect to {shown(question.get('destination'))}"
         if protocol and protocol != "tcp":
             text += f" ({shown(protocol, 10)})"
-        return text + (f", named {shown(host)} by the agent (not verified)" if host else "") + always(question)
+        return text + (f", named {shown(host)} by the agent (not verified)" if host else "") + again_note(question) + \
+            https_only(question) + always(question) + name_note(question)
     if kind == "dns":
-        return f"look up {shown(question.get('name'))}"
+        return f"look up {shown(question.get('name'))} ({DNS_RELEASE})"
     if kind == "push":
         refs = question.get("refs") if isinstance(question.get("refs"), list) else []
         return f"push {', '.join(shown(r, 200) for r in refs[:10])} to {shown(question.get('url'), 500)} " \
@@ -854,12 +1316,20 @@ def what(question):
         return f"{package_text(package_of(question))} ({shown(question.get('url'), 500)})"
     if kind == "http" and secret_of(question):  # the secret guard's: what kind of secret, to which host
         return secret_text(secret_of(question), question.get("method"), question.get("url"))
+    if kind == "http" and privacy_of(question):  # the publish check's: the text, the destination, the rule
+        return privacy_text(privacy_of(question), question.get("method"), question.get("url"))
     if kind == "http":
         claim = question.get("host_header")
         return f"{shown(question.get('method'), 20)} {shown(question.get('url'), 500)} (rule " \
                f"{shown(question.get('rule'), 80)} of {shown(question.get('ruleset'), 120)})" + \
                (f"; its Host header names {shown(claim, 300)} (not verified): a server that routes by it may "
                 f"pass the request on there" if claim else "")
+    if kind == "mcp" and question.get("server_request"):
+        # What an MCP server asks of the agent's side (runtime.McpGateway.decide_request: a form, a web page, the
+        # model, the agent's folders, an upload): its reason says what, in plain words, before the method.
+        return f"let the agent answer {shown(question.get('tool'), 128)} of the MCP server " \
+               f"{shown(question.get('server'), 40)}: {shown(question.get('reason'), 600)} (rule " \
+               f"{shown(question.get('rule'), 80)} of {shown(question.get('ruleset'), 120)})"
     if kind == "mcp":
         # Said before the arguments: a table (the app's, the web's) may cut a long line.
         cut = "" if arguments_whole(question) else \
@@ -871,7 +1341,8 @@ def what(question):
     if kind == "mcp-tools":  # runtime.McpGateway.vet_tools: a server's tool definitions changed, or hide text
         tools = question.get("tools") if isinstance(question.get("tools"), list) else []
         changes = [f"{shown(t.get('tool'), 80)} ({shown(t.get('change'), 10)})" for t in tools[:6] if isinstance(t, dict)]
-        return (f"use the changed tool definitions of the MCP server {shown(question.get('server'), 40)}: "
+        noun = noun_of(question.get("list"))
+        return (f"use the changed {noun} definitions of the MCP server {shown(question.get('server'), 40)}: "
                 f"{', '.join(changes)}{' ...' if len(tools) > 6 else ''} (the question's details show them before "
                 f"and after; Allow always pins them for the project)")
     if kind == "device":
@@ -963,6 +1434,11 @@ def answer_cap(record, widest="always"):
 # --ask allow: the "by" of an answer the launcher gave by itself (in the .answer file); the sandbox's readers of the
 # answer (runtime.ApprovalBroker, devices.read_answer) record AUTO_REASON (AUTO_REFUSED for a refusal) as its reason.
 AUTO_BY = "ask-allow"
+# The host answered by itself for what the start released (answer_wildcard: a name below a wildcard, a released name
+# that resolved only now): marked so and recorded with RELEASED_REASON, never as the human's answer.
+RELEASED_BY = "released"
+RELEASED_REASON = "allowed automatically (released at the start: {what})"
+RELEASED_REFUSED = "refused automatically: released at the start ({what}), not resolved or not allowed"
 AUTO_REASON = "allowed automatically (--ask allow)"
 AUTO_REFUSED = "refused automatically: --ask allow could not allow it"
 AUTO_SKIPPED = ("canary",)  # an alarm (the sandbox is paused until you answer), not a question: always yours
@@ -1028,11 +1504,15 @@ def entry_actions(question, record, widest="always"):
     return actions + ([] if forgotten else ["ask-again"])
 
 
-def listed(state="open", runs=None):
+def listed(state="open", runs=None, ended=None):
     """The entries of `approvals list --state STATE --json`: the questions of the running sandboxes in STATE (STATES, or
     "all"), newest first, each with its "state", "actions" (entry_actions), "max_scope" for an allow and, answered,
     its "result". Everything the agent chose comes escaped (describe, origin, question_details), as in the table. A tool
-    call's arguments in full: "details" (several lines), "details_whole": the line shows them whole too."""
+    call's arguments in full: "details" (several lines), "details_whole": the line shows them whole too. ENDED: also
+    the answers of the runs that ended (ended_listed: "ended": true, nothing to change); by default for every state but
+    open, when no RUNS are given (the user, 2026-12-02: they must not vanish from the Allowed tab with their run)."""
+    if ended is None:
+        ended = runs is None
     widest = policy_scope()
     pending = questions(runs, answered=state != "open", late=state != "open") + \
         ([] if runs is not None else orphan_questions())
@@ -1056,13 +1536,17 @@ def listed(state="open", runs=None):
                                                                              if isinstance(q.get("timeout"), (int, float))
                                                                              else None, "seconds_left": None}),
             **({"timed_out": shown(q.get("timed_out"))} if q.get("timed_out") else {}),
+            **({"answered": shown(q["answered"])} if isinstance(q.get("answered"), str) and q["answered"] else {}),
             **({"tries": q["tries"]} if isinstance(q.get("tries"), int) else {}),
             **({"result": {k: shown(result.get(k), 300) for k in ("decision", "scope", "reason", "why", "changed")
                            if result.get(k) is not None}} if result else {}),
             **({"asked_again": True} if forgotten else {}),
             "actions": entry_actions(q, record, widest), "max_scope": cap,
             **({"allow_refused": DNS_ONCE} if open_ and q.get("kind") == "dns" and cap is None else {}),
-            **(browser_fields(q.get("url")) if q.get("kind") == "browser" else {}),
+            **((browser_fields(q.get("url")) if not cut_refusal(record) else
+                {"url_refused": cut_refusal(record), **({"url_host": shown(url_host(q.get("url")), 253)}
+                                                        if url_host(q.get("url")) else {})})
+               if q.get("kind") == "browser" else {}),
             # The package guard's question: the package, its version, its age in days (None: unknown), the advisory
             # of a known malicious version, the command that allows it for the project.
             **({"package": {key: shown(value, 300) if isinstance(value, str) else value
@@ -1073,8 +1557,247 @@ def listed(state="open", runs=None):
             # The secret guard's question: the host, what kind of secret where in the request (never a value), and
             # the command that allows it for the project.
             **({"secret": secret_shown(secret_of(q))} if secret_of(q) else {}),
+            # A connection's NAME, offered beside its address (allow ID --name): the name, how it is proven.
+            **({"name_offer": {"name": name_offer(q)["name"], "proof": name_offer(q)["proof"]}}
+               if open_ and name_offer(q) else {}),
+            # The name the connection claims (the agent's word) and the domains a release from it may name
+            # (approvals allow ID --name, --domain [DOMAIN]: the right-click menu's Release more); "again": the
+            # run asked about this name before.
+            **({"claimed": claimed_name(q), "domains": domain_levels(claimed_name(q))} if claimed_name(q) else {}),
+            # (a connection's destination: what Add a release… fills in where it names no name on port 443)
+            **({"destination": shown(q.get("destination"), 60), "port": q["port"]} if q.get("kind") == "connect"
+               and isinstance(q.get("port"), int) and not isinstance(q.get("port"), bool) else {}),
+            **({"again": again_of(q)} if again_of(q) else {}),
+            # The kind this question is of (young-packages, new-packages, pushes) and the buttons that answer the
+            # whole kind for the run (allow|deny ID --all-of-kind): none for a known malicious package.
+            **({"category": question_category(q), **({"kind_choices": kind_choices(q, record, widest)} if open_ else {})}
+               if question_category(q) else {}),
             **({"details": question_details(q), "details_whole": arguments_whole(q)} if question_details(q) else {})})
-    return entries if state == "open" else sorted(entries, key=lambda e: e["time"], reverse=True)
+    if ended and state != "open":
+        entries += ended_listed(state)
+    return entries if state == "open" else sorted(entries, key=answer_order, reverse=True)
+
+
+def answer_order(entry):
+    """What the answered questions of `approvals list` are sorted by, the newest first (reverse): when the answer was
+    given ("answered"), for one nobody answered when it timed out, else when it was asked; then when it was asked, then
+    its id as numbers (the clock, the process, a counter: the one asked last of the same second is the newer). Not the
+    question's "time" alone - that is when it was asked, and one answered a minute later sat among those asked
+    a minute later (the app's Allowed tab, 2026-12-01: "a strange order") - and never the order the runs were
+    read in (several answered in one second kept the oldest first)."""
+    ident = tuple(int(part) for part in str(entry.get("id")).split("-") if part.isdigit())
+    return (str(entry.get("answered") or entry.get("timed_out") or entry.get("time") or ""),
+            str(entry.get("time") or ""), ident)
+
+
+# -- the answers of runs that ended --
+#
+# A run's questions are files in its run directory (approvals/ID.json, .done, .answer), which goes when the run ends
+# (net.forget_ended, liveness.discard, the launcher's cleanup): the Approvals page's Allowed, Refused and Timed out tabs
+# lost them with it (the user, 2026-12-02: they must stay, greyed out, with the session's name). The activity log has
+# them too, but only where a run logs (--log-dir, no log at all), as sentences, and in files of up to 256 MiB; so what
+# a run asked and what was answered is written to the host's state directory when the run ends, in the form
+# `approvals list --json` lists it: one small file per run, written by the launcher (or by what cleans an ended run
+# up) from the run directory - which the agent never reaches (it is not mounted into the sandbox), so no entry of it
+# is the agent's word - and nothing is in it that the live list did not show (escaped, no tool call's arguments in
+# full, no page address of a browser question).
+ENDED_DIR = "approvals-ended"  # in the state directory (statedirs.ENDED_DIR)
+ENDED_DAYS = 30  # kept this long (statedirs.ENDED_DAYS = APPROVALS_DAYS: an MCP server's decided questions go as late)
+ENDED_RUNS = 200  # at most this many runs' files; the oldest go (statedirs.ENDED_RUNS)
+ENDED_PER_RUN = 200  # the newest answers of a run, at most
+ENDED_FILE_LIMIT = 256 << 10  # bytes of one run's file; fewer entries when it would be longer (and the most read)
+ENDED_STATES = ("allowed", "refused", "timeout")
+# What of a listed entry is kept: the text and the facts the page shows, nothing that acts on a live run.
+ENDED_KEPT = ("id", "run", "sandbox", "kind", "time", "question", "always", "state", "timed_out", "answered", "tries",
+              "result", "asked_again", "category", "claimed", "destination", "port", "package", "secret", "again")
+ENDED_CACHE = {}  # {path: ((mtime_ns, size), entries)}: a file read again only when it changed
+
+
+def ended_store(create=False):
+    """The folder of the ended runs' answers, or None: not there (and not CREATE), a link, or not this user's. A link
+    in its place is not followed - what the human sees as answered is only what this user's sandbox-ai wrote."""
+    path = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "sandbox-ai" / ENDED_DIR
+    if create:
+        with contextlib.suppress(OSError):
+            path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    return path if stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() else None
+
+
+def plain_values(value, keys=16):
+    """The scalars of the dict VALUE, escaped and cut, as the live list shows them; {} for anything else."""
+    if not isinstance(value, dict):
+        return {}
+    return {shown(key, 40): shown(item, 300) if isinstance(item, str) else item
+            for key, item in list(value.items())[:keys] if isinstance(item, (str, int, float, bool)) or item is None}
+
+
+def ended_form(entry):
+    """What of the listed ENTRY of an ended run is written down (ENDED_KEPT)."""
+    return {key: entry[key] for key in ENDED_KEPT if key in entry}
+
+
+def ended_entry(raw, ended_at=None):
+    """The entry of `approvals list --json` for RAW, one entry of an ended run's file - checked field by field, as
+    anything read from a file is (a damaged or planted file lists nothing it should not: a question id of the right
+    shape, a state answered questions have, escaped text) - or None. Nothing in it can be changed: "answerable" false,
+    no "actions", no "max_scope"."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("id"), str) or not ID.fullmatch(raw["id"]) or \
+            raw.get("state") not in ENDED_STATES or not isinstance(raw.get("run"), str) or not raw["run"]:
+        return None
+
+    def text(key, limit, default=""):
+        return shown(raw[key], limit) if isinstance(raw.get(key), str) else default
+    found = {"id": raw["id"], "run": text("run", 128), "sandbox": text("sandbox", 400),
+             "kind": text("kind", 20, "?"), "time": text("time", 40), "question": text("question", 2000),
+             "always": text("always", 400), "state": raw["state"], "answerable": False, "ended": True,
+             "timeout": None, "seconds_left": None, "actions": [], "max_scope": None}
+    if ended_at:
+        found["ended_at"] = ended_at
+    for key, limit in (("timed_out", 40), ("answered", 40), ("claimed", 253), ("destination", 60)):
+        if isinstance(raw.get(key), str) and raw[key]:
+            found[key] = text(key, limit)
+    for key in ("tries", "port"):
+        if isinstance(raw.get(key), int) and not isinstance(raw.get(key), bool):
+            found[key] = raw[key]
+    if raw.get("asked_again") is True:
+        found["asked_again"] = True
+    if raw.get("category") in DECIDE_CATEGORIES:
+        found["category"] = raw["category"]
+    result = plain_values(raw.get("result"), 8)
+    if result:
+        found["result"] = {key: value for key, value in result.items()
+                           if key in ("decision", "scope", "reason", "why", "changed") and isinstance(value, str)}
+    for key in ("package", "secret", "again"):
+        if isinstance(raw.get(key), dict):
+            found[key] = plain_values(raw[key])
+    return found
+
+
+def ended_name(record, directory):
+    """The file name of the run in DIRECTORY (RECORD: its run.json): its name, PID and the PID's start time - a run
+    of the same name started again (a session) has a file of its own."""
+    name = record.get("run") if isinstance(record.get("run"), str) and record.get("run") else Path(directory).name
+    numbers = [value if isinstance(value, int) and not isinstance(value, bool) else 0
+               for value in (record.get("pid"), record.get("pid_start"))]
+    return f"{re.sub(r'[^A-Za-z0-9._-]', '_', name)[:80]}.{numbers[0]}-{numbers[1]}.json"
+
+
+def keep_ended(directory, now=None):
+    """Write down what the run in DIRECTORY (its run directory, with its run.json and approvals/) asked and what was
+    answered, as `approvals list` shows it now, before the directory goes: the answered, refused and timed-out
+    questions, the newest ENDED_PER_RUN, in one file of the state directory (ENDED_FILE_LIMIT bytes at most: fewer, the
+    oldest left out, when it would be longer). The same run again writes the same file. Old files go with it
+    (trim_ended). The file's path, or None: nothing to keep, no folder to write into (a link, another user's)."""
+    directory = Path(directory)
+    record = run_record(directory / "approvals")
+    name = record.get("run") if isinstance(record.get("run"), str) and record.get("run") else directory.name
+    found = listed("all", {name: {**record, "run": name, "directory": str(directory)}}, ended=False)
+    entries = [ended_form(entry) for entry in found if entry.get("state") in ENDED_STATES][:ENDED_PER_RUN]
+    now = time.time() if now is None else now
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+    text = ""
+    while entries:
+        text = json.dumps({"version": 1, "run": shown(name, 128), "ended": stamp, "entries": entries})
+        if len(text) <= ENDED_FILE_LIMIT:
+            break
+        entries = entries[:len(entries) * 3 // 4]
+    if not entries:
+        return None
+    store = ended_store(create=True)
+    if store is None:
+        return None
+    path = store / ended_name(record, directory)
+    fd, temporary = tempfile.mkstemp(prefix=".tmp-", dir=store)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            stream.write(text)
+        os.utime(temporary, (now, now))
+        os.replace(temporary, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        raise
+    trim_ended(now)
+    return path
+
+
+def ended_files(store):
+    """[(modified, path)] of the files in STORE, the newest first: regular files only, never a link."""
+    found = []
+    try:
+        scanned = list(os.scandir(store))
+    except OSError:
+        return found
+    for entry in scanned:
+        try:
+            info = entry.stat(follow_symlinks=False)
+        except OSError:
+            continue
+        if entry.name.endswith(".json") and not entry.name.startswith(".") and stat.S_ISREG(info.st_mode):
+            found.append((info.st_mtime, entry.path))
+    return sorted(found, reverse=True)
+
+
+def trim_ended(now=None, dry_run=False):
+    """Remove what ENDED_DAYS and ENDED_RUNS no longer keep (the oldest files), and what a write that stopped midway
+    left (.tmp-* older than an hour); how many files went. DRY_RUN: only count."""
+    store = ended_store()
+    if store is None:
+        return 0
+    now = time.time() if now is None else now
+    removed = 0
+    for index, (modified, path) in enumerate(ended_files(store)):
+        if index >= ENDED_RUNS or now - modified > ENDED_DAYS * 86400:
+            removed += 1
+            if not dry_run:
+                with contextlib.suppress(OSError):
+                    os.unlink(path)
+                ENDED_CACHE.pop(path, None)
+    with contextlib.suppress(OSError):
+        for entry in os.scandir(store):
+            if entry.name.startswith(".tmp-") and not dry_run and now - entry.stat(follow_symlinks=False).st_mtime > 3600:
+                with contextlib.suppress(OSError):
+                    os.unlink(entry.path)
+    return removed
+
+
+def ended_listed(state="all"):
+    """The entries of the ended runs' answers (keep_ended) in STATE ("all", or one of allowed, refused, timeout), as
+    `approvals list --json` has them, each "ended": true, "ended_at" when its run ended; the files of the last
+    ENDED_DAYS days, at most ENDED_RUNS of them, each read once until it changes (ENDED_CACHE). Nothing for "open"."""
+    store = ended_store()
+    if store is None or state == "open":
+        return []
+    now = time.time()
+    found, seen = [], set()
+    for modified, path in ended_files(store)[:ENDED_RUNS]:
+        if now - modified > ENDED_DAYS * 86400:
+            continue
+        seen.add(path)
+        try:
+            info = os.stat(path)
+            key = (info.st_mtime_ns, info.st_size)
+            kept = ENDED_CACHE.get(path)
+            if kept is None or kept[0] != key:
+                if info.st_size > ENDED_FILE_LIMIT:
+                    continue
+                with open(path, "rb") as stream:
+                    data = json.loads(stream.read(ENDED_FILE_LIMIT + 1))
+                raw = data.get("entries") if isinstance(data, dict) else None
+                ended_at = shown(data["ended"], 40) if isinstance(data, dict) and isinstance(data.get("ended"), str) \
+                    else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(modified))
+                items = [ended_entry(item, ended_at) for item in (raw if isinstance(raw, list) else [])[:ENDED_PER_RUN]]
+                kept = ENDED_CACHE[path] = (key, [item for item in items if item is not None])
+        except (OSError, ValueError, RecursionError):
+            continue
+        found += [dict(entry) for entry in kept[1] if state == "all" or entry["state"] == state]
+    for path in [path for path in ENDED_CACHE if path not in seen]:
+        del ENDED_CACHE[path]
+    return found
 
 
 STATE_WORDS = {"open": "open", "timeout": "timed out", "allowed": "allowed", "refused": "refused"}
@@ -1118,6 +1841,9 @@ RESERVED_NAMES = ("example", "invalid", "localhost", "test")
 # How the answer that closes a lookup's question (close_missing) begins its line: what the app and the web interface
 # find in its output (closed_note) to say so in one line instead of "allowed".
 CLOSED_NOTE = "denied for the run: "
+# How an answer to a question that is not open (answered elsewhere, withdrawn, its sandbox ended) is refused: the app
+# finds it in the error output (pages.question_gone) and counts the question as done instead of failed.
+NO_OPEN_QUESTION = "no open question "
 # Why the sandbox refused the lookup of a reserved name at once (its log marks it "reserved"): the Blocked list's words.
 RESERVED_WHY = ("a reserved name (RFC 2606/6761): it never exists, so its lookup is refused without a question - there "
                 "is nothing to allow")
@@ -1173,13 +1899,15 @@ def name_lookup(host, record, resolver=None, ident=None, kept="the question stay
     return resolved
 
 
-def close_missing(name, record, question, ident, missing, scope, auto=None, out=print):
+def close_missing(name, record, question, ident, missing, scope, auto=None, out=print, released=None):
     """The answer to lookup question IDENT whose name was allowed but has no address (MISSING, a NoSuchName): the
     question is closed - denied for the run with why, nothing opened, nothing kept for the project (SCOPE "always"
     says so) - and that is said in one line beginning with CLOSED_NOTE. Returns the reply written."""
     reply = {"decision": "deny", "scope": "run", "why": shown(str(missing), 300)}
     if auto:
         reply["by"] = AUTO_BY
+    elif released:
+        reply.update(by=RELEASED_BY, released=shown(str(released), 260))
     write_answer(record, ident, reply)
     notes = [f"{CLOSED_NOTE}{shown(str(missing), 300)} - nothing was opened and the question is closed (take it back "
              f"once the name exists: sandbox-ai approvals ask-again {shown(ident, 40)})"]
@@ -1229,16 +1957,31 @@ def wait_done(path, seconds):
 
 
 def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None, out=print, wait=10.0,
-           no_open=False, auto=None):
+           no_open=False, auto=None, name=False, domain=None, confirm=None, released=None):
     """Write the answer to question IDENT; side effects the supervisor cannot do itself happen here:
     a name is resolved and pinned, a browser is opened, an "always" is remembered for the project. NO_OPEN (a browser
     question only): allowed without opening the page on this host (the human opened it where they are: the web
     interface or the app on another machine). AUTO: given by --ask allow, not by a human (auto_answer): True, or
-    the reason it could not allow (with a deny); the answer says so (AUTO_BY) and is recorded with AUTO_REASON."""
+    the reason it could not allow (with a deny); the answer says so (AUTO_BY) and is recorded with AUTO_REASON.
+    NAME (a connection question that offers its name: name_offer): the NAME is allowed, not only the address - for the
+    run and always it is resolved and pinned as a lookup's answer is (and always remembered for the project), and every
+    address that proves to be it passes (address_by_name); a name proven by this host's resolver must have the
+    question's address now. A NAME the question does not offer (only the agent's claim: the name cannot be proven
+    for this connection now), and DOMAIN (True: the name's registrable domain; else one of domain_levels), are
+    released as `net allow` releases them (release_from_question); CONFIRM(risk) answers a shared service's risk.
+    RELEASED (answer_wildcard): the host answers by itself for what the start released (a wildcard, a name): the
+    answer says so (RELEASED_BY) and is recorded with RELEASED_REASON, not as a human's."""
     if decision not in ("allow", "deny") or scope not in ("once", "run", "always"):
         raise ValueError("decision allow|deny, scope once|run|always")
+    if domain is not None and decision != "allow":
+        raise ValueError("--domain goes with allow (of a connection question that names a host)")
+    if domain is not None and name:
+        raise ValueError("--name or --domain, not both")
     if no_open and decision != "allow":
         raise ValueError("--no-open goes with allow (of a browser question)")
+    if name and decision != "allow":
+        raise ValueError("--name goes with allow (of a connection question that offers its name)")
+    allow_name = bool(name)  # (NAME below is each match's run)
     widest = policy_scope()
     if decision == "allow" and SCOPES.index(scope) > SCOPES.index(widest):
         raise ValueError(f"the administrator's policy allows answers up to --scope {widest}")
@@ -1262,6 +2005,12 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
         notes = []
         if no_open and kind != "browser":
             raise ValueError(f"--no-open is for browser questions only; {shown(ident)} is a {shown(kind, 20)} question")
+        offer = name_offer(question) if allow_name else None
+        if domain is not None or allow_name and offer is None:
+            # A domain, or a name this connection cannot prove now: released as net allow releases it; the question
+            # goes on where the release covers it (the supervisor's ApprovalBroker.covered), else it stays open.
+            return release_from_question(name, record, question, scope, domain=domain, resolver=resolver, out=out,
+                                         confirm=confirm, wait=min(wait, RELEASED_WAIT))
         # The run's security mode (run.json) caps answers too; its supervisor holds the same cap.
         mode = record.get("mode") if isinstance(record, dict) and isinstance(record.get("mode"), dict) else {}
         cap = mode.get("approval_scope", "always")
@@ -1278,6 +2027,26 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
             scope, notes = "once", ["a write across a bridge is allowed once: every write is asked"]
         elif decision == "allow" and kind == "bridge" and scope == "always":
             scope, notes = "run", ["a call across a bridge is allowed at most for the bridge's life"]
+        remembered_request = None
+        if decision == "allow" and kind == "mcp" and question.get("server_request") and scope == "always":
+            # What a server asks of the agent's side (runtime.McpGateway.decide_request): "always" remembers exactly
+            # that server and kind (and the one host of a URL elicitation or upload) for the project; the run
+            # counts it for the run.
+            entry = question.get("remember")
+            if request_entry(entry) and entry.split(":", 2)[1] == question.get("server") and record.get("workspace"):
+                scope, remembered_request = "run", entry
+            else:
+                scope, notes = "run", ["this request of the server's cannot be named exactly (its URL reads differently "
+                                       "to different parsers, or it goes to several hosts): allowed for the run"]
+        remembered_privacy = None
+        if decision == "allow" and privacy_question(question) and scope == "always":
+            # A privacy warning: "always" remembers each warning's rule id to this host for the project; the run
+            # counts it for the run.
+            if privacy_entries(question) and record.get("workspace"):
+                scope, remembered_privacy = "run", privacy_entries(question)
+            else:
+                scope, notes = "run", ["this warning's rule id cannot be remembered (not a plain name): allowed for "
+                                       "the run"]
         if decision == "allow" and kind in ("http", "mcp", "tool") and scope == "always":
             scope, notes = "run", ["requests and tool calls are approved at most for the run (an MCP server's run "
                                    "lasts until it stops); to allow them always, write a rule"]
@@ -1289,13 +2058,17 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
         if decision == "allow" and kind == "mcp-tools" and scope == "always":
             # The list the question showed becomes the project's pin (mcp_pins.py): its later starts take it as known.
             try:
+                kind = question.get("list") if question.get("list") in ("prompts", "resources", "resourceTemplates") \
+                    else "tools"
                 pins_module().pin_answer(record["workspace"], question.get("server"), question.get("pin"),
-                                         question.get("definitions"), ident)
-                notes.append(f"the tool definitions of {shown(question.get('server'), 40)} are pinned for this "
-                             "project (sandbox-ai mcp tools)")
+                                         question.get("definitions"), ident, kind)
+                notes.append(f"the {noun_of(kind)} definitions of {shown(question.get('server'), 40)} are pinned for "
+                             "this project (sandbox-ai mcp tools)")
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 scope, notes = "run", [f"not pinned for the project ({shown(exc, 300)}): allowed for the run"]
-        later = None  # remembered for the project once the sandbox has applied the answer
+        later = {"mcp_request": remembered_request} if remembered_request else \
+            {"privacy": remembered_privacy} if remembered_privacy else None  # remembered for the project once the
+        # sandbox has applied the answer
         if decision == "deny" and scope == "always":
             # Blocked for this project: refused at once at every later start; in this run it counts for the run.
             scope = "run"
@@ -1311,6 +2084,8 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
             reply["by"] = AUTO_BY
             if isinstance(auto, str):
                 reply["why"] = shown(auto, 300)
+        elif released:
+            reply.update(by=RELEASED_BY, released=shown(str(released), 260))
         if decision == "allow" and kind == "dns":
             host = question.get("name")
             if not isinstance(host, str) or not HOST.fullmatch(host):
@@ -1323,13 +2098,41 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
             try:
                 resolved = name_lookup(host, record, resolver, ident)
             except NoSuchName as missing:
-                return close_missing(name, record, question, ident, missing, scope, auto, out)
+                return close_missing(name, record, question, ident, missing, scope, auto, out, released)
             addresses = public_addresses(host, resolved)
             if len(addresses) < len(resolved):
                 notes.append("not opened (not public): " + ", ".join(a for a in resolved if a not in addresses))
             reply["addresses"] = addresses
             net().update_hosts(record, {host: addresses})
             notes.append(f"{host} -> {', '.join(addresses)}")
+            if scope == "always":
+                later = {"host": host}
+        elif decision == "allow" and offer is not None:
+            # The NAME: never a wildcard, inside the administrator's ceiling, never one with a canary token. Looked up
+            # here (through the run's VPN): proven by this host's resolver, it must have the question's address; for
+            # the run (or always) it is pinned as a lookup's answer is.
+            host = offer["name"]
+            if not policy_allows_host(host):
+                raise ValueError(f"{shown(host)} lies outside the administrator's policy (allow_hosts)")
+            if canary_in_name(record, host):
+                raise ValueError(f"{shown(host)} carries a canary token of the run: it is never looked up")
+            address = str(question.get("address", ""))
+            if offer["proof"] == "resolver" or scope != "once":
+                try:
+                    resolved = name_lookup(host, record, resolver, ident)
+                except NoSuchName as missing:
+                    raise ValueError(f"{shown(str(missing), 300)}: allow its address instead") from None
+                if offer["proof"] == "resolver" and address not in {a.split("%")[0] for a in resolved}:
+                    raise ValueError(f"this host's resolver does not give {shown(host)} the address {shown(address, 60)}"
+                                     f" ({', '.join(shown(a, 60) for a in resolved[:6])}): nothing proves the "
+                                     "connection is to that name - allow its address instead")
+                if scope != "once":
+                    addresses = public_addresses(host, resolved)
+                    reply["addresses"] = addresses
+                    net().update_hosts(record, {host: addresses})
+                    notes.append(f"{host} -> {', '.join(addresses)}; every other address of it passes once it proves "
+                                 "to be it")
+            reply["name"] = host
             if scope == "always":
                 later = {"host": host}
         elif decision == "allow" and kind == "connect" and scope == "always":
@@ -1341,6 +2144,9 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
             url = question.get("url", "")
             if not isinstance(url, str) or not URL.fullmatch(url):
                 raise ValueError("only http(s) URLs are opened")
+            if no_open and cut_refusal(record):
+                # Opened where you are, your browser would still fetch the agent's URL for it, past the cut.
+                raise ValueError(f"{shown(ident)}: not allowed - {cut_refusal(record)}")
             if no_open:
                 notes.append("not opened on this host (--no-open): open it where you are")
             elif net().tor_record(record):
@@ -1363,10 +2169,14 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
             # Only what the sandbox accepted is remembered: a question that timed out meanwhile, or an answer the
             # supervisor could not apply, must not open the next start.
             result = wait_done(path.with_suffix(".done"), wait)
-            details = {"question": ident, "kind": kind, "asked": what({**question, "remembers": None})[:300]}
+            details = {"question": ident, "kind": kind, "asked": what({**question, "remembers": None})[:300],
+                       **({"server": shown(question.get("server"), 64), "method": shown(question.get("tool"), 64)}
+                          if later.get("mcp_request") else {})}
             if kind == "dns":
                 details["verified"] = "lookup"
-            if kind == "connect" and not later.get("blocked"):
+            if offer is not None:
+                details["verified"] = "name"  # the human allowed the name itself (the question's name offer)
+            elif kind == "connect" and not later.get("blocked"):
                 later, details, note = proven(question, result, later, details)
                 notes += [note] if note else []
             if result.get("decision") == ("deny" if later.get("blocked") else "allow"):
@@ -1375,6 +2185,10 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
                     # No confirmation before an "always" (a click acts): its line says what outlives the run.
                     notes.append("refused at every later start of this project without a question" if
                                  later.get("blocked") else
+                                 f"remembered for this project ({later['mcp_request']}): the server's same request "
+                                 "is not asked about again at its later starts" if later.get("mcp_request") else
+                                 f"remembered for this project ({', '.join(later['privacy'])}): this warning to this "
+                                 "host is not asked about again at its later starts" if later.get("privacy") else
                                  "remembered for this project: its later starts get it without a question")
                     notes[-1] += " (sandbox-ai approvals forget, the app's Remembered: Forget)"
                 except OSError as exc:  # (a store that cannot be read: left as it is, read_store)
@@ -1385,16 +2199,175 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
         LOG.info("approvals", f"{shown(name)}: question {shown(ident, 80)} answered {decision} ({scope}"
                               f"{', automatically: --ask allow' if auto else ''}): {describe(question)}"
                               + "".join(f"; {shown(note, 300)}" for note in notes))
+        held = held_text(decision, scope) if not auto else ""
         out(f"{shown(name)}: {decision} ({scope}{', automatically: --ask allow' if auto else ''}): {describe(question)}"
-            + "".join(f"\n  {shown(note, 1000)}" for note in notes))
+            + (f"\n  {held}" if held else "") + "".join(f"\n  {shown(note, 1000)}" for note in notes))
         return reply
     LOG.info("approvals", f"answer {decision} to {shown(ident, 80)} refused: no open question of that ID")
-    raise ValueError(f"no open question {ident}; see sandbox-ai approvals list")
+    raise ValueError(f"{NO_OPEN_QUESTION}{ident}; see sandbox-ai approvals list")
+
+
+RELEASED_WAIT = 4.0  # seconds a release from a question waits for its connection to go on (covered: 0.5 s looks)
+NO_NAME = ("the connection names no host name (only an address): only its address can be released - Allow, or "
+           "Add a release… (sandbox-ai net allow RUN --allow-tcp ADDRESS:PORT)")
+CLAIM_ONLY = ("{name} is only the agent's word for this connection: releasing it pins the addresses this host's resolver "
+              "gives it (HTTPS, port 443); this connection, and every later one at another address, passes only where "
+              "it proves the name (its certificate, or this host's resolver) - never on the claim alone")
+FROM_QUESTIONS = "from-questions.json"  # the run directory's record of what was released from a question (net show)
+
+
+def released_from_questions(record):
+    """{value: {"question", "scope", "domain"?}} of what was released from a question in the run RECORD
+    (FROM_QUESTIONS: a name, a domain and its *.DOMAIN), for net show and the app's Allowed list; {} if none."""
+    try:
+        found = json.loads((Path(record["directory"]) / FROM_QUESTIONS).read_text()[:1 << 20])
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return {}
+    return {key: value for key, value in found.items() if isinstance(key, str) and isinstance(value, dict)} \
+        if isinstance(found, dict) else {}
+
+
+def note_from_question(record, values, ident, scope, domain=None):
+    """VALUES (a name; a domain and *.DOMAIN) released from question IDENT, recorded in the run directory."""
+    found = released_from_questions(record)
+    for value in values:
+        found[value] = {"question": shown(ident, 80), "scope": scope, **({"domain": domain} if domain else {})}
+    with contextlib.suppress(OSError, ValueError):
+        net().write_json_atomic(Path(record["directory"]) / FROM_QUESTIONS, dict(list(found.items())[-256:]))
+
+
+def release_from_question(run, record, question, scope, domain=None, resolver=None, out=print, confirm=None,
+                          wait=RELEASED_WAIT, waiting=True):
+    """Release what connection QUESTION of RUN (its RECORD) names, as `sandbox-ai net allow RUN` releases it (the
+    same checks: the policy, the security mode, the run's network, a shared service's risk): DOMAIN (True: the
+    claimed name's registrable domain, default_domain; else one of domain_levels) - `--allow-domain DOMAIN`, below a
+    shared service `--allow-host DOMAIN --allow-shared-wildcard '*.DOMAIN'` once CONFIRM(risk) said yes; always also
+    `--keep` (the project's trusted .sandbox-ai.json: approved.json takes no wildcard) -, or the claimed NAME itself
+    (`--allow-host NAME --public-only`; always: approved.json, as an offered name's "always"). SCOPE run or always
+    (the caps of the policy and the run's security mode as for any answer); never once - it would let this one
+    connection pass on the agent's claim. WAITING (the question is open): its connection goes on once the release
+    covers it (the supervisor's ApprovalBroker.covered: by address, or by name where it proves the name), looked for
+    up to WAIT seconds; otherwise it stays open, said. Returns {"released": [...], "went_on": bool}."""
+    ident = question.get("id")
+    host = claimed_name(question)
+    if host is None:
+        raise ValueError(f"question {shown(ident)}: {NO_NAME}")
+    what = "a domain" if domain is not None else "a name"
+    if scope == "once":
+        raise ValueError(f"{what} from a question is released for the run (--scope run) or always (--scope always): "
+                         "once would let this one connection pass on the agent's word")
+    widest = policy_scope()
+    if SCOPES.index(scope) > SCOPES.index(widest):
+        raise ValueError(f"the administrator's policy allows answers up to --scope {widest}")
+    notes = []
+    mode = record.get("mode") if isinstance(record, dict) and isinstance(record.get("mode"), dict) else {}
+    cap = mode.get("approval_scope", "always")
+    if cap == "once":
+        raise ValueError(f"the security mode {shown(mode.get('name'), 20)} of this run approves at most once: "
+                         f"{what} is released for the run at least")
+    if cap in SCOPES and SCOPES.index(scope) > SCOPES.index(cap):
+        scope = cap
+        notes.append(f"the security mode {shown(mode.get('name'), 20)} of this run approves at most for the run")
+    if canary_in_name(record, host):
+        raise ValueError(f"{shown(host)} carries a canary token of the run: it is never released")
+    if domain is not None:
+        levels = domain_levels(host)
+        chosen = default_domain(host) if domain is True else str(domain).lower().rstrip(".").removeprefix("*.")
+        level = next((entry for entry in levels if entry["domain"] == chosen), None)
+        if level is None:
+            offered = ", ".join(entry["domain"] for entry in levels)
+            raise ValueError(f"--domain {shown(chosen if chosen else domain, 253)}: not a domain {shown(host, 253)} may "
+                             "be released at" + (f" ({offered})" if offered else
+                                                 " (none: it lies at or below a public suffix, where anyone can "
+                                                 "have a name)"))
+        if level["shared"]:
+            risk = runtime().shared_wildcard_risk("*." + chosen)
+            if confirm is None or not confirm(risk):
+                raise ValueError(f"--domain {chosen}: {risk}; release it only if you accept that (--yes, or yes on a "
+                                 "terminal), or release the name alone (--name)")
+            tokens = ["--allow-host", chosen, "--allow-shared-wildcard", "*." + chosen]
+        else:
+            tokens = ["--allow-domain", chosen]
+        if scope == "always":
+            tokens.append("--keep")
+        values = [chosen, "*." + chosen]
+    else:
+        if not policy_allows_host(host):
+            raise ValueError(f"{shown(host)} lies outside the administrator's policy (allow_hosts)")
+        tokens, values = ["--allow-host", host, "--public-only"], [host]
+        notes.append(CLAIM_ONLY.format(name=shown(host, 253)))
+    said, refused = [], []
+    loaded = net()
+    status = loaded.main(["allow", run, *tokens], out=said.append, brief=True, prog="approvals allow",
+                         err=refused.append, **({"resolver": loaded.resolve_with(resolver)} if resolver else {}))
+    if status != 0:
+        raise ValueError("; ".join(line.removeprefix("sandbox-ai approvals allow: ") for line in refused) or
+                         "net allow refused it")
+    note_from_question(record, values, ident, scope, chosen if domain is not None else None)
+    if domain is not None and scope == "always" and record.get("workspace"):
+        try:  # (what forget takes out of the project file again: approvals remembered lists it)
+            remember_domain(record["workspace"], chosen, details={"question": ident, "kind": "connect",
+                                                                  "asked": what_asked(question),
+                                                                  **({"shared": True} if level["shared"] else {})})
+            notes.append(f"kept for later starts in the project file: take it out again with sandbox-ai approvals "
+                         f"forget {shlex_quote(str(Path(record['workspace']).resolve()))} domain:{chosen} (the app's "
+                         "Remembered: Forget…)")
+        except OSError as exc:
+            notes.append(f"not recorded for forget: {shown(exc, 500)}")
+    if domain is None and scope == "always" and record.get("workspace"):
+        try:  # as an offered name "always": its later starts get --allow-host NAME (its public addresses)
+            remember(record["workspace"], host=host, details={"question": ident, "kind": "connect", "verified": "name",
+                                                              "asked": what_asked(question)})
+            notes.append("remembered for this project: its later starts get it without a question (sandbox-ai "
+                         "approvals forget, the app's Remembered: Forget)")
+        except OSError as exc:
+            notes.append(f"not remembered for the project: {shown(exc, 500)}")
+    went_on = False
+    if waiting:
+        done = Path(record["directory"]) / "approvals" / f"{ident}.done"
+        result = wait_done(done, wait) if wait > 0 else {}
+        if not result and domain is not None and name_offer(question) is not None:
+            # The question offers the name (it can be proven on this connection): answered with it as Allow the name
+            # once is - the waiting connection goes on and must prove the name (its certificate).
+            with contextlib.suppress(ValueError):
+                answer(ident, "allow", "once", runs={run: record}, resolver=resolver, out=lambda line: None,
+                       name=True)
+                result = wait_done(done, 2.0)
+        went_on = result.get("decision") == "allow"
+        if went_on and result.get("late"):
+            notes.append("the question is closed (" + shown(result.get("reason", "released"), 300) + "): nobody "
+                         "waited for it, the request's next try passes by the release")
+        elif went_on:
+            notes.append("its connection went on (" + shown(result.get("reason", "released"), 300) + ")")
+        else:
+            notes.append("the question stays open: this connection did not prove the name now - allow its address "
+                         "too if you mean it")
+    released = (f"{chosen} and every name below it" if domain is not None else
+                f"{host} at every address that proves to be it")
+    LOG.info("approvals", f"{shown(run)}: from question {shown(ident, 80)}: released {released} ({scope}): "
+                          + "; ".join(shown(line, 300) for line in [*said, *notes]))
+    out(f"{shown(run)}: released {shown(released, 300)} ({'Allow for this run' if scope == 'run' else 'Allow always'}): "
+        f"{describe(question)}" + "".join(f"\n  {shown(line, 1000)}" for line in [*said, *notes]))
+    return {"released": values, "went_on": went_on, "scope": scope}
+
+
+def shlex_quote(text):
+    import shlex
+    return shlex.quote(text)
+
+
+def what_asked(question):
+    """What a remembered entry says it was asked as (approvals remembered)."""
+    return what({**question, "remembers": None})[:300]
 
 
 def answered_reason(reply):
     """The reason an answer REPLY (an .answer file's content) is recorded with: "answered" for a human's, AUTO_REASON
-    (AUTO_REFUSED and why) for one --ask allow gave."""
+    (AUTO_REFUSED and why) for one --ask allow gave, RELEASED_REASON (RELEASED_REFUSED) for one the host gave for
+    what the start released."""
+    if isinstance(reply, dict) and reply.get("by") == RELEASED_BY:
+        what = shown(str(reply.get("released") or "?"), 260)
+        return (RELEASED_REASON if reply.get("decision") == "allow" else RELEASED_REFUSED).format(what=what)
     if not isinstance(reply, dict) or reply.get("by") != AUTO_BY:
         return "answered"
     if reply.get("decision") == "allow":
@@ -1513,8 +2486,8 @@ def open_browser(url):
     raise ValueError("no program to open a browser (xdg-open)")
 
 
-QUESTION_ACTIONS = (("once", "allow", "once", "Allow"), ("always", "allow", "always", "Allow always"),
-                    ("deny", "deny", "run", "Block"), ("never", "deny", "always", "Block always"))
+QUESTION_ACTIONS = (("once", "allow", "once", "Allow once"), ("always", "allow", "always", "Allow always"),
+                    ("deny", "deny", "run", "Deny for this run"), ("never", "deny", "always", "Block always"))
 BROWSER_ACTIONS = (("open", "allow", "once", "Open"), ("ignore", "deny", "once", "Ignore"))
 _actions_supported = None
 
@@ -1540,7 +2513,7 @@ def desktop_question(title, text, ident, actions=QUESTION_ACTIONS, answer_with=N
                      question=None, record=None):
     """A notification with buttons; the button clicked answers question IDENT as `sandbox-ai approvals` would.
     With QUESTION (and its run's RECORD) the buttons are its choices: Allow once, Allow for this run, Allow always,
-    Block, Block always, those not possible named with why in the text; without, ACTIONS, "Allow always" left out
+    Deny for this run, Block always, those not possible named with why in the text; without, ACTIONS, "Allow always" left out
     when the administrator's policy caps the scope. A question or a browser request is not shown while the desktop
     app or the web interface watches the questions (watched): they ask, one prompt per question (a canary's alarm
     is shown all the same). Runs until clicked or expired (one thread per question)."""
@@ -1555,13 +2528,23 @@ def desktop_question(title, text, ident, actions=QUESTION_ACTIONS, answer_with=N
         if unseen:
             notes.append(f"Allow: its arguments are longer than a notification shows - read them in full first, on "
                          f"the app's Approvals page or with: sandbox-ai approvals show {shown(ident, 40)}")
-        for choice in choices(question, record):
+        found = choices(question, record)
+        if question.get("kind") in ("connect", "dns") and any(
+                c["decision"] == "allow" and c["scope"] == "run" and c["enabled"] and not c.get("name") for c in found):
+            # The main answer first (as the app and the web interface): Allow for this run on a connection or a
+            # lookup - a daemon that shows few buttons shows it. Its body has no default action: a click there
+            # answers nothing.
+            found.sort(key=lambda c: not (c["decision"] == "allow" and c["scope"] == "run" and not c.get("name")))
+        for choice in found:
             if unseen and choice["decision"] == "allow":
                 continue
+            if choice.get("name") and choice["scope"] == "once":
+                continue  # (a notification has room for few buttons: the name for the run and always)
             if choice["enabled"]:
-                offered.append((QUESTION_NAMES[choice["decision"], choice["scope"]], choice["decision"],
+                offered.append((("name-" + choice["scope"]) if choice.get("name") else
+                                QUESTION_NAMES[choice["decision"], choice["scope"]], choice["decision"],
                                 choice["scope"], choice["label"]))
-            elif choice["why"]:
+            elif choice["why"] and not choice.get("name"):
                 notes.append(f"{choice['label']}: {choice['why']}")
     elif not any(scope == "always" for _, decision, scope, _ in actions if decision == "allow") or \
             policy_scope() == "always":
@@ -1582,7 +2565,8 @@ def desktop_question(title, text, ident, actions=QUESTION_ACTIONS, answer_with=N
         if chosen == name:
             said = []
             try:
-                (answer_with or answer)(ident, decision, scope, out=said.append)
+                (answer_with or answer)(ident, decision, scope, out=said.append,
+                                        **({"name": True} if name.startswith("name-") else {}))
             except (ValueError, OSError) as exc:
                 # (a lookup that failed for now: the question stays open, its text says to try again)
                 LOG.info("approvals", f"the answer {decision} to {shown(ident, 80)} from the notification was refused",
@@ -1657,6 +2641,8 @@ def under_wildcard(question, record):
         return None
     if question.get("canary") or canary_in_name(record, name):
         return None  # never looked up on the host by itself: the token would leave through its DNS
+    if name.lower() in pending_names(record):
+        return name.lower()  # released at the start, not resolved then: looked up now, by itself
     for wildcard in net().run_wildcards(record):
         if name.endswith(wildcard[1:]):
             try:
@@ -1667,6 +2653,13 @@ def under_wildcard(question, record):
     return None
 
 
+def pending_names(record):
+    """The names released at the start of the run RECORD that did not resolve then (run.json "pending_hosts"): a
+    lookup of one is answered on the host by itself (answer_wildcard), as one below a wildcard."""
+    found = record.get("pending_hosts") if isinstance(record, dict) else None
+    return {str(name).lower() for name in found or [] if isinstance(name, str) and HOST.fullmatch(name)}
+
+
 def answer_wildcard(question, record, wildcard, answer_with=None, out=None, ask_human=None):
     """Answer the lookup QUESTION below WILDCARD on the host, at once: allowed for the run when the name lies inside
     the administrator's ceiling and resolves to public addresses (answer() resolves, pins and checks them); denied
@@ -1674,6 +2667,7 @@ def answer_wildcard(question, record, wildcard, answer_with=None, out=None, ask_
     answer_with = answer_with or answer
     runs = {record.get("run", "run"): record}
     ident, name = question.get("id"), question.get("name")
+    refused = []  # by the policy: for the run, whatever the name
     try:
         with wildcard_lock(record):
             # Counted again under the lock, and the name opened before it is let go: the cap holds for answers
@@ -1685,12 +2679,62 @@ def answer_wildcard(question, record, wildcard, answer_with=None, out=None, ask_
                     "sandbox-ai asks", f"{describe(question)}\nsandbox-ai approvals allow {shown(ident)}")
                 return None
             if not policy_allows_host(name):
+                refused.append(True)
                 raise ValueError(f"{shown(name)} lies outside the administrator's policy (allow_hosts)")
-            return answer_with(ident, "allow", "run", runs=runs, out=out or (lambda line: None))
+            return answer_with(ident, "allow", "run", runs=runs, out=out or (lambda line: None), released=wildcard)
     except (OSError, ValueError) as exc:
+        # A released name of the start that still does not resolve: refused this once - its next lookup asks again
+        # (a resolver back after an outage); one below a wildcard: for the run.
+        pending = not str(wildcard).startswith("*.") and not refused
+        LOG.info("approvals", f"{shown(name)}: " + ("released at the start, still not resolved: refused this once"
+                                                    if pending else f"below {wildcard}, refused for the run"), exc)
         with contextlib.suppress(OSError, ValueError):
-            answer_with(ident, "deny", "run", runs=runs, out=lambda line: None)
+            answer_with(ident, "deny", "once" if pending else "run", runs=runs, out=lambda line: None,
+                        released=wildcard)
         return {"decision": "deny", "reason": f"{wildcard}: {exc}"}
+
+
+def lookups(directory, seen, answer_with=None):
+    """Answer the run's lookups for the resolver proof (ID.lookup in DIRECTORY, written by runtime.HostLookups: an
+    address passes by name where the proxy does not open the connection when this host's resolver gives the name that
+    address now): each one once, in a thread of its own (answer_lookup). SEEN: what was answered already."""
+    try:
+        found = sorted(Path(directory).glob("*.lookup"))
+    except OSError:
+        return
+    seen &= {path.name for path in found}  # (the supervisor removes each once it has its answer)
+    record = None
+    for path in found:
+        if path.name in seen or not ID.fullmatch(path.stem):
+            continue
+        seen.add(path.name)
+        record = record or {**run_record(directory), "directory": str(Path(directory).parent)}
+        threading.Thread(target=answer_with or answer_lookup, args=(path, record), daemon=True).start()
+
+
+def answer_lookup(path, record, resolver=None):
+    """The lookup PATH (ID.lookup: {"id", "name"}) answered with ID.resolved: {"name", "addresses"} as this host's
+    resolver gives them now - through the run's VPN where it has one (name_lookup) -, [] for a name that has none or
+    cannot be looked up now. Never a name with a canary token of the run (it would leave through this host's DNS), nor
+    anything but a plain host name. Nobody is asked or told: it proves, it opens nothing itself."""
+    try:
+        request = json.loads(Path(path).read_text()[:4096])
+        name = request.get("name") if isinstance(request, dict) else None
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(name, str) or not HOST.fullmatch(name) or canary_in_name(record, name):
+        addresses = []
+    else:
+        try:
+            addresses = [a.split("%")[0] for a in name_lookup(name, record, resolver)][:64]
+        except ValueError:  # (NoSuchName too)
+            addresses = []
+    answer_path = Path(path).with_suffix(".resolved")
+    with contextlib.suppress(OSError):
+        temporary = answer_path.with_name(f".{answer_path.name}.{os.getpid()}-{threading.get_ident()}")
+        temporary.write_text(json.dumps({"name": name, "addresses": addresses}))
+        os.replace(temporary, answer_path)
+    return addresses
 
 
 def settled(directory, asking, asker):
@@ -1740,7 +2784,7 @@ def watch(directory, stop, notify=None, interval=1.0, burst=3, buttons=None, wil
     if buttons is None and notify is None and notify_actions():
         buttons = desktop_question  # buttons in the notification answer it
     notify = notify or desktop_notification
-    seen = set()
+    seen, looked = set(), set()
     asking = {}  # question file: its description, until the sandbox has decided it (its .done) - then how, logged
     asker = origin(run_record(directory))
     title = f"sandbox-ai asks: {asker}" if asker else "sandbox-ai asks"
@@ -1750,6 +2794,7 @@ def watch(directory, stop, notify=None, interval=1.0, burst=3, buttons=None, wil
         except OSError:
             continue
         settled(directory, asking, asker)
+        lookups(directory, looked)  # the resolver proof's lookups (runtime.HostLookups): no questions
         fresh = []
         for path in files:
             if path.name in seen or not ID.fullmatch(path.stem) or path.with_suffix(".done").exists():
@@ -2078,6 +3123,20 @@ def browser_fields(url):
     host = url_host(url)
     return {"url": shown(url, REQUEST_LIMIT), **({"url_truncated": True} if len(url) > REQUEST_LIMIT else {}),
             "url_host": shown(host, 253) if host else None, **oauth_relay().fields(url)}
+
+
+def cut_refusal(record):
+    """Why a browser question of the run RECORD is opened nowhere - its kill switch cuts the internet, and your
+    browser (here, on another host, in the web interface) would fetch the agent's URL for it - or None."""
+    directory = record.get("directory") if isinstance(record, dict) else None
+    if not directory:
+        return None
+    try:
+        cut = net().cut_state(directory)
+    except (OSError, ValueError):
+        return None
+    return (f"the run's network is cut (sandbox-ai net cut: {shown(cut, 40)}); lift the cut first if you mean to "
+            "open it") if internet_cut(cut) else None
 
 
 def internet_cut(cut):
@@ -2665,8 +3724,11 @@ def take_name_back(record, question, answer):
     host = target["host"]
     if host not in net().remembered(record):
         return None
+    said = []
     try:
-        status, why = net().main(["revoke", str(record.get("run")), "--allow-host", host], out=lambda line: None), ""
+        status = net().main(["revoke", str(record.get("run")), "--allow-host", host], out=lambda line: None,
+                            err=said.append)
+        why = f" ({shown(' '.join(said), 300)})" if status != 0 and said else ""
     except (ValueError, OSError) as exc:
         status, why = 1, f" ({shown(exc, 300)})"
     if status == 0:
@@ -2790,7 +3852,7 @@ def write_ruleset(path, document):
     if path.is_symlink():
         raise ValueError(f"{path} is a symlink; refusing to write through it")
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary = path.with_name(f".{path.name}.{os.getpid()}-{os.urandom(4).hex()}.tmp")
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         with os.fdopen(fd, "w") as stream:
@@ -2913,7 +3975,7 @@ def decide_again(found, decision, scope, out=print):
         if len(addresses) < len(resolved):
             out(f"  not opened (not public): {', '.join(shown(a, 60) for a in resolved if a not in addresses)}")
         status = net().main(["allow", str(record.get("run")), "--allow-host", host], out=out,
-                            resolver=lambda hosts: {name: list(addresses) for name in hosts})
+                            resolver=lambda hosts: {name: list(addresses) for name in hosts}, err=out)
         if status == 0 and scope == "always":
             remember(record["workspace"], host=host, details={
                 "question": ident, "kind": kind, "verified": "lookup",
@@ -2936,13 +3998,74 @@ def decide_again(found, decision, scope, out=print):
         redecide(ident, "allow", out=out)
         return 0
     if kind == "connect" and target:
-        status = net().main(["allow", str(record.get("run")), "--allow-tcp", target["tcp"], "--keep"], out=out)
+        status = net().main(["allow", str(record.get("run")), "--allow-tcp", target["tcp"], "--keep"], out=out,
+                            err=out)
         with contextlib.suppress(ValueError, OSError):
             redecide(ident, "forget", out=lambda line: None, mark=False)
         if status == 0:
             mark_changed(record, ident, "allow", scope="always")  # (--keep: the project's own --allow-tcp)
         return status
     raise ValueError(f"a {shown(kind, 20)} question is allowed at most for the run (--scope run)")
+
+
+def decide_kind(record, request):
+    """The supervisor's control op decide-kind (RunDecisions) for the run RECORD: REQUEST ({"action": "list"} or
+    {"action": "set", "category", "value"}); its answer."""
+    return net().ask(record["directory"], {"op": "decide-kind", **request})
+
+
+def answer_kind(ident, decision, runs=None, out=print, **options):
+    """`approvals allow|deny ID --all-of-kind`: the answer DECISION to question IDENT (when it is still open: as the
+    human's own, for the run) and to every other question of its kind - the open ones now, the rest of the run
+    through the supervisor's decision for the kind (what --decide CATEGORY=allow|deny sets at the start). Refused
+    before anything is answered where it cannot hold: a question of no kind, a known malicious package, an allow
+    under a policy that approves once."""
+    if decision not in ("allow", "deny"):
+        raise ValueError("allow or deny")
+    found = [entry for entry in questions(runs, answered=True, late=True) if entry[2].get("id") == ident]
+    if not found:
+        raise ValueError(f"{NO_OPEN_QUESTION}{ident}; see sandbox-ai approvals list")
+    if len(found) > 1:
+        raise ValueError(f"{shown(ident)} names questions of several sandboxes ({', '.join(shown(m[0]) for m in found)})")
+    name, record, question = found[0]
+    category = question_category(question)
+    if category is None:
+        raise ValueError(NO_KIND if not malicious_package(question) else
+                         "a known malicious package is never covered by a decision for its kind: answer its own "
+                         "question (an allow covers that one download only)")
+    if decision == "allow" and policy_scope() == "once":
+        raise ValueError(KIND_ONCE)
+    if record.get("orphaned"):
+        raise ValueError(f"{shown(name)} is orphaned: nothing supervises it, so nothing can be decided for its kind")
+    if answerable(question):
+        answer(ident, decision, "run", runs=runs, out=out, **options)
+    changed = decide_kind(record, {"action": "set", "category": category, "value": decision})
+    more = changed.get("answered") or 0
+    out(f"{shown(name)}: {category}={decision} for the rest of this run"
+        + (f"; {more} more open question{'' if more == 1 else 's'} of its kind answered {decision}" if more else "")
+        + f" (sandbox-ai approvals kinds {shown(record.get('run') or name, 80)} {category}=ask takes it back)")
+    return changed
+
+
+def kinds(record, settings=(), out=print, as_json=False):
+    """`approvals kinds [RUN] [CATEGORY=VALUE ...]`: the decisions per kind of the running sandbox RECORD, after the
+    SETTINGS ("category=value" words) are set."""
+    changed = {}
+    for word in settings:
+        category, equals, value = str(word).partition("=")
+        if not equals or category not in DECIDE_CATEGORIES or value not in ("ask", "allow", "deny"):
+            raise ValueError(f"{shown(word, 100)}: CATEGORY=VALUE with CATEGORY one of {', '.join(DECIDE_CATEGORIES)} "
+                             "and VALUE ask, allow or deny")
+        changed = decide_kind(record, {"action": "set", "category": category, "value": value})
+    current = (changed or decide_kind(record, {"action": "list"})).get("decide") or {}
+    result = {category: current.get(category, "ask") for category in DECIDE_CATEGORIES}
+    if as_json:
+        out(json.dumps({"decide": result, "answered": changed.get("answered", 0)}, indent=2))
+        return result
+    width = max(len(category) for category in DECIDE_CATEGORIES)
+    for category, value in result.items():
+        out(f"{category:<{width}}  {value}")
+    return result
 
 
 def show(ident, out=print, runs=None):
@@ -2992,6 +4115,9 @@ def main(argv, out=print):
                                                 "nobody answered in time (still answerable), allowed, refused, or all "
                                                 "of them; allow, deny and ask-again take any of their IDs.")
     open_ones.add_argument("-j", "--json", action="store_true", help="as JSON, for scripts and the web interface")
+    open_ones.add_argument("--no-ended", action="store_true",
+                           help="with --state allowed|refused|timeout|all: only the questions of the sandboxes that run "
+                                "(the answers of runs that ended are listed too, marked ended, for 30 days)")
     open_ones.add_argument("--state", choices=[*STATES, "all"], default="open",
                            help="open (default: waiting for an answer), timeout (nobody answered in time; still "
                                 "answerable, the answer counts for the next try), allowed, refused, or all")
@@ -3004,23 +4130,46 @@ def main(argv, out=print):
     for name in ("allow", "deny"):
         command = commands.add_parser(name, help=f"{name} what question ID asks (open, timed out or answered)")
         command.add_argument("id")
+        command.add_argument("--all-of-kind", action="store_true",
+                             help=f"{name} every question of its kind in this run: the other open ones now, and the "
+                                  "rest of the run without a question, recorded (as --decide CATEGORY=" + name +
+                                  " does at the start). Kinds: young-packages, new-packages, pushes; never a known "
+                                  "malicious package; for the run (--scope run)")
         if name == "allow":
             command.add_argument("-s", "--scope", choices=["once", "run", "always"], default=None,
-                                 help="how long the answer holds: once (this connection; the default for a question "
-                                      "still open), run (until the sandbox ends; the default for one answered "
-                                      "already), always (also later starts of this project)")
+                                 help="how long the answer holds, as the buttons say it: once (Allow once: this one "
+                                      "connection; the default for a question still open, the narrowest for a "
+                                      "script), run (Allow for this run: until the sandbox stops; the default for "
+                                      "one answered already), always (Allow always: this project, its later starts "
+                                      "too)")
             command.add_argument("--no-open", action="store_true",
                                  help="a browser question: allow it without opening the page on this host (you "
                                       "opened it where you are: the web interface, the app on another machine)")
+            command.add_argument("--name", action="store_true",
+                                 help="a connection question's NAME, not only the address: every address of it that "
+                                      "proves to be it passes too (run, always: pinned like --allow-host NAME; "
+                                      "always: also later starts). A name only the agent claims (not offered): run "
+                                      "or always, and this connection passes only where it proves the name")
+            command.add_argument("--domain", nargs="?", const=True, default=None, metavar="DOMAIN", type=str.lower,
+                                 help="a connection question's DOMAIN and every name below it, as net allow RUN "
+                                      "--allow-domain DOMAIN (run; always: --keep, into the project file); default: "
+                                      "its name's registrable domain; refused where --allow-domain is; below a shared "
+                                      "service only with --yes")
+            command.add_argument("-y", "--yes", action="store_true",
+                                 help="with --domain: answer the risk question of a domain below a shared service "
+                                      "(anyone can rent a name there) with yes")
         else:
             command.add_argument("-s", "--scope", choices=["run", "once", "always"], default="run",
-                                 help="run (default): not asked again in this run; once: may be asked again; "
-                                      "always: also refused without a question at every later start of the project")
+                                 help="run (default; Deny for this run): not asked again in this run; once (Deny "
+                                      "once): may be asked again; always (Block always): also refused without a "
+                                      "question at every later start of the project")
     listing = commands.add_parser("remembered", help="what was allowed always, per project")
     listing.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
     forgetting = commands.add_parser("forget", help="forget an entry allowed always")
     forgetting.add_argument("project")
-    forgetting.add_argument("entry", help="a host name or IP:PORT, as `remembered` shows it")
+    forgetting.add_argument("entry", help="a host name, IP:PORT, an MCP server's request (mcp:SERVER:METHOD[@HOST]) "
+                                          "or a domain kept from a question (domain:DOMAIN: taken out of the "
+                                          "project file), as `remembered` shows it")
     refused = commands.add_parser("blocked", help="what a running sandbox refused, why, and what to do",
                                   description="What a running sandbox (and its MCP servers and helpers) refused, "
                                               "newest first: why, and what to do.")
@@ -3032,6 +4181,16 @@ def main(argv, out=print):
                                                      "requests refused for now because nobody answered.")
     remembered_now.add_argument("run", nargs="?")
     remembered_now.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
+    by_kind = commands.add_parser("kinds", help="the decisions per kind of question of a running sandbox",
+                                  description="The decisions per kind of question (young-packages, new-packages, "
+                                              "pushes) of a running sandbox - ask, allow or deny, what --decide sets "
+                                              "at the start - and with CATEGORY=VALUE words, change them for the "
+                                              "rest of the run (an allow answers the open questions of that kind at "
+                                              "once).")
+    by_kind.add_argument("run", nargs="?")
+    by_kind.add_argument("settings", nargs="*", metavar="CATEGORY=VALUE",
+                         help="a decision to set: young-packages=allow, pushes=deny, new-packages=ask")
+    by_kind.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
     again = commands.add_parser("ask-again", help="ask question ID again: forget what the run decided about it",
                                 description="Forget what the run decided about question ID (its answer): its next "
                                             "request is asked again. A question still open (also one nobody "
@@ -3043,6 +4202,20 @@ def main(argv, out=print):
         argv = ["list", *argv]
     args = parser.parse_args(argv)
     try:
+        if args.command == "kinds":
+            runs = net().running()
+            record = net().choose(runs, args.run, command="approvals kinds")
+            if args.run and not args.settings and "=" in args.run:  # (kinds young-packages=allow: the only run)
+                args.settings, args.run = [args.run, *args.settings], None
+                record = net().choose(runs, None, command="approvals kinds")
+            kinds(record, args.settings, out, args.json)
+            return 0
+        if args.command in ("allow", "deny") and getattr(args, "all_of_kind", False):
+            if args.scope not in (None, "run") or (args.command == "allow" and (args.name or args.domain is not None)):
+                raise ValueError("--all-of-kind holds for the run: --scope run (and no --name or --domain)")
+            answer_kind(args.id, args.command, out=out, **({"no_open": True} if getattr(args, "no_open", False)
+                                                           else {}))
+            return 0
         if args.command in ("blocked", "decided"):
             loaded = net()
             runs = loaded.running()
@@ -3081,10 +4254,40 @@ def main(argv, out=print):
             return 0
         if args.command in ("relay", "callback"):  # a login's callback to the sandbox's loopback (oauth_relay.py)
             return oauth_relay().command(args, out)
+        domain = getattr(args, "domain", None)
+        if getattr(args, "yes", False) and domain is None:
+            raise ValueError("--yes goes with --domain")
+        if domain is not None and args.command == "allow" and getattr(args, "name", False):
+            raise ValueError("--name or --domain, not both")
+
+        def confirm(risk):  # a domain below a shared service: --yes, or yes on a terminal
+            if args.yes:
+                return True
+            if not (sys.stdin.isatty() and sys.stderr.isatty()):
+                return False
+            print(f"sandbox-ai approvals: {shown(risk, 1000)}", file=sys.stderr)
+            try:
+                return input("sandbox-ai approvals: release it anyway? [y/N] ").strip().lower() in ("y", "yes")
+            except EOFError:
+                return False
+        if args.command == "allow" and (domain is not None or args.name) and not still_open and ID.fullmatch(args.id):
+            # Answered already (allowed, refused, timed out in an older sandbox): nothing waits for it - its name or
+            # domain is released all the same, for the request's next try.
+            found = answered_question(args.id)
+            if found is not None and claimed_name(found[2]):
+                release_from_question(found[0], found[1], found[2], args.scope or "run", domain=domain, out=out,
+                                      confirm=confirm, waiting=False)
+                return 0
+        if getattr(args, "name", False) and not still_open:
+            raise ValueError(f"--name answers an open question; {shown(args.id)} is answered already or gone (release "
+                             "the name with sandbox-ai net allow RUN --allow-host NAME)")
         if args.command in ("allow", "deny") and ID.fullmatch(args.id) and not still_open:
             found = answered_question(args.id)
             if found is not None:
                 return decide_again(found, args.command, args.scope or "run", out)
+        if args.command == "allow" and args.scope is None and (domain is not None or args.name and not any(
+                q.get("id") == args.id and name_offer(q) for _, _, q in questions(late=True))):
+            args.scope = "run"  # (a domain, a name only claimed: released for the run at least)
         if args.command == "allow" and args.scope is None:
             args.scope = "once"
         if args.command == "remembered":
@@ -3096,9 +4299,10 @@ def main(argv, out=print):
             for project, entry in ({} if args.json else known).items():
                 out(shown(project, 1000))
                 details = entry.get("details", {})
-                for verb, fields in (("allow", ("hosts", "tcp")), ("block", ("blocked_hosts", "blocked_tcp"))):
+                for verb, fields in (("allow", ("hosts", "tcp", "mcp_requests", "privacy_warnings", "kept_domains")),
+                                     ("block", ("blocked_hosts", "blocked_tcp"))):
                     for field in fields:
-                        for value in entry[field]:
+                        for value in entry.get(field, []):
                             out(f"  {verb} {shown(value)}  {origin_of(details.get(detail_key(field, value)), field)}")
             return 0
         if args.command == "forget":
@@ -3107,15 +4311,16 @@ def main(argv, out=print):
             out(f"forgot {shown(args.entry)} for {shown(args.project, 1000)}; it applies from the next start")
             return 0
         if args.command == "list" and args.json:
-            out(json.dumps(listed(args.state), indent=2))
+            out(json.dumps(listed(args.state, ended=not args.no_ended), indent=2))
             return 0
         if args.command == "list" and args.state != "open":
             t, rows = textout(), []
-            for entry in listed(args.state):
+            for entry in listed(args.state, ended=not args.no_ended):
                 result = entry.get("result") or {}
                 said = STATE_WORDS.get(entry["state"], entry["state"]) + (
                     f" ({result.get('scope')})" if result.get("scope") and entry["state"] in ("allowed", "refused")
-                    else "") + (", asked again" if entry.get("asked_again") else "")
+                    else "") + (", asked again" if entry.get("asked_again") else "") + (
+                    ", ended" if entry.get("ended") else "")
                 rows.append([entry["id"], entry["sandbox"], t.style(said, {"allowed": "ok", "refused": "bad",
                                                                             "timeout": "warn"}.get(entry["state"], "")),
                              entry["question"]])
@@ -3168,7 +4373,9 @@ def main(argv, out=print):
                     empty="no answered questions")
             return 0
         answer(args.id, args.command, args.scope, out=out, **({"no_open": True} if getattr(args, "no_open", False)
-                                                              else {}))
+                                                              else {}),
+               **({"name": True} if getattr(args, "name", False) else {}),
+               **({"domain": domain, "confirm": confirm} if domain is not None else {}))
         return 0
     except (ValueError, OSError) as exc:
         print(f"sandbox-ai approvals: {exc}", file=sys.stderr)

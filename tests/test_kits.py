@@ -153,7 +153,7 @@ def test_sources_order_and_errors(tmp_path):
         k.sources(s.parse_args(["codex", "--kit-dir", str(tmp_path / "mine")]))
     with pytest.raises(ValueError, match="--kit NAME"):
         s.validate(s.parse_args(["claude", "--workspace", str(tmp_path / "w"), "--kit", "../etc"]))
-    with pytest.raises(ValueError, match="kits for codex: design-system, ffuf, hallmark, hyperframes"):
+    with pytest.raises(ValueError, match="kits for codex: bughunter, design-system, ffuf, hallmark, hyperframes"):
         k.sources(s.parse_args(["codex", "--kit", "b"]))
 
 
@@ -688,16 +688,16 @@ def test_plugins_sync_reaches_github_only_for_a_github_plugin_of_the_own_marketp
 # --- the built-in kit egm ----------------------------------------------------------------------------
 
 def test_builtin_kit_egm_is_claude_only_and_a_kit_of_the_users_replaces_it(tmp_path):
-    assert k.kit_names(k.BUILTIN_KITS) == ["design-system", "egm", "ffuf", "hallmark", "hallmark-hook", "hyperframes", "playwright-skill", "security-audit", "superpowers", "superpowers-plugin", "tdd"] and k.builtin_kits("claude") == ["design-system", "egm", "ffuf", "hallmark", "hallmark-hook", "hyperframes", "playwright-skill", "security-audit", "superpowers", "superpowers-plugin", "tdd"]
-    assert k.builtin_kits("opencode") == ["design-system", "ffuf", "hallmark", "hyperframes", "playwright-skill", "security-audit", "superpowers", "tdd"]
+    assert k.kit_names(k.BUILTIN_KITS) == ["bughunter", "design-system", "egm", "ffuf", "hallmark", "hallmark-hook", "hyperframes", "playwright-skill", "security-audit", "superpowers", "superpowers-plugin", "tdd"] and k.builtin_kits("claude") == ["bughunter", "design-system", "egm", "ffuf", "hallmark", "hallmark-hook", "hyperframes", "playwright-skill", "security-audit", "superpowers", "superpowers-plugin", "tdd"]
+    assert k.builtin_kits("opencode") == ["bughunter", "design-system", "ffuf", "hallmark", "hyperframes", "playwright-skill", "security-audit", "superpowers", "tdd"]
     # superpowers-plugin: upstream's plugin, for the agents that take plugins from sandbox-ai's store.
-    assert k.builtin_kits("codex") == k.builtin_kits("opencode2") == ["design-system", "ffuf", "hallmark", "hyperframes", "playwright-skill", "security-audit", "superpowers", "superpowers-plugin", "tdd"]
+    assert k.builtin_kits("codex") == k.builtin_kits("opencode2") == ["bughunter", "design-system", "ffuf", "hallmark", "hyperframes", "playwright-skill", "security-audit", "superpowers", "superpowers-plugin", "tdd"]
     document = json.loads((k.BUILTIN_KITS / "egm/claude/marketplaces.json").read_text())
     assert document["plugins"] == ["egm@sandbox-ai"]
     # Only marketplaces.json: a CLAUDE.md here would clash with the default kit's memory template.
     assert sorted(p.name for p in (k.BUILTIN_KITS / "egm/claude").iterdir()) == ["marketplaces.json"]
     assert k.kit_path("egm", "claude") == k.BUILTIN_KITS / "egm/claude"
-    assert k.available_kits("claude") == ["design-system", "egm", "ffuf", "hallmark", "hallmark-hook", "hyperframes", "playwright-skill", "security-audit", "superpowers", "superpowers-plugin", "tdd"] and k.available_kits("claude", builtin=False) == []
+    assert k.available_kits("claude") == ["bughunter", "design-system", "egm", "ffuf", "hallmark", "hallmark-hook", "hyperframes", "playwright-skill", "security-audit", "superpowers", "superpowers-plugin", "tdd"] and k.available_kits("claude", builtin=False) == []
     assert k.sources(args(tmp_path, "claude", "--kit", "egm"))[-1] == ("kit egm", k.BUILTIN_KITS / "egm/claude")
     for agent in ("codex", "opencode"):
         with pytest.raises(ValueError, match=f"built-in kit egm is not available for {agent} \\(only for claude\\)"):
@@ -705,7 +705,7 @@ def test_builtin_kit_egm_is_claude_only_and_a_kit_of_the_users_replaces_it(tmp_p
     # The user's own kit egm (for that agent) wins.
     make(data() / "kits/egm/claude", {"skills/mine/SKILL.md": "x"})
     assert k.kit_path("egm", "claude") == data() / "kits/egm/claude" and "egm" not in k.builtin_kits("claude")
-    assert k.available_kits("claude") == ["design-system", "egm", "ffuf", "hallmark", "hallmark-hook", "hyperframes", "playwright-skill", "security-audit", "superpowers", "superpowers-plugin", "tdd"]
+    assert k.available_kits("claude") == ["bughunter", "design-system", "egm", "ffuf", "hallmark", "hallmark-hook", "hyperframes", "playwright-skill", "security-audit", "superpowers", "superpowers-plugin", "tdd"]
 
 
 def test_builtin_kit_egm_plan_and_install_hint(tmp_path):
@@ -732,7 +732,7 @@ def test_plugins_sync_installs_the_builtin_kit_only_on_request(tmp_path, monkeyp
     assert plugins.sync(out=lambda line: None, runner=fake, builtin=["egm"]) == 0
     install = next(c for c in fake.commands if c[-1] == "egm@sandbox-ai")
     assert "--allow-github" in install and "--kit" not in install
-    with pytest.raises(ValueError, match="no built-in kit of that name for claude \\(built-in: design-system, egm, "
+    with pytest.raises(ValueError, match="no built-in kit of that name for claude \\(built-in: bughunter, design-system, egm, "
                                          "ffuf, hallmark, hallmark-hook, hyperframes, playwright-skill, security-audit, "
                                          "superpowers, superpowers-plugin, tdd\\)"):
         plugins.sync(out=lambda line: None, runner=FakeClaude(), builtin=["nope"])
@@ -884,13 +884,13 @@ def test_wizard_new_configuration_offers_kits_only_when_there_are_some():
     # Claude has the built-in kit egm: named, not asked for, while the user has no kits of their own.
     p = Prompter([])
     assert wizard.ask_new_kits(p, "claude") == [] and p.questions == []
-    assert ("Built-in kits for claude: design-system, egm, ffuf, hallmark, hallmark-hook, hyperframes, playwright-skill, "
+    assert ("Built-in kits for claude: bughunter, design-system, egm, ffuf, hallmark, hallmark-hook, hyperframes, playwright-skill, "
             "security-audit, superpowers, superpowers-plugin, tdd; choose them later with: sandbox-ai wizard edit, part k") in p.lines[1]
     make(data() / "kits/review/claude", {"skills/a/SKILL.md": "x"})
     make(data() / "kits/python/codex", {"skills/a/SKILL.md": "x"})
     p = Prompter(["nope, review", "review, egm"])
     assert wizard.ask_new_kits(p, "claude") == ["--kit", "review", "--kit", "egm"]
-    assert ("available for claude: design-system (built-in), egm (built-in), ffuf (built-in), hallmark (built-in), "
+    assert ("available for claude: bughunter (built-in), design-system (built-in), egm (built-in), ffuf (built-in), hallmark (built-in), "
             "hallmark-hook (built-in), hyperframes (built-in), playwright-skill (built-in), review, security-audit "
             "(built-in), superpowers (built-in), superpowers-plugin (built-in), tdd (built-in))") in p.questions[0]
     assert any("No kit 'nope'" in l for l in p.lines)

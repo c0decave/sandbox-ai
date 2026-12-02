@@ -91,7 +91,8 @@ m = me.m
 
 
 def test_the_network_words_and_their_aliases():
-    assert m.NETWORK_WORDS == {"none": "offline", "full": "egress-all", "allowlist": "allowlist", "lan": "lan"}
+    assert m.NETWORK_WORDS == {"none": "offline", "full": "egress-all", "allowlist": "allowlist", "lan": "lan",
+                               "targets": "targets"}  # (0.2.25: only what you release)
     for word, stored in (("offline", "none"), ("egress-all", "full"), ("allowlist", "allowlist"), ("lan", "lan"),
                          ("none", "none"), ("full", "full")):
         assert m.network_value(word) == stored, word
@@ -115,7 +116,7 @@ def test_mcp_add_and_set_take_the_new_words_and_the_old_ones(home):
     assert new["network"] == "full" and "hosts" not in new
     _, new = m.set_definition("duckduckgo", {"network": "offline"}, entry=me.ALLOWLIST)
     assert new["network"] == "none"
-    with pytest.raises(ValueError, match="offline, egress-all, allowlist or lan"):
+    with pytest.raises(ValueError, match="offline, egress-all, allowlist, lan or targets"):
         m.set_definition("duckduckgo", {"network": "internet"}, entry=me.ALLOWLIST)
     # A definition written by hand in the new words.
     assert m.validated({"x": {"image": me.IMAGE, "network": "egress-all"}}, "test")["x"]["network"] == "full"

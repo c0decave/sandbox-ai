@@ -101,8 +101,11 @@ def world(tmp_path, monkeypatch):
             "pid": os.getpid(), "start": key, "session": f"agent-session-{key}", "mcp_servers": [],
             "mcp_live": True, "agent_home": str(home), "log_dir": str(logs), "net_cut": 1,
             "mode": {"name": "medium", "refuses": []},
+            # What it started with, as a start records it (a bridge's half where its kept start is not: run_arguments)
+            "start_options": ["--backend", "podman"], "project_file": {"path": None, "sha256": None},
             "workspace_checks": {"workspaces": [{"host": str(folder), "sandbox": "/work", "mode": workspace_mode}],
                                  "private": [[str(logs), "--log-dir"]], "held": []}}))
+        (run / "project-file.json").write_text(json.dumps({"path": None, "sha256": None, "text": None}))
         taint = rt.Taint()
         relays = rt.McpRelays(taint=taint, run_dir=short / f"relays-{key}", log=short / f"calls-{key}.jsonl",
                               live=True)

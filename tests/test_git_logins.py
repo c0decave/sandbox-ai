@@ -91,3 +91,16 @@ def test_a_token_kept_with_a_line_end_is_used_and_a_value_that_is_no_token_says_
         assert pairs == [] and len(notes) == 1, value
         assert "is no access token" in notes[0] and said in notes[0], notes[0]
         assert value not in notes[0] and token not in notes[0], "the value is never said"
+
+
+def test_check_says_a_secret_that_is_no_access_token_never_its_value():
+    """2026-11-30 review: check said "ok" for a secret that holds a whole credential URL, which a start then leaves
+    out (credentials(): "no access token") - the app's Check and its state column went on saying ready."""
+    url = "https://25455192:" + TOKEN + "@github.com"
+    run("add", "http://localhost:3080", "--secret", "GITEA")
+    g.launcher().load_secret_store_module().store().set("GITEA", url + "\n")
+    status, text = run("check")
+    assert status == 1 and "the secret GITEA is no access token" in text and "URL" in text
+    assert TOKEN not in text and "ok" not in text.replace("token", "")
+    g.launcher().load_secret_store_module().store().set("GITEA", TOKEN + "\n")  # (a line end around it is no fault)
+    assert run("check") == (0, "http://localhost:3080: ok")

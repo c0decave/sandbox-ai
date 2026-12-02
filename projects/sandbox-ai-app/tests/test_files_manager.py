@@ -582,7 +582,7 @@ def test_properties_show_and_change_what_may_be_changed(setup, wait):
     dialog = page.properties(page.left)
     assert dialog.windowTitle() == "Properties of 2 items" and dialog.counting, "a folder's size: counted at once"
     assert wait(lambda: not dialog.counting)
-    assert "in 2 file(s) and 1 folder(s)" in dialog.size.text() and not dialog.count_button.isVisible()
+    assert "; files: 2, folders: 1" in dialog.size.text() and not dialog.count_button.isVisible()
     dialog.close()
     page.left.table.clearSelection()
     dialog = page.properties(page.left)  # the folder shown: the sandbox's own folder is changed from above it

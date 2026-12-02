@@ -105,6 +105,24 @@ import tempfile
 import time
 from types import SimpleNamespace
 
+
+def _lazy_regex():
+    """LazyRegex (lazyre.py: a pattern compiled at its first use, not at import), the one copy of this process."""
+    import sys
+    loaded = sys.modules.get("sandbox_ai_lazyre")
+    if loaded is None:
+        import importlib.util
+        import os
+        spec = importlib.util.spec_from_file_location(
+            "sandbox_ai_lazyre", os.path.join(os.path.dirname(os.path.realpath(__file__)), "lazyre.py"))
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_lazyre", loaded)
+    return loaded.LazyRegex
+
+
+LazyRegex = _lazy_regex()
+
 HERE = Path(__file__).resolve().parent
 
 
@@ -335,7 +353,7 @@ def move_history(old, new, ident):
     record(new, "rename", ident, **{"from": old})
 
 
-def run_event(control_dir, event, status=None):
+def run_event(control_dir, event, status=None, cause=None):
     """EVENT of the run whose control directory is CONTROL_DIR (its run.json says name, start and run), in its
     name's history: the launcher's start and exit. An exit is noted once per run."""
     data = read_json(Path(control_dir) / "run.json")
@@ -348,14 +366,17 @@ def run_event(control_dir, event, status=None):
     details = {"agent": data.get("agent"), "workspace": data.get("workspace")} if event == "start" else {}
     if event == "exit":
         details["status"] = status
+        if isinstance(cause, dict) and cause.get("ended_by"):  # why it ended, as its launcher knew it (endcause.py)
+            details["ended_by"] = str(cause["ended_by"])[:40]
         if data.get("start"):
-            write_exit(data["start"], run, status)
+            write_exit(data["start"], run, status, cause)
     return record(data["name"], event, ident, run, **details)
 
 
-def write_exit(key, run, status):
+def write_exit(key, run, status, cause=None):
     """exit.json in the directory of the start KEY: which run ended when, with which status (the start's last use
-    and what sandbox-ai list shows of it)."""
+    and what sandbox-ai list shows of it) and - CAUSE, its launcher's word (endcause.at_end) - by what
+    ("ended_by", "evidence")."""
     try:
         directory = module("sessions").session_dir(key)
     except ValueError:
@@ -368,7 +389,10 @@ def write_exit(key, run, status):
     fd, temporary = tempfile.mkstemp(prefix=".exit-", dir=directory)
     try:
         with os.fdopen(fd, "w") as stream:
-            json.dump({"run": run, "status": status, "ended": now()}, stream)
+            json.dump({"run": run, "status": status, "ended": now(),
+                       **({"ended_by": str(cause.get("ended_by"))[:40],
+                           "evidence": str(cause.get("evidence") or "")[:600]}
+                          if isinstance(cause, dict) and cause.get("ended_by") else {})}, stream)
         os.replace(temporary, directory / "exit.json")
     except BaseException:
         with contextlib.suppress(OSError):
@@ -573,6 +597,24 @@ def mode_of(record_):
     return text(mode.get("name")) if isinstance(mode, dict) else None
 
 
+def mode_started_of(record_):
+    """The security mode a running sandbox started with (run.json "mode" -> "started": kept once `sandbox-ai mode`
+    changed it while it runs; else the mode itself), or None."""
+    mode = record_.get("mode") if isinstance(record_, dict) else None
+    if not isinstance(mode, dict):
+        return None
+    started = text(mode.get("started")) or text(mode.get("name"))
+    return started if started in launcher().MODES.NAMES else None
+
+
+def mode_pending_of(record_):
+    """What of a running sandbox's mode still needs a restart (run.json "mode" -> "restart", after `sandbox-ai mode`
+    changed it while it runs): a list of short texts, [] for none."""
+    mode = record_.get("mode") if isinstance(record_, dict) else None
+    pending = mode.get("restart") if isinstance(mode, dict) else None
+    return [text(item) for item in pending if text(item)][:20] if isinstance(pending, list) else []
+
+
 def ask_of(record_):
     """How a running sandbox's questions are answered, from its run.json: "on" (asked), "off" (refused), "allow"
     (--ask allow: every one allowed at once, nobody asked), or None (no proxy, or an older version: not recorded)."""
@@ -618,6 +660,17 @@ def start_entries(prune=True):
                                        "") if value is not None)
         expires = iso(seconds(used) + days * 86400) if days and keep and seconds(used) else None
         status = ended.get("status")
+        why = None
+        if state == "stopped" and (ended or (directory / sessions.STOP_RECORD).exists()
+                                   or (directory / "run-facts.json").exists()):  # (endcause.END_FACTS)
+            # Why its last run ended (endcause.explain: who stopped it, its launcher's word, the agent's exit).
+            with contextlib.suppress(Exception):
+                cause = module("endcause")
+                run = data.get("run") if isinstance(data.get("run"), str) else None
+                why = cause.explain(ended, stop=sessions.stop_reason(key, data), tmux=sessions.tmux_ended(key),
+                                    facts=cause.read_record(directory, cause.END_FACTS, run=run) if run else None,
+                                    words=cause.read_record(directory, cause.LAST_WORDS, run=run) if run else None,
+                                    boot=cause.boot_time())
         found[key] = {"name": sessions.display(key, data), "id": key,
                       "kind": "run" if sessions.foreground(data) else "session", "agent": data["agent"],
                       "backend": text(data.get("backend")), "state": state,
@@ -633,18 +686,30 @@ def start_entries(prune=True):
                       "started": text(data.get("started")) or text(data.get("created")),
                       "created": text(data.get("created")), "ended": text(ended.get("ended")),
                       "status": status if isinstance(status, int) and not isinstance(status, bool) else None,
+                      **({"ended_by": why["ended_by"], "ended_evidence": why["evidence"]} if why else {}),
                       "last_used": used or None, "expires": expires,
                       "expired": bool(expires and state == "stopped" and expires < now()),
                       "workspace": text(data.get("workspace")), "project": text(data.get("project")),
                       "mcp": mcp_names(data["options"]), "llm": llm_choice(data["options"]),
+                      # the browser the session predefines (its --browser, or the kind chosen at a browser start):
+                      # None - the app and the web ask which browser opens now
+                      "browser_preset": browser_preset(data),
                       "directory": str(directory),
                       # the app's terminal tab it was started in (sessions.launch): the app attaches it after a restart
                       "app_tab": text(data.get("app_tab")) if state != "stopped" else None}
     return found
 
 
+def browser_preset(data):
+    """browser.preset of a session's record DATA (its options, its "browser_chosen"), None for none or a damaged one."""
+    try:
+        return module("browser").preset(data.get("options"), data.get("browser_chosen"))
+    except Exception:  # (a listing never fails for it)
+        return None
+
+
 # llm.parse_models: NAME[:MODEL[,MODEL...]]
-LLM_CHOICE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}(?::[\w.:/@+-]{1,200}(?:,[\w.:/@+-]{1,200}){0,49})?",
+LLM_CHOICE = LazyRegex(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}(?::[\w.:/@+-]{1,200}(?:,[\w.:/@+-]{1,200}){0,49})?",
                         re.ASCII)
 
 
@@ -701,18 +766,31 @@ def record_services(record_):
 
 def record_browser(record_):
     """The sandbox's browser (--browser) a running sandbox records in its run.json: {kind, control, profile, vnc,
-    cdp, container}, checked; None without one (or a damaged record)."""
+    cdp, container, tor}, checked (Tor Browser's also "inspected": false); None without one (or a damaged record)."""
     value = record_.get("browser") if isinstance(record_, dict) else None
-    if not isinstance(value, dict) or value.get("kind") not in ("chromium", "firefox") or \
+    if not isinstance(value, dict) or value.get("kind") not in ("chromium", "firefox", "torbrowser") or \
             value.get("control") not in ("human", "agent", "both"):
         return None
     vnc = value.get("vnc")
     vnc = vnc if isinstance(vnc, str) and vnc.startswith("/") and vnc.endswith("/vnc.sock") and len(vnc) < 4096 \
         and "\n" not in vnc else None
     cdp = value.get("cdp") if value.get("cdp") == "http://127.0.0.1:9222" else None
+    bidi = value.get("bidi") if value.get("bidi") == "ws://127.0.0.1:9222/session" else None  # Firefox, Tor Browser
     profile = value.get("profile") if value.get("profile") in ("fresh", "session", "dir") else "fresh"
+    opens = value.get("opens") if isinstance(value.get("opens"), dict) else {}
+    url = opens.get("url") if isinstance(opens.get("url"), str) and re.fullmatch(
+        r"http://127\.0\.0\.1:[0-9]{1,5}/", opens.get("url")) else None
+    ports = [port for port in value.get("host_ports") or [] if isinstance(port, int) and not isinstance(port, bool)
+             and 0 < port < 65536][:20] if isinstance(value.get("host_ports"), list) else []
     return {"kind": value["kind"], "control": value["control"], "profile": profile, "vnc": vnc, "cdp": cdp,
-            "container": text(value.get("container")), "tor": value.get("tor") is True}
+            "bidi": bidi,
+            "container": text(value.get("container")), "tor": value.get("tor") is True,
+            # where 127.0.0.1 is in it: the page of the sandbox's loopback it opens on, the host's ports released
+            "opens": {"page": opens["page"], "url": url} if url and opens.get("page") in ("cairn", "openhands")
+            else None, "host_ports": ports,
+            # Tor Browser: its connections pass the connection proxy by (browser.record)
+            **({"inspected": False} if value["kind"] == "torbrowser" else {}),
+            **({"live": True} if value.get("live") is True else {})}  # (added while it runs: browser start)
 
 
 def services_text(entry):
@@ -726,18 +804,20 @@ def services_text(entry):
 
 def mcp_entries(include_stopped=False):
     """{name: entry} of the MCP server sandboxes that ran here (their state directories)."""
-    mcp = module("mcp")
     found = {}
     root = state_root() / "mcp"
     try:
         directories = sorted(path for path in root.iterdir() if path.is_dir() and not path.is_symlink())
     except OSError:
         return found
+    mcp = None  # (mcp.py, 5-11 ms, only when a server has left a state directory: most hosts have none)
     for directory in directories:
         name = directory.name
         data = read_json(directory / "mcp.json")
         if data is None:
             continue
+        if mcp is None:
+            mcp = module("mcp")
         try:
             state = mcp.status(name)
         except (OSError, ValueError, TypeError):
@@ -795,9 +875,9 @@ def attach_why(entry):
     return "paused" if entry.get("state") == "paused" else "foreground"
 
 
-POD_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+POD_NAME = LazyRegex(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 AGENTS = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi")  # the launcher's AUTH_TARGETS (a test keeps both the same)
-TEAM_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,19}")  # team.py's TEAM_NAME
+TEAM_NAME = LazyRegex(r"[a-z0-9][a-z0-9_-]{0,19}")  # team.py's TEAM_NAME
 VPN_TYPES = ("wireguard", "openvpn", "tailscale", "tor")  # vpn.py's TYPES
 
 
@@ -826,6 +906,13 @@ def grouping(entry, records, leads=None):
     companions = record_.get("companions")
     companions = list(dict.fromkeys(c for c in companions if isinstance(c, str) and c in AGENTS)) \
         if isinstance(companions, list) else []
+    # The agents beside the lead with a terminal of their own (sandbox-ai attach NAME --agent AGENT): those of its
+    # start (run.json companion_tabs, of its companions), then those added while it runs (companions_live).
+    tabs = []
+    for key in ("companion_tabs", "companions_live"):
+        value = record_.get(key)
+        tabs += [c for c in value if isinstance(c, str) and c in AGENTS and (key != "companion_tabs" or c in companions)] \
+            if isinstance(value, list) else []
     helper_of = record_.get("helper_of")
     if not (isinstance(helper_of, str) and helper_of != run and isinstance(records.get(helper_of), dict)):
         helper_of = None
@@ -840,7 +927,7 @@ def grouping(entry, records, leads=None):
                                      and str(entry.get("name")).startswith(f"{team}-"))
                  if found and found != entry.get("name")), None)
     return {"pod": pod if isinstance(pod, str) and POD_NAME.fullmatch(pod) else None, "companions": companions,
-            "helper_of": helper_of, "teams": teams, "lead": lead}
+            "agent_tabs": list(dict.fromkeys(tabs)), "helper_of": helper_of, "teams": teams, "lead": lead}
 
 
 def break_helper_cycles(found):
@@ -882,7 +969,9 @@ def entries(include_all=False, prune=True):
         plain.append({"name": name, "id": run, "kind": "run", "agent": text(record_.get("agent")),
                       "backend": text(record_.get("backend")), "state": "orphaned",
                       "home": "own" if record_.get("own_home") else "discarded", "keep": False,
-                      "mode": mode_of(record_), "ask": ask_of(record_), "attachable": False, "run": run, "pid": None,
+                      "mode": mode_of(record_), "mode_started": mode_started_of(record_),
+                      "mode_pending": mode_pending_of(record_),
+                      "ask": ask_of(record_), "attachable": False, "run": run, "pid": None,
                       "started": text(record_.get("started")), "workspace": text(record_.get("workspace")),
                       "mcp": record_mcp(record_) or [], "llm": record_llm(record_), "directory": None,
                       "run_dir": record_.get("directory")})
@@ -892,6 +981,8 @@ def entries(include_all=False, prune=True):
         session = starts.get(text(record_.get("start")) or "") or legacy.get(run)
         if session is not None:
             session["run"], session["run_dir"], session["mode"] = run, record_.get("directory"), mode_of(record_)
+            # `sandbox-ai mode` changed it while it runs: the mode of its start, what still needs a restart
+            session["mode_started"], session["mode_pending"] = mode_started_of(record_), mode_pending_of(record_)
             session["ask"] = ask_of(record_)
             running_mcp = record_mcp(record_)
             if running_mcp is not None:  # what it reaches now; its options say what it starts with next time
@@ -909,7 +1000,8 @@ def entries(include_all=False, prune=True):
         plain.append({"name": name, "id": run, "kind": "run", "agent": text(record_.get("agent")),
                       "backend": text(record_.get("backend")), "state": "paused" if paused else "running",
                       "home": "own" if record_.get("own_home") else "discarded", "keep": False,
-                      "mode": mode_of(record_), "ask": ask_of(record_),
+                      "mode": mode_of(record_), "mode_started": mode_started_of(record_),
+                      "mode_pending": mode_pending_of(record_), "ask": ask_of(record_),
                       "attachable": False, "run": run, "pid": record_.get("pid"),
                       "started": text(record_.get("started")), "workspace": text(record_.get("workspace")),
                       "mcp": record_mcp(record_) or [], "llm": record_llm(record_), "directory": None,
@@ -932,6 +1024,9 @@ def entries(include_all=False, prune=True):
         entry["killswitch"] = bool(record_.get("net_cut"))
         entry["services"] = record_services(record_)  # --service: the containers of your images beside the agent
         entry["browser"] = record_browser(record_)  # --browser: the app's Browser button opens its VNC socket
+        # What a human may add while it runs (`sandbox-ai browser start`): the app offers "Start its browser now".
+        entry["components_live"] = [c for c in record_.get("components_live") or [] if c in ("browser",)] \
+            if isinstance(record_.get("components_live"), list) else []
         # Behind a VPN or Tor (run.json vpn_profile, vpn_type): the app opens no link of its terminal on this host
         # unasked (it would reach it with this host's own address, past the VPN or Tor).
         profile = record_.get("vpn_profile")
@@ -988,13 +1083,15 @@ def folders(records=None, starts=None):
     workspaces - the start's and those added since (workspaces.listing) - and its HOME; of each start that does not
     run but keeps its options and HOME (a session) its workspaces and HOME. [{"kind": FOLDER_KINDS, "name": the name
     list shows, "id": the start's id (a running start without one: its run), "path": the folder, links resolved}],
-    each folder once and only one that is there (a folder of a stopped start may be gone). What the desktop app's
+    each folder once and only one that is there (a folder of a stopped start may be gone); a folder several starts
+    share (one project of two sessions, a lead and its helper) stays under the first one's name, with the ids of the
+    others in "also" - without it the others had no workspace in the app's "Open in the file manager". What the desktop app's
     Files page offers - read over SSH (sandbox-ai hosts run) for a host of sandbox-ai hosts: one call per host.
     Read only: nothing is pruned, nothing asked of Podman."""
     records = module("net").running() if records is None else records
     starts = start_entries(prune=False) if starts is None else starts
     legacy = {f"session-{key}": entry for key, entry in starts.items()}  # sessions of versions before 0.1.30
-    found, seen, covered = [], set(), set()
+    found, seen, covered = [], {}, set()
     shared = {}  # the launcher's parsers, for this listing (session_workspaces)
 
     def add(kind, name, ident, path):
@@ -1005,10 +1102,15 @@ def folders(records=None, starts=None):
             there = os.path.isdir(real)
         except (OSError, ValueError):
             return
-        if real in seen or not there:
+        if not there:
             return
-        seen.add(real)
-        found.append({"kind": kind, "name": name, "id": ident, "path": real})
+        if real in seen:
+            first = seen[real]
+            if ident != first["id"] and ident not in first.setdefault("also", []):
+                first["also"].append(ident)  # (another start of the same folder: the app finds it there too)
+            return
+        seen[real] = {"kind": kind, "name": name, "id": ident, "path": real}
+        found.append(seen[real])
     for run, record_ in records.items():
         if not isinstance(run, str) or not isinstance(record_, dict) or record_.get("kind") == "mcp" or \
                 run.startswith("mcp-"):
@@ -1165,12 +1267,12 @@ def rename(old, new=None, out=print):
 
 
 def act(command, name, out=print, wait=None, yes=False, review=False, as_json=False, workspaces=(), mounts=(),
-        restart=False, mcp=(), options=(), dropped=(), restore=False, paths=()):
+        restart=False, mcp=(), options=(), dropped=(), restore=False, paths=(), again=None, last_config=False):
     """attach, pause, resume, stop or delete the start NAME, whatever kind it is. REVIEW (resume): show what
     changed in its kept HOME instead, AS_JSON for programs; RESTORE: put back what the HOME's manifest kept of the
     changed files (PATHS: only these; YES: without asking). WORKSPACES, MOUNTS, MCP servers (resume): added at its
     start, OPTIONS (launcher options) and DROPPED (--drop-option) change its saved options; RESTART: a running one is
-    stopped first."""
+    stopped first. LAST_CONFIG (resume --last-config): it starts with the project file as its last start read it."""
     changing = bool(workspaces or mounts or mcp or restart or options or dropped)
     printable = launcher().printable
     try:
@@ -1214,19 +1316,26 @@ def act(command, name, out=print, wait=None, yes=False, review=False, as_json=Fa
             if restart and entry["state"] in ("running", "paused", "orphaned"):
                 # Its new start checked before it is stopped (options, MCP servers and their images, room on the
                 # disks): a start that would fail leaves it running as it was.
-                sessions.check_restart(key, list(workspaces), list(mounts), list(mcp), list(options), list(dropped))
+                once = {"last_config": True} if last_config else {}  # (resume --last-config: this start only)
+                sessions.check_restart(key, list(workspaces), list(mounts), list(mcp), list(options), list(dropped),
+                                       **once)
                 why = "to start it again" + (f" with the MCP server{'s' if len(mcp) > 1 else ''} {', '.join(mcp)}"
                                              if mcp else "")
                 out(f"{shown}: stopping it {why}")
+                # (what it released for the run: kept with the session, offered again at the start below)
+                keep_module().remember_running(entry["name"])
                 sessions.stop(key, by=f"sandbox-ai resume {entry['name']} --restart ({why})")
                 try:
                     return sessions.resume(key, list(workspaces), list(mounts), list(mcp), list(options),
-                                           list(dropped))
+                                           list(dropped), again, **once)
                 except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
                     LOG.warning("starts", f"resume {entry['name']} --restart: stopped, and its new start failed", exc)
                     raise sessions.restart_failed(key, why, exc) from None
-            return sessions.resume(key, list(workspaces), list(mounts), list(mcp), list(options), list(dropped))
-        return {"attach": sessions.attach, "pause": sessions.pause, "resume": sessions.resume}[command](key)
+            return sessions.resume(key, list(workspaces), list(mounts), list(mcp), list(options), list(dropped),
+                                   again, **({"last_config": True} if last_config else {}))
+        if command == "resume":
+            return sessions.resume(key, again=again, **({"last_config": True} if last_config else {}))
+        return {"attach": sessions.attach, "pause": sessions.pause}[command](key)
     if entry["state"] == "orphaned":
         if command == "stop":
             return stop_orphaned_run(entry, module("net").STOP_WAIT if wait is None else wait, out)
@@ -1284,7 +1393,18 @@ def shell(name, command=(), tty=None, out=print):
 STOP_ALL_STATES = ("running", "paused", "orphaned")
 
 
-def stop_all(out=print, wait=None, yes=False, ask=None, inside=None):
+def keep_module():
+    """keep.py (what a start got during its run, saved into its project file at its stop), with this module and its
+    net: the launcher is loaded once."""
+    keep = module("keep")
+    here = sys.modules.get(__name__)
+    if here is not None and getattr(here, "find", None) is find:
+        keep._modules.setdefault("starts", here)
+    keep._modules.setdefault("net", module("net"))
+    return keep
+
+
+def stop_all(out=print, wait=None, yes=False, ask=None, inside=None, keep=None):
     """`sandbox-ai stop --all`: every start of this user on this host that runs, is paused or runs on without its
     launcher (orphaned) - sessions, runs and tasks in the foreground; not the MCP servers, which the starts that use
     them share - stopped one after another, each as `stop NAME` stops it (the same cleanup). Asked first with the list
@@ -1313,6 +1433,8 @@ def stop_all(out=print, wait=None, yes=False, ask=None, inside=None):
         shown = printable(entry["name"])
         out(f"stopping {shown} ({number}/{len(targets)})")
         try:
+            if entry.get("state") != "orphaned":  # (an orphaned run's supervisor is gone: nothing to read)
+                keep_module().at_stop(entry["name"], decision=keep, out=out)
             act("stop", entry["name"], out, wait=wait)
         except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as exc:
             failed.append(shown)
@@ -1610,7 +1732,7 @@ def collect_logs(result, chosen, days, dry_run):
             result["project_logs"].append({"name": entry["name"], **logs})
 
 
-SHA256_TEXT = re.compile(r"[0-9a-f]{64}")
+SHA256_TEXT = LazyRegex(r"[0-9a-f]{64}")
 
 
 def rootfs_in_use():
@@ -3357,7 +3479,13 @@ def event_details(entry):
             return f"renamed to {printable(str(entry['to']))}"
         return f"renamed from {printable(str(entry.get('from')))}"
     if event in ("start", "rebirth"):
-        return " ".join(printable(str(entry[key])) for key in ("agent", "workspace") if entry.get(key))
+        again = entry.get("released_again")
+        words = [str(w) for w in again if isinstance(w, str)] if isinstance(again, list) else []
+        return " ".join(printable(str(entry[key])) for key in ("agent", "workspace") if entry.get(key)) + (
+            f"; released again for this run: {printable(' '.join(words))[:600]}" if words else "")
+    if event == "mode":  # sandbox-ai mode: the security mode changed while it ran, or with a restart
+        return (f"security mode {printable(str(entry.get('was')))} -> {printable(str(entry.get('to')))}"
+                + (f" ({printable(str(entry['how']))})" if entry.get("how") else ""))
     if event == "restore-home" and isinstance(entry.get("paths"), list):
         return "put back: " + ", ".join(printable(str(path)) for path in entry["paths"])
     return printable(str(entry.get("note") or ""))
@@ -3545,12 +3673,21 @@ def parser():
                              help="every start of yours on this host that runs, is paused or orphaned (sessions, "
                                   "runs, tasks; not the MCP servers), one after another; asked first with the list")
             sub.add_argument("-y", "--yes", action="store_true", help="with --all: without asking")
+            saving = sub.add_mutually_exclusive_group()
+            saving.add_argument("--keep", dest="keep", action="store_true", default=None,
+                                help="save what it got during its run that its project file lacks (the ticked items "
+                                     "of sandbox-ai keep NAME) into its .sandbox-ai.json, without asking")
+            saving.add_argument("--no-keep", dest="keep", action="store_false",
+                                help="save nothing into its project file, whatever your keep_at_stop says")
             sub.add_argument("--user", metavar="USER",
                              help="root only: stop USER's start NAME (also NAME as USER:NAME), run as USER with "
                                   "root's own sandbox-ai copy (sandbox-ai list --all-users shows them)")
         if command == "delete":
             sub.add_argument("-y", "--yes", action="store_true", help="confirm the removal of its HOME")
         if command == "attach":
+            sub.add_argument("--agent", metavar="AGENT",
+                             help="the terminal of an agent beside its own: one --with at its start or added while it "
+                                  "runs (sandbox-ai agents add START AGENT) - each its own tmux session in the sandbox")
             shells = commands.add_parser(
                 "shell", allow_abbrev=False, usage="sandbox-ai shell [-h] [-n] NAME [-- COMMAND ...]",
                 help="a shell of yours in a running start, under the agent's rules (or one COMMAND)",
@@ -3585,6 +3722,11 @@ def parser():
                                   "for its later starts")
             sub.add_argument("--restart", action="store_true",
                              help="a running start is stopped first (the agent continues its conversation)")
+            sub.add_argument("--last-config", action="store_true",
+                             help="start it with its project file (.sandbox-ai.json) as its last start read it - not "
+                                  "as it is now, when it changed since (by its agent?) and is not trusted; for this "
+                                  "start only")
+            module("sessions").add_again_options(sub)
             sub.add_argument("--drop-option", action="append", default=[], metavar="OPTION[=VALUE]",
                              help="take an option out of its saved options: every value of a list option "
                                   "(--allow-host), or the one VALUE (--drop-option allow-host=example.org); a single "
@@ -3686,7 +3828,7 @@ def pack_command(args, out=print, ask=None):
     return 1 if result["skipped"] and not result["packed"] else 0
 
 
-def main(argv, out=print, ask=None):
+def main(argv, out=print, ask=None, err=None):
     argv = launcher_long_forms(list(argv))
     shell_command = []
     if argv[:1] == ["shell"] and "--" in argv:  # what runs in the sandbox, taken as it is
@@ -3818,9 +3960,14 @@ def main(argv, out=print, ask=None):
         if args.command == "stop" and (args.all or args.name is None):
             if args.all == (args.name is not None) or (args.yes and not args.all):
                 raise ValueError("stop takes NAME, or --all (with --yes: without asking)")
-            return stop_all(out, wait=args.wait, yes=args.yes)
+            return stop_all(out, wait=args.wait, yes=args.yes, **({} if args.keep is None else {"keep": args.keep}))
         if args.command == "stop" and args.yes:
             raise ValueError("--yes goes with --all")
+        if args.command == "attach" and getattr(args, "agent", None):
+            spec = importlib.util.spec_from_file_location("sandbox_agents_live_for_starts", HERE / "agents_live.py")
+            agents_live = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(agents_live)
+            return agents_live.attach(args.name, args.agent)
         if args.command in ("attach", "pause", "resume", "stop", "delete"):
             review, restore = getattr(args, "review_home", False), getattr(args, "restore_home", False)
             if getattr(args, "json", False) and not (review or restore):
@@ -3831,14 +3978,19 @@ def main(argv, out=print, ask=None):
                 raise ValueError("--path and --yes go with --restore-home")
             if (review or restore) and (getattr(args, "workspace", None) or getattr(args, "mount", None)
                                         or getattr(args, "mcp", None) or getattr(args, "restart", False)
-                                        or getattr(args, "drop_option", None) or extra):
+                                        or getattr(args, "drop_option", None) or getattr(args, "last_config", False)
+                                        or extra):
                 raise ValueError(f"{'--review-home' if review else '--restore-home'} starts nothing: it goes without "
-                                 "--workspace, --mount, --mcp, --restart and other options")
+                                 "--workspace, --mount, --mcp, --restart, --last-config and other options")
+            if args.command == "stop":  # what it got during its run, into its project file: asked or as set
+                keep_module().at_stop(args.name, decision=args.keep, out=out)
             return act(args.command, args.name, out, wait=getattr(args, "wait", None), yes=getattr(args, "yes", False),
                        review=review, as_json=getattr(args, "json", False),
                        workspaces=getattr(args, "workspace", []), mounts=getattr(args, "mount", []),
                        restart=getattr(args, "restart", False), mcp=getattr(args, "mcp", []), options=extra,
-                       dropped=getattr(args, "drop_option", []), restore=restore, paths=getattr(args, "path", []))
+                       dropped=getattr(args, "drop_option", []), restore=restore, paths=getattr(args, "path", []),
+                       again=module("sessions").again_choice(args) if args.command == "resume" else None,
+                       **({"last_config": True} if getattr(args, "last_config", False) else {}))
         if args.folders:
             if args.history or args.flat or args.all or args.stopped or args.mcp or args.all_users or \
                     args.user is not None:
@@ -3865,8 +4017,10 @@ def main(argv, out=print, ask=None):
             listed_, hidden = shown_filter(found, stopped=args.stopped, mcp=args.mcp)
             show(listed_, out, False, colour, args.flat, trunc=not args.no_trunc, hidden=hidden)
     except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as exc:
-        # (a full file system named, with its room - not "[Errno 28] No space left on device: PATH")
-        print(f"sandbox-ai {args.command}: {launcher().full_text(exc) or exc}", file=sys.stderr)
+        # (a full file system named, with its room - not "[Errno 28] No space left on device: PATH"); ERR: where it
+        # goes for a command that calls this one (agents add --restart: into its own answer), else standard error
+        (err or (lambda line: print(line, file=sys.stderr)))(
+            f"sandbox-ai {args.command}: {launcher().full_text(exc) or exc}")
         return 1
     return 0
 

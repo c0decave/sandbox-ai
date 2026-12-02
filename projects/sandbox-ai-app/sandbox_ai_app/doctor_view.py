@@ -28,7 +28,7 @@ from .widgets import plain_label, safe_tooltip
 STATUSES = ("fail", "warn", "ok", "skip")
 SYMBOLS = {"ok": "✔", "warn": "!", "fail": "✘", "skip": "–"}
 COLOURS = {"ok": "ok", "warn": "warn", "fail": "bad", "skip": "muted"}
-WORDS = {"ok": N_("Fine"), "warn": N_("Warning"), "fail": N_("Problem"), "skip": N_("Not checked")}
+WORDS = {"ok": N_("Passed"), "warn": N_("Warning"), "fail": N_("Problem"), "skip": N_("Not checked")}
 # The doctor's own areas (doctor.GROUPS), in its order; a check that fits none is in the last.
 GROUPS = (("System", N_("System")), ("Engine", N_("Engine (Podman, Bubblewrap, images)")),
           ("Agents", N_("Agents (logins, kits, plugins)")), ("Project", N_("Project and security mode")))
@@ -162,7 +162,7 @@ def summary(checks):
     if not checks:
         return tr("The doctor found nothing to check."), "muted"
     if failed or warned:
-        return tr("{failed} problem(s), {warned} warning(s): each says how to fix it.", failed=failed,
+        return tr("Problems: {failed}, warnings: {warned}. Each says how to fix it.", failed=failed,
                   warned=warned), "bad" if failed else "warn"
     return tr("Everything needed is in place."), "ok"
 
@@ -203,7 +203,7 @@ class DoctorView(QWidget):
         top.addWidget(self.copy_button)
         layout.addLayout(top)
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels([tr("Check"), tr("What was found"), tr("How to fix")])
+        self.tree.setHeaderLabels([tr("column|Check"), tr("What was found"), tr("How to fix")])
         self.tree.setAccessibleName(tr("The doctor's checks"))
         self.tree.setWordWrap(True)
         self.tree.setUniformRowHeights(False)
@@ -283,7 +283,7 @@ class DoctorView(QWidget):
             failed = sum(c["status"] == "fail" for c in rows)
             warned = sum(c["status"] == "warn" for c in rows)
             worst = "fail" if failed else "warn" if warned else "ok"
-            label = tr(title) + ("  " + tr("{failed} problem(s), {warned} warning(s)", failed=failed, warned=warned)
+            label = tr(title) + ("  " + tr("problems: {failed}, warnings: {warned}", failed=failed, warned=warned)
                                  if failed or warned else "  " + tr("all fine"))
             group = QTreeWidgetItem([label, "", ""])
             group.setFont(0, bold)

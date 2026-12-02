@@ -604,7 +604,7 @@ def test_act_on_sessions(scenario, tmp_path, monkeypatch):
     make_start("web", tmp_path, pid=41, name="frontend")
     calls = []
     for command in ("attach", "pause", "resume", "stop", "delete"):
-        monkeypatch.setattr(sessions, command, lambda key, *args, command=command: calls.append((command, key, args)) or 0)
+        monkeypatch.setattr(sessions, command, lambda key, *args, command=command, **more: calls.append((command, key, args)) or 0)
     if scenario == "happy":
         for command in ("attach", "pause", "resume", "stop"):
             assert st.main([command, "frontend"]) == 0
@@ -920,7 +920,7 @@ def test_resume_with_workspaces_and_restart(scenario, tmp_path, monkeypatch):
     monkeypatch.setattr(sessions, "stop", stopped)
     if scenario == "happy":
         assert st.main(["resume", "web", "-w", str(tmp_path), "--mount", f"{tmp_path}:/mnt/x:ro"]) == 0
-        assert resumed.call_args.args[1:] == ([str(tmp_path)], [f"{tmp_path}:/mnt/x:ro"], [], [], []) and \
+        assert resumed.call_args.args[1:] == ([str(tmp_path)], [f"{tmp_path}:/mnt/x:ro"], [], [], [], None) and \
             not stopped.called
     elif scenario == "sad":
         register("claude-1", name="task")
@@ -931,7 +931,7 @@ def test_resume_with_workspaces_and_restart(scenario, tmp_path, monkeypatch):
         monkeypatch.setattr(st, "find", lambda name: {**st.entries(True)[0], "state": "running"})
         lines = []
         assert st.main(["resume", "web", "--restart"], out=lines.append) == 0
-        assert stopped.called and resumed.call_args.args[1:] == ([], [], [], [], []) and "stopping it" in lines[0]
+        assert stopped.called and resumed.call_args.args[1:] == ([], [], [], [], [], None) and "stopping it" in lines[0]
 
 
 def test_resume_takes_launcher_options_and_drop_option(scenario, tmp_path, monkeypatch):
@@ -945,7 +945,7 @@ def test_resume_takes_launcher_options_and_drop_option(scenario, tmp_path, monke
         assert st.main(["resume", "web", "--gui", "--cpus", "4", "--allow-host", "example.org", "--drop-option",
                         "allow-pypi"]) == 0
         assert resumed.call_args.args[1:] == ([], [], [], ["--gui", "--cpus", "4", "--allow-host", "example.org"],
-                                              ["allow-pypi"])
+                                              ["allow-pypi"], None)  # (the last: what a resume releases again)
     elif scenario == "sad":
         with pytest.raises(SystemExit):
             st.main(["stop", "web", "--gui"])  # only resume takes the launcher's options
@@ -959,6 +959,25 @@ def test_resume_takes_launcher_options_and_drop_option(scenario, tmp_path, monke
         monkeypatch.setattr(sessions, "check_start", Mock(side_effect=ValueError("would be refused: paranoid")))
         assert st.main(["resume", "web", "--restart", "--mode", "paranoid", "--gui"]) == 1
         assert not stopped.called and not resumed.called  # checked first: it runs on as it was
+
+
+def test_every_restart_a_refusal_names_is_one_resume_takes(tmp_path, monkeypatch):
+    """The one restart path (docs/design/runtime-components.md): what a live command refuses names `sandbox-ai resume
+    NAME --restart OPTION...`; each such option reaches the session's new start as a launcher option (its state kept:
+    the session's own resume), checked before the running one is stopped."""
+    make_start("web", started="2026-11-01T00:00:00Z")
+    resumed, stopped = Mock(return_value=0), Mock(return_value=0)
+    monkeypatch.setattr(sessions, "resume", resumed)
+    monkeypatch.setattr(sessions, "stop", stopped)
+    monkeypatch.setattr(sessions, "check_start", Mock(return_value=None))
+    monkeypatch.setattr(st, "find", lambda name: {**st.entries(True)[0], "state": "running"})
+    for option in (["--browser", "chromium"], ["--service", "redis"], ["--mcp-limits", "demo:memory=1g"],
+                   ["--mcp-mount", "brain:/data=/srv/b"], ["--tmp-size", "2g"], ["--artex"], ["--cairn"],
+                   ["--gui"], ["--audio", "virtual"], ["--vpn", "work"], ["--nested-containers"],
+                   ["--gpu", "nvidia"], ["--secret-env", "TOKEN"], ["--publish", "pypi"]):
+        resumed.reset_mock()
+        assert st.main(["resume", "web", "--restart", *option]) == 0, option
+        assert resumed.call_args.args[4] == option, option
 
 
 def test_resume_restore_home_from_the_command_line(tmp_path, monkeypatch):
@@ -1057,8 +1076,9 @@ def test_attach_to_a_running_start_needs_its_restart(tmp_path, attaching, monkey
     done = []
     monkeypatch.setattr(sessions, "check_restart", lambda key, mcp=(): done.append(("check", key, list(mcp))))
     monkeypatch.setattr(sessions, "stop", lambda key, *rest, by=None: done.append(("stop", key, by)))
-    monkeypatch.setattr(sessions, "resume_locked", lambda key, workspaces=(), mounts=(), mcp=(): done.append(
-        ("resume", key, list(mcp))) or (0, True))
+    monkeypatch.setattr(sessions, "resume_locked", lambda key, workspaces=(), mounts=(), mcp=(), again=None:
+                        done.append(("resume", key, list(mcp))) or (0, True))
+    monkeypatch.setattr(mcp.starts_module().keep_module(), "remember_running", lambda name, out=None: [])
     result = mcp.attach("web-search", "web", restart=True, out=out)
     assert result["attached"] == "restarted" and done == [
         ("check", "web", ["web-search"]),
@@ -1078,6 +1098,28 @@ def test_attach_to_a_running_start_needs_its_restart(tmp_path, attaching, monkey
     with pytest.raises(ValueError, match="runs on as it was"):
         mcp.attach("demo", "web", restart=True, out=out)
     assert done == []
+
+
+def test_a_restart_with_a_server_keeps_what_the_run_released_and_hands_on_the_answer(tmp_path, attaching,
+                                                                                    monkeypatch):
+    """User 2026-12-01 (new network approvals lost at a restart): `mcp attach --restart` stopped the session without
+    keeping what its run released for the run (every other restart does: resume --restart, agents swap, mode), and its
+    new start was asked nothing (--again, --again-only, --no-again are the caller's answer: without a terminal -
+    the app, the web interface, --json - nothing is released again unasked)."""
+    out, said = attaching
+    kept("web", tmp_path, pid=41)
+    register("session-web", session="agent-session-web", start="web", mcp_servers=[])
+    done = []
+    monkeypatch.setattr(sessions, "check_restart", lambda key, mcp=(): None)
+    monkeypatch.setattr(sessions, "stop", lambda key, *rest, by=None: done.append(("stop", key)))
+    monkeypatch.setattr(sessions, "resume_locked", lambda key, workspaces=(), mounts=(), mcp=(), again=None:
+                        done.append(("resume", key, again)) or (0, True))
+    monkeypatch.setattr(mcp.starts_module().keep_module(), "remember_running",
+                        lambda name, out=None: done.append(("remember", name)) or [])
+    assert mcp.attach("web-search", "web", restart=True, again=["host:cdn.example.net"],
+                      out=out)["attached"] == "restarted"
+    assert done == [("remember", "web"), ("stop", "web"), ("resume", "web", ["host:cdn.example.net"])], \
+        "kept before the stop, the answer handed to the new start"
 
 
 def test_what_cannot_be_attached(tmp_path, attaching, monkeypatch):
@@ -1129,7 +1171,7 @@ def test_mcp_start_for_a_start_and_attach_on_the_command_line(tmp_path, attachin
 def test_resume_takes_an_mcp_server(tmp_path, monkeypatch):
     kept("web", tmp_path)
     launched = []
-    monkeypatch.setattr(sessions, "launch", lambda key, data, args, a=None, event="rebirth": launched.append(
+    monkeypatch.setattr(sessions, "launch", lambda key, data, args, a=None, event="rebirth", **more: launched.append(
         list(data["options"])) or 0)
     monkeypatch.setattr(sessions, "review_home", lambda key, data: None)
     assert st.main(["resume", "web", "--mcp", "demo"], out=print) == 0
@@ -1640,6 +1682,23 @@ def test_list_folders_names_each_running_and_kept_starts_workspaces_and_home(tmp
     lines = []
     assert st.main(["list", "--folders"], out=lines.append) == 0
     assert lines[0].split() == ["NAME", "KIND", "FOLDER"] and len(lines) == len(found) + 1
+
+
+def test_list_folders_says_which_other_starts_share_a_folder(tmp_path):
+    """A folder two starts share (two sessions in one project, a lead and its helper) is listed once - but under the
+    first one's name only, so the Files page's "Open in the file manager" of the second start had no workspace at all.
+    The entry names the others in "also" (their ids); a folder nobody else uses has no such key."""
+    shared, mine = tmp_path / "shared-ws", tmp_path / "mine-ws"
+    shared.mkdir(), mine.mkdir()
+    make_start("first", workspace=str(shared), cwd=str(tmp_path), options=["--backend", "podman", "--workspace", str(shared)])
+    make_start("second", workspace=str(shared), cwd=str(tmp_path), options=["--backend", "podman", "--workspace", str(shared)])
+    make_start("third", workspace=str(mine), cwd=str(tmp_path), options=["--backend", "podman", "--workspace", str(mine)])
+    found = [entry for entry in folders_listed() if entry["kind"] == "session"]
+    by_path = {entry["path"]: entry for entry in found}
+    assert len(found) == 2, found
+    both = by_path[str(shared)]
+    assert sorted([both["id"], *both["also"]]) == ["first", "second"], both
+    assert "also" not in by_path[str(mine)]
 
 
 def test_list_folders_builds_the_launchers_parser_once_per_agent_not_once_per_start(tmp_path, monkeypatch):

@@ -22,7 +22,9 @@
     "--mount",
     "{evidence}:/mnt/evidence:ro",
     "--canaries",
-    "all"
+    "all",
+    "--mcp",
+    "{codec}"
   ],
   "mcp": [
     "hub:sleuthkit",
@@ -32,7 +34,16 @@
   "values": {
     "evidence": {
       "label": "Folder with the evidence (images, files)",
-      "kind": "folder"
+      "kind": "folder",
+      "default": "~/sandbox-ai/forensics/evidence",
+      "create": true,
+      "hint": "put the evidence there (images, files); made (empty) when it is not there. Another folder of this computer: its path here, not a path inside the sandbox"
+    },
+    "codec": {
+      "label": "MCP server codec for decoding: base64, hex, XOR, gzip, hashes, JWTs, CyberChef-style (its name; empty: none)",
+      "kind": "text",
+      "optional": true,
+      "hint": "once: sandbox-ai mcp add mcp:codec (files to decode: --mount /work=DIR:ro)"
     }
   },
   "prompt": "Examine the evidence in /mnt/evidence: file systems (Sleuth Kit), metadata (ExifTool), known malware (YARA). Keep a timeline. Never modify the evidence. Write /work/case-notes.md with what you found and how."

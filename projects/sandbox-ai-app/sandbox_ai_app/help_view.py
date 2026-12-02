@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import help_texts as H
-from . import i18n, theme, tours
+from . import i18n, l10n, theme, tours
 from .i18n import N_, tr
 from .widgets import MONO, FlowLayout, plain_label, safe_tooltip
 
@@ -197,7 +197,7 @@ class HelpPopover(QFrame):
         # The (?) of a page: its video too (help_view.watch_video; downloaded first when the videos are not here).
         self.page = tip_id[len("page."):] if tip_id.startswith("page.") else None
         self.video = QPushButton(tr("Watch the video"))
-        self.video.setToolTip(tr("The video about this page, with sound (Help > Videos lists them all)"))
+        self.video.setToolTip(tr("Play the video about this page, with sound (Help › Videos lists them all)"))
         self.video.clicked.connect(lambda _=False: self.watch())
         row.addWidget(self.video)
         from . import videos
@@ -786,11 +786,7 @@ class HelpText(QTextBrowser):
 
 def tr_in(language, key, **values):
     """tr() in LANGUAGE (None: the app's)."""
-    if language is None or language == i18n.language():
-        return tr(key, **values)
-    entry = i18n.TEXTS.get(key) or {}
-    text = entry.get(language) or key
-    return text.format(**values) if values else text
+    return i18n.text_in(language, key, **values)
 
 
 def tour_title(ident, language=None):
@@ -851,7 +847,7 @@ class HelpPage(QWidget):
         top = QHBoxLayout()
         self.search = QLineEdit()
         self.search.setAccessibleName(tr("Search the help"))
-        self.search.setPlaceholderText(tr("Search the help, in English or German"))
+        self.search.setPlaceholderText(tr("Search the help"))
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self.filter)
         top.addWidget(self.search, 1)
@@ -865,7 +861,8 @@ class HelpPage(QWidget):
         self.language = QComboBox()
         self.language.setAccessibleName(tr("Language"))
         self.language.addItem(tr("Language of the app"), None)
-        for code, name in zip(i18n.LANGUAGES, ("English", "Deutsch")):
+        for code in i18n.LANGUAGES:
+            name = i18n.NAMES[code]
             self.language.addItem(name, code)
         self.language.currentIndexChanged.connect(lambda _i: self.relabel())
         top.addWidget(self.language)
@@ -951,13 +948,25 @@ class HelpPage(QWidget):
 
     def relabel(self):
         shown = self.shown
+        self.__dict__.pop("haystacks", None)  # (what the search looks in: anew)
         self.fill()
         self.filter(self.search.text())
         self.show_section(shown or "page-help")
 
     def matches(self, ident, words):
+        """Whether the section IDENT has every one of WORDS (folded: l10n.fold) in any language of the help - typed
+        without a language's letters too ("zrodlo" finds "źródło", "kaynnista" "käynnistä")."""
         if not words:
             return True
+        cache = self.__dict__.setdefault("haystacks", {})  # ({(ident, language): folded text}: each keystroke asks)
+        key = (ident, self.lang())
+        if key not in cache:
+            cache[key] = l10n.fold(self.haystack(ident))
+        return all(l10n.fold(word) in cache[key] for word in words)
+
+    def haystack(self, ident):
+        """What the search looks in for the section IDENT: its texts in every language the help's switch offers
+        (titles and paragraphs, not only the first view's)."""
         if ident == ALL_TOURS:
             haystack = " ".join(H.say(t.title, lang) + " " + H.say(t.summary, lang)
                                 for t in tours.TASK_TOURS.values() for lang in i18n.LANGUAGES)
@@ -968,15 +977,16 @@ class HelpPage(QWidget):
                                    for lang in i18n.LANGUAGES] + ["video videos film"])
         else:
             section = self.content.BY_ID[ident]
+            # (every language the switch offers: a Polish or Finnish word of a section's details is found too)
             first = [text for lang in i18n.LANGUAGES for text in self.first_view_texts(section, lang)]
-            haystack = " ".join([section.title.en, section.title.de, section.body.en, section.body.de,
-                                 " ".join(section.cli), *first])
-        haystack = haystack.lower()
-        return all(word in haystack for word in words)
+            own = [H.say(text, lang) for lang in i18n.LANGUAGES for text in (section.title, section.body)]
+            haystack = " ".join([*own, " ".join(section.cli), *first])
+        return haystack
 
     def filter(self, text):
-        """Only the sections with every word of TEXT (in either language); headings of empty groups go."""
-        words = text.lower().split()
+        """Only the sections with every word of TEXT (in any language of the help; folded: matches); headings of empty
+        groups go."""
+        words = text.split()
         header, visible_in_group, first = None, 0, None
         for row in range(self.index.count()):
             item = self.index.item(row)
@@ -1045,11 +1055,11 @@ class HelpPage(QWidget):
     def search_folds(self, section):
         """The folds of SECTION holding a word searched for (they open by themselves), in the language shown."""
         from . import help_document
-        words = self.search.text().lower().split()
+        words = [l10n.fold(word) for word in self.search.text().split()]
         if not words:
             return set()
         return {number for number, (heading, text) in enumerate(help_document.fold_texts(section, self.lang()))
-                if any(word in (heading + " " + text).lower() for word in words)}
+                if any(word in l10n.fold(heading + " " + text) for word in words)}
 
     def render_section(self, section, fresh=False, picture=True):
         """SECTION in its pattern (help_document.render): its screenshot made now from the window's page (PICTURE
@@ -1230,7 +1240,7 @@ KIND_LABELS = {"task": N_("Tour through a task"), "area": N_("Tour of a page"), 
 
 
 class TourSearchDialog(QDialog):
-    """Tour about…: the human types a topic (English or German); the tours through a task, the tours of the pages
+    """Tour about…: the human types a topic (English, German or the app's language); the tours through a task, the tours of the pages
     and the Help sections about it are listed best first (tour_search.py). Enter or a double click starts the
     tour (tour_requested: its id or area:PAGE) or opens the section (section_requested: its id)."""
     tour_requested = Signal(str)
@@ -1281,8 +1291,8 @@ class TourSearchDialog(QDialog):
             self.results.addItem(item)
         if hits:
             self.results.setCurrentRow(0)
-        self.status.setText("" if not text.strip() else tr("Nothing about {text}: try another word, in English or "
-                                                           "German.", text=text.strip()) if not hits else
+        self.status.setText("" if not text.strip() else tr("Nothing about {text}: try another word.",
+                                                           text=text.strip()) if not hits else
                             tr("{count} found; Enter starts the first.", count=len(hits)))
         self.update_button(self.results.currentItem())
         return hits

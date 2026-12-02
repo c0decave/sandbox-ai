@@ -183,7 +183,7 @@ def write_project(path, document):
     if path.is_symlink():
         raise ValueError(f"{path} is a symlink; refusing to write through it")
     data = (json.dumps(document, indent=2) + "\n").encode()
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary = path.with_name(f".{path.name}.{os.getpid()}-{os.urandom(4).hex()}.tmp")
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
     try:
         with os.fdopen(fd, "wb") as stream:

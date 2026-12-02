@@ -22,7 +22,11 @@
     "--device",
     "{kvm}",
     "--mcp-mount",
-    "binwalk:/work={firmware}:ro"
+    "binwalk:/work={firmware}:ro",
+    "--mcp",
+    "{ghidra}",
+    "--mcp-mount",
+    "{ghidra}:/work={firmware}:ro"
   ],
   "mcp": [
     "mcp:binwalk"
@@ -30,16 +34,26 @@
   "values": {
     "firmware": {
       "label": "Folder with the firmware images",
-      "kind": "folder"
+      "kind": "folder",
+      "default": "~/sandbox-ai/firmware-iot/firmware",
+      "create": true,
+      "hint": "put the firmware images there; made (empty) when it is not there. Another folder of this computer: its path here, not a path inside the sandbox"
     },
     "kvm": {
       "label": "/dev/kvm for QEMU emulation",
       "kind": "device",
       "optional": true
+    },
+    "ghidra": {
+      "label": "MCP server ghidra for the code in the images (its name; empty: none)",
+      "kind": "text",
+      "optional": true,
+      "hint": "once: sandbox-ai mcp add mcp:ghidra (it needs 3g memory, which mcp add applies)"
     }
   },
   "prompt": "Extract the firmware in /mnt/firmware with binwalk (its MCP server sees the same folder as /work: /mnt/firmware/fw.bin is /work/fw.bin there), find the file system, services, hard-coded credentials and versions with known vulnerabilities. Write /work/firmware-report.md.",
   "notes": [
-    "binwalk runs in a container of its own and gets the firmware folder read-only at its /work for this start (--mcp-mount binwalk:/work=FOLDER:ro). What it extracts stays in its container's /tmp unless you gave it a writable folder at /out once (sandbox-ai mcp set binwalk --mount /out=DIR:rw); add DIR to the start with --mount DIR:/mnt/extracted:ro to let the agent read the extracted files."
+    "binwalk runs in a container of its own and gets the firmware folder read-only at its /work for this start (--mcp-mount binwalk:/work=FOLDER:ro). What it extracts stays in its container's /tmp unless you gave it a writable folder at /out once (sandbox-ai mcp set binwalk --mount /out=DIR:rw); add DIR to the start with --mount DIR:/mnt/extracted:ro to let the agent read the extracted files.",
+    "Ghidra (optional): the value ghidra names the MCP server ghidra of sandbox-ai's signed catalog - Ghidra 12.2 headless, without network, read-only, the firmware folder as its /work for this start: ELF files binwalk found, or a raw image with its processor named (open_file with language, e.g. ARM:LE:32:v8 or MIPS:BE:32:default); functions, decompiled C, disassembly, cross references, strings. Add it once: sandbox-ai mcp add mcp:ghidra; then start with --preset-value ghidra=ghidra."
   ]
 }

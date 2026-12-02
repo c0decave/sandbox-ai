@@ -778,3 +778,386 @@ def test_second_start_while_the_first_still_starts_attaches(starting):
     assert "session q1 is being started by another command: attaching to it" in said, said
     assert "try again in a moment" not in said, said
     assert "hello from the session's terminal" in said and status == 0, said
+
+
+# --- "agent-sandbox: --session manages its own state; drop --state-dir/--probe" - "ich kann in der app keine sessions
+# mehr starten ... und es ist auch nicht ersichtlich woher das eigentlich kommt" (2026-11-29) -------------------------
+
+def trusted_project(host, options, **keys):
+    """HOST's workspace with a trusted .sandbox-ai.json of qwen with OPTIONS (and KEYS); its path."""
+    path = host.workspace / ".sandbox-ai.json"
+    path.write_text(json.dumps({"version": 1, "agent": "qwen", "options": options, **keys}))
+    trusted = host.run("wizard", "trust", "--yes", str(path))
+    assert trusted.returncode == 0, trusted.stdout[-2000:]
+    return path
+
+
+def test_a_session_starts_with_the_project_files_home_folder(host):
+    """User: 'agent-sandbox: --session manages its own state; drop --state-dir/--probe' - 'ich kann in der app keine
+    sessions mehr starten'. The app starts every start as a session (--session NAME); a HOME folder of your own (the
+    project file's --state-dir, the Board's HOME and login) refused every one of them. The session keeps that folder
+    as its HOME now (it is yours and stays anyway), at this start and every resume."""
+    host.add_image("localhost/qwen-sandbox:latest")
+    home = host.directory / "my-home"
+    trusted_project(host, ["--state-dir", str(home)])
+    hold = host.directory / "release-pod"
+    start = host.popen("qwen", "--session", "s1", env={"FAKE_PODMAN_POD_HOLD": str(hold)})
+    try:
+        wait_for(lambda: host.stopped_at() is not None or start.poll() is not None)
+        assert host.stopped_at() is not None, start.communicate()[1][-2000:]  # (its supervisor got to its pod)
+        data = json.loads((host.home / ".local/state/sandbox-ai/sessions/s1/session.json").read_text())
+        assert data["keep"] is False and data["options"][-2:] == ["--state-dir", str(home)], data
+        assert home.is_dir()  # (the supervisor's HOME: made by its start)
+        assert not (host.home / ".local/state/sandbox-ai/sessions/s1/home").exists()
+    finally:
+        hold.touch()
+        try:
+            _, err = start.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            start.kill()
+            _, err = start.communicate()
+    assert "manages its own state" not in err, err
+
+
+def test_a_session_refusal_names_the_option_and_where_it_came_from(host):
+    """User: 'agent-sandbox: --session manages its own state; drop --state-dir/--probe' - 'und es ist auch nicht
+    ersichtlich woher das eigentlich kommt'. A probe starts no session: the refusal names --probe and the project file
+    that set it, not a list of options of which the start gave none."""
+    host.add_image("localhost/qwen-sandbox:latest")
+    path = trusted_project(host, ["--probe"])
+    done = host.run("qwen", "--session", "s2")
+    said = one_line(done.stderr)
+    assert done.returncode == 1, said
+    assert f"--probe (from the project file {path})" in said and "starts no session" in said, said
+    assert "drop --state-dir/--probe" not in said
+    typed = one_line(host.run("qwen", "--session", "s2", "--pod-name", "agent-x1", "--no-config").stderr)
+    assert "--pod-name (from the start's own options)" in typed and "sandbox-ai's own" in typed, typed
+
+
+# --- "Workspace /srv/example/c0de/redot does not exist and cannot be created: /srv is not writable for you" -
+# "stimmt nicht ab home ist /srv writeable ... sandbox-ai testet scheinbar nur /srv" (2026-11-29) ---------------------
+
+def test_a_new_workspace_is_made_below_the_nearest_folder_that_is_there(host):
+    """User: 'Workspace /srv/example/c0de/redot does not exist and cannot be created: /srv is not writable for
+    you' - 'sandbox-ai testet scheinbar nur /srv folder und nicht in dem pwd wo das neue dir erzeugt werden muss'. The
+    folder that must be writable is the nearest one that is there (several levels below a folder you cannot write):
+    the start makes the missing ones, with their parents."""
+    host.add_image("localhost/qwen-sandbox:latest")
+    deep = host.directory / "ext" / "home" / "user" / "c0de"
+    deep.mkdir(parents=True)
+    workspace = deep / "redot" / "src"
+    planned = host.run("qwen", "--workspace", str(workspace), "--dry-run")
+    assert planned.returncode == 0, planned.stderr[-2000:]
+    started = host.run("qwen", "--workspace", str(workspace), "--no-tmux")
+    assert "cannot be created" not in started.stderr, started.stderr[-2000:]
+    assert workspace.is_dir() and host.stopped_at() is not None, started.stderr[-2000:]
+
+
+@pytest.mark.skipif(not Path("/sys").is_dir() or os.access("/sys", os.W_OK), reason="needs a folder nobody may write")
+def test_a_workspace_that_cannot_be_made_names_the_machine_and_the_missing_folder(host):
+    """User: '... cannot be created: /srv is not writable for you' - 'stimmt nicht ab home ist /srv writeable'. The start
+    ran where /srv/example is not there (another host): the refusal names the machine, the first folder missing there and
+    the nearest folder that is there, not that one alone."""
+    planned = host.run("qwen", "--workspace", "/sys/sandbox-ai-none/home/redot", "--dry-run")
+    said = one_line(planned.stderr)
+    assert planned.returncode == 1, said
+    assert "does not exist and cannot be created on this machine (" in said, said
+    assert "/sys/sandbox-ai-none is not there, and /sys (the nearest folder that is there) is not writable" in said, said
+
+
+# --- "Der Launcher lehnt ab: sandbox-ai: unknown command ''" - "irgendwie wird manchmal der agent durch etwas ersetzt
+# was es nicht gibt ''" (2026-11-29) -----------------------------------------------------------------------------------
+
+def test_an_empty_agent_is_said_as_none_given_and_never_sent_to_another_host(host, tmp_path):
+    """User: 'Der Launcher lehnt ab: sandbox-ai: unknown command ''; see sandbox-ai --help'. A start whose agent is an
+    empty word (a project file, a saved board or a start record without one) is said as that, here and for another
+    host - where it is not even sent (nothing runs there)."""
+    here = host.run("", "--workspace", str(host.workspace), "--dry-run")
+    said = one_line(here.stderr)
+    assert here.returncode == 2 and "unknown command" not in said, said
+    assert "no agent or command given (the first word is empty): name the agent to start" in said, said
+    other = Host(tmp_path / "other", user="other")
+    host.route_ssh("other@coding-101", other)
+    assert host.run("hosts", "add", "coding-101", "other@coding-101").returncode == 0
+    ssh_log = host.directory / "ssh.log"
+    before = ssh_log.read_text() if ssh_log.exists() else ""
+    there = host.run("hosts", "run", "coding-101", "--", "", "--dry-run")
+    said = one_line(there.stderr + there.stdout)
+    assert there.returncode != 0 and "unknown command" not in said, said
+    assert "no agent or command given" in said, said
+    assert (ssh_log.read_text() if ssh_log.exists() else "") == before, "nothing went to the host"
+
+
+# --- 'Das Board hat das eigene Regelwerk des Projekts (.sandbox-ai.json "rules"): Es gilt nur für Starts auf diesem
+# Rechner. Geben Sie es auf coding-101 dort als Regelwerk-Datei an (--rules DATEI) ...' (2026-11-29) ------------------
+
+RULESET = {"version": 1, "http": [{"id": "no-paste", "host": "pastebin.com", "methods": ["*"], "path": "/**",
+                                   "decision": "deny"}]}
+
+
+def test_the_projects_ruleset_goes_to_another_host_over_ssh_and_holds_there(host, tmp_path):
+    """User: 'Das Board hat das eigene Regelwerk des Projekts (.sandbox-ai.json "rules"): Es gilt nur für Starts auf
+    diesem Rechner. Geben Sie es auf coding-101 dort als Regelwerk-Datei an (--rules DATEI) ... <-- warum kann das auf
+    einem anderen host nicht gestartet werden'. The ruleset goes over the host's SSH connection (`sandbox-ai hosts run
+    HOST -- rules receive`, the ruleset on standard input) and is kept there as a file of that user's outside every
+    workspace; a start there takes it as --rules."""
+    other = Host(tmp_path / "other", user="other")
+    other.add_image("localhost/qwen-sandbox:latest")
+    host.route_ssh("other@coding-101", other)
+    assert host.run("hosts", "add", "coding-101", "other@coding-101").returncode == 0
+    sent = subprocess.run(host.command("hosts", "run", "coding-101", "--", "rules", "receive", "--json"),
+                          input=json.dumps(RULESET), cwd=host.workspace, env=host.env, capture_output=True, text=True,
+                          timeout=120)
+    assert sent.returncode == 0, sent.stderr[-2000:]
+    path = Path(json.loads(sent.stdout)["path"])
+    assert path.parent == other.home / ".config/sandbox-ai/received-rules" and json.loads(path.read_text()) == RULESET
+    planned = host.run("hosts", "run", "coding-101", "--", "qwen", "--workspace", str(other.workspace), "--rules",
+                       str(path), "--no-config", "--dry-run")
+    assert planned.returncode == 0, planned.stderr[-2000:]
+    shown = host.run("hosts", "run", "coding-101", "--", "rules", "show", "--agent", "qwen", "--project",
+                     str(other.workspace), "--", "--rules", str(path))
+    assert shown.returncode == 0 and path.name in shown.stdout, shown.stdout + shown.stderr
+
+
+# --- "Nicht beantwortet: sandbox-ai approvals: no open question 1795961618-347965308-6; see sandbox-ai approvals
+# list" (user 2026-11-29): an MCP server sandbox's own questions (its proxy's http questions, run mcp-NAME) ----------
+
+def mcp_server_run(host, server="search"):
+    """The run of MCP server SERVER's sandbox as its launcher registers it (run mcp-SERVER, kind mcp: its proxy's
+    questions in the run's approvals folder) and the server's state directory with its gateway's approvals folder
+    (approvals.mcp_runs: listed as mcp-SERVER too). Returns (run approvals folder, state approvals folder)."""
+    run = host.runtime / "sandbox-ai" / "runs" / f"mcp-{server}"
+    (run / "approvals").mkdir(parents=True)
+    (run / "run.json").write_text(json.dumps({
+        "run": f"mcp-{server}", "agent": "mcp", "backend": "podman", "workspace": str(host.workspace),
+        "pid": os.getpid(), "kind": "mcp", "name": None, "session": None, "pod": f"agent-mcp-{server}"}))
+    state = host.home / ".local/state/sandbox-ai/mcp" / server / "approvals"
+    state.mkdir(parents=True)
+    return run / "approvals", state
+
+
+def test_mcp_server_sandbox_question_is_answered_where_it_is_listed(host):
+    """User: '15:13:55 ERROR notice: Nicht beantwortet: sandbox-ai approvals: no open question
+    1795961618-347965308-6; see sandbox-ai approvals list' - ten http questions of mcp-search on local, listed by the
+    app and `approvals list`, every answer refused. The MCP server's sandbox registers as run mcp-search (its
+    proxy asks into that run's folder) and its state directory is listed as mcp-search as well (its gateway's
+    tool-call questions): the second hid the first, so `approvals allow` never found the run's questions. Both are
+    asked and answered now, each in its own folder."""
+    asks, gateway = mcp_server_run(host)
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    ident = "1795961618-347965308-6"
+    (asks / f"{ident}.json").write_text(json.dumps({
+        "id": ident, "time": stamp, "timeout": 60, "kind": "http", "method": "GET", "host": "searx.example.org",
+        "path": "/search", "url": "https://searx.example.org/search", "rule": "reads", "ruleset": "rules.json"}))
+    tool = "1795961700-12-1"
+    (gateway / f"{tool}.json").write_text(json.dumps({
+        "id": tool, "time": stamp, "timeout": 60, "kind": "mcp", "server": "search", "tool": "web_search",
+        "reason": "a tool call is asked by rule ask"}))
+    listed = json.loads(host.run("approvals", "list", "--state", "all", "--json").stdout)
+    assert {entry["id"] for entry in listed} == {ident, tool}, listed
+    result = host.run("approvals", "allow", ident, "--scope", "once")
+    assert result.returncode == 0, result.stderr
+    assert "no open question" not in result.stderr
+    answer = json.loads((asks / f"{ident}.answer").read_text())
+    assert answer["decision"] == "allow" and answer["scope"] == "once"
+    assert not (gateway / f"{ident}.answer").exists()
+    # The gateway's question is still answered in its own folder.
+    result = host.run("approvals", "deny", tool, "--scope", "run")
+    assert result.returncode == 0, result.stderr
+    assert (gateway / f"{tool}.answer").exists() and not (asks / f"{tool}.answer").exists()
+
+
+# --- "wir haben IMMER WIEDER probleme mit unserer mcp servern, aber weder in den mcp logs noch in anderen sieht man
+# was das problem ist. z.b. radare2 ist da aber man kann dateien nicht öffnen lassen" (user 2026-11-29) -------------
+
+def radare2_logs(host, instance="radare2"):
+    """What radare2's sandbox wrote (mcp.split_log's files) after an agent's open_file failed and its server once
+    ended by itself: its supervisor.log with the server's own error output, its mcp-calls.jsonl, a refused
+    connection. Returns its state directory."""
+    state = host.home / ".local/state/sandbox-ai/mcp" / instance
+    state.mkdir(parents=True)
+    (state / "supervisor.log").write_text(
+        "agent-sandbox: MCP server radare2 ready\n"
+        "mcp-server: [ERROR] open_file: Failed to open file /work/r2probe/true: no such file in this server's "
+        "container. This server opens files below /work only\n"
+        "agent-sandbox: MCP server process ended by itself: exit status 3: r2mcp: fatal: cannot load libr_core.so\n")
+    calls = [{"time": "2026-11-29T15:01:02Z", "server": "radare2", "event": "call", "tool": "open_file",
+              "decision": "allow", "arguments": '{"file_path": "/work/r2probe/true"}'},
+             {"time": "2026-11-29T15:01:02Z", "server": "radare2", "event": "result", "id": 3, "tool": "open_file",
+              "bytes": 300, "is_error": True, "ms": 12,
+              "why": "Failed to open file /work/r2probe/true: no such file in this server's container."},
+             {"time": "2026-11-29T15:01:03Z", "server": "radare2", "event": "result", "id": 4, "tool": "show_info",
+              "bytes": 90, "is_error": False, "ms": 2},
+             {"time": "2026-11-29T15:02:00Z", "server": "radare2", "event": "server-exited",
+              "why": "exit status 3: r2mcp: fatal: cannot load libr_core.so"}]
+    (state / "mcp-calls.jsonl").write_text("".join(json.dumps(record) + "\n" for record in calls))
+    (state / "egress-refused.jsonl").write_text(json.dumps({
+        "time": "2026-11-29T15:03:00Z", "server": "radare2", "address": "192.0.2.9", "port": 443, "protocol": "tcp",
+        "why": "its network is none", "release": "sandbox-ai mcp allow radare2 --allow-tcp 192.0.2.9:443"}) + "\n")
+    return state
+
+
+def test_radare2_cannot_open_files_its_mcp_log_says_why(host):
+    """User: 'radare2 ist da aber man kann dateien nicht öffnen lassen' - and 'weder in den mcp logs noch in anderen
+    sieht man was das problem ist'. `sandbox-ai mcp logs radare2` shows in one place what its MCP log has: the
+    server's own error output, each failed tool call with its error text, why it ended by itself, the connections
+    its rules refused, and where each log is."""
+    state = radare2_logs(host)
+    result = host.run("mcp", "logs", "radare2")
+    assert result.returncode == 0, result.stderr
+    said = result.stdout
+    assert str(state / "supervisor.log") in said and str(state / "mcp-calls.jsonl") in said, said
+    assert "mcp-server: [ERROR] open_file: Failed to open file /work/r2probe/true: no such file in this server's " \
+        "container" in said, said
+    assert "open_file: Failed to open file /work/r2probe/true: no such file in this server's container." in said
+    assert "show_info" not in said, "only the failed calls"
+    assert "ended by itself" in said and "exit status 3: r2mcp: fatal: cannot load libr_core.so" in said, said
+    assert "192.0.2.9:443/tcp: its network is none" in said, said
+    found = json.loads(host.run("mcp", "logs", "radare2", "--json").stdout)
+    one, = found["instances"]
+    assert one["instance"] == "radare2" and one["failed_calls"][0]["tool"] == "open_file"
+    assert one["ended"][0]["why"].startswith("exit status 3")
+    assert any("Failed to open file" in line for line in one["lines"])
+    # An instance of a start's own (NAME.HASH) is shown too; an unknown name is refused with what exists.
+    radare2_logs(host, "radare2.0a1b2c3d")
+    assert "radare2.0a1b2c3d" in host.run("mcp", "logs", "radare2").stdout
+    refused = host.run("mcp", "logs", "nosuch")
+    assert refused.returncode == 1 and "no MCP server nosuch" in refused.stderr, refused.stderr
+
+
+# --- "warning: Workspace /path/to/sandbox-ai is too large to look through for sockets (more than 20000
+# entries or 12 folders deep): sockets in it could not be ruled out" ------------------------------------------------
+
+def test_a_large_workspace_is_looked_through_for_sockets_in_full(host):
+    """User: 'agent-sandbox: warning: Workspace /path/to/sandbox-ai is too large to look through for
+    sockets (more than 20000 entries or 12 folders deep): sockets in it could not be ruled out' - their own checkout
+    of sandbox-ai. A workspace of that size (more than 20000 entries, more than 12 folders deep) is looked through in
+    full at the start: no such warning - and a socket where a program of theirs listens, deep in it, is still said."""
+    deep = host.workspace
+    for level in range(16):
+        deep = deep / f"level{level}"
+    deep.mkdir(parents=True)
+    bulk = host.workspace / "bulk"
+    bulk.mkdir()
+    for index in range(22000):
+        (bulk / f"f{index}").touch()
+    host.add_image("localhost/claude-sandbox:latest")
+    result = host.run("claude", "--dry-run")
+    assert result.returncode == 0, result.stderr
+    assert "too large to look through for sockets" not in result.stderr, result.stderr
+    # (a short folder of its own for the socket: a Unix socket's path has at most 107 bytes)
+    listening = Path(tempfile.mkdtemp(prefix="ws-", dir="/tmp"))
+    try:
+        target = deep / "agent.sock"
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(str(listening / "s"))
+            listener.listen(1)
+            os.symlink(listening / "s", listening / "link")  # (never followed: the socket itself is moved in)
+            os.rename(listening / "s", target)
+            result = host.run("claude", "--dry-run")
+        assert result.returncode == 0, result.stderr
+        assert f"holds the socket {target}" in result.stderr, result.stderr
+    finally:
+        shutil.rmtree(listening, ignore_errors=True)
+
+
+# --- "--browser-control agent needs Chromium: the agent drives the browser through the Chrome DevTools Protocol, which
+# Firefox no longer speaks (only WebDriver BiDi, which Playwright cannot attach to)" ---------------------------------
+
+def test_the_agent_drives_firefox_through_its_own_mcp_server(host):
+    """User: 'warum kann nicht firefox oder tor-browser vom agent gesteuert werden??' after 'agent-sandbox:
+    --browser-control agent needs Chromium: the agent drives the browser through the Chrome DevTools Protocol, which
+    Firefox no longer speaks (only WebDriver BiDi, which Playwright cannot attach to); use --browser chromium, or
+    --browser-control human with Firefox'. Firefox (and Tor Browser) are driven through their own WebDriver BiDi now:
+    the start goes on, the browser's runtime opens its Remote Agent on 9222, the agent's harness gets the MCP server
+    sandbox-browser (browser_mcp.py in its session folder) and its intro says how."""
+    host.add_image("localhost/claude-sandbox:latest")
+    host.add_image("localhost/sandbox-ai-browser:latest", labels={"sandbox-ai.role": "browser"})
+    plan = host.run("claude", "--browser", "firefox", "--browser-control", "agent", "--dry-run")
+    assert plan.returncode == 0, plan.stderr
+    assert "needs Chromium" not in plan.stderr and "ws://127.0.0.1:9222/session" in plan.stderr
+    browser = json.loads(plan.stdout)["browser"]
+    assert browser["bidi"] == "ws://127.0.0.1:9222/session" and browser["mcp"] == "sandbox-browser"
+    keep = host.directory / "kept"
+    result = host.run("claude", "--browser", "firefox", "--browser-control", "agent", "--intro",
+                      env={"FAKE_PODMAN_RUN": "0:0", "FAKE_PODMAN_KEEP": str(keep)})
+    session = keep / "session"
+    assert (session / "browser_mcp.py").read_text() == (ROOT / "sandbox" / "browser_mcp.py").read_text(), result.stderr
+    assert json.loads((session / "browser.json").read_text())["cdp_port"] == 9222
+    config = (session / "config.json").read_text()
+    assert "sandbox-browser" in config and "/sandbox/session/browser_mcp.py" in config
+    assert "`sandbox-browser`" in (session / "INTRO.md").read_text()
+
+
+def test_several_agents_in_one_session_each_in_a_terminal_of_its_own(host):
+    """The user 2026-11-29: "gibt es eine moeglichkeit merhere agents einer session hinzuzufuegen ohne das sie ein
+    team sind, sondern so das ich mehrere unterschiedliche agents z.b. codex, claude + qwen 27b in einer
+    session/projekt habe und sie alle seperat in terminal bedienen kann" - before, an agent --with was only called by
+    the lead in its one-shot mode (no terminal of its own). Now a session start gives each its interactive program
+    in a tmux session of its own, in the same sandbox (through ./sandbox-ai, its plan)."""
+    host.add_image("localhost/team-qwen-sandbox:latest")
+    done = host.run("claude", "--with", "codex,qwen", "--workspace", str(host.workspace), "--tmux-socket-dir",
+                    str(host.directory / "tmux"), "--dry-run")
+    assert done.returncode == 0, done.stderr
+    tabs = json.loads(done.stdout)["companion_tabs"]
+    assert list(tabs) == ["codex", "qwen"]
+    assert tabs["qwen"][0] == "qwen" and "codex" in tabs["codex"], "each its own interactive program"
+    off = host.run("claude", "--with", "codex", "--workspace", str(host.workspace), "--tmux-socket-dir",
+                   str(host.directory / "tmux"), "--no-companion-tabs", "--dry-run")
+    assert json.loads(off.stdout)["companion_tabs"] == {}, off.stderr
+
+
+def test_the_sessions_own_agent_is_swapped_and_its_home_kept(host):
+    """The user 2026-11-29: "feature erreichbar ueber sessions/terminals -> (haupt-) agenten austauschen, macht dann
+    sicher neustart des projektes notwendig, aber wenn man mal claude durch codex ersetzen will" - there was no way;
+    `sandbox-ai agents swap NAME AGENT` starts the session again with AGENT, Claude Code's HOME kept beside it."""
+    host.add_image("localhost/codex-sandbox:latest")
+    directory = host.home / ".local/state/sandbox-ai/sessions/web"
+    (directory / "home" / ".claude").mkdir(parents=True)
+    (directory / "home" / ".claude" / "history.jsonl").write_text("{}")
+    (directory / "session.json").write_text(json.dumps({
+        "agent": "claude", "options": ["--backend", "podman", "--allow-host", "example.org"], "agent_args": [],
+        "backend": "podman", "workspace": str(host.workspace), "cwd": str(host.workspace),
+        "created": "2026-11-29T00:00:00Z", "pod": "agent-session-web", "name": "web", "ready": True}))
+    done = host.run("agents", "swap", "web", "codex", "--yes", timeout=600)
+    data = json.loads((directory / "session.json").read_text())
+    assert data["agent"] == "codex" and data["options"] == ["--backend", "podman", "--allow-host", "example.org"]
+    assert (directory / "homes/claude/home/.claude/history.jsonl").exists(), done.stderr
+    stopped = host.stopped_at()
+    assert stopped is not None and stopped[:2] == ["pod", "create"], "Codex's start got to its pod: " + done.stderr
+
+
+def test_whether_tor_really_works_is_said_by_tor_itself_not_by_an_outside_check(host):
+    """The user 2026-11-29, in his notes (translated from German): "It is unclear, when you use the browser behind Tor
+    for example, whether Tor really works right now - how do we solve that?" and "with the Tor network: somehow /
+    somewhere a Tor check, but WITHOUT revealing that it comes from sandbox-ai - e.g. show Tor in the Board's tools or
+    logs, or the currently connected circuits" - there was nothing: a Tor start said it was bootstrapped once, at its
+    start. `sandbox-ai tor status NAME --circuits` reads it from the tor of the start's own container (its control
+    socket, by podman exec): bootstrap, the circuits with the relay and country of every hop, streams, warnings - and
+    asks no service on the internet; tor's ControlPort stays closed (the agent shares the pod's loopback)."""
+    from fake_tor_control import start_session_behind_tor
+    short = Path(tempfile.mkdtemp(prefix="lrt-", dir="/tmp"))
+    fake, _record_path, _record, supervisor = start_session_behind_tor(host, short)
+    try:
+        done = host.run("tor", "status", "web", "--circuits", "--json")
+        assert done.returncode == 0, done.stderr
+        data = json.loads(done.stdout)
+        assert data["state"] == "ready" and data["bootstrap"]["percent"] == 100 and data["circuits_built"] == 2
+        assert [(hop["nickname"], hop["country"]) for hop in data["circuits"][0]["hops"]] == [
+            ("Guardian", "de"), ("Middleman", "nl"), ("Exiter", None)]
+        fake.close()  # tor gone: said as down, with the reason, not as a silent "was bootstrapped once"
+        gone = json.loads(host.run("tor", "status", "web", "--json").stdout)
+        assert gone["state"] == "down" and gone["problem"]["code"] == "no-control"
+    finally:
+        fake.close()
+        supervisor.kill()
+        supervisor.wait()
+        shutil.rmtree(short, ignore_errors=True)
+    commands = [line for line in fake.commands if not line.startswith(("GETINFO", "AUTHENTICATE"))]
+    assert commands == [], "the status only reads: " + str(commands)
+    import ast
+    tree = ast.parse((ROOT / "sandbox" / "tor_live.py").read_text())
+    imported = {alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import)
+                for alias in node.names} | {node.module.split(".")[0] for node in ast.walk(tree)
+                                            if isinstance(node, ast.ImportFrom) and node.module}
+    assert not imported & {"socket", "ssl", "urllib", "http", "requests"}, "the command opens no connection of its own"

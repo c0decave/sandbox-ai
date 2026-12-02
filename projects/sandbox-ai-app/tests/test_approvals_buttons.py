@@ -1,5 +1,5 @@
 """User 2026-11-19: "Bei Menü Freigaben: 'immer erlauben', 'immer auch für Folgesessions' ebenfalls als eigene Buttons
-hinzufügen." The Approvals page answers with one button per scope - Allow once, Always allow (every same request of
+hinzufügen." The Approvals page answers with one button per scope - Allow once, Allow for this run (every same request of
 this run), Always, also for later sessions (remembered for the project) - instead of a scope box beside one Allow;
 the Questions window, the table's right-click menu and a question's notification offer the same; a scope the caps
 forbid (the policy, the run's security mode, the kind: a canary's alarm, a page to open, a push or a tool call) is a
@@ -92,13 +92,17 @@ def test_one_button_per_scope_and_no_scope_box(env, qapp, page, wait, monkeypatc
                                                     "destination": f"192.0.2.{n}:8443"})
     page.poll()
     calls = answers_to(page, monkeypatch)
-    assert [b.text() for b in allow_buttons(page)] == ["Allow once", "Always allow", "Always, also for later sessions"]
+    assert [b.text() for b in allow_buttons(page)] == ["Allow once", "Allow for this run", "Allow always"]
     assert not hasattr(page, "scope"), "one button per scope: no box beside Allow"
     assert not [box for box in page.open_box.findChildren(QtWidgets.QComboBox)
                 if box.accessibleName() == "Scope of an allow"]
     select(page, "1763500000-1-1")
     assert "this time only" in page.allow_button.toolTip()
-    assert "this run" in page.allow_run_button.toolTip() and "Ctrl+Shift+Return" in page.allow_run_button.toolTip()
+    # User 2026-11-27 ("wirklich für die Session freigegeben?"): it holds until the sandbox stops, and says that a
+    # stopped session asks again when it is resumed (a new run) - it said "this session" (tests/test_released_holds.py).
+    assert "until this sandbox stops" in page.allow_run_button.toolTip() and \
+        "asks once whether to release" in page.allow_run_button.toolTip()
+    assert "Ctrl+Shift+Enter" in page.allow_run_button.toolTip()
     assert "later" in page.allow_always_button.toolTip() and "Ctrl+Shift+A" in page.allow_always_button.toolTip()
     for n, button, scope in ((1, page.allow_button, "once"), (2, page.allow_run_button, "run"),
                              (3, page.allow_always_button, "always")):
@@ -113,8 +117,8 @@ def test_one_button_per_scope_and_no_scope_box(env, qapp, page, wait, monkeypatc
 
 def test_the_note_after_an_answer_names_the_scope(qapp):
     assert pages.answered_note("allow", "once") == "Allowed once."
-    assert pages.answered_note("allow", "run") == "Always allowed in this run (this session)."
-    assert pages.answered_note("allow", "always") == "Always allowed, also for later sessions."
+    assert pages.answered_note("allow", "run") == "Allowed for this run (until this sandbox stops)."
+    assert pages.answered_note("allow", "always") == "Allowed always (this project, later starts too)."
     assert pages.answered_note("deny", "once") == "Refused once."
     assert pages.answered_note("deny", "run") == "Refused for this run."
     assert pages.answered_note("deny", "always") == "Blocked always."
@@ -210,8 +214,11 @@ def test_keys_for_each_scope(env, qapp, page, monkeypatch):
 
 def test_the_table_s_menu_mirrors_the_buttons(env, qapp, page):
     entries = page.open.menu_entries()
-    assert entries[:5] == [page.allow_button, page.allow_run_button, page.allow_always_button, page.deny_button,
-                           page.deny_once_button]
+    # (Release more stands where Allow the name's button entry stood, after the three allows; its first entry is
+    # that button's: tests/test_list_menus.py, tests/test_approvals_release.py)
+    assert entries[:3] == [page.allow_button, page.allow_run_button, page.allow_always_button]
+    assert isinstance(entries[3], widgets.MenuGroup) and entries[3].title == "Release more"
+    assert entries[4:6] == [page.deny_button, page.deny_once_button]
 
 
 def test_the_questions_window_has_the_same_three_buttons(env, qapp, page, monkeypatch):
@@ -223,8 +230,8 @@ def test_the_questions_window_has_the_same_three_buttons(env, qapp, page, monkey
     window = pages.QuestionsWindow(page)
     try:
         window.show_questions()
-        assert [b.text() for b in allow_buttons(window)] == ["Allow once", "Always allow",
-                                                             "Always, also for later sessions"]
+        assert [b.text() for b in allow_buttons(window)] == ["Allow once", "Allow for this run",
+                                                             "Allow always"]
         assert all(b.isEnabled() for b in allow_buttons(window))
         assert window.table.menu_entries()[:3] == allow_buttons(window)
         for button in allow_buttons(window):
@@ -233,8 +240,8 @@ def test_the_questions_window_has_the_same_three_buttons(env, qapp, page, monkey
         answers.clear()
         window.shortcut("always")
         window.shortcut("always-later")
-        window.shortcut("allow-run")  # Enter: what its first Allow says (once)
-        assert answers == [("allow", "run"), ("allow", "always"), ("allow", "once")]
+        window.shortcut("allow-run")  # Enter: what its first Allow says (for this run, on a connection)
+        assert answers == [("allow", "run"), ("allow", "always"), ("allow", "run")]
     finally:
         window.deleteLater()
 
@@ -266,14 +273,14 @@ def test_german_texts(qapp, env, page):
     i18n.set_language("de")
     try:
         assert i18n.tr("Allow once") == "Einmal erlauben"
-        assert i18n.tr("Always allow") == "Immer erlauben"
-        assert i18n.tr("Always, also for later sessions") == "Immer, auch für Folgesitzungen"
-        assert pages.answered_note("allow", "run") == "Immer erlaubt in diesem Lauf (dieser Sitzung)."
-        assert pages.answered_note("allow", "always") == "Immer erlaubt, auch für Folgesitzungen."
+        assert i18n.tr("Allow for this run") == "Für diesen Lauf erlauben"
+        assert i18n.tr("Allow always") == "Immer erlauben"
+        assert pages.answered_note("allow", "run") == "Für diesen Lauf erlaubt (bis diese Sandbox stoppt)."
+        assert pages.answered_note("allow", "always") == "Immer erlaubt (dieses Projekt, auch spätere Starts)."
         made = pages.ApprovalsPage(backend.SandboxAI(), interval=0, remote_interval=0)
         try:
-            assert [b.text() for b in allow_buttons(made)] == ["Einmal erlauben", "Immer erlauben",
-                                                               "Immer, auch für Folgesitzungen"]
+            assert [b.text() for b in allow_buttons(made)] == ["Einmal erlauben", "Für diesen Lauf erlauben",
+                                                               "Immer erlauben"]
         finally:
             made.timer.stop()
             made.blocked.timer.stop()
@@ -313,13 +320,14 @@ def toast_of(window, key):
 def test_a_toast_offers_each_scope_and_each_is_the_answer(window, env, wait, qapp):
     directory = fake_run(env)
     page = window.approvals
-    for n, label, scope in ((1, "Allow once", "once"), (2, "Always allow", "run"),
-                            (3, "Always, also for later sessions", "always")):
+    for n, label, scope in ((1, "Allow once", "once"), (2, "Allow for this run", "run"),
+                            (3, "Allow always", "always")):
         ident = f"1763500000-9-{n}"
         question(directory, ident, **{**CONNECT, "address": f"192.0.2.{n}", "destination": f"192.0.2.{n}:443"})
         page.poll()
         toast, buttons = toast_of(window, ("local", "opencode-1", ident))
-        assert list(buttons) == ["Allow once", "Always allow", "Always, also for later sessions", "Block",
+        # (a connection's main answer first: Allow for this run - user 2026-11-27)
+        assert list(buttons) == ["Allow for this run", "Allow once", "Allow always", "Deny for this run",
                                  "Block always", "Open approvals"]
         toast.layout().activate()
         for button in toast.actions:  # (the long one has a row of its own: no text cut)
@@ -338,17 +346,17 @@ def test_a_toast_leaves_out_a_scope_the_caps_forbid(window, env, qapp):
     question(directory, "1763500000-9-5", **HTTP)
     window.approvals.poll()
     _, buttons = toast_of(window, ("local", "opencode-1", "1763500000-9-5"))
-    assert list(buttons) == ["Allow once", "Always allow", "Block", "Block always", "Open approvals"]
+    assert list(buttons) == ["Allow once", "Allow for this run", "Deny for this run", "Block always", "Open approvals"]
 
 
 @pytest.mark.parametrize("language", ["en", "de"])
 def test_a_toast_s_answers_are_never_cut(qapp, language):
-    """Six answers on a 380 px toast, two to a row: the long one (Always, also for later sessions / Immer, auch für
-    Folgesitzungen) takes a row of its own; no button is narrower than its text, in English or German."""
+    """Six answers on a 380 px toast, two to a row: a long one (Für diesen Lauf erlauben) takes a row of its
+    own; no button is narrower than its text, in English or German."""
     from sandbox_ai_app import notifications
     i18n.set_language(language)
     try:
-        labels = ["Allow once", "Always allow", "Always, also for later sessions", "Block", "Block always",
+        labels = ["Allow once", "Allow for this run", "Allow always", "Deny for this run", "Block always",
                   "Open approvals"]
         toast = notifications.Toast("warning", "sandbox-ai asks: claude-abc (~/project)", "connect to 192.0.2.7:443",
                                     15, action=[(i18n.tr(label), lambda: None) for label in labels])
@@ -359,8 +367,8 @@ def test_a_toast_s_answers_are_never_cut(qapp, language):
             qapp.processEvents()
             for button in toast.actions:
                 assert button.width() >= button.sizeHint().width(), (button.text(), button.width())
-            long = toast.actions[2]
-            assert long.width() > toast.actions[0].width() * 1.5, "a row of its own"
+            wide = [b for b in toast.actions if b.sizeHint().width() > notifications.WIDTH / 2 - 20]
+            assert all(b.width() > toast.actions[0].width() * 1.2 for b in wide), "a long one: a row of its own"
         finally:
             toast.close()
             toast.deleteLater()

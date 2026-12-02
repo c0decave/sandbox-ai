@@ -82,7 +82,7 @@ def test_opencode_with_an_own_server_and_its_model_on_the_board(wizard, wait):
     page.own.setChecked(True)
     assert not page.model.isEnabled() and not page.effort.isEnabled() and page.servers.isEnabled()
     assert "--llm" in page.model.toolTip()
-    assert not page.validatePage() and "Choose a model server" in page.status.text()
+    assert not page.validatePage() and "Choose an LLM server" in page.status.text()
     widgets.select_keys(page.servers, ["lm"])
     assert wait(lambda: "lm" in page.listed and page.server_model.count() == 2, 10), "its models, asked for at once"
     assert ("llm", "models", "lm", "--json") in wizard.calls.log

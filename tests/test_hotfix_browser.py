@@ -237,6 +237,8 @@ def test_a_display_that_listens_on_the_network_stops_the_start(monkeypatch, tmp_
     monkeypatch.setattr(runtime, "stop_process", stopped.append)
     monkeypatch.setattr(runtime, "VNC_DIR", tmp_path / "vnc")
     monkeypatch.setattr(runtime, "inet_listeners", lambda pid: ["tcp6 [::]:5900"] if pid == 4243 else [])
+    monkeypatch.setattr(runtime, "hold_display_name", lambda display, guards=None: None)  # (review 2026-11-28's guard)
+    monkeypatch.setattr(runtime, "prove_display", lambda display, **kw: True)
     with pytest.raises(RuntimeError, match=r"x11vnc listens on the network \(tcp6 \[::\]:5900\)"):
         runtime.start_gui({"display": ":42", "screen": "320x200x24", "vnc": True, "private": True})
     assert stopped == started and len(started) == 2
@@ -367,7 +369,8 @@ def firefox_prefs_of(cfg, tmp_path, monkeypatch):
     (mount / "vnc").mkdir(parents=True)
     (mount / "config.json").write_text(json.dumps(cfg))
     handlers = []
-    runtime_stub = types.SimpleNamespace(start_gui=lambda c: [], stop_process=lambda p: None, VNC_DIR=None)
+    runtime_stub = types.SimpleNamespace(
+        prove_display=lambda display: True, start_gui=lambda c: [], stop_process=lambda p: None, VNC_DIR=None)
     monkeypatch.setattr(browser_runtime.signal, "signal", lambda number, handler: handlers.append(handler))
     monkeypatch.setattr(browser_runtime.os, "environ", dict(browser_runtime.os.environ))
     assert browser_runtime.main(mount, home, runtime_stub, lambda argv, **kw: types.SimpleNamespace(

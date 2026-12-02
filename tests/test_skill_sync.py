@@ -35,9 +35,10 @@ lint = load("lint_for_skill_sync", "sandbox/lint.py")
 completion = load("completion_for_skill_sync", "sandbox/completion.py")
 s = load("sandbox_for_skill_sync", "sandbox/agent_sandbox.py")
 
-# What an agent pays for in tokens each time it reads the skill (it had 497-527 lines before the sync).
-MAX_LINES = 650
-MAX_BYTES = 64 << 10
+# What an agent pays for in tokens each time it reads the skill (it had 497-527 lines before the sync, 623-639 lines
+# and 61-63 KB in 0.2.14; tightened to 528-544 lines and 50-52 KB: "Immer KURZ und PRÄGNANT erklären").
+MAX_LINES = 560
+MAX_BYTES = 54 << 10
 # Options the skill names that are not sandbox-ai's: the agents' and other programs' own (each with where it is).
 FOREIGN_OPTIONS = {
     "--no-verify": "git", "--cert": "pip", "--socks5-hostname": "curl", "--proxy-server": "Chromium",
@@ -98,6 +99,9 @@ def test_the_facts_are_the_codes():
         assert f"`~/{kits.MEMORY_FILE[agent][1]}`" in fact["memory"], agent
         assert fact["skills"] == f"~/{kits.LAYOUT[agent]['skills']}", agent
         assert fact["mcp_live"] == mcp.live_agent(agent)["restart"], agent
+        # mcp.restart_in_place: Claude Code (its ~/.claude.json) and the agents whose restart script takes the live
+        # servers' words (LIVE_MCP_ARG_AGENTS) see them after `kits restart-agent`, inside the running sandbox
+        assert fact["mcp_in_place"] is (agent == "claude" or agent in s.LIVE_MCP_ARG_AGENTS), agent
         assert tuple(fact["skill_reload"]) == kits_live.RELOAD[agent]["skills"], agent
         assert fact["helper"] == s.COMPANION_COMMANDS[agent], agent
 
@@ -125,6 +129,16 @@ def test_only_claude_code_is_told_it_takes_up_a_server_while_it_runs(rendered):
         else:
             assert "/mcp" not in text, agent
             assert "only when you start" in text and "`bridge-PEER` does not reach you" in text, agent
+
+
+def test_the_restart_it_names_for_a_live_server_is_the_one_mcp_attach_names(rendered):
+    """Codex restarts inside its sandbox with a server attached live (`kits restart-agent`, 0.2.x: it ended the
+    sandbox before); the skill told it only `resume --restart`, a new start. The others still need that."""
+    for agent, text in skills(rendered).items():
+        mcp = " ".join(text.split("## MCP servers", 1)[1].split("\n## ", 1)[0].split())
+        in_place = agent == "claude" or agent in s.LIVE_MCP_ARG_AGENTS
+        assert ("starts you again in place (`sandbox-ai kits restart-agent $SANDBOX_AI_RUN`" in mcp) is in_place, agent
+        assert ("starts you again in place (`sandbox-ai resume NAME --restart`" in mcp) is not in_place, agent
 
 
 def test_the_example_skill_names_the_agents_own_folders(rendered):
@@ -199,7 +213,7 @@ def test_the_bridge_tools_it_names_are_the_bridges(rendered):
 # --- every command line parses -----------------------------------------------------------------------------------
 
 # Placeholders a parser checks the value of, as a value it takes.
-SAMPLE = {"$SANDBOX_AI_RUN": "brisk-otter-lantern", "PORT": "8080", "KIND": "pypi"}
+SAMPLE = {"$SANDBOX_AI_RUN": "brisk-otter-lantern", "PORT": "8080", "KIND": "pypi", "AGENT": "codex"}
 
 
 def command_lines(text):

@@ -29,8 +29,13 @@ _cache, _lock = {}, threading.Lock()
 _pending = {}  # (sai, host) -> [done] of a read in the background (GUI thread only)
 
 
+def here(host):
+    """Whether HOST is this computer (its texts are whole texts of their own: no "this computer" slotted in)."""
+    return host in (None, "", "local")
+
+
 def host_name(host):
-    return tr("this computer") if host in (None, "", "local") else printable(host)
+    return printable(host)
 
 
 def scan(sai, host, refresh=False):
@@ -117,10 +122,15 @@ def board_items(entries):
 def problem(host, error):
     """The line said when HOST's devices could not be read (manual entry still goes)."""
     if isinstance(error, backend.DeviceScanMissing):
-        return tr("sandbox-ai on {host} cannot list its devices yet (update it there): type a path or "
-                  "usb:VENDOR:PRODUCT[:SERIAL].", host=host_name(host))
-    return tr("The devices of {host} could not be read: {error}. Type a path or usb:VENDOR:PRODUCT[:SERIAL].",
-              host=host_name(host), error=printable_text(str(error))[:300])
+        return tr("sandbox-ai on this computer cannot list its devices yet (update it): type a path or "
+                  "usb:VENDOR:PRODUCT[:SERIAL].") if here(host) else \
+            tr("sandbox-ai on {host} cannot list its devices yet (update it there): type a path or "
+               "usb:VENDOR:PRODUCT[:SERIAL].", host=host_name(host))
+    error = printable_text(str(error))[:300]
+    return tr("The devices of this computer could not be read: {error}. Type a path or usb:VENDOR:PRODUCT[:SERIAL].",
+              error=error) if here(host) else \
+        tr("The devices of {host} could not be read: {error}. Type a path or usb:VENDOR:PRODUCT[:SERIAL].",
+           host=host_name(host), error=error)
 
 
 def note(host, entries, error=None, held_count=0):
@@ -130,12 +140,14 @@ def note(host, entries, error=None, held_count=0):
     offered = [entry for entry in entries if not entry["refused"]]
     refused = len(entries) - len(offered)
     if not offered:
-        return tr("No devices detected on {host}: type a path or usb:VENDOR:PRODUCT[:SERIAL].", host=host_name(host))
-    text = tr("{count} detected on {host}", count=len(offered) - held_count, host=host_name(host))
+        return tr("No devices detected on this computer: type a path or usb:VENDOR:PRODUCT[:SERIAL].") if here(host) \
+            else tr("No devices detected on {host}: type a path or usb:VENDOR:PRODUCT[:SERIAL].", host=host_name(host))
+    text = tr("{count} detected on this computer", count=len(offered) - held_count) if here(host) else \
+        tr("{count} detected on {host}", count=len(offered) - held_count, host=host_name(host))
     if held_count:
         text += "; " + tr("{count} the run has already", count=held_count)
     if refused:
-        text += "; " + tr("{count} refused by sandbox-ai (input devices, keyboards ...), not offered", count=refused)
+        text += "; " + tr("refused by sandbox-ai, not offered (input devices, keyboards ...): {count}", count=refused)
     return text
 
 

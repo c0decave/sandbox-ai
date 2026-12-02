@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import bisect
 from dataclasses import dataclass, field
+import functools
 import hashlib
 import html
 import importlib.util
@@ -38,7 +39,6 @@ import tarfile
 import tempfile
 import urllib.error
 import urllib.parse
-import urllib.request
 
 from .i18n import N_, tr
 
@@ -48,7 +48,7 @@ DEFAULT_SOURCE = "https://github.com/c0decave/sandbox-ai"  # install.sh's DEFAUL
 SUMS_LIMIT, SIGNATURE_LIMIT = 1 << 20, 64 << 10  # bytes of SHA256SUMS and of its signature, at most
 ARCHIVE_LIMIT = 2 << 30  # bytes of the videos' archive, at most
 MEMBER_LIMIT = 1 << 30  # bytes of one video in it, at most
-LANGUAGE_NAMES = {"en": N_("English"), "de": N_("German")}
+LANGUAGE_NAMES = {"en": N_("English"), "de": N_("German"), "pl": N_("Polish"), "fi": N_("Finnish")}
 # The page each video is about: the navigation's titles (ui.SECTIONS; a test keeps the two the same).
 PAGE_TITLES = {"launch": N_("Board: Expert view"), "board": N_("Board: Board view"), "sandboxes": N_("Sessions"),
                "terminals": N_("Terminals"), "approvals": N_("Approvals"), "files": N_("File manager"),
@@ -140,11 +140,11 @@ def scan(places):
 
 
 def catalog(places, language="en"):
-    """One Video per page, in the order of the series: in LANGUAGE where there is one, else in another (others has
-    every language of that page)."""
+    """One Video per page, in the order of the series: in LANGUAGE where there is one, else in English, else in
+    another (others has every language of that page)."""
     chosen = []
     for page, languages in scan(places).items():
-        video = languages.get(language) or languages[sorted(languages)[0]]
+        video = languages.get(language) or languages.get("en") or languages[sorted(languages)[0]]
         video.others = dict(languages)
         chosen.append(video)
     return sorted(chosen, key=lambda v: (v.number, v.page))
@@ -342,9 +342,16 @@ def release_url(repository, version, name):
     return f"{base}/releases/download/v{version}/{urllib.parse.quote(name)}"
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None  # (the answer itself is wanted: urllib raises it as an HTTPError)
+@functools.cache
+def _no_redirect():
+    """The handler that refuses to follow a redirect (urllib.request loads with the first download, not with the
+    app: it and http.client are a good part of what the app's start would import)."""
+    import urllib.request
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None  # (the answer itself is wanted: urllib raises it as an HTTPError)
+    return _NoRedirect
 
 
 def latest_release(repository=None, timeout=30):
@@ -354,9 +361,10 @@ def latest_release(repository=None, timeout=30):
     url = f"{repository_base(repository or source())}/releases/latest"
     if not allowed_url(url):
         raise VideoError(tr("Refused: {address} is not https.", address=url[:200]))
+    import urllib.request
     request = urllib.request.Request(url, headers={"User-Agent": "sandbox-ai-app"})
     try:
-        with urllib.request.build_opener(_NoRedirect).open(request, timeout=timeout) as response:
+        with urllib.request.build_opener(_no_redirect()).open(request, timeout=timeout) as response:
             location = response.geturl()
     except urllib.error.HTTPError as exc:
         if exc.code not in (301, 302, 303, 307, 308):
@@ -377,12 +385,17 @@ def allowed_url(url):
     return LOOPBACK_OK and parts.scheme == "http" and parts.hostname == "127.0.0.1"
 
 
-class _HttpsOnly(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not allowed_url(newurl):
-            raise VideoError(tr("Refused: the download was sent on to {address}, which is not https.",
-                                address=newurl[:200]))
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+@functools.cache
+def _https_only():
+    import urllib.request
+
+    class _HttpsOnly(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if not allowed_url(newurl):
+                raise VideoError(tr("Refused: the download was sent on to {address}, which is not https.",
+                                    address=newurl[:200]))
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+    return _HttpsOnly
 
 
 def fetch(url, limit, sink=None, progress=None, cancelled=None, timeout=60):
@@ -390,8 +403,9 @@ def fetch(url, limit, sink=None, progress=None, cancelled=None, timeout=60):
     sha256) is returned. PROGRESS(done, total or None) after each piece; CANCELLED() true stops it (VideoError)."""
     if not allowed_url(url):
         raise VideoError(tr("Refused: {address} is not https.", address=url[:200]))
+    import urllib.request
     request = urllib.request.Request(url, headers={"User-Agent": "sandbox-ai-app", "Accept": "application/octet-stream"})
-    opener = urllib.request.build_opener(_HttpsOnly)
+    opener = urllib.request.build_opener(_https_only())
     digest, done, kept = hashlib.sha256(), 0, io.BytesIO()
     try:
         with opener.open(request, timeout=timeout) as response:

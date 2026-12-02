@@ -1,5 +1,6 @@
 """An agent as an MCP server (sandbox/agent_mcp.py), the helper of another agent: its one tool `ask` runs the
 agent's non-interactive mode in /work and answers with its final message. Against fake agents on $PATH."""
+import contextlib
 import importlib.util
 import io
 import json
@@ -198,3 +199,59 @@ def test_one_task_at_a_time_across_connections(agents):
     finally:
         os.close(fd)
     assert first.ask("x") == "claude did: x", "free again once it is done"
+
+
+def test_a_task_ends_with_its_server(tmp_path):
+    """The relay stops a server whose connection ended (stdin closed, then SIGTERM after its grace): the task it runs
+    ends with it. Before, the agent ran on in a session of its own - no limit, the lock in HOME gone with the server,
+    so the next connection's task ran beside it on the same HOME and /work."""
+    import os
+    import signal
+    import subprocess
+    import sys
+    import time
+    bin_dir, home, work = tmp_path / "bin", tmp_path / "home", tmp_path / "work"
+    for folder in (bin_dir, home, work):
+        folder.mkdir()
+    marker = tmp_path / "task.pid"
+    fake = bin_dir / "opencode"
+    fake.write_text(f"#!/usr/bin/python3\nimport os, time\nopen({str(marker)!r}, 'w').write(str(os.getpid()))\n"
+                    "time.sleep(120)\n")
+    fake.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(home)}
+    server = subprocess.Popen([sys.executable, "-I", str(ROOT / "sandbox" / "agent_mcp.py"), "opencode"],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                              cwd=str(work))
+    task = None
+    try:
+        call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "ask", "arguments": {"prompt": "work for a long time"}}}
+        server.stdin.write((json.dumps(call) + "\n").encode())
+        server.stdin.flush()
+        deadline = time.monotonic() + 20
+        while not (marker.exists() and marker.read_text()) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        task = int(marker.read_text())
+        server.stdin.close()  # the lead's connection ended ...
+        server.send_signal(signal.SIGTERM)  # ... and the relay stops its server (runtime.stop_process)
+        server.wait(timeout=20)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                os.kill(task, 0)
+            except ProcessLookupError:
+                break
+            with contextlib.suppress(OSError):  # (a zombie of nobody's waits for init: it has ended)
+                with open(f"/proc/{task}/stat") as stream:
+                    if stream.read().rpartition(")")[2].split()[0] == "Z":
+                        break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("the helper's task runs on after its server was stopped")
+    finally:
+        if server.poll() is None:
+            server.kill()
+            server.wait()
+        if task is not None:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(task, signal.SIGKILL)

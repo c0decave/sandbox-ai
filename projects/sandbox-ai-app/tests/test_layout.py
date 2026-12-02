@@ -41,8 +41,8 @@ def clipped(top):
     return found
 
 
-@pytest.mark.parametrize("language", ["en", "de"])
-@pytest.mark.parametrize("mode", ["light", "dark", "win311"])
+@pytest.mark.parametrize("language, mode", [*((language, mode) for language in ("en", "de")
+                                                for mode in ("light", "dark", "win311")), ("pl", "win311"), ("fi", "win311")])
 def test_no_text_is_clipped_at_the_smallest_window(qapp, env, monkeypatch, language, mode):  # noqa: F811
     monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
     i18n.set_language(language)
@@ -131,9 +131,9 @@ WIDEST, WIDEST_COMPACT = 1024, 860
 WIDEST_PAGE = 900  # what a page itself needs at most before it scrolls sideways
 
 
-@pytest.mark.parametrize("language", ["en", "de"])
-@pytest.mark.parametrize("mode", ["light", "dark"])
-@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.parametrize("language, mode, compact", [*((language, mode, compact) for language in ("en", "de")
+                                                           for mode in ("light", "dark") for compact in (False, True)),
+                                                         ("pl", "light", False), ("fi", "light", False), ("fi", "light", True)])
 def test_every_page_lets_the_window_shrink_back(qapp, env, monkeypatch, language, mode, compact):  # noqa: F811
     """Every page shown once, the window still shrinks to a size that fits a small laptop screen, and no text is cut
     off there: a page wider than the room scrolls sideways (PageScroll) instead of widening the window."""
@@ -174,7 +174,7 @@ def test_every_page_lets_the_window_shrink_back(qapp, env, monkeypatch, language
         theme.apply("system", qapp)
 
 
-@pytest.mark.parametrize("language", ["en", "de"])
+@pytest.mark.parametrize("language", ["en", "de", "pl", "fi"])
 def test_leaving_the_board_does_not_widen_the_window(qapp, env, monkeypatch, language):  # noqa: F811
     """Review 6 N1: the Board's panels were hidden only after the next page was shown, so for that moment they were
     laid out beside its minimum and Qt widened the window for good (1277 px in English, 1381 px in German, from a
@@ -231,8 +231,8 @@ POLICY = {"forbid": ["--egress-all", "--no-proxy", "--device=/dev/kvm", "--gpu",
           "allow_hosts": ["api.anthropic.com", "api.openai.com", "github.com", "registry.npmjs.org", "pypi.org"]}
 
 
-@pytest.mark.parametrize("language", ["en", "de"])
-@pytest.mark.parametrize("mode", ["light", "dark"])
+@pytest.mark.parametrize("language, mode", [*((language, mode) for language in ("en", "de") for mode in ("light", "dark")),
+                                            ("pl", "light"), ("fi", "light")])
 def test_the_settings_and_the_policy_fit_a_small_laptop(qapp, env, monkeypatch, language, mode):  # noqa: F811
     """Settings and the administrator's policy (Settings > Administrator policy, opened by its menu item), at their
     size at first and at their smallest: every tab title whole, no text cut or beyond the tab's room (a long check box
@@ -301,9 +301,10 @@ def test_a_row_of_labels_fields_and_buttons_shares_one_middle(qapp):
         holder.close()
 
 
-@pytest.mark.parametrize("mode, language", [*((mode, "de") for mode in theme.THEMES), ("light", "en")])
+@pytest.mark.parametrize("mode, language", [*((mode, "de") for mode in theme.THEMES), ("light", "en"), ("light", "pl"),
+                                            ("light", "fi")])
 def test_the_boards_list_fields_fit_the_properties_in_every_theme(qapp, env, monkeypatch, language, mode):  # noqa: F811
-    """User 2026-11-19: the network's lists (Allowed host names ... Own name servers) are one field of kinds
+    """User 2026-11-19: the network's lists (Allowed host names ... name servers) are one field of kinds
     (list_fields): no text of it clipped in the docked properties at the window's smallest, the empty field one line
     high, its chips within the panel's width (they wrap). Every theme in German (the longer texts), English once."""
     from sandbox_ai_app import list_fields as LF
@@ -351,8 +352,9 @@ BOARD_DOCKED = (1024, 768)  # R2-19: a 1024x768 screen, the Board's properties d
 BOARD_FOLDED = 800  # and an 800 px wide one with them folded to their strip
 # Where 800 px folded needs the navigation as a strip of icons (its button at the navigation's top, the app's answer
 # for a small screen): fallout's large font in German - its navigation is 283 px for "Sandboxen & Sitzungen" whole,
-# and Undo with Redo, which stay together (user 2026-11-18), are 275 px; with the titles it is 815 px.
-FOLDED_COMPACT = {("fallout", "de")}
+# and Undo with Redo, which stay together (user 2026-11-18), are 275 px; with the titles it is 815 px. Finnish alike:
+# 812 px with the titles (2026-11-26).
+FOLDED_COMPACT = {("fallout", "de"), ("fallout", "fi")}
 
 
 def board_fits(qapp, window, width, height):
@@ -372,8 +374,8 @@ def board_fits(qapp, window, width, height):
     return found
 
 
-@pytest.mark.parametrize("language", ["en", "de"])
-@pytest.mark.parametrize("mode", theme.THEMES)
+@pytest.mark.parametrize("language, mode", [*((language, mode) for language in ("en", "de") for mode in theme.THEMES),
+                                            ("pl", "light"), ("fi", "light"), ("fi", "fallout")])
 def test_the_board_fits_1024_with_its_properties_docked_and_800_folded(qapp, env, monkeypatch, language, mode):  # noqa: F811
     """Board review 2, R2-19 (user 2026-11-19: "wrap when narrow"): the window on the Board needed 1049 px with the
     properties docked open (1077 in German), 25 px more than a 1024 px screen, and 835 px (863) with them folded, so

@@ -415,3 +415,52 @@ def test_the_guides_introduction_is_shown_once_per_kind(board_page, monkeypatch,
     else:
         assert opened[1] == ("intro", 0, False) and opened[3] == ("intro", 0, False)
         assert guide_view.NodeGuide.__init__.__code__.co_varnames.count("skip_intro") == 1
+
+
+# -- the board: an MCP part's link to a service of the start (--mcp-service) --
+
+def test_a_boards_mcp_service_link_round_trips(sai, scenario, homes):
+    link = "frida:FRIDA_ADB_SERVER=android-emulator:5039"
+    if scenario == "happy":  # options -> parts -> options: the link on the MCP part, said in its summary
+        from sandbox_ai_app import board_view
+        board = B.from_argv(sai, "claude", ["--mcp", "frida", "--service", "android-emulator:device=/dev/kvm",
+                                            "--mcp-service", link, "--mcp-service", "other:X=adb:5038"])
+        node = board.of_kind("mcp")[0]
+        assert node.props["service_link"] == "FRIDA_ADB_SERVER=android-emulator:5039"
+        assert board.extra == ["--mcp-service", "other:X=adb:5038"], "a server the board does not use: kept"
+        argv = B.to_argv(sai, board)
+        assert [argv[i + 1] for i, a in enumerate(argv) if a == "--mcp-service"][0] == link
+        assert "linked to android-emulator:5039" in board_view.summary(node)
+    elif scenario == "sad":  # a preset's emulator left out (its value empty): its link goes with it
+        board = B.from_argv(sai, "claude", ["--mcp", "frida", "--service", "android-emulator:device=<device:kvm>",
+                                            "--mcp-service", link])
+        B.drop(board, ["<device:kvm>"])
+        assert not board.of_kind("service") and "service_link" not in board.of_kind("mcp")[0].props
+        assert "--mcp-service" not in B.to_argv(sai, board)
+    else:  # a preset's marker as the server's name (android-development's frida): read whole, dropped with it
+        assert B.parse_mcp_service("<text:frida>:FRIDA_ADB_SERVER=android-emulator:5039") == (
+            "<text:frida>", "FRIDA_ADB_SERVER=android-emulator:5039")
+        assert B.parse_mcp_service("bad") == ("bad", "")
+        board = B.from_argv(sai, "claude", ["--mcp", "<text:frida>", "--mcp-service",
+                                            "<text:frida>:FRIDA_ADB_SERVER=android-emulator:5039"])
+        B.drop(board, ["<text:frida>"])
+        assert "--mcp-service" not in B.to_argv(sai, board)
+
+
+def test_removing_a_service_part_takes_the_link_to_it_along(sai, homes):
+    board = B.from_argv(sai, "claude", ["--mcp", "frida", "--service", "android-emulator:image=android-emulator",
+                                        "--mcp-service", "frida:FRIDA_ADB_SERVER=android-emulator:5039"])
+    board.remove(board.of_kind("service")[0].id)
+    assert "service_link" not in board.of_kind("mcp")[0].props and "--mcp-service" not in B.to_argv(sai, board)
+
+
+def test_a_presets_link_lands_on_the_server_part_it_adds_later(sai, homes):
+    board = B.from_argv(sai, "claude", ["--service", "android-emulator:image=android-emulator", "--mcp-service",
+                                        "frida:FRIDA_ADB_SERVER=android-emulator:5039"])
+    assert board.extra == ["--mcp-service", "frida:FRIDA_ADB_SERVER=android-emulator:5039"]
+    node = board.add("mcp", name="frida")
+    B.adopt_links(board)
+    assert node.props["service_link"] == "FRIDA_ADB_SERVER=android-emulator:5039" and board.extra == []
+    board.extra = ["--mcp-service", "other:X=android-emulator:5555", "--foo"]
+    board.remove(board.of_kind("service")[0].id)  # the service goes: every link to it with it
+    assert "service_link" not in node.props and board.extra == ["--foo"]

@@ -16,6 +16,8 @@
                                                            addresses (--keep: remembered as an approval)
   sandbox-ai net revoke [RUN] (the same options)       take back what `allow` gave
   sandbox-ai net untaint [RUN]                         take back the run's taint (untrusted content entered it)
+  sandbox-ai net resume-writes [RUN]                   lift the pause of its writes and pushes (the privacy
+                                                       check refused 3 in 5 minutes)
   sandbox-ai net cut [RUN] MODE [--only] | --all-runs MODE
                                                        the kill switch: MODE remote (only the local network and the
                                                        host's ports stay), local (only the internet stays), api (only
@@ -369,6 +371,17 @@ def given_credentials(record):
                          for entry in added_api_keys(record)]}
 
 
+def given_variables(record):
+    """[{"name", "secret"}] of the variables the run was given while it runs (`secrets give --env`) that are still given
+    to its new shells (a revoked one is gone): names, never a value - what `net show` lists beside its Git logins and API
+    keys (Approvals > Allowed now takes them back with `secrets revoke`). [] where they cannot be read."""
+    try:
+        return [{"name": entry["name"], "secret": entry.get("secret")} for entry in secret_env_module().shown(record)
+                if isinstance(entry.get("name"), str) and not entry.get("revoked")]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []
+
+
 def list_given(run, kind, out=print, as_json=False, prog="net"):
     """`git-logins list --run RUN` (KIND "git") and `secrets list --run RUN` (KIND "api_keys"): what the running RUN
     was given during the run, by name (never a token or a key)."""
@@ -376,9 +389,11 @@ def list_given(run, kind, out=print, as_json=False, prog="net"):
     try:
         record = choose(running(), run, command=f"{prog} list")
         found = given_credentials(record)[kind]
+        # (secrets list --run: the variables given while it runs too - names, never a value)
+        variables = secret_env_module().shown(record) if kind == "api_keys" else []
         if as_json:
-            out(json.dumps({"run": record.get("run"), "name": label(record.get("run"), record), kind: found},
-                           indent=2))
+            out(json.dumps({"run": record.get("run"), "name": label(record.get("run"), record), kind: found,
+                            **({"variables": variables} if kind == "api_keys" else {})}, indent=2))
             return 0
         t, name = textout(), who(record, run)
         if kind == "git":
@@ -400,6 +415,13 @@ def list_given(run, kind, out=print, as_json=False, prog="net"):
                      for e in found], out,
                     empty=f"none (give one: sandbox-ai secrets give {printable(str(record.get('run')))} NAME "
                           "--api-key HOST)")
+            t.section(f"{name}: variables given during the run", out,
+                      note="sandbox-ai secrets give --env / revoke; for new shells (/opt/toolchains/env.sh), never "
+                           "the agent's own environment; the value is never shown")
+            t.table(["VARIABLE", "SECRET", "NEW SHELLS"],
+                    [[printable(e["name"]), printable(str(e.get("secret") or "-")),
+                      "no (revoked)" if e["revoked"] else "yes"] for e in variables], out,
+                    empty=f"none (give one: sandbox-ai secrets give {printable(str(record.get('run')))} NAME --env)")
         return 0
     except (ValueError, OSError) as exc:
         print(f"sandbox-ai {prog}: {exc}", file=sys.stderr)
@@ -452,6 +474,21 @@ def timed_out(path):
 LIST_HEADERS = ["NAME", "AGENT", "MODE", "PROFILE", "VPN", "APPROVALS", "ADDED", "STARTED"]
 
 
+def mode_text(record, long=False):
+    """The security mode of the running sandbox RECORD as the lists say it: its name, with "(was MODE)" once
+    `sandbox-ai mode` changed it while it runs (LONG: and what of it still needs a restart)."""
+    mode = record.get("mode") if isinstance(record.get("mode"), dict) else {}
+    name, started = mode.get("name"), mode.get("started")
+    said = printable(str(name or "-"))
+    if isinstance(started, str) and started and started != name:
+        said += f" (was {printable(started)}" + (" at the start" if long else "") + ")"
+    pending = [str(item) for item in mode.get("restart") or [] if isinstance(item, str)] \
+        if long and isinstance(mode.get("restart"), list) else []
+    if pending:
+        said += "; a restart still sets: " + "; ".join(printable(item) for item in pending[:8])
+    return said
+
+
 def list_row(record, shown, colour, cut_column=False, wide=False):
     """One row of `net list` for a running sandbox (RECORD: its run.json; SHOWN: its name as `sandbox-ai list` shows
     it): what it may reach, in short."""
@@ -471,7 +508,7 @@ def list_row(record, shown, colour, cut_column=False, wide=False):
     added = added_hosts(record)
     cut = record.get("cut")
     return [printable(str(shown)), printable(str(record.get("agent") or ("mcp" if record.get("kind") == "mcp" else "-"))),
-            printable(str(mode.get("name") or "-")), profile, vpn,
+            mode_text(record), profile, vpn,
             t.style(approvals, "bad" if ask == "allow" else "warn", colour) if ask == "allow" or waiting else approvals,
             f"{added} host{'s' if added != 1 else ''}" if added else "-",
             *([t.style(cut, "bad", colour) if cut else "-"] if cut_column else []),
@@ -522,6 +559,7 @@ STOPPED_HINTS = {
     "net revoke": "what was allowed during its run ended with it; start it again with: sandbox-ai resume {name}",
     "net show": "what was allowed during its run ended with it; start it again with: sandbox-ai resume {name}",
     "net untaint": "its taint ended with its run; start it again with: sandbox-ai resume {name}",
+    "net resume-writes": "a pause of its writes ended with its run",
     "net stop": "nothing to stop",
     "git-logins give": "start it first (sandbox-ai resume {name}), then: sandbox-ai git-logins give {name} URL ... (with "
                        "--keep it goes into its project file for every later start too)",
@@ -544,8 +582,8 @@ STOPPED_HINTS = {
 
 # Commands that would widen what a run may reach, see or do. On an orphaned run (its supervisor on the host is gone,
 # its pod runs on) they are refused - fail closed: nothing would supervise what they give, and nobody be asked.
-WIDENING = frozenset(("net allow", "net untaint", "net cut off", "workspace add", "approvals allow",
-                      "git-logins give", "secrets give", "devices add", "limits", "canaries resume",
+WIDENING = frozenset(("net allow", "net untaint", "net resume-writes", "net cut off", "workspace add",
+                      "approvals allow", "git-logins give", "secrets give", "devices add", "limits", "canaries resume",
                       "rules reload"))
 
 
@@ -1414,6 +1452,16 @@ def run_wildcards(record):
     return sorted(set(found))
 
 
+def real_dns(record):
+    """The run RECORD resolves past the sandbox's DNS stub (started with --dns or --nameserver): its resolv.conf names
+    real nameservers. A name below a wildcard then opens only as its connection proves it (address_by_name)."""
+    try:
+        resolv = (Path(record["session_dir"]) / "resolv.conf").read_text()
+    except (OSError, KeyError, TypeError):
+        resolv = ""
+    return "nameserver 127.0.0.1" not in resolv
+
+
 def change_wildcards(record, op, wildcards, apply=True, shared=()):
     """Add (allow) or take back (revoke) WILDCARDS during the run: the supervisor's DNS stub holds the lookups below
     them, the launcher answers those on the host. Only for a run that asks questions. SHARED: those below a shared
@@ -1423,20 +1471,22 @@ def change_wildcards(record, op, wildcards, apply=True, shared=()):
     started = set(record.get("allow_wildcards") or [])
     if op == "allow":
         try:
-            asks = json.loads((Path(record["session_dir"]) / "config.json").read_text()).get("ask")
+            config = json.loads((Path(record["session_dir"]) / "config.json").read_text())
         except (OSError, ValueError, KeyError, RecursionError):
-            asks = None
-        if not asks:
+            config = {}
+        config = config if isinstance(config, dict) else {}
+        if not config.get("ask"):
             raise ValueError("--allow-host *.DOMAIN (and --allow-domain) needs a sandbox that asks (not one started "
-                             "with --ask off): each name below it is opened as its lookup is answered")
-        try:
-            resolv = (Path(record["session_dir"]) / "resolv.conf").read_text()
-        except (OSError, KeyError):
-            resolv = ""
-        if "nameserver 127.0.0.1" not in resolv:
-            raise ValueError("--allow-host *.DOMAIN (and --allow-domain): this sandbox resolves names past its DNS "
-                             "stub (started with --dns or --nameserver), so the names below it would resolve but "
-                             "stay closed; name the hosts one by one")
+                             "with --ask off or --no-proxy): a name below it is opened as its lookup is answered, and "
+                             "nobody answers it there; name the hosts one by one (--allow-host NAME)")
+        if real_dns(record) and config.get("address_by_name") != "verified":
+            # (the start's own rule, agent_sandbox.wildcard_with_dns: with address_by_name verified the proxy opens
+            # a name below it as its connection proves it; a run of a sandbox-ai before 0.2.25 has no such setting)
+            raise ValueError("--allow-host *.DOMAIN (and --allow-domain) cannot be added to this sandbox: it was "
+                             "started with real DNS (--dns or --nameserver) and address_by_name ask, so its own "
+                             "resolver is not asked and nothing would open the addresses of the names below it; name "
+                             "the hosts one by one (--allow-host NAME), or start it again with --address-by-name "
+                             "verified")
         policy = l.load_policy()
         ceiling = argparse.Namespace(policy={k: policy[k] for k in ("allow_within", "allow_hosts") if k in policy})
         outside = [w for w in wildcards if not l.within_ceiling(ceiling, host=w)]
@@ -1683,7 +1733,7 @@ def write_proxy_git_logins(record, entries, options=()):
                              "the run: it was started by an older sandbox-ai; start it again, or give the login "
                              "into the sandbox (--git-token-in-sandbox: the agent can read the token)") from None
         raise
-    temporary = path.with_name(f".{path.name}.{os.getpid()}")
+    temporary = path.with_name(f".{path.name}.{os.getpid()}-{os.urandom(4).hex()}")
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
         with os.fdopen(fd, "w") as stream:
@@ -1704,7 +1754,7 @@ def write_git_logins(record, logins):
     if not ours(directory):
         raise ValueError(f"the run's session directory {directory} is gone or not yours")
     target = directory / launcher().RUNTIME_GIT_TOKENS
-    temporary = directory / f".{launcher().RUNTIME_GIT_TOKENS}.{os.getpid()}"
+    temporary = directory / f".{launcher().RUNTIME_GIT_TOKENS}.{os.getpid()}-{os.urandom(4).hex()}"
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
         with os.fdopen(fd, "w") as stream:
@@ -1716,8 +1766,20 @@ def write_git_logins(record, logins):
         raise
 
 
+def secret_env_module():
+    """secret_env_live.py (the secrets given as variables while a sandbox runs), loaded by path once."""
+    loaded = sys.modules.get("sandbox_ai_secret_env_live")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_secret_env_live", HERE / "secret_env_live.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_secret_env_live", loaded)
+    return loaded
+
+
 def register_sandbox_logins(record, asker=None):
-    """The Git logins given INTO the sandbox (its agent can read their tokens) registered with the run's secret
+    """The Git logins given INTO the sandbox (its agent can read their tokens) and the secrets given as variables
+    (secrets give --env) registered with the run's secret
     guard: the whole list, through the supervisor (control op "secret-values"), so that the proxy reports - or, where
     the run says so, holds - such a token on its way to another host than its own. True if the run took them; False
     for a run without the connection proxy or of a sandbox-ai older than the secret guard (nothing looks there).
@@ -1729,6 +1791,13 @@ def register_sandbox_logins(record, asker=None):
         value = guard.value_entry(f"git-login:{host}", f"the Git login for {host} (given into the sandbox)",
                                   entry.get("token"), guard.server_hosts(host)) if host else None
         if value is not None:
+            values.append(value)
+    # The secrets given as variables while it runs (sandbox-ai secrets give RUN NAME --env, secret_env_live.py): as a
+    # start registers --secret-env, for the hosts the variable's name is at home on; a revoked one stays registered.
+    for entry in secret_env_module().given(record):
+        value = guard.value_entry(f"env:{entry['name']}", f"the value of {entry['name']} (secrets give --env)",
+                                  entry["value"], guard.env_hosts(entry["name"]))
+        if value is not None and all(item["id"] != value["id"] or item["value"] != value["value"] for item in values):
             values.append(value)
     try:
         (asker or ask)(record["directory"], {"op": "secret-values", "values": guard.added_entries(values)})
@@ -1783,7 +1852,7 @@ def write_api_keys(record, entries):
             raise ValueError(f"{launcher().printable(record.get('run', '?'))} takes no API key during the run: it "
                              "was started by a sandbox-ai older than 0.1.92; start it again with --api-key") from None
         raise
-    temporary = path.with_name(f".{path.name}.{os.getpid()}")
+    temporary = path.with_name(f".{path.name}.{os.getpid()}-{os.urandom(4).hex()}")
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
         with os.fdopen(fd, "w") as stream:
@@ -1983,15 +2052,51 @@ REACH_KINDS = {"preset": "HTTPS", "https": "HTTPS", "wildcard": "HTTPS *.", "tcp
                "host-port": "host port", "dns": "DNS", "everything": "everything", "nothing": "nothing"}
 
 
+def unresolved_mark(value):
+    """How a name that did not resolve at the start is marked (VALUE: its {"error", "text"}): "not resolved yet" -
+    it is looked up when the agent asks for it - or "does not exist" (NXDOMAIN: not looked up again in the run)."""
+    return "does not exist" if isinstance(value, dict) and value.get("error") == "no_name" else "not resolved yet"
+
+
+def resolved_since(started, names):
+    """STARTED (run.json "reach") without the marks of names that did not resolve at the start but are pinned now
+    (NAMES: what was allowed during the run - the lookup the agent asked for, answered on the host)."""
+    if not isinstance(started, list):
+        return started
+    pinned = {str(name) for name, entry in (names or {}).items() if isinstance(entry, dict) and entry.get("addresses")}
+    fresh = []
+    for entry in started:
+        if isinstance(entry, dict) and entry.get("unresolved"):
+            entry = dict(entry)
+            marks = entry["unresolved"]
+            if entry.get("kind") == "https":
+                if entry.get("what") in pinned:
+                    entry.pop("unresolved")
+            elif isinstance(marks, dict):
+                left = {host: value for host, value in marks.items() if host not in pinned}
+                if left:
+                    entry["unresolved"] = left
+                else:
+                    entry.pop("unresolved")
+        fresh.append(entry)
+    return fresh
+
+
 def started_rows(started):
     """The rows of what a run may reach from its start (run.json "reach", agent_sandbox.reach): KIND, SOURCE, HOLDS
-    FOR, WHAT - a preset or the provider's hosts as its name and the names it opens."""
+    FOR, WHAT - a preset or the provider's hosts as its name and the names it opens; a name that did not resolve at
+    the start marked (unresolved_mark)."""
     l, rows = launcher(), []
     for entry in started:
         if not isinstance(entry, dict):
             continue
         what = str(entry.get("what") or "")
         hosts = [str(h) for h in entry.get("hosts") or [] if isinstance(h, str)]
+        marks = entry.get("unresolved")
+        if isinstance(marks, dict) and entry.get("kind") == "https" and "error" in marks:
+            what = f"{what} ({unresolved_mark(marks)})"
+        elif isinstance(marks, dict):
+            hosts = [f"{host} ({unresolved_mark(marks[host])})" if host in marks else host for host in hosts]
         if entry.get("source") == "provider":
             what = ", ".join(hosts)
         elif hosts:
@@ -2002,14 +2107,19 @@ def started_rows(started):
 
 
 def show(result, out=print, names=None, run=None, as_json=False, logins=(), wildcards=(), api_keys=(), title=None,
-         hints=True, started=None):
+         hints=True, started=None, mode=None, from_questions=None, added_wildcards=None, variables=()):
     """What the run may reach and why: STARTED (run.json "reach": what its start opened, each with its source; None
     for a run of an older sandbox-ai, which did not record it), then what was allowed during the run, grouped by
     kind; HTTPS addresses under the names they were allowed for (from `net allow --allow-host`, presets and approved
     lookups; never looked up anew: a name the agent chose may carry data). HINTS: how to lift the cut, untaint and
-    take back (not for an orphaned run: refused)."""
+    take back (not for an orphaned run: refused). FROM_QUESTIONS (approvals.released_from_questions): what was released
+    from a question's right-click menu (a name; a domain and its *.DOMAIN), said so. ADDED_WILDCARDS: the wildcards
+    added during the run (net revoke takes them back), for --json. VARIABLES (given_variables): the secrets given as
+    variables while it runs, by name."""
     printable = launcher().printable
     names = names or {}
+    from_questions = from_questions or {}
+    started = resolved_since(started, names)  # a name pinned since its start: no longer marked
     by_address = {}
     for host, entry in names.items():
         for address in entry.get("addresses", []) if isinstance(entry, dict) else []:
@@ -2020,23 +2130,51 @@ def show(result, out=print, names=None, run=None, as_json=False, logins=(), wild
     dns = sorted({bare(n) for n in result.get("dns", [])}, key=address_sort)
     relayed = sorted({int(p) for p in result.get("host_ports", []) if isinstance(p, int)})
     taint = result.get("taint") if isinstance(result.get("taint"), dict) else None
+    pause = result.get("privacy_pause") if isinstance(result.get("privacy_pause"), dict) else None
+    # The decisions per kind of question that pass or refuse without a question (--decide, approvals kinds).
+    decide = {str(k): str(v) for k, v in (result.get("decide") or {}).items() if isinstance(v, str)} \
+        if isinstance(result.get("decide"), dict) else None
     git = [shown_login(entry) for entry in logins]  # never the token
     keys = [{"name": e.get("name"), "host": e.get("host"), "port": e.get("port"), "placeholder": e.get("placeholder"),
              "secret": e.get("secret")} for e in api_keys]  # never the key
     cut = cut_label(result.get("cut"))
     risky = shared_of(wildcards)  # below a shared service: anyone can rent a name there (marked as a risk)
+    # Opened because a name released for the run proved to be served there (address_by_name): listed apart, never
+    # among what you released.
+    by_name = [{"address": bare(e["address"]), "port": int(e["port"]),
+                "names": [str(n) for n in e.get("names", []) if isinstance(n, str)]}
+               for e in result.get("by_name", []) or [] if isinstance(e, dict) and e.get("address") and
+               isinstance(e.get("port"), int)]
     if as_json:
         out(json.dumps({"run": run, "cut": cut, "all_ports": nets, "dns": dns,
+                        # the security mode now, and the one of its start (sandbox-ai mode changes it while it runs)
+                        **({"mode": {key: mode.get(key) for key in ("name", "started", "changed", "restart")
+                                     if mode.get(key) is not None}} if isinstance(mode, dict) and mode.get("name")
+                           else {}),
                         **({"started": [e for e in started if isinstance(e, dict)]} if isinstance(started, list) else {}),
                         **({"taint": taint} if taint is not None else {}),
+                        **({"privacy_pause": pause} if pause is not None else {}),
+                        **({"decide": decide} if decide else {}),
                         "host_wildcards": list(wildcards),
                         **({"shared_wildcards": risky} if risky else {}),
-                        "git": git, "api_keys": keys, "host_ports": relayed,
+                        **({"added_wildcards": list(added_wildcards)} if added_wildcards else {}),
+                        **({"from_questions": from_questions} if from_questions else {}),
+                        "git": git, "api_keys": keys, **({"variables": list(variables)} if variables else {}),
+                        "host_ports": relayed,
                         "https": [{"address": a, "names": sorted(by_address.get(a, []))} for a in https],
-                        "tcp": [{"address": a, "port": p, "names": sorted(by_address.get(a, []))} for a, p in tcp]},
+                        "tcp": [{"address": a, "port": p, "names": sorted(by_address.get(a, []))} for a, p in tcp],
+                        "by_name": by_name},
                        indent=2))
         return
     t = textout()
+    if isinstance(mode, dict) and mode.get("name"):
+        changed = isinstance(mode.get("started"), str) and mode["started"] != mode["name"]
+        out(t.style(f"  security mode: {mode_text({'mode': mode}, long=True)}", "warn" if changed else "muted"))
+        if changed and hints:  # what the table below lists is the start's: the mode now may have taken of it
+            out(t.style("  what its start opened (below) holds as far as the mode now allows it: sandbox-ai mode "
+                        f"{printable(run) if run else '[RUN]'} {printable(str(mode['name']))} --dry-run says what "
+                        "it closes", "muted"))
+        out("")
     if cut:
         out(t.style(f"  kill switch: {cut}: {'; '.join(CUT_TEXT[part] for part in cut.split('+'))}", "warn"))
         if hints:
@@ -2048,6 +2186,19 @@ def show(result, out=print, names=None, run=None, as_json=False, logins=(), wild
         out(t.style(f"  untrusted content: {line}", "warn" if taint.get("tainted") else "muted"))
         if taint.get("tainted") and hints:
             out(t.style(f"  take it back: sandbox-ai net untaint {printable(run) if run else '[RUN]'}", "muted"))
+        out("")
+    if decide:
+        out(t.style("  decided without a question: " + ", ".join(f"{printable(k)}={printable(v)}"
+                                                                  for k, v in decide.items()), "warn"))
+        if hints:
+            out(t.style("  every one is recorded; change it: sandbox-ai approvals kinds "
+                        f"{printable(run) if run else '[RUN]'} CATEGORY=ask", "muted"))
+        out("")
+    if pause is not None:
+        out(t.style(f"  writes paused by the privacy check until {printable(str(pause.get('until', '?')))}: writes "
+                    "or pushes refused in a row; every write and push it covers is refused until then", "warn"))
+        if hints:
+            out(t.style(f"  lift it: sandbox-ai net resume-writes {printable(run) if run else '[RUN]'}", "muted"))
         out("")
     total = len(nets) + len(https) + len(tcp) + len(dns) + len(relayed)
     if isinstance(started, list):
@@ -2071,6 +2222,13 @@ def show(result, out=print, names=None, run=None, as_json=False, logins=(), wild
         t.table(["VARIABLE", "HOST", "SECRET"], [[printable(str(e["name"])), printable(str(e["host"] or "")),
                                                    printable(str(e.get("secret") or "-"))] for e in keys], out)
         out("")
+    if variables:
+        t.section("Variables given during this run", out,
+                  note="secrets given to its new shells as environment variables (the agent can read them); "
+                       f"sandbox-ai secrets revoke {printable(run) if run else '[RUN]'} NAME takes one back")
+        t.table(["VARIABLE", "SECRET"], [[printable(str(e["name"])), printable(str(e.get("secret") or "-"))]
+                                         for e in variables], out)
+        out("")
     if wildcards:
         t.section("Host wildcards", out, note="every name below them is opened as it is looked up")
         if risky:  # the risk you confirmed, said again wherever the run's wildcards are shown
@@ -2079,6 +2237,23 @@ def show(result, out=print, names=None, run=None, as_json=False, logins=(), wild
                     out)
         else:
             t.table(["WILDCARD"], [[printable(w)] for w in wildcards], out)
+        out("")
+    if from_questions:
+        t.section("Released from a question", out, note="its right-click menu (approvals allow ID --name, --domain); "
+                                                         "sandbox-ai net revoke takes it back")
+        t.table(["RELEASED", "QUESTION", "HOLDS FOR"],
+                [[f"{printable(entry['domain'])} and below" if entry.get("domain") else printable(value),
+                  printable(str(entry.get("question", "?"))),
+                  "always (the project file)" if entry.get("scope") == "always" and entry.get("domain") else
+                  "always (approved.json)" if entry.get("scope") == "always" else "this run"]
+                 for value, entry in from_questions.items() if not value.startswith("*.")], out)
+        out("")
+    if by_name:
+        t.section("Passed by name (not released by you)", out,
+                  note="addresses of a released name that proved to be it (its certificate, or the host's resolver); "
+                       "each connection there proves its name again; off: --address-by-name ask")
+        t.table(["ADDRESS", "PORT", "NAME"], [[printable(e["address"]), str(e["port"]),
+                                              ", ".join(printable(n) for n in e["names"])] for e in by_name], out)
         out("")
     t.section(f"{title or (printable(run) if run else 'this sandbox')}: allowed during this run", out,
               note=f"{total} destination{'s' if total != 1 else ''}, added with `sandbox-ai net allow` or approvals")
@@ -2468,6 +2643,12 @@ def parser(lean=False):
                                                            "no longer hold, until untrusted content enters it "
                                                            "again.")
     untainted.add_argument("run", nargs="?")
+    resumed = commands.add_parser("resume-writes", help="lift the pause of the run's writes and pushes (the "
+                                                        "privacy check)",
+                                  description="Lift the pause of the run's writes and pushes: after repeated writes "
+                                              "or pushes refused by the privacy check (3 in 5 minutes), every one it "
+                                              "covers is refused for 15 minutes; this lets them be checked again now.")
+    resumed.add_argument("run", nargs="?")
     cutting = commands.add_parser(
         "cut", help="the kill switch: cut a running sandbox's network",
         description="The kill switch: cut a running sandbox's network down at once. MODE: remote (the internet is "
@@ -2643,6 +2824,18 @@ def note_given(record, op, hosts, tcp):
 _approvals_module = None
 
 
+def held_from_questions(record):
+    """What was released from a question in the run RECORD and holds still (approvals.released_from_questions): a
+    domain while its *.DOMAIN is among the run's wildcards, a name while it is allowed during the run (a revoke took
+    neither back)."""
+    found = approvals_module().released_from_questions(record)
+    if not found:
+        return {}
+    wildcards, names = set(run_wildcards(record)), remembered(record)
+    return {value: entry for value, entry in found.items()
+            if (f"*.{entry['domain']}" in wildcards if entry.get("domain") else value in names)}
+
+
 def approvals_module():
     global _approvals_module
     if _approvals_module is None:
@@ -2655,17 +2848,70 @@ def approvals_module():
     return _approvals_module
 
 
-def running_options(record, result, everything=False):
-    """(options, workspaces, notes): what the running sandbox RECORD was given during the run (RESULT: its `show`
-    state), as start options for its project file. By default only what you gave: the names and TCP targets you
-    allowed with `sandbox-ai net allow` (given.json) or approved "always" for the project (approved.json), and what
-    only you can add (host wildcards, networks, nameservers, host ports, devices, workspaces added with
-    `sandbox-ai workspace add`); the names and addresses approvals opened "once" or for the run, and addresses with no
-    record of who opened them, are left out (a note lists them). EVERYTHING (--keep-all): those too. Git logins are
-    never kept (their tokens stay out of project files). RESULT comes from the supervisor, which runs beside the
-    agent: every value is checked again before it goes into a file that is trusted at the next start, and each option
-    is written with its own value."""
-    l, notes, tokens, left = launcher(), [], [], []
+def approval_scopes(record):
+    """{("host", NAME) | ("tcp", "IP:PORT"): (scope, automatic)} of what the questions of the run RECORD were answered
+    "allow" with (their .done, written by the supervisor; a decision changed later included): the widest scope per
+    destination, and whether only --ask allow gave it (AUTO_REASON) rather than a human."""
+    found = {}
+    directory = Path(record["directory"]) / "approvals"
+    try:
+        paths = sorted(directory.glob("*.done"))[:4096]
+    except OSError:
+        return found
+    a = approvals_module()
+    for done in paths:
+        if not a.ID.fullmatch(done.stem):
+            continue
+        try:
+            question = json.loads(done.with_suffix(".json").read_text()[:1 << 16])
+            result = json.loads(done.read_text()[:1 << 16])
+        except (OSError, ValueError, RecursionError):
+            continue
+        if not isinstance(question, dict) or not isinstance(result, dict) or result.get("decision") != "allow" \
+                or result.get("forgotten") or result.get("scope") not in a.SCOPES:
+            continue
+        target = a.question_target(question)
+        if not target:
+            continue
+        key = ("host", target["host"]) if "host" in target else ("tcp", target["tcp"])
+        if str(result.get("reason") or "").startswith(a.RELEASED_REASON.split("{")[0]):
+            continue  # the host's own answer for what the start released: the start has it, nothing of the run's
+        automatic = result.get("reason") == a.AUTO_REASON
+        scope = result["scope"]
+        known = found.get(key)
+        if known is None or a.SCOPES.index(scope) > a.SCOPES.index(known[0]) or \
+                (scope == known[0] and known[1] and not automatic):
+            found[key] = (scope, automatic)
+    return found
+
+
+def run_items(record, result, paused=False):
+    """(items, notes): what the running sandbox RECORD was given during the run (RESULT: its `show` state), one item
+    per start option it becomes in the project file - {"kind" (host, wildcard, address, network, dns, host-port,
+    device, workspace, mount), "value", "option" (the tokens; a workspace: ["workspace", PATH]), "source" (net allow,
+    approval, auto-approval, unrecorded, devices add, workspace add), "scope" (once, run, always or None), "basic" (what
+    `net show --keep` keeps: yours - net allow, approvals "always" -, and what only you can add), "never" (why it is
+    never kept, or None)}. NOTES: what is said beside them (Git logins, API keys). RESULT comes from the supervisor,
+    which runs beside the agent: every value is checked again before it goes into a file that is trusted at the next
+    start, and each option is written with its own value. RESULT None: the supervisor could not be asked (the sandbox
+    has ended or is paused): the TCP targets you allowed and the answered questions' stand for its state, and what
+    only it knows (networks, DNS servers, host ports; addresses no question names) is left out (a note says so).
+    PAUSED (RESULT None, the run is frozen, not gone): what its questions were answered with is read from the run's
+    own approvals/*.done and trusted as they say - nothing changes a frozen run, and a decision taken back is in its
+    .done (approvals deny, ask-again) - so an approval "for the run" is ticked and kept as in a running one; a run that
+    ENDED is read more carefully (not ticked: only its supervisor knew whether it was taken back)."""
+    l, notes, items = launcher(), [], []
+    ended = result is None
+    if ended:
+        notes.append("the sandbox is paused: its own state was not read, so networks, DNS servers and host ports given "
+                     "during the run are not listed (what approvals opened is, from their record)" if paused else
+                     "the sandbox's own state was not read: networks, DNS servers and host ports given during the run "
+                     "are not listed, and what approvals opened is not ticked")
+        result = {}
+
+    def item(kind, value, option, source="net allow", scope=None, basic=True, never=None):
+        items.append({"kind": kind, "value": value, "option": list(option), "source": source, "scope": scope,
+                      "basic": basic, "never": never})
 
     def address(value):
         return str(ipaddress.ip_address(str(value).split("%")[0]))
@@ -2678,8 +2924,21 @@ def running_options(record, result, everything=False):
         always = approvals_module().approved_for(record["workspace"]) if record.get("workspace") else {}
     except (OSError, ValueError, KeyError):
         always = {}
-    kept_hosts = set(yours["hosts"]) | set(always.get("hosts") or [])
-    kept_tcp = set(yours["tcp"]) | set(always.get("tcp") or [])
+    scopes = approval_scopes(record)
+
+    def origin(key, value, mine):
+        """(source, scope, basic) of a name or TCP target: yours (net allow), approved always for the project, or
+        what its questions were answered with."""
+        if value in mine:
+            return "net allow", None, True
+        if value in set(always.get(key) or []):
+            return "approval", "always", True
+        scope, automatic = scopes.get(("host" if key == "hosts" else "tcp", value), (None, False))
+        if scope is None:
+            return "unrecorded", None, False
+        if ended and not paused and not automatic:  # (taken back since? only the supervisor knew: not ticked)
+            return "approval", None, False
+        return ("auto-approval" if automatic else "approval"), scope, scope == "always"
     named = set()
     for host in sorted(names):
         entry = names[host]
@@ -2687,54 +2946,69 @@ def running_options(record, result, everything=False):
         if not HOST_NAME.fullmatch(str(host)):
             notes.append(f"{l.printable(str(host))[:100]}: not kept (not a host name)")
         elif not any(str(host).endswith(w[1:]) for w in every):  # below a wildcard: the wildcard is kept, not each
-            (tokens if everything or host in kept_hosts else left).extend(["--allow-host", host])
+            source, scope, basic = origin("hosts", host, set(yours["hosts"]))
+            item("host", host, ["--allow-host", host], source, scope, basic)
     confirmed = set(confirmed_shared(record))
     for wildcard in wildcards:
         try:
             l.RUNTIME.wildcard_suffix(wildcard)
-            tokens += ["--allow-host", wildcard]
+            item("wildcard", wildcard, ["--allow-host", wildcard])
         except l.RUNTIME.SharedWildcardError:
             # Below a shared service: kept only where you confirmed its risk (your command's record, not the
             # supervisor's word), and kept so - as that confirmation.
             if wildcard not in confirmed:
-                notes.append(f"{l.printable(wildcard)}: not kept (below a shared service; you did not confirm it)")
+                why = "below a shared service; you did not confirm it"
+                notes.append(f"{l.printable(wildcard)}: not kept ({why})")
+                item("wildcard", wildcard, ["--allow-shared-wildcard", wildcard], never=why)
                 continue
-            tokens += ["--allow-shared-wildcard", wildcard]
+            item("wildcard", wildcard, ["--allow-shared-wildcard", wildcard])
     for value in sorted({bare(n) for n in result.get("https", [])} - named, key=address_sort):
         if "/" not in value:  # a single address allowed by an approval: its port, not a whole network
             target = tcp_text(address(value), 443)
-            (tokens if everything or target in kept_tcp else left).extend(["--allow-tcp", target])
-    for value, port in sorted({(bare(a), int(p)) for a, p in result.get("tcp", [])},
-                              key=lambda ap: (address_sort(ap[0]), ap[1])):
+            source, scope, basic = origin("tcp", target, set(yours["tcp"]))
+            item("address", target, ["--allow-tcp", target], source, scope, basic)
+    reported = {(bare(a), int(p)) for a, p in result.get("tcp", [])}
+    if ended:
+        for target in [*yours["tcp"], *(value for kind, value in scopes if kind == "tcp")]:
+            try:
+                address_, _, port_ = target.rpartition(":")
+                reported.add((address_.strip("[]"), int(port_)))
+            except ValueError:
+                continue
+    for value, port in sorted(reported, key=lambda ap: (address_sort(ap[0]), ap[1])):
         value = address(value)
         if not 1 <= port <= 65535:
             raise ValueError(f"the sandbox reported port {port}")
         target = tcp_text(value, port)
-        (tokens if everything or target in kept_tcp else left).extend(["--allow-tcp", target])
+        source, scope, basic = origin("tcp", target, set(yours["tcp"]))
+        item("address", target, ["--allow-tcp", target], source, scope, basic)
     for net in sorted({bare(n) for n in result.get("nets", [])}, key=address_sort):
-        tokens += ["--allow", str(ipaddress.ip_network(net, strict=False))]
+        value = str(ipaddress.ip_network(net, strict=False))
+        item("network", value, ["--allow", value])
     servers = sorted({address(bare(n)) for n in result.get("dns", [])}, key=address_sort)
     if servers and set(servers) == set(l.DEFAULT_NAMESERVERS):
-        tokens += ["--dns"]
+        item("dns", "real DNS", ["--dns"])
     else:
-        tokens += [token for server in servers for token in ("--nameserver", server)]
+        for server in servers:
+            item("dns", server, ["--nameserver", server])
     for port in sorted({int(p) for p in result.get("host_ports", []) if isinstance(p, int) and not isinstance(p, bool)}):
         if not 1 <= port <= 65535:
             raise ValueError(f"the sandbox reported port {port}")
-        tokens += ["--allow-host-port", str(port)]
+        item("host-port", str(port), ["--allow-host-port", str(port)])
     try:
         added = l.load_devices_module().added(record)
     except (OSError, ValueError, KeyError):
         added = []
     for value in added:
         if isinstance(value, str) and (value.startswith("/dev/") or value.startswith("usb:")) and value.isprintable():
-            tokens += ["--device", value]
-    workspaces = []
+            item("device", value, ["--device", value], source="devices add")
     checks = record.get("workspace_checks") or {}
     for entry in load_workspaces_module().added_workspaces(record):
+        host = str(entry.get("host"))
         if entry.get("kind", "dir") == "file":
-            notes.append(f"{entry['host']} is a file added during the run: not kept (a project file names directories "
-                         "as workspaces)")
+            why = "a project file names directories as workspaces"
+            notes.append(f"{entry['host']} is a file added during the run: not kept ({why})")
+            item("mount", host, ["workspace", host], source="workspace add", never=why)
             continue
         if entry.get("named"):
             notes.append(f"{entry['host']} is kept as a workspace, without its name {entry['sandbox']} (a project file's "
@@ -2742,9 +3016,11 @@ def running_options(record, result, everything=False):
         if entry.get("mode") == "ro" and not checks.get("read_only"):
             notes.append(f"{entry['host']} was added read-only: not kept (a project file has no read-only workspace "
                          "of its own; start with --workspace-ro, or add it again with --ro)")
+            item("mount", host, ["workspace", host], source="workspace add",
+                 never="added read-only: a project file has no read-only workspace of its own")
             continue
-        if os.path.isabs(entry["host"]) and "," not in entry["host"] and entry["host"].isprintable():
-            workspaces.append(entry["host"])
+        if os.path.isabs(host) and "," not in host and host.isprintable():
+            item("workspace", host, ["workspace", host], source="workspace add")
     if git_logins(record):
         notes.append("Git logins added during the run are not kept (tokens never go into a project file): start with "
                      "--git-token-env / --git-token-secret, or add one with sandbox-ai git-logins")
@@ -2755,6 +3031,26 @@ def running_options(record, result, everything=False):
             f"--api-key {entry['host']}={entry['name']}" + (f"={entry['secret']}" if isinstance(
                 entry.get("secret"), str) and entry["secret"] != entry["name"] else "") for entry in keys)
             + ", or give them with --keep (sandbox-ai secrets give RUN NAME --api-key HOST --keep)")
+    return items, notes
+
+
+def running_options(record, result, everything=False):
+    """(options, workspaces, notes): what the running sandbox RECORD was given during the run (RESULT: its `show`
+    state), as start options for its project file (run_items). By default only what you gave: the names and TCP
+    targets you allowed with `sandbox-ai net allow` (given.json) or approved "always" for the project (approved.json),
+    and what only you can add (host wildcards, networks, nameservers, host ports, devices, workspaces added with
+    `sandbox-ai workspace add`); the names and addresses approvals opened "once" or for the run, and addresses with no
+    record of who opened them, are left out (a note lists them). EVERYTHING (--keep-all): those too. Git logins are
+    never kept (their tokens stay out of project files)."""
+    items, notes = run_items(record, result)
+    tokens, workspaces, left = [], [], []
+    for entry in items:
+        if entry["never"]:
+            continue
+        if entry["kind"] == "workspace":
+            workspaces.append(entry["value"])
+        else:
+            (tokens if everything or entry["basic"] else left).extend(entry["option"])
     if left:
         notes.append("left out (opened by an approval answered once or for the run, or with no record that you "
                      f"allowed it; --keep-all keeps them too): {' '.join(left)}")
@@ -2776,6 +3072,25 @@ def load_workspaces_module():
     return _workspaces_module
 
 
+_keep_module = None
+
+
+def keep_module():
+    """keep.py (what a start got during its run, saved into its project file at its stop), with this module."""
+    global _keep_module
+    if _keep_module is None:
+        spec = importlib.util.spec_from_file_location("sandbox_keep_for_net", HERE / "keep.py")
+        with LOADING:
+            if _keep_module is None:
+                loaded = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(loaded)
+                here = sys.modules.get(__name__)
+                if here is not None and getattr(here, "keep_in_project", None) is keep_in_project:
+                    loaded._modules["net"] = here
+                _keep_module = loaded
+    return _keep_module
+
+
 def keep_allowed():
     """ValueError unless the administrator's policy lets what is allowed during a run be kept for later starts
     (max_approval_scope always): net show --keep and net allow --keep, checked before anything changes."""
@@ -2791,7 +3106,21 @@ def own_port(record, ports):
     relay's redirect would take the sandbox's 127.0.0.1:PORT, and the browser and the agent would reach the host's
     port instead. ValueError naming what listens there."""
     name = launcher().printable(record.get("run", "?"))
+    browser = record.get("browser") if isinstance(record.get("browser"), dict) else {}
     for port in sorted(ports):
+        if (browser.get("cdp") or browser.get("bidi")) and port == 9222:  # browser.CDP_PORT
+            control = "Chromium's DevTools" if browser.get("cdp") else "its WebDriver BiDi"
+            raise ValueError(f"--allow-host-port {port}: the browser's control port ({control}) is there in {name} "
+                             "(the agent drives the sandbox's browser through it; a relay would hand the agent the "
+                             "host's port instead); another port reaches the host's")
+        # Tor Browser's SocksPort: the Tor container's, ready in every Tor start of this version (run.json
+        # "tor_browser_socks") and used by Tor Browser - a relay there would take it from Tor Browser.
+        tor_browser = record.get("tor_browser_socks") or (browser.get("socks_port", 9150)
+                                                         if browser.get("kind") == "torbrowser" else None)
+        if tor_browser and port == tor_browser:
+            raise ValueError(f"--allow-host-port {port}: Tor Browser's SocksPort is there in {name} (the Tor "
+                             "container's, for Tor Browser alone; a relay would take it from Tor Browser); another "
+                             "port reaches the host's")
         if record.get("dsh_web_port") == port:
             raise ValueError(f"--allow-host-port {port}: DeepSeek Harness' web UI listens there in {name} (the "
                              "sandbox's own loopback port; a relay would take it from DSH); another port reaches "
@@ -2818,13 +3147,14 @@ def new_project_file_note(record):
     return f" (a new project file, for {agent}: another agent starts in this project with --no-config)"
 
 
-def keep_in_project(record, tokens, write=True, workspaces=(), preview=None, change=None):
+def keep_in_project(record, tokens, write=True, workspaces=(), preview=None, change=None, replace=()):
     """Add TOKENS (options) to the run's project file, WORKSPACE/.sandbox-ai.json, and trust the result: only while
     the file is exactly what you trusted (an agent's change is never trusted along), or a new one for the run's
     agent. Returns (path, [added options]); ValueError otherwise. WRITE False only checks (before the run changes:
     a refused --keep changes nothing; the write checks again). PREVIEW(path, added) is called before the write
     with exactly what it adds. CHANGE(document): another change of the document (an exception rule in its "rules",
-    approvals.rule_exception), made in place; it returns what it added ([] for nothing)."""
+    approvals.rule_exception), made in place; it returns what it added ([] for nothing). REPLACE: options of one value
+    (--memory, --cpus, --pids) whose value in the file is replaced by the one added, not kept beside it."""
     l = launcher()
     workspace = record.get("workspace")
     if not workspace:
@@ -2873,6 +3203,16 @@ def keep_in_project(record, tokens, write=True, workspaces=(), preview=None, cha
         pair = tokens[index:index + 2] if takes_value else [flag]
         present = any(options[i:i + len(pair)] == pair for i in range(len(options)))
         if not present:
+            if flag in replace:
+                kept, skip = [], False
+                for i, token in enumerate(options):
+                    if skip:
+                        skip = False
+                    elif token == flag and i + 1 < len(options):
+                        skip = True
+                    elif not token.startswith(flag + "="):
+                        kept.append(token)
+                options = kept
             options += pair
             added += pair
         index += len(pair)
@@ -2884,7 +3224,7 @@ def keep_in_project(record, tokens, write=True, workspaces=(), preview=None, cha
         preview(path, added)
     document["options"] = options
     data = (json.dumps(document, indent=2) + "\n").encode()
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary = path.with_name(f".{path.name}.{os.getpid()}-{os.urandom(4).hex()}.tmp")
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
     try:
         with os.fdopen(fd, "wb") as stream:
@@ -2896,6 +3236,60 @@ def keep_in_project(record, tokens, write=True, workspaces=(), preview=None, cha
         raise
     l.trust_config(path, hashlib.sha256(data).hexdigest())
     return path, added
+
+
+def drop_from_project(workspace, domain):
+    """Take --allow-domain DOMAIN (a domain released always from a question: approvals forget PROJECT domain:D) out of
+    WORKSPACE/.sandbox-ai.json - below a shared service also its --allow-shared-wildcard '*.DOMAIN' and --allow-host
+    DOMAIN - and trust the result: only while the file is exactly what you trusted (as keep_in_project writes it).
+    True if it held it; False without a file or without it; ValueError otherwise (nothing changes)."""
+    l = launcher()
+    path = l.config_key(Path(workspace) / l.CONFIG_NAME)
+    if path.is_symlink():
+        raise ValueError(f"{path} is a symlink; refusing to write through it")
+    if not path.exists():
+        return False
+    data = l.read_config_bytes(path)
+    if l.trusted_configs().get(str(path)) != hashlib.sha256(data).hexdigest():
+        raise ValueError(f"{path} is not what you trusted (changed since, or never trusted): review it and run "
+                         f"sandbox-ai wizard trust {shlex.quote(str(path))} first; nothing was taken out")
+    try:
+        document = json.loads(data.decode())
+    except (ValueError, RecursionError):
+        raise ValueError(f"{path}: invalid JSON") from None
+    options = document.get("options") if isinstance(document, dict) else None
+    if not isinstance(options, list):
+        raise ValueError(f"{path}: not a project configuration")
+    shared = any(options[i:i + 2] == ["--allow-shared-wildcard", f"*.{domain}"] for i in range(len(options)))
+    pairs = [["--allow-domain", domain], ["--allow-shared-wildcard", f"*.{domain}"]] + \
+        ([["--allow-host", domain]] if shared else [])
+    kept, index = [], 0
+    while index < len(options):
+        token = options[index]
+        if options[index:index + 2] in pairs:
+            index += 2
+            continue
+        if isinstance(token, str) and any(token == f"{flag}={value}" for flag, value in pairs):
+            index += 1
+            continue
+        kept.append(token)
+        index += 1
+    if kept == options:
+        return False
+    document["options"] = kept
+    written = (json.dumps(document, indent=2) + "\n").encode()
+    temporary = path.with_name(f".{path.name}.{os.getpid()}-{os.urandom(4).hex()}.tmp")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(written)
+        os.replace(temporary, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        raise
+    l.trust_config(path, hashlib.sha256(written).hexdigest())
+    return True
 
 
 def telemetry_refusal(record, args):
@@ -2964,15 +3358,18 @@ def change_network(record, args, request, network, ports):
     return result
 
 
-def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=None):
+def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=None, err=None):
     """BRIEF: an allow or revoke says what it gave or took back, without the table of everything the run was given
     (git-logins give, secrets give: net show and their list --run have it). PROG: the command a refusal names
-    ("sandbox-ai PROG: ..."); COMMAND: the one a stopped start's hint is for (STOPPED_HINTS; default net ...)."""
+    ("sandbox-ai PROG: ..."); COMMAND: the one a stopped start's hint is for (STOPPED_HINTS; default net ...). ERR:
+    where its refusal goes (default standard error) - a command that calls this one makes it part of its own answer
+    (agents add: the app shows no standard error)."""
     if argv[:1] == ["--internal-relay"]:
         return relay_main(argv[1:])
     # The first word names the command (the parser has no option but --help before it): only allow and revoke need
     # their options.
-    args = parser(lean=argv[:1] in (["list"], ["show"], ["untaint"], ["stop"], ["cut"])).parse_args(argv)
+    args = parser(lean=argv[:1] in (["list"], ["show"], ["untaint"], ["resume-writes"], ["stop"],
+                                    ["cut"])).parse_args(argv)
     # --allow-domain D is --allow-host D '*.D' from here on, as at the start (the launcher's expand_domains).
     args.domain_hosts = launcher().expand_domains(args) if getattr(args, "allow_domain", None) else []
     # --allow-shared-wildcard '*.D' is --allow-host '*.D', its risk confirmed (the launcher's expand_shared_wildcards).
@@ -3024,6 +3421,7 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
                 print(f"note: sandbox-ai net stop is the older form; sandbox-ai stop "
                       f"{launcher().printable(record.get('name') or record.get('run', args.run))} ends any start "
                       "(also sessions and MCP servers)", file=sys.stderr)
+            keep_module().at_stop(record.get("run", args.run), out=out)  # what it got, into its project file
             return stop(record, args.wait, out)
         if args.command == "show":
             if getattr(args, "keep", False) or getattr(args, "keep_all", False):
@@ -3031,7 +3429,10 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
             result = ask(record["directory"], {"op": "show"})
             show(result, out, names=remembered(record), run=record.get("run", args.run), as_json=args.json,
                  logins=git_logins(record), wildcards=run_wildcards(record), api_keys=added_api_keys(record),
-                 title=who(record, args.run), started=record.get("reach"))
+                 variables=given_variables(record),
+                 title=who(record, args.run), started=record.get("reach"), mode=record.get("mode"),
+                 from_questions=held_from_questions(record),
+                 added_wildcards=[w for w in run_wildcards(record) if w not in (record.get("allow_wildcards") or [])])
             if getattr(args, "keep", False) or getattr(args, "keep_all", False):
                 tokens, workspaces, notes = running_options(record, result, everything=args.keep_all)
                 said = (lambda line: print(line, file=sys.stderr)) if args.json else out  # the JSON stays JSON
@@ -3053,6 +3454,13 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
                 said(f"{record.get('run', args.run)}: " + (f"kept in {launcher().printable(path)} (trusted): "
                                                             f"{launcher().printable(shown_added)}{made}" if added else
                                                             f"{launcher().printable(path)} already has it all"))
+            return 0
+        if args.command == "resume-writes":
+            answer = ask(record["directory"], {"op": "resume-writes"})
+            was = answer.get("was") if isinstance(answer.get("was"), dict) else None
+            out(f"{launcher().printable(record.get('run', args.run))}: " + (
+                f"the pause of its writes (until {launcher().printable(str(was.get('until', '?')))}) is lifted: they "
+                "are checked again" if was else "its writes were not paused (a pause is lifted all the same)"))
             return 0
         if args.command == "untaint":
             answer = ask(record["directory"], {"op": "untaint"})
@@ -3275,7 +3683,9 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
             now = change_wildcards(record, args.command, wildcards, shared=shared)
             out(f"{name}: host wildcards: {', '.join(now) or 'none'}" + (
                 "; the names opened below them stay open for the run (revoke them by name)"
-                if args.command == "revoke" else "; each name below them is opened as it is looked up"))
+                if args.command == "revoke" else "; each name below them is opened as its connection proves it "
+                "(real DNS: HTTPS on port 443; other ports and plain HTTP are asked about)" if real_dns(record)
+                else "; each name below them is opened as it is looked up"))
         for _, credential in logins:
             if args.command != "allow":
                 out(f"{name}: Git login for {printable(credential['url'])} taken back")
@@ -3339,7 +3749,7 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
         where = getattr(exc, "filename", None)
         text = f"{exc.strerror}: {where}" if getattr(exc, "strerror", None) and where else \
             getattr(exc, "strerror", None) or exc
-        print(f"sandbox-ai {prog}: {text}", file=sys.stderr)
+        (err or (lambda line: print(line, file=sys.stderr)))(f"sandbox-ai {prog}: {text}")
         return 1
 
 

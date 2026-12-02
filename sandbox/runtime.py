@@ -18,7 +18,6 @@ import functools
 import gzip
 import hashlib
 import heapq
-import inspect
 import ipaddress
 import io
 import itertools
@@ -52,6 +51,40 @@ import urllib.parse
 import weakref
 import zlib
 
+
+class LazyRegex:
+    """re.compile(PATTERN, FLAGS), done at the pattern's first use instead of at import: this file holds about a hundred
+    patterns, and compiling them took 12 ms of every process that loads it (the launcher, every command that reads its
+    helpers); most processes use a few. Used as a compiled pattern is: match, search, fullmatch, sub, subn, split,
+    findall, finditer, pattern, flags, groups and groupindex; the first of them compiles it (re's own cache makes a
+    second compile of the same text cheap) and puts the real pattern's methods in this object, so that the next use
+    costs what a compiled pattern's does. A pattern that does not compile fails at its first use, not at import
+    (tests/test_performance_round3.py compiles every one)."""
+
+    _METHODS = ("match", "search", "fullmatch", "sub", "subn", "split", "findall", "finditer")
+
+    def __init__(self, pattern, flags=0):
+        self._source, self._flags = pattern, flags
+
+    def compiled(self):
+        """The real pattern (compiled now when it was not)."""
+        found = self.__dict__.get("_real")
+        if found is None:
+            found = re.compile(self._source, self._flags)
+            self.__dict__.update({name: getattr(found, name) for name in self._METHODS},
+                                 pattern=found.pattern, flags=found.flags, groups=found.groups,
+                                 groupindex=found.groupindex, _real=found)
+        return found
+
+    def __getattr__(self, name):
+        if name.startswith("_") or name == "compiled":  # (a copy or a pickle looks for __deepcopy__ before __init__ ran)
+            raise AttributeError(name)
+        return getattr(self.compiled(), name)
+
+    def __repr__(self):
+        return f"LazyRegex({self._source!r}, {self._flags!r})"
+
+
 LOG_DIR = Path("/sandbox/log")
 VNC_DIR = Path("/sandbox/vnc")
 TMUX_DIR = "/sandbox/tmux"
@@ -81,6 +114,11 @@ RELAY_HANDOFF_SECONDS = 120  # the supervisor waits this long for the guard (Fir
 RELAY_AT_ONCE = {"attach": 16, "shell": 32}
 GUI_CONFIG = Path("/sandbox/session/gui.json")
 SESSION_CONFIG = Path("/sandbox/session/config.json")
+# `sandbox-ai secrets give RUN NAME --env`: the secrets given while it runs, for new shells - beside config.json, where
+# a start puts --secret-env (0600, written by the host; /opt/toolchains/env.sh sources it: BASH_ENV, profile.d) - and
+# their names alone (what `sandbox-ai untrusted` leaves out of an environment, as config.json's secret_names).
+LIVE_SECRET_FILE = "/sandbox/session/secret-env.sh"
+LIVE_SECRET_NAMES = Path("/sandbox/session/secret-env-names.json")
 # Display helpers run without any capability or privilege gain.
 DROP_ALL = ["setpriv", "--bounding-set=-all", "--inh-caps=-all", "--ambient-caps=-all", "--no-new-privs", "--"]
 FILE_RECENT_LIMIT = 4096
@@ -396,9 +434,9 @@ def take_relays(handoff=RELAY_HANDOFF, timeout=RELAY_HANDOFF_SECONDS, targets=RE
 # A burst ends only between sequences and characters: the rest of an unfinished one goes with the next burst.
 
 SYNC_BEGIN, SYNC_END = b"\x1b[?2026h", b"\x1b[?2026l"
-SYNC_MARK = re.compile(rb"\x1b\[\?2026([hl])")
-CSI_FINAL = re.compile(rb"[\x40-\x7e]")
-ESC_FINAL = re.compile(rb"[\x30-\x7e]")
+SYNC_MARK = LazyRegex(rb"\x1b\[\?2026([hl])")
+CSI_FINAL = LazyRegex(rb"[\x40-\x7e]")
+ESC_FINAL = LazyRegex(rb"[\x30-\x7e]")
 TERMINAL_QUIET = 0.005  # s without output: the frame is complete (tmux's pieces of one follow within 1-3 ms)
 TERMINAL_HOLD = 0.025  # s at most from a burst's first byte (steady output still flows, 40 bursts a second)
 TERMINAL_BURST = 256 << 10  # bytes at most in one burst
@@ -605,18 +643,18 @@ FILTER_CSI_LIMIT = 256       # bytes of one CSI sequence (parameters and all)
 FILTER_OSC_LIMIT = 1 << 20   # bytes of one OSC string that may pass (a clipboard text as base64)
 # Text: runs of the C0 controls a screen needs (BEL BS HT LF VT FF CR SO SI), printable ASCII, DEL and well-formed
 # UTF-8 - but never U+0080-U+009F (C2 80-9F: the C1 controls, which some terminals take as CSI, OSC, DCS ... too).
-FILTER_TEXT = re.compile(rb"(?:[\x07-\x0f\x20-\x7f]|\xc2[\xa0-\xbf]|[\xc3-\xdf][\x80-\xbf]|\xe0[\xa0-\xbf][\x80-\xbf]"
+FILTER_TEXT = LazyRegex(rb"(?:[\x07-\x0f\x20-\x7f]|\xc2[\xa0-\xbf]|[\xc3-\xdf][\x80-\xbf]|\xe0[\xa0-\xbf][\x80-\xbf]"
                          rb"|[\xe1-\xec\xee\xef][\x80-\xbf]{2}|\xed[\x80-\x9f][\x80-\xbf]|\xf0[\x90-\xbf][\x80-\xbf]{2}"
                          rb"|[\xf1-\xf3][\x80-\xbf]{3}|\xf4[\x80-\x8f][\x80-\xbf]{2})+")
-FILTER_CSI = re.compile(rb"\x1b\[([\x30-\x3f]*)([\x20-\x2f]*)([\x40-\x7e])")
-FILTER_CSI_OPEN = re.compile(rb"\x1b\[[\x30-\x3f]*[\x20-\x2f]*")
-FILTER_CSI_SKIP = re.compile(rb"[\x20-\x3f]*")
-FILTER_CSI_PARAMS = re.compile(rb"([<=>?]?)([0-9;:]*)")
-FILTER_ESC = re.compile(rb"\x1b([\x20-\x2f]+)([\x30-\x7e])")
-FILTER_ESC_OPEN = re.compile(rb"\x1b[\x20-\x2f]+")
-FILTER_STRING_END = re.compile(rb"[\x07\x18\x1a\x1b]")
-FILTER_OSC_TEXT = re.compile(rb"[\x20-\x7e]*")
-FILTER_CLIPBOARD = re.compile(rb"[a-z0-7]{0,16};[A-Za-z0-9+/=]*")
+FILTER_CSI = LazyRegex(rb"\x1b\[([\x30-\x3f]*)([\x20-\x2f]*)([\x40-\x7e])")
+FILTER_CSI_OPEN = LazyRegex(rb"\x1b\[[\x30-\x3f]*[\x20-\x2f]*")
+FILTER_CSI_SKIP = LazyRegex(rb"[\x20-\x3f]*")
+FILTER_CSI_PARAMS = LazyRegex(rb"([<=>?]?)([0-9;:]*)")
+FILTER_ESC = LazyRegex(rb"\x1b([\x20-\x2f]+)([\x30-\x7e])")
+FILTER_ESC_OPEN = LazyRegex(rb"\x1b[\x20-\x2f]+")
+FILTER_STRING_END = LazyRegex(rb"[\x07\x18\x1a\x1b]")
+FILTER_OSC_TEXT = LazyRegex(rb"[\x20-\x7e]*")
+FILTER_CLIPBOARD = LazyRegex(rb"[a-z0-7]{0,16};[A-Za-z0-9+/=]*")
 # ESC with one intermediate: a character set's designation (ESC ( B ...) and the DEC line and screen tests (ESC # 8).
 # Never ESC SP (8-bit controls on: S8C1T) nor ESC % (leave UTF-8: raw C1 bytes would be controls again).
 FILTER_ESC_INTERMEDIATES = b"()*+-./#"
@@ -1000,7 +1038,7 @@ def attach_client(socket_path, stdin=0, stdout=1, said=None):
 
 SHELL_FRAME_LIMIT = 1 << 20  # bytes of one frame either way; a larger one ends the connection
 SHELL_REQUEST_LIMIT = 256 << 10  # bytes of the request (the command line)
-SHELL_TERM = re.compile(r"[A-Za-z0-9][A-Za-z0-9.+_-]{0,63}")
+SHELL_TERM = LazyRegex(r"[A-Za-z0-9][A-Za-z0-9.+_-]{0,63}")
 SHELL_KILL_GRACE = 5  # seconds the shell's processes have after a SIGHUP (the client went) before SIGKILL
 SHELL_CWD = "/work"
 SHELL_NO_STATUS = 255  # the client's exit status when the relay ended without one (as ssh's for a lost connection)
@@ -1361,7 +1399,7 @@ def shortened(value, budget=None):
 
 FULL_ARGUMENTS_LIMIT = 64 << 10  # bytes of a tool call's arguments a question shows in full (its details)
 FULL_ARGUMENTS_MARGIN = 16 << 10  # read past the limit for the redaction: a credential across the cut is redacted whole
-LONE_SURROGATE = re.compile("[\ud800-\udfff]")
+LONE_SURROGATE = LazyRegex("[\ud800-\udfff]")
 
 
 def arguments_window(arguments, limit=FULL_ARGUMENTS_LIMIT):
@@ -1426,6 +1464,9 @@ MCP_LINE_LIMIT = 64 << 20  # one JSON-RPC message from the client
 MCP_INSTANCE_LIMIT = 16  # server instances (connections) at once
 MCP_EOF_GRACE = 10  # seconds an instance has to exit once its input ended, before it is terminated
 MCP_PENDING_LIMIT = 1000  # requests of one connection the server has not answered yet
+# What a call open while the human changes the server's limits or folders for the run is answered (McpRelay.switch).
+MCP_SWITCHED = ("the human restarted it for this sandbox with other limits or folders (sandbox-ai mcp change): call it "
+                "again - the agent's next connection reaches the new one")
 MCP_CONNECT_SECONDS = 5  # how long a relay waits for a running server to take a connection (its backlog full)
 MCP_PROBE_SECONDS = 5  # how long a relay waits for a server's lists (its capabilities: McpConnection.handshake)
 MCP_WHY_SECONDS = 8.0  # how long an early end waits for the server's process to exit, to say why it ended
@@ -1466,6 +1507,29 @@ def mcp_failure_record(what, why, fix, environ=None):
     return entry
 
 
+MCP_WHY_TEXT = 300  # characters of a failed call's error text in its MCP log record ("why")
+
+
+def mcp_error_text(message):
+    """What a failed tool call's answer MESSAGE says, for its MCP log record (redacted, printable, bounded): an error
+    answer's "CODE: MESSAGE", else the text of an isError result. A server's refusal that only its answer carried
+    (radare2's "Failed to open file", the user 2026-11-29: no log said why) is read in the log as well."""
+    error = message.get("error") if isinstance(message, dict) else None
+    if isinstance(error, dict):
+        code, said = error.get("code"), error.get("message")
+        code = code if isinstance(code, int) and not isinstance(code, bool) else None
+        said = said if isinstance(said, str) and said.strip() else ""
+        text = f"{code}: {said}" if code is not None and said else said or (f"error {code}" if code is not None else "")
+    else:
+        result = message.get("result") if isinstance(message, dict) else None
+        content = result.get("content") if isinstance(result, dict) else None
+        parts = [item.get("text") for item in content[:20] if isinstance(item, dict)
+                 and isinstance(item.get("text"), str)] if isinstance(content, list) else []
+        text = " ".join(part[:MCP_WHY_TEXT * 2] for part in parts)
+    text = " ".join(str(text or "").split())
+    return printable_text(redact_text(text[:MCP_WHY_TEXT * 4]), MCP_WHY_TEXT) if text else None
+
+
 def relay_server_stderr(stream, out=None, tail=None):
     """The MCP server's stderr into the log, every line prefixed: the server cannot write a line that reads as
     one of our `sandbox-ai-mcp-call` records. TAIL (StderrTail): its last lines kept, for what an early end says."""
@@ -1474,7 +1538,11 @@ def relay_server_stderr(stream, out=None, tail=None):
         for line in iter(lambda: stream.readline(64 << 10), b""):
             text = line.decode("utf-8", "replace").rstrip("\n")
             if tail is not None:
-                tail.add(text)
+                tail.add(text)  # (StderrTail.why masks what it says)
+            # Into the log masked (what a server prints of its own credentials - its Authorization header, a token in
+            # an error - never lands in supervisor.log), a control character escaped (a carriage return would draw
+            # over the prefix on a terminal).
+            text = "".join(c if c == "\t" or c.isprintable() else f"\\x{ord(c):02x}" for c in redact_text(text))
             out.write("mcp-server: " + text + "\n")
             out.flush()
 
@@ -1541,16 +1609,31 @@ class McpToolPins:
     its SHA-256. The run's relay compares a list against the definitions pinned for the project (mcp_pins.py on the
     host) and asks about a changed or new tool - a "rug pull" of a server that changes what its tools tell the model
     after it was trusted - and about descriptions the hidden-text checker (lint.py) finds something in."""
-    KEYS = ("name", "title", "description", "inputSchema", "outputSchema", "annotations")
+    # icons (2025-11-25: URLs a client may fetch and show) and execution (whether calls become tasks): pinned too; a
+    # tool without them keeps its digest, so pins made before stay valid.
+    KEYS = ("name", "title", "description", "inputSchema", "outputSchema", "annotations", "icons", "execution")
+    # What else a server lists and the model reads (the user, 2026-12-01: "prompts/list, resources/list and
+    # resources/templates/list are pinned like tools/list"): KIND -> (the list's key in the answer, the key that names an
+    # entry, the keys pinned, what one is called). A resource's size is not pinned (a file grows), nor its _meta.
+    LISTS = {"tools": ("tools", "name", KEYS, "tool"),
+             "prompts": ("prompts", "name", ("name", "title", "description", "arguments", "icons"), "prompt"),
+             "resources": ("resources", "uri", ("uri", "name", "title", "description", "mimeType", "annotations",
+                                                "icons"), "resource"),
+             "resourceTemplates": ("resourceTemplates", "uriTemplate", ("uriTemplate", "name", "title", "description",
+                                                                        "mimeType", "annotations", "icons"),
+                                   "resource template")}
+    METHODS = {"tools/list": "tools", "prompts/list": "prompts", "resources/list": "resources",
+               "resources/templates/list": "resourceTemplates"}
     SHOWN = 4 << 10  # characters of one definition a question shows (and the pin keeps)
     LIST_LIMIT = 500  # tools of one list that are compared; beyond: all of them asked about
     RECORDS = 4 << 20  # bytes of CONTROL_DIR/mcp-tools.jsonl (what the host pins after the run)
 
     @classmethod
-    def definition(cls, tool):
-        """TOOL's canonical definition (a dict: the keys that tell the model something)."""
-        return json.dumps({key: tool[key] for key in cls.KEYS if key in tool}, sort_keys=True, ensure_ascii=True,
-                          separators=(",", ":"), default=repr)
+    def definition(cls, tool, kind="tools"):
+        """TOOL's canonical definition (a dict: the keys that tell the model something; TOOL may be an entry of the
+        list KIND: a prompt, a resource, a resource template)."""
+        return json.dumps({key: tool[key] for key in cls.LISTS[kind][2] if key in tool}, sort_keys=True,
+                          ensure_ascii=True, separators=(",", ":"), default=repr)
 
     @staticmethod
     def digest(definition):
@@ -1585,18 +1668,19 @@ class McpToolPins:
             return None
 
     @classmethod
-    def findings(cls, lint, tool):
-        """The checker's findings in TOOL ([] without a checker)."""
+    def findings(cls, lint, tool, kind="tools"):
+        """The checker's findings in TOOL (an entry of the list KIND; [] without a checker)."""
         if lint is None:
             return []
-        name = tool.get("name") if isinstance(tool.get("name"), str) else "?"
+        _, identity, keys, label = cls.LISTS[kind]
+        name = tool.get(identity) if isinstance(tool.get(identity), str) else "?"
         found = []
-        for text in cls.strings({key: tool[key] for key in cls.KEYS if key in tool}):
-            found += lint.check_text(text, f"tool {name[:100]}")
+        for text in cls.strings({key: tool[key] for key in keys if key in tool}):
+            found += lint.check_text(text, f"{label} {name[:100]}")
         return found
 
     @staticmethod
-    def note(server, state, tools, directory=None):
+    def note(server, state, tools, directory=None, kind="tools"):
         """A line of CONTROL_DIR/mcp-tools.jsonl (hidden from the agent): the definitions of SERVER's tools (TOOLS:
         {name: {"digest", "definition"}}) the host pins after the run (STATE "first": none were pinned for the
         project) or keeps as what the server listed last (STATE "seen": every list that differs from the one before;
@@ -1610,7 +1694,7 @@ class McpToolPins:
                 if path.stat().st_size >= McpToolPins.RECORDS:
                     return
             line = json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "server": server,
-                               "state": state, "tools": tools}) + "\n"
+                               "state": state, **({"kind": kind} if kind != "tools" else {}), "tools": tools}) + "\n"
             fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
             with open(fd, "a") as stream:
                 stream.write(line)
@@ -1745,6 +1829,137 @@ class HiddenText:
             shown.append(f"... and {len(findings) - limit} more")
         return shown
 
+# --- the MCP revisions the relay reads (docs/design/mcp-protocol-2026.md) ---------------------------------------------
+#
+# 2026-07-28 ("modern") is stateless: each request names its version in params._meta; servers answer server/discover;
+# a server asks the agent's side for input in a result (resultType "input_required", MRTR) instead of a request of its
+# own. Up to 2025-11-25 ("legacy") a session starts with initialize and a server sends requests on its stream.
+
+MCP_VERSION_META = "io.modelcontextprotocol/protocolVersion"
+MCP_SUBSCRIPTION_META = "io.modelcontextprotocol/subscriptionId"
+# Error codes that only a modern server answers (2026-07-28: HeaderMismatch, MissingRequiredClientCapability,
+# UnsupportedProtocolVersion): to the era probe they say "modern", any other error "legacy".
+MCP_MODERN_ERRORS = (-32020, -32021, -32022)
+# What a server may ask of the agent's side without a question: bookkeeping (a task the agent made, polled by the
+# server - 2025-11-25's task-augmented requests to the client), ping, and what only a client asks a server (an agent
+# serves nothing: it answers such a request with an error; a server that echoes its input sends them).
+MCP_SERVER_PASSED = ("ping", "tasks/get", "tasks/result", "tasks/list", "tasks/cancel", "initialize",
+                     "server/discover", "tools/list", "tools/call", "resources/list", "resources/read",
+                     "resources/templates/list", "resources/subscribe", "resources/unsubscribe", "prompts/list",
+                     "prompts/get", "completion/complete", "logging/setLevel", "subscriptions/listen", "tasks/update")
+MCP_INPUT_LIMIT = 16  # input requests of one result that are judged; a result with more is refused
+MCP_JUDGING_LIMIT = 32  # what a server asks of the agent's side that is being judged at once, per connection
+
+
+def mcp_modern(message):
+    """Whether MESSAGE (a request) is one of 2026-07-28 or later: its version in params._meta."""
+    params = message.get("params") if isinstance(message, dict) else None
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    version = meta.get(MCP_VERSION_META) if isinstance(meta, dict) else None
+    return isinstance(version, str) and version >= "2026-07-28"
+
+
+# What "Allow always" of a question about a server's request remembers for the project (approvals.py, approved.json
+# "mcp_requests"): exactly that server and that kind - mcp:SERVER:METHOD, and for a URL elicitation or an upload the
+# one host its URL names (mcp:SERVER:METHOD@HOST: never a wildcard of hosts). The run's relay lets such a request
+# through where no rule decided and it would ask (McpGateway.decide_request).
+MCP_REMEMBERED_METHODS = ("elicitation/create", "sampling/createMessage", "roots/list", "files/upload")
+MCP_REQUEST_ENTRY = LazyRegex(r"mcp:([A-Za-z0-9][A-Za-z0-9_.-]{0,63}):(elicitation/create|sampling/createMessage|"
+                               r"roots/list|files/upload)(?:@([a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?"
+                               r"(?:\.[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)*))?")
+
+
+def plain_url_host(url):
+    """The host of URL when every parser reads the same one: http(s), no user part, no backslash, blank or control
+    character (https://a.example\\@b.example is a.example to a browser, b.example to urllib); else None."""
+    if not isinstance(url, str) or len(url) > 4000 or any(c in url for c in "\\@ \t\r\n") or \
+            any(ord(c) < 0x20 or ord(c) == 0x7f for c in url):
+        return None
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        return None
+    if parts.scheme not in ("https", "http") or not host or parts.username is not None:
+        return None
+    host = host.rstrip(".").lower()
+    return host if re.fullmatch(r"[a-z0-9.-]{1,253}", host) else None
+
+
+def server_request_entry(server, method, params):
+    """The entry "Allow always" would remember for SERVER's request METHOD with PARAMS (MCP_REQUEST_ENTRY), or None
+    where it cannot be named exactly (a URL several parsers read differently, an upload to several hosts)."""
+    params = params if isinstance(params, dict) else {}
+    if method not in MCP_REMEMBERED_METHODS or not isinstance(server, str):
+        return None
+    entry = f"mcp:{server}:{method}"
+    if method == "elicitation/create" and params.get("mode") == "url":
+        host = plain_url_host(params.get("url"))
+        entry = f"{entry}@{host}" if host else None
+    elif method == "files/upload":
+        uploads = params.get("uploads") if isinstance(params.get("uploads"), list) else []
+        hosts = {plain_url_host(u.get("url")) if isinstance(u, dict) else None for u in uploads}
+        entry = f"{entry}@{hosts.pop()}" if len(hosts) == 1 and None not in hosts else None
+    return entry if entry and MCP_REQUEST_ENTRY.fullmatch(entry) else None
+
+
+def server_request_reason(server, method, params):
+    """What SERVER wants with METHOD and PARAMS, in plain words for the question (and the record)."""
+    params = params if isinstance(params, dict) else {}
+
+    def short(value, limit=200):
+        return printable_text(str(value), limit)
+    if method == "elicitation/create" and params.get("mode") == "url":
+        url = str(params.get("url") or "")
+        host = urllib.parse.urlsplit(url).hostname if url else None
+        text = (f"the MCP server {server} wants a page of {host or 'an unknown host'} opened in your browser "
+                f"({short(url, 300)})")
+    elif method == "elicitation/create":
+        schema = params.get("requestedSchema") if isinstance(params.get("requestedSchema"), dict) else {}
+        fields = list(schema.get("properties") or {}) if isinstance(schema.get("properties"), dict) else []
+        text = (f"the MCP server {server} asks you to fill in a form"
+                + (f" (fields: {short(', '.join(map(str, fields[:12])))})" if fields else ""))
+    elif method == "sampling/createMessage":
+        messages = params.get("messages") if isinstance(params.get("messages"), list) else []
+        text = f"the MCP server {server} wants your model to answer {len(messages)} message(s)"
+        if isinstance(params.get("maxTokens"), int):
+            text += f" (up to {params['maxTokens']} tokens)"
+        tools = params.get("tools") if isinstance(params.get("tools"), list) else []
+        if tools:
+            names = [str(t.get("name")) for t in tools if isinstance(t, dict)][:8]
+            text += f", with tools of the server's ({short(', '.join(names))})"
+        if params.get("includeContext") in ("thisServer", "allServers"):
+            text += (f", with the agent's context included ({params['includeContext']}: what it holds from "
+                     + ("every server" if params["includeContext"] == "allServers" else "this server") + ")")
+    elif method == "roots/list":
+        text = f"the MCP server {server} asks for the agent's folders (its roots)"
+    elif method == "files/upload":
+        uploads = params.get("uploads") if isinstance(params.get("uploads"), list) else []
+        hosts = sorted({urllib.parse.urlsplit(str(u.get("url") or "")).hostname or "?" for u in uploads
+                        if isinstance(u, dict)})
+        text = (f"the MCP server {server} wants the agent to upload {len(uploads)} file(s) to "
+                f"{short(', '.join(hosts[:8]))}, outside MCP")
+    else:
+        text = f"the MCP server {server} asks the agent's side: {short(method, 100)}"
+    if params.get("message") and method == "elicitation/create":
+        text += f"; its message: {short(params['message'], 300)}"
+    return text
+
+
+class McpListPin:
+    """What the relay keeps of one list of a server for the run (McpGateway.pinned: "tools", "prompts", "resources",
+    "resourceTemplates"). APPROVED: the digests this run accepted ({name: {digest}}: pinned, first seen, or allowed by
+    the human); SEEN: the first list of a server with no pin; REFUSED: what a "deny" took out of the list (a call or
+    read of it is refused too); LAST_NOTED: the digests McpToolPins.note wrote last as "seen"; a list in pages
+    (nextCursor): LISTING {name: (digest, definition)} of the pages so far, LISTING_FIRST whether it began with no pin,
+    LISTING_FINDINGS whether a page had findings; EMPTY_NOTED: the list was noted empty as a first one (note_empty)."""
+
+    def __init__(self):
+        self.approved, self.seen, self.refused = {}, None, set()
+        self.last_noted, self.empty_noted = None, False
+        self.listing, self.listing_first, self.listing_findings = {}, False, False
+
+
 class McpGateway:
     """The checks of one MCP server's tool calls, shared by its connections: the rules of the gateway
     configuration ({"server", "rules", "approvals"}), the questions to the human and the records. Records
@@ -1758,6 +1973,7 @@ class McpGateway:
         # secret values (the agent has them), [redacted] in records and questions as in the agent's own tool calls'.
         self.asker, self.taint, self.plain = asker, taint, plain
         self.values = sorted({v for v in values if isinstance(v, str) and len(v) >= 6}, key=len, reverse=True)
+        LIVE_SECRETS.hold(self)  # (and every value `secrets give --env` gives while it runs)
         self.server = str(config.get("server") or "")
         self.rules = Ruleset(config.get("rules", []))
         self.approvals = Path(config["approvals"]) if config.get("approvals") else None
@@ -1788,16 +2004,134 @@ class McpGateway:
         pin = config.get("tools_pin")
         self.tools_pin = pin if isinstance(pin, dict) else None
         self.tools_control = None
-        self.approved, self.seen, self.refused_tools = {}, None, set()
-        self.last_noted = None  # the digests of the list McpToolPins.note wrote last as "seen"
+        # What each list of the server (tools, prompts, resources, resource templates: McpToolPins.LISTS) keeps of its
+        # pin in this run: approved digests, the first list seen, what a "deny" took out, the list in pages (McpListPin).
+        self.pinned = {kind: McpListPin() for kind in McpToolPins.LISTS}
         # The agent's connections that have had the handshake's answer (McpConnection.handshake): a late "allow" of
         # an mcp-tools question tells those whose handshake said the list may change (late_tools).
         self.connections = weakref.WeakSet()
         # Whether ASKER takes a callback for an answer that comes after its question timed out (the run's broker).
         try:
+            import inspect  # (here, not at import: 5 ms of every process that loads this file)
             self.asker_late = asker is not None and "late" in inspect.signature(asker).parameters
         except (TypeError, ValueError):
             self.asker_late = False
+        # The server's era as its answers showed it (docs/design/mcp-protocol-2026.md): "legacy" (it answered
+        # server/discover with no modern error, or ended on it: the relay answers later probes itself, so a server that
+        # exits on them is not killed again), "modern", or None. TASKS: {task id: the tool whose call made it} (its
+        # result taints as that tool's). RETRIES: {(tool, digest of its arguments, requestState): expiry} of calls
+        # allowed whose answer asked for input (MRTR): their one retry is not asked again.
+        self.era, self.tasks, self.retries = None, {}, {}
+        # What a server asks of the agent's side is judged in one place: the run's relay (config from the launcher's
+        # mcp_relay_config: REQUEST_RULES, the run's rulesets' rules naming such methods; REMEMBERED, the project's
+        # "Allow always" entries; its broker asks). The server's own gateway (mcp_serve) passes them on to it:
+        # REQUESTS "relay" - judging there too would ask twice, and only the run's relay knows the project.
+        self.requests = config.get("server_requests") if config.get("server_requests") in ("ask", "relay") else "ask"
+        try:
+            self.request_rules = Ruleset(list(config.get("rules", [])) + list(config.get("request_rules", [])))
+        except (RuleError, TypeError, ValueError):
+            self.request_rules = self.rules
+        self.remembered = {entry for entry in config.get("remembered_requests") or []
+                           if isinstance(entry, str) and MCP_REQUEST_ENTRY.fullmatch(entry)}
+
+    TASKS_KEPT = 1000  # task ids remembered (the oldest go first)
+    RETRY_SECONDS = 600  # how long the retry of an allowed call that asked for input is let through without a question
+
+    def note_task(self, task, tool):
+        if isinstance(task, str) and task and tool:
+            with self.lock:
+                self.tasks.pop(task[:200], None)
+                self.tasks[task[:200]] = tool
+                while len(self.tasks) > self.TASKS_KEPT:
+                    self.tasks.pop(next(iter(self.tasks)))
+
+    def task_tool(self, task):
+        with self.lock:
+            return self.tasks.get(task[:200]) if isinstance(task, str) else None
+
+    def observe_task(self, task):
+        """The result of task TASK arrives: tainted as its tool's, or - a task the relay did not see made - as any
+        untrusted tool of the server's would."""
+        tool = self.task_tool(task)
+        if tool:
+            return self.observe(tool)
+        if self.taint is not None:
+            source = self.rules.untrusted_server(self.server)
+            if source:
+                self.taint.mark(source)
+
+    def observe_content(self, what):
+        """What a server of the run gave the agent that is no tool's result - a resource read (resources/read), a prompt
+        fetched (prompts/get), the text of a notification (notifications/message) - arrives: tainted as the result of
+        an untrusted tool of the server would, if a ruleset marks the results of any tool of this server untrusted (the
+        user, 2026-12-01: its contents are as much the server's text as a tool's result is). WHAT: the method, for the
+        taint's source."""
+        if self.taint is not None:
+            source = self.rules.untrusted_server(self.server)
+            if source:
+                self.taint.mark({**source, "what": f"{what} of the MCP server {self.server}"})
+
+    CONTENT_METHODS = ("resources/read", "prompts/get")  # the acts whose answers are contents of the server's
+    # Notifications of a server that carry text the agent may read: logging (message), progress (its message), a
+    # resource's update (the resource's contents, if the server sends them: not a bare uri).
+    CONTENT_NOTIFICATIONS = ("notifications/message", "notifications/progress", "notifications/resources/updated")
+
+    def retry_key(self, tool, arguments, state):
+        return (tool, self.call_digest(arguments), state if isinstance(state, str) else "")
+
+    def allow_retry(self, key):
+        with self.lock:
+            now = time.monotonic()
+            self.retries = {k: v for k, v in self.retries.items() if v > now}
+            if len(self.retries) < 1000:
+                self.retries[key] = now + self.RETRY_SECONDS
+
+    def take_retry(self, key):
+        """Whether KEY is the one retry of an allowed call that asked for input (used up)."""
+        with self.lock:
+            expiry = self.retries.pop(key, None)
+        return expiry is not None and expiry > time.monotonic()
+
+    def decide_request(self, method, params, ident, via, client=None, tool=None):
+        """(allowed, reason) for what this server asks of the agent's side: METHOD with PARAMS (a request on its
+        stream: VIA "request"; an input request in a result: "input_required", in a task's status: "task", a URL
+        elicitation in an error: "url_elicitation"; an upload: "upload_required"), judged by Ruleset.mcp_request -
+        asked when no rule naming it decides - and recorded (event server-request)."""
+        params = params if isinstance(params, dict) else {}
+        method = method[:200] if isinstance(method, str) else "?"
+        arguments = self.hidden(self.arguments(params))
+        if self.requests == "relay":  # the server's own gateway: the run's relay judges it (above)
+            self.emit("sandbox-ai-mcp-call", {"event": "server-request", "via": via, "id": ident, "method": method,
+                                              "tool": method, "decision": "pass",
+                                              "why": "judged by the run's relay", **(client or {})})
+            return True, None
+        state = self.taint.shown() if self.taint is not None else None
+        verdict = self.request_rules.mcp_request(self.server, method, params, state,
+                                                 reason=server_request_reason(self.server, method, params))
+        entry = server_request_entry(self.server, method, params)
+        if verdict["decision"] == "ask" and verdict["rule"] == "(server request)" and entry in self.remembered:
+            verdict = {"decision": "allow", "rule": "(remembered)", "ruleset": "approved.json",
+                       "reason": f"allowed always for this project ({entry}; sandbox-ai approvals forget)"}
+        # "tool": the method, as the records of calls name what they judged (the Blocked list shows it); "call": the
+        # tool whose call the server answered with this request (an input request, an upload).
+        record = {"event": "server-request", "via": via, "id": ident, "method": method, "tool": method,
+                  **({"call": tool[:200]} if isinstance(tool, str) else {}), "arguments": arguments, **(client or {}),
+                  "decision": verdict["decision"], "rule": verdict["rule"], "ruleset": verdict["ruleset"],
+                  **Ruleset.audited(verdict)}
+        allowed, reason = verdict["decision"] == "allow", verdict["reason"]
+        if verdict["decision"] == "ask":
+            answer = self.ask(method, arguments, verdict, client, full=params,
+                              extra={"server_request": method, "via": via, "remember": entry})
+            record["approval"] = approval_record(answer)
+            if answer.get("question"):
+                record["question"] = answer["question"]
+            allowed = answer.get("decision") == "allow"
+            if not allowed:
+                reason = not_approved(answer, reason)
+        if not allowed:
+            record["reason"] = reason
+        self.emit("sandbox-ai-mcp-call", record)
+        return allowed, reason
 
     def note_resources(self, value):
         """The server publishes MCP resources (VALUE True: a list with something, more pages, an error, a list that
@@ -1807,8 +2141,8 @@ class McpGateway:
             with contextlib.suppress(Exception):
                 self.on_resources(self.server, self.resources)
 
-    # Requests that reach nothing beyond the server: its handshake and its lists.
-    CUT_PASSES = ("initialize", "ping")
+    # Requests that reach nothing beyond the server: its handshake (server/discover: 2026-07-28's) and its lists.
+    CUT_PASSES = ("initialize", "ping", "server/discover")
 
     def cut_refusal(self, method):
         """Why a request METHOD to this server is refused while the run's kill switch holds, or None. Only for a
@@ -1847,8 +2181,36 @@ class McpGateway:
         record = {"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                   **({"server": self.server} if self.server else {}), **record}
         line = json.dumps(record, ensure_ascii=False, default=repr)
+        if len(line) > self.RECORD_LIMIT:
+            line = self.limited(record)
         with self.lock:
             print(line if self.plain else f"{kind} {line}", file=self.out, flush=True)
+
+    RECORD_LIMIT = 256 << 10  # characters of one record line: far below the supervisor log reader's line (mcp.split_log: 1 MiB)
+
+    @classmethod
+    def limited(cls, record):
+        """The JSON line of RECORD cut to RECORD_LIMIT: every text in it (a server's error, a resource name, a client's
+        command line) cut to 4000 characters, "cut": true added; whole, one line of the log reader's 1 MiB piece was
+        broken in two, and neither half was a record. Stays JSON - the event, the tool and the decision are kept."""
+        def short(value, budget):
+            budget[0] -= 1
+            if isinstance(value, str):
+                return value[:4000] + ("..." if len(value) > 4000 else "")
+            if budget[0] < 0:
+                return "..."
+            if isinstance(value, dict):
+                return {str(k)[:200]: short(v, budget) for k, v in list(value.items())[:100]}
+            if isinstance(value, (list, tuple)):
+                return [short(v, budget) for v in list(value)[:100]]
+            return value if isinstance(value, (int, float, bool)) or value is None else short(repr(value), budget)
+        cut = short(record, [2000])
+        cut["cut"] = True
+        line = json.dumps(cut, ensure_ascii=False, default=repr)
+        if len(line) > cls.RECORD_LIMIT:
+            keep = ("time", "server", "event", "tool", "decision", "id", "method", "rule")
+            line = json.dumps({**{k: cut[k] for k in keep if k in cut}, "cut": True}, ensure_ascii=False, default=repr)
+        return line
 
     @staticmethod
     def arguments(arguments):
@@ -1864,14 +2226,18 @@ class McpGateway:
             text = text.replace(value, "[redacted]")
         return text
 
-    def decide(self, tool, arguments, ident, client=None):
+    def decide(self, tool, arguments, ident, client=None, retry=False):
         """(allowed, reason) for a call of TOOL, asking the human where a rule says ask; the call is recorded
-        with CLIENT, the calling process (see client)."""
+        with CLIENT, the calling process (see client). RETRY: the call is the one retry of a call allowed before whose
+        answer asked for input (MRTR, McpConnection.retrying): what a rule would ask is not asked again."""
         state = self.taint.shown() if self.taint is not None else None
         verdict = self.rules.mcp(self.server, tool, arguments, state)
-        if tool in self.refused_tools:  # its changed definition was denied: out of the list, its calls refused
-            verdict = {"decision": "deny", "rule": "(tool definition)", "ruleset": "sandbox-ai",
-                       "reason": f"the definition of the tool {tool[:200]} changed (or is new) and was not approved"}
+        if retry and verdict["decision"] == "ask":
+            verdict = {**verdict, "decision": "allow", "rule": "(retry)", "ruleset": "sandbox-ai",
+                       "reason": "the retry of a call allowed before, with the input its server asked for"}
+        denied = self.refused_item(tool, arguments)
+        if denied:  # its changed definition was denied: out of the list, its calls (reads, prompts) refused
+            verdict = {"decision": "deny", "rule": "(tool definition)", "ruleset": "sandbox-ai", "reason": denied}
         record = {"event": "call", "id": ident, "tool": tool[:200], "arguments": self.hidden(self.arguments(arguments)),
                   **(client or {}), **({"tainted": state.get("since")} if state and state.get("tainted") else {})}
         if self.rules.mcp_active:
@@ -1897,16 +2263,18 @@ class McpGateway:
         exact = json.dumps(arguments, ensure_ascii=True, default=repr).encode()
         return hashlib.blake2b(exact, key=self.salt, digest_size=16).hexdigest()
 
-    def ask(self, tool, arguments, verdict, client=None, full=None):
+    def ask(self, tool, arguments, verdict, client=None, full=None, extra=None):
         """The human's answer about a call (kind "mcp"), through the log reader on the host; refused after the
         timeout. CLIENT: the calling process, shown in the question. ARGUMENTS: the short form the question's line
         shows; FULL: the call's arguments themselves, which its details show in full (full_arguments) - a call too
         large for that is refused, never asked (too_large_refusal) - and whose exact digest binds its question and
-        a later answer to it while nobody waits for it (late)."""
+        a later answer to it while nobody waits for it (late). EXTRA: more for the question (server_request: what a
+        server asks of the agent's side, decide_request)."""
         details, more = {}, 0
         if full is not None:
             kept, more = window_cut(*arguments_window(full), values=self.values)
             details = {"arguments_full": marked(kept, more)}
+        details.update(extra or {})
         if self.asker is not None:  # the run's broker: it asks, waits and remembers answers for the run
             answer = self.asker("mcp", {"server": self.server, "tool": tool, "arguments": arguments, **details,
                                         **({"call_digest": self.call_digest(full)} if full is not None else {}),
@@ -1919,6 +2287,8 @@ class McpGateway:
                     "reason": answer.get("reason", "no answer"),
                     **{k: answer[k] for k in ("question", "why") if isinstance(answer.get(k), str)}}
         key = (verdict["ruleset"], verdict["rule"], tool)
+        if extra and extra.get("server_request"):  # "run" covers what "always" would remember (server_request_entry)
+            key = (*key, extra.get("remember") or (self.call_digest(full) if full is not None else ""))
         cools = (*key, self.call_digest(full)) if full is not None else key  # this exact call, as its question showed
         with self.lock:
             if key in self.decided:
@@ -1976,45 +2346,135 @@ class McpGateway:
             if source:
                 self.taint.mark(source)
 
-    def vet_tools(self, tools):
-        """(tools to pass on, names taken out) of a tools/list answer's TOOLS against the pinned definitions: a new or
-        changed tool, or one whose description or schema the hidden-text checker finds something in, is asked about
-        (kind "mcp-tools", with the definitions before and after); denied (or not answered), those tools are taken
-        out of the list and their calls refused. The first list of a server without a pin passes (the host pins it
-        after the run) unless the checker finds something. Without "tools_pin" (not the run's relay): as it came."""
+    def vet_tools(self, tools, more=False, partial=False):
+        """vet_list of a tools/list answer's TOOLS."""
+        return self.vet_list("tools", tools, more, partial)
+
+    def kind_pin(self, kind):
+        """The pin configuration for the list KIND ({"pins", "definitions", "lint"}: the tools' is the config's own, the
+        others' are in its "lists"; no pins for a kind not pinned yet), or None (not the run's relay)."""
         pin = self.tools_pin
+        if pin is None or kind == "tools":
+            return pin
+        lists = pin.get("lists") if isinstance(pin.get("lists"), dict) else {}
+        entry = lists.get(kind) if isinstance(lists.get(kind), dict) else {}
+        return {"pins": entry["pins"] if isinstance(entry.get("pins"), dict) else None,
+                "definitions": entry["definitions"] if isinstance(entry.get("definitions"), dict) else {},
+                **({"lint": pin["lint"]} if "lint" in pin else {})}
+
+    def refused_item(self, method, arguments):
+        """Why a call, read or prompt of METHOD with ARGUMENTS is refused - its definition was denied (or its tool,
+        prompt, resource or resource template is new or changed and was not approved) - or None."""
+        arguments = arguments if isinstance(arguments, dict) else {}
+        if method in self.pinned["tools"].refused:
+            return f"the definition of the tool {method[:200]} changed (or is new) and was not approved"
+        name = arguments.get("name")
+        if method == "prompts/get" and isinstance(name, str) and name in self.pinned["prompts"].refused:
+            return f"the definition of the prompt {name[:200]} changed (or is new) and was not approved"
+        uri = arguments.get("uri")
+        if method == "resources/read" and isinstance(uri, str):
+            if uri in self.pinned["resources"].refused:
+                return f"the definition of the resource {uri[:200]} changed (or is new) and was not approved"
+            # A resource template that was refused: what its fixed start (up to the first {...}) names is refused too.
+            for template in self.pinned["resourceTemplates"].refused:
+                start = template.partition("{")[0]
+                if start and uri.startswith(start):
+                    return (f"the definition of the resource template {template[:200]} changed (or is new) and was "
+                            "not approved")
+        return None
+
+    def note_empty(self, kind):
+        """The server listed no entries of KIND (prompts, resources, resource templates) and nothing is pinned for
+        it: noted as a first list (the host pins it empty after the run), and the run's baseline - an entry that
+        appears later is new, and asked about, instead of being the "first" list of a server that had shown none."""
+        pin, state = self.kind_pin(kind), self.pinned.get(kind)
+        if pin is None or state is None or kind == "tools" or isinstance(pin.get("pins"), dict):
+            return
+        with self.lock:
+            if state.empty_noted or state.seen is not None:
+                return
+            state.empty_noted, state.seen = True, {}
+        McpToolPins.note(self.server, "first", {}, self.tools_control, kind)
+
+    def vet_list(self, kind, tools, more=False, partial=False):
+        """(entries to pass on, names taken out) of the answer of a list of KIND (tools/list, prompts/list,
+        resources/list or resources/templates/list: McpToolPins.LISTS) against the pinned definitions - TOOLS are the
+        answer's entries, named by the list's identity (a tool's or prompt's name, a resource's URI, a template's
+        uriTemplate). A new
+        or changed entry, or one whose description or schema the hidden-text checker finds something in, is asked
+        about (kind "mcp-tools", with the definitions before and after); denied (or not answered), those entries are
+        taken out of the list and their calls (reads, prompts) refused. The first list of a server without a pin passes (the host pins it
+        after the run) unless the checker finds something. Without "tools_pin" (not the run's relay): as it came.
+        A list in pages: each page is checked as it comes (MORE: the request had a cursor, so the page continues the
+        list; PARTIAL: the answer has a nextCursor, so more follows); what is noted for the host (the first list, the
+        last seen) and what is gone from the pin are those of the whole list, noted with its last page."""
+        pin, state = self.kind_pin(kind), self.pinned[kind]
+        identity = McpToolPins.LISTS[kind][1]
         named = {}
         for tool in tools:
-            if isinstance(tool, dict) and isinstance(tool.get("name"), str) and tool["name"] not in named:
-                named[tool["name"]] = tool
+            if isinstance(tool, dict) and isinstance(tool.get(identity), str) and tool[identity] not in named:
+                named[tool[identity]] = tool
         if pin is None or not named:
+            if pin is not None and not more and not partial and isinstance(tools, list) and not tools:
+                self.note_empty(kind)  # (a list with nothing in it: pinned empty)
             return tools, []
-        definitions = {name: McpToolPins.definition(tool)
+        # One tool to a name: the definitions compared are the first of each name, so a second of the same name (a
+        # changed description behind the pinned one) would reach the agent unchecked, whichever its client takes.
+        # The later ones leave the list.
+        counted, duplicates = set(), []
+        for tool in tools:
+            name = tool.get(identity) if isinstance(tool, dict) else None
+            if isinstance(name, str):
+                if name in counted:
+                    duplicates.append(name)
+                counted.add(name)
+        if duplicates:
+            first, kept = set(), []
+            for tool in tools:
+                name = tool.get(identity) if isinstance(tool, dict) else None
+                if isinstance(name, str):
+                    if name in first:
+                        continue
+                    first.add(name)
+                kept.append(tool)
+            tools = kept
+        definitions = {name: McpToolPins.definition(tool, kind)
                        for name, tool in list(named.items())[:McpToolPins.LIST_LIMIT]}
         digests = {name: McpToolPins.digest(text) for name, text in definitions.items()}
         with self.lock:
-            pinned = pin.get("pins") if isinstance(pin.get("pins"), dict) else self.seen
-            first = pinned is None
+            if not more:
+                state.listing, state.listing_findings = {}, False
+            pinned = pin.get("pins") if isinstance(pin.get("pins"), dict) else state.seen
+            first = pinned is None or (more and state.listing_first)  # (a later page of a list that began unpinned)
+            if not more:
+                state.listing_first = first
             if first:
-                self.seen = dict(digests)
-            approved = {name: set(values) for name, values in self.approved.items()}
-        baseline = pinned or {}
+                state.seen = {**(state.seen if more and state.seen else {}), **digests}
+            for name in definitions:
+                if name in state.listing or len(state.listing) < McpToolPins.LIST_LIMIT:
+                    state.listing[name] = (digests[name], definitions[name])
+            approved = {name: set(values) for name, values in state.approved.items()}
+            listed = dict(state.listing)
+        baseline = {} if first else pinned
         suspects = [name for name in named if digests.get(name) is None
                     or (baseline.get(name) != digests[name] and digests[name] not in approved.get(name, ()))]
         changed = [] if first else suspects
-        removed = [] if first else sorted(name for name in baseline if name not in named)[:100]
+        removed = [] if first or partial else sorted(name for name in baseline if name not in listed)[:100]
         lint = McpToolPins.lint(pin.get("lint"))
         findings = {}
         for name in suspects:
-            found = McpToolPins.findings(lint, named[name])
+            found = McpToolPins.findings(lint, named[name], kind)
             if found:
                 findings[name] = found
-        if digests != self.last_noted:  # what the server listed (sandbox-ai mcp tools: last seen, --repin)
-            self.last_noted = dict(digests)
-            McpToolPins.note(self.server, "seen", {name: {"digest": digests[name],
-                                                          "definition": definitions[name][:McpToolPins.SHOWN]}
-                                                   for name in definitions}, self.tools_control)
-        record = {"event": "tools", "tools": len(named)}
+        everything = {name: digest for name, (digest, _) in listed.items()}
+        if not partial and everything != state.last_noted:  # what the server listed (sandbox-ai mcp tools: last seen)
+            state.last_noted = dict(everything)
+            McpToolPins.note(self.server, "seen", {name: {"digest": digest,
+                                                          "definition": text[:McpToolPins.SHOWN]}
+                                                   for name, (digest, text) in listed.items()}, self.tools_control,
+                             kind)
+        record = {"event": "tools", "tools": len(named)} if kind == "tools" else \
+            {"event": "tools", "list": kind, "entries": len(named)}
         if first:
             record["first"] = True
         if changed:
@@ -2025,10 +2485,13 @@ class McpGateway:
             record["findings"] = {name[:200]: len(items) for name, items in list(findings.items())[:100]}
         if lint is None:
             record["unchecked"] = "no hidden-text checker (the launcher gave none)"
+        with self.lock:
+            state.listing_findings = state.listing_findings or bool(findings)
+            clean = not state.listing_findings
         asked = bool(changed or findings)
         allowed = True
         if asked:
-            answer = self.ask_tools(changed, removed, findings, definitions, digests, pin)
+            answer = self.ask_tools(changed, removed, findings, definitions, digests, pin, kind)
             record["approval"] = approval_record(answer)
             allowed = answer.get("decision") == "allow"
             if not allowed:
@@ -2037,27 +2500,33 @@ class McpGateway:
         if allowed:
             with self.lock:
                 for name, digest in digests.items():
-                    self.approved.setdefault(name, set()).add(digest)
-                self.refused_tools.difference_update(named)
-            if first and not findings:
-                McpToolPins.note(self.server, "first", {name: {"digest": digests[name],
-                                                               "definition": definitions[name][:McpToolPins.SHOWN]}
-                                                        for name in definitions}, self.tools_control)
-        if first or asked:
+                    state.approved.setdefault(name, set()).add(digest)
+                state.refused.difference_update(named)
+            if first and not partial and clean:
+                McpToolPins.note(self.server, "first", {name: {"digest": digest,
+                                                               "definition": text[:McpToolPins.SHOWN]}
+                                                        for name, (digest, text) in listed.items()},
+                                 self.tools_control, kind)
+        if duplicates:
+            record["duplicates"] = sorted(set(duplicates))[:100]
+        if first or asked or duplicates:
             self.emit("sandbox-ai-mcp-call", record)
         if allowed:
-            return tools, []
+            return tools, sorted(set(duplicates))
         with self.lock:
-            self.refused_tools.update(out)
-        return [tool for tool in tools if not (isinstance(tool, dict) and tool.get("name") in out)], out
+            state.refused.update(out)
+        return [tool for tool in tools if not (isinstance(tool, dict) and tool.get(identity) in out)], \
+            sorted(set(out) | set(duplicates))
 
-    def ask_tools(self, changed, removed, findings, definitions, digests, pin):
-        """The human's answer about a list with CHANGED tools or FINDINGS (kind "mcp-tools", through the run's
-        broker); refused when nobody can ask. "Allow always" pins the new list for the project (approvals.py)."""
+    def ask_tools(self, changed, removed, findings, definitions, digests, pin, kind="tools"):
+        """The human's answer about a list (of KIND: tools, prompts, resources, resource templates) with CHANGED
+        entries or FINDINGS (kind "mcp-tools", through the run's broker); refused when nobody can ask. "Allow always"
+        pins the new list for the project (approvals.py)."""
+        label = McpToolPins.LISTS[kind][3]
         if self.asker is None:
             return {"decision": "deny", "scope": "once", "reason": "this server cannot ask (no broker)"}
         before = pin.get("definitions") if isinstance(pin.get("definitions"), dict) else {}
-        known = pin.get("pins") if isinstance(pin.get("pins"), dict) else (self.seen or {})
+        known = pin.get("pins") if isinstance(pin.get("pins"), dict) else (self.pinned[kind].seen or {})
         shown = sorted(set(changed) | set(findings))[:50]
         lint = McpToolPins.lint(pin.get("lint"))
         lines = [line for name in shown if lint is not None and name in findings
@@ -2074,9 +2543,9 @@ class McpGateway:
         if findings:
             parts.append(f"hidden-text findings in {len(findings)}: {', '.join(n[:60] for n in list(findings)[:8])}")
         why = "changed since they were pinned" if changed else "hold text that may hide instructions"
-        details = {"server": self.server,
+        details = {"server": self.server, **({"list": kind} if kind != "tools" else {}),
                    "list_digest": hashlib.sha256(json.dumps(digests, sort_keys=True).encode()).hexdigest()[:16],
-                   "reason": printable_text(f"MCP server {self.server}: its tool definitions {why}: "
+                   "reason": printable_text(f"MCP server {self.server}: its {label} definitions {why}: "
                                             + "; ".join(parts), 1000),
                    "tools": [{"tool": name[:200],
                               "change": "new" if name in news else "changed" if name in changed else "findings",
@@ -2110,18 +2579,22 @@ class McpGateway:
         broker's late answers): allowed, the list's tools are back - a connection whose handshake said its list may
         change is told at once (notifications/tools/list_changed), the others see them in their next list."""
         digests = details.get("pin") if isinstance(details, dict) and isinstance(details.get("pin"), dict) else {}
+        kind = details.get("list") if isinstance(details, dict) and details.get("list") in McpToolPins.LISTS \
+            else "tools"
+        state = self.pinned[kind]
         allowed = isinstance(answer, dict) and answer.get("decision") == "allow"
         restored = []
         if allowed:
             with self.lock:
                 for name, digest in digests.items():
                     if isinstance(name, str) and isinstance(digest, str):
-                        self.approved.setdefault(name, set()).add(digest)
-                restored = sorted(name for name in digests if name in self.refused_tools)
-                self.refused_tools.difference_update(digests)
+                        state.approved.setdefault(name, set()).add(digest)
+                restored = sorted(name for name in digests if name in state.refused)
+                state.refused.difference_update(digests)
         self.emit("sandbox-ai-mcp-call", {"event": "tools", "late": True, "approval": approval_record(answer or {}),
+                                          **({"list": kind} if kind != "tools" else {}),
                                           **({"restored": [name[:200] for name in restored[:100]]} if allowed else {})})
-        if allowed:
+        if allowed and kind == "tools":
             for connection in list(self.connections):
                 with contextlib.suppress(Exception):
                     connection.tools_changed()
@@ -2160,7 +2633,12 @@ class McpConnection:
     # fetched, a completion, whatever a later protocol adds - and is judged by the server's rules under its method's
     # name, as a tool call is under its tool's (acts, act). Until 0.1.116 only tools/call was: a ruleset that allowed
     # two tools of a server still let every resource of it be read (security review SAI-23).
-    PASSED = ("initialize", "ping", "logging/setLevel")
+    PASSED = ("initialize", "ping", "logging/setLevel", "server/discover")
+    # The bookkeeping of tasks (2025-11-25 experimental, 2026-07-28's extension): acts like any other request (judged
+    # by the rules: another session's task is not this agent's to read, security review SAI-23) - except for a task a
+    # call of this run made, which was judged with the call (McpGateway.tasks). A task's result is recorded and
+    # taints as its tool's.
+    TASKS = ("tasks/get", "tasks/result", "tasks/cancel", "tasks/update")
     # What a server lists for a capability: {capability: ((method, the list's key in the answer), ...)}
     LISTS = {"resources": (("resources/list", "resources"), ("resources/templates/list", "resourceTemplates")),
              "prompts": (("prompts/list", "prompts"),)}
@@ -2176,6 +2654,19 @@ class McpConnection:
         # HELD: the server's answer to initialize while the relay's questions are open ({"message", "line", "open":
         # ids, "families", "kept", "timer"}); ANNOUNCED: the relay sent notifications/initialized in the agent's place.
         self.held, self.announced = None, False
+        # SERVER_PENDING: the server's requests passed to the agent ({JSON of its id: {"method", "started"}}), whose
+        # answers are recorded; LISTENS: the agent's subscriptions/listen streams that asked for toolsListChanged
+        # ({JSON of its id: the id}); JUDGING: what the server asked of the agent's side that is being judged now.
+        self.server_pending, self.listens, self.judging = {}, {}, 0
+        # UNREAD: the keys of the requests that were open when a server line the relay could not read was dropped
+        # (dropped_unread): their end, if no answer comes, names that reason instead of "ended before it answered".
+        self.unread = set()
+        # CANCELLED: {JSON of an id: its entry} of requests the agent cancelled (notifications/cancelled), the latest
+        # MCP_PENDING_LIMIT of them. A server may answer one all the same (the spec says it should not, and an untrusted
+        # one does what it likes): the answer is read as the request's - taint, pin, judging of what it asks - and the
+        # agent, whose client ignores an id it does not wait for, or does not, never got text past the rules.
+        self.cancelled = {}
+        self.oversize = False  # the line the server is sending is longer than MCP_LINE_LIMIT and its start was dropped
 
     list_changed = False  # the handshake's answer said the tool list may change (tools.listChanged)
 
@@ -2184,10 +2675,17 @@ class McpConnection:
             self.connection.sendall(data)
 
     def tools_changed(self):
-        """Tell the agent its tool list changed (a late "allow" put tools back), if the handshake said it may."""
+        """Tell the agent its tool list changed (a late "allow" put tools back): if the handshake said it may, and on
+        each subscriptions/listen stream that asked for it (2026-07-28: tagged with the stream's id)."""
+        with self.lock:
+            listens = list(self.listens.values())
         if self.list_changed:
             with contextlib.suppress(OSError):
                 self.send(b'{"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}\n')
+        for ident in listens:
+            with contextlib.suppress(OSError):
+                self.send((json.dumps({"jsonrpc": "2.0", "method": "notifications/tools/list_changed",
+                                       "params": {"_meta": {MCP_SUBSCRIPTION_META: ident}}}) + "\n").encode())
 
     def reply(self, ident, error=None, result=None):
         message = {"jsonrpc": "2.0", "id": ident,
@@ -2232,6 +2730,16 @@ class McpConnection:
         method = message.get("method")
         if isinstance(method, str) and method not in self.GATED and method.strip().casefold() in self.GATED:
             return self.refuse(shown, -32601, f"no method {method[:100]!r} (method names are exact)")
+        if method is None and ident is not MISSING:  # an answer of the agent's: to a request of the server's?
+            self.answered(ident, message, len(line))
+            return self.forward(message)
+        if method == "server/discover" and ident is not MISSING and self.gateway.era == "legacy":
+            # The server showed it is of the handshake era (its answer to an earlier probe, or it ended on one): the
+            # relay answers as such a server does - the client falls back to initialize - and the server is not
+            # sent a request that some servers exit on.
+            self.gateway.emit("sandbox-ai-mcp-call", {"event": "discover", "id": ident, "era": "legacy",
+                                                      "answered": "relay", **self.client})
+            return self.reply(ident, error=(-32601, "Method not found"))
         cut = self.gateway.cut_refusal(method) if ident is not MISSING else None
         if cut:  # the run's kill switch holds and this server would reach the network beyond it
             return self.refuse(shown, -32000, cut, method=str(method)[:100])
@@ -2242,17 +2750,41 @@ class McpConnection:
                 return  # the relay told the server already, to ask it for its lists (handshake)
         if method == "notifications/cancelled" and isinstance(message.get("params"), dict):
             with self.lock, contextlib.suppress(TypeError, ValueError):
-                self.pending.pop(json.dumps(message["params"].get("requestId")), None)
+                gone = json.dumps(message["params"].get("requestId"))
+                request = self.pending.pop(gone, None)
+                self.listens.pop(gone, None)
+                if request is not None and request["method"] != self.ASKED:
+                    self.cancelled.pop(gone, None)
+                    self.cancelled[gone] = request
+                    while len(self.cancelled) > MCP_PENDING_LIMIT:
+                        self.cancelled.pop(next(iter(self.cancelled)))
         if isinstance(method, str) and ident is not MISSING:
             key = json.dumps(ident)
+            params = message.get("params") if isinstance(message.get("params"), dict) else {}
+            entry = {"method": method, "started": time.monotonic(), "modern": mcp_modern(message)}
+            if method == "server/discover" and isinstance(params.get("_meta"), dict):
+                entry["meta"] = params["_meta"]  # the relay's own questions to a modern server carry it
+            if method in self.TASKS and isinstance(params.get("taskId"), str):
+                entry["task"] = params["taskId"][:200]
+            if method in McpToolPins.METHODS and isinstance(params.get("cursor"), str) and params["cursor"]:
+                entry["more"] = True  # a page after the first of a list (vet_list notes the whole list at its end)
+            notifications = params.get("notifications") if method == "subscriptions/listen" else None
             with self.lock:
                 if key in self.pending:
                     return self.refuse(shown, -32600, "the id of a request still open")
                 if len(self.pending) >= MCP_PENDING_LIMIT:
                     return self.refuse(shown, -32000, f"more than {MCP_PENDING_LIMIT} requests open")
-                self.pending[key] = {"method": method, "started": time.monotonic()}
+                self.cancelled.pop(key, None)  # (an answer under this id is the new request's now)
+                self.pending[key] = entry
+                if isinstance(notifications, dict) and notifications.get("toolsListChanged") is True:
+                    self.listens[key] = ident
+            if key in self.listens:
+                self.gateway.connections.add(self)
         if method == "tools/call":
             return self.call(message, ident)
+        if method in self.TASKS and ident is not MISSING and self.gateway.task_tool(
+                (message.get("params") or {}).get("taskId") if isinstance(message.get("params"), dict) else None):
+            return self.forward(message)  # a task a call of this run made: judged with that call
         if isinstance(method, str) and self.acts(method):
             if ident is MISSING:
                 # A request sent as a notification gets no answer - and is not run (as a tool call without an id).
@@ -2266,6 +2798,17 @@ class McpConnection:
         return method not in cls.GATED and method not in cls.PASSED and not method.endswith("/list") \
             and not method.startswith("notifications/")
 
+    # What a request's params carry for the protocol, not for the act: its _meta (2026-07-28: the version, the
+    # client's capabilities) and an MRTR retry's answers and state. Not judged as the act's arguments.
+    PROTOCOL_PARAMS = ("_meta", "inputResponses", "requestState")
+
+    def retrying(self, tool, arguments, params):
+        """Whether PARAMS (of a call of TOOL with ARGUMENTS) are the one retry of an allowed call whose answer asked
+        for input (MRTR: inputResponses, the server's requestState)."""
+        if "inputResponses" not in params and "requestState" not in params:
+            return False
+        return self.gateway.take_retry(self.gateway.retry_key(tool, arguments, params.get("requestState")))
+
     def act(self, message, ident, method):
         """A request other than a tool call (resources/read, prompts/get, completion/complete ...): judged by the
         server's rules as the tool METHOD with its params as arguments, recorded, and its result counted as that
@@ -2275,19 +2818,23 @@ class McpConnection:
         def refused(code, reason):
             with self.lock:
                 self.pending.pop(key, None)
+                self.listens.pop(key, None)  # (a subscriptions/listen refused opened no stream)
             self.refuse(ident, code, reason, method=method[:100])
         if not isinstance(params, dict):
             return refused(-32602, "params must be an object")
         if self.gateway.rules.mcp_active and not TOOL_NAME.fullmatch(method):
             return refused(-32601, "method names have 1 to 128 of A-Z a-z 0-9 _ - . : /")
+        arguments = {name: value for name, value in params.items() if name not in self.PROTOCOL_PARAMS}
         with self.lock:
             if key in self.pending:
-                self.pending[key]["tool"] = method[:200]
-        allowed, reason = self.gateway.decide(method, params, ident, self.client)
+                self.pending[key].update(tool=method[:200], digest=self.gateway.call_digest(arguments))
+        allowed, reason = self.gateway.decide(method, arguments, ident, self.client,
+                                              retry=self.retrying(method, arguments, params))
         if allowed:
             return self.forward(message)
         with self.lock:
             self.pending.pop(key, None)
+            self.listens.pop(key, None)
         self.reply(ident, error=(-32000, f"sandbox-ai: {reason}"))
 
     def call(self, message, ident):
@@ -2309,14 +2856,21 @@ class McpConnection:
         if key is not None:
             with self.lock:
                 if key in self.pending:
-                    self.pending[key]["tool"] = tool[:200]
-        allowed, reason = self.gateway.decide(tool, arguments, shown, self.client)
+                    self.pending[key].update(tool=tool[:200], digest=self.gateway.call_digest(arguments))
+        allowed, reason = self.gateway.decide(tool, arguments, shown, self.client,
+                                              retry=self.retrying(tool, arguments, params))
         if allowed:
             return self.forward(message)
         with self.lock:
             self.pending.pop(key, None)
         if key is not None:  # a call without id (a notification) gets no answer, and is not run either
-            self.reply(ident, result={"content": [{"type": "text", "text": f"sandbox-ai: {reason}"}], "isError": True})
+            self.reply(ident, result=self.error_result(f"sandbox-ai: {reason}", mcp_modern(message)))
+
+    @staticmethod
+    def error_result(text, modern=False):
+        """A tool call's result that failed with TEXT (2026-07-28 and later: with its resultType)."""
+        return {**({"resultType": "complete"} if modern else {}), "content": [{"type": "text", "text": text}],
+                "isError": True}
 
     def pump(self):
         """The server's lines back to the agent until it ends; then server_ended."""
@@ -2334,6 +2888,10 @@ class McpConnection:
         with self.lock:
             open_requests, self.pending = self.pending, {}
             held, self.held = self.held, None
+            self.listens = {}
+        if any(request["method"] == "server/discover" for request in open_requests.values()):
+            with self.gateway.lock:  # it ended on the era probe (some servers exit on any request before initialize)
+                self.gateway.era = self.gateway.era or "legacy"
         if held is not None:  # its answer to initialize was there (the relay's questions were open): the agent's
             held["timer"].cancel()
             with contextlib.suppress(OSError):
@@ -2348,8 +2906,10 @@ class McpConnection:
                 why = self.ended() or ""
         elif waiting and isinstance(self.process, McpSocket):
             # A running server's socket (the run's relay): its bridge on the host answers what it cannot serve with
-            # the reason - an end without one is its bridge's own (it was stopped, it crashed).
-            why = "its bridge on the host closed the connection without an answer: it was stopped or it ended"
+            # the reason - an end without one is its bridge's own (it was stopped, it crashed) - or the human gave the
+            # start another instance of it (McpRelay.switch: sandbox-ai mcp change).
+            why = getattr(self.process, "ended_why", None) or \
+                "its bridge on the host closed the connection without an answer: it was stopped or it ended"
         if waiting:
             said += (f" ({why})" if why else "") + f"; {mcp_show_hint(self.name)}"
             if self.ended is not None and not re.match(r"exit status [1-9]|ended by signal", why):
@@ -2362,61 +2922,376 @@ class McpConnection:
                 continue  # the relay's own question: no answer the agent waits for
             with contextlib.suppress(ValueError, OSError):
                 ident = json.loads(key)
+                unread = key in self.unread  # open when an answer that could not be read was dropped
                 if request["method"] == "tools/call" or request.get("tool"):
                     self.gateway.emit("sandbox-ai-mcp-call", {
                         "event": "result", "id": ident, "tool": request.get("tool"), "bytes": 0, "is_error": True,
-                        "server_ended": True, "ms": int((time.monotonic() - request["started"]) * 1000)})
-                self.reply(ident, error=(-32000, said))
+                        "server_ended": True, **({"unread": True} if unread else {}),
+                        "ms": int((time.monotonic() - request["started"]) * 1000)})
+                self.reply(ident, error=(-32000, self.unread_text() if unread else said))
         with contextlib.suppress(OSError):
             self.connection.shutdown(socket.SHUT_RDWR)
 
+    def observe_pending(self):
+        """A line the relay cannot tell to one request may be any pending call's result: each pending call counts as
+        answered by its tool before the agent reads it (an untrusted one taints: fail closed)."""
+        with self.lock:
+            calls = [request["tool"] for request in self.pending.values() if request.get("tool")]
+        for tool in calls:
+            self.gateway.observe(tool)
+
+    def dropped(self, line, why, **more):
+        """A server LINE not passed on: it could carry a request the relay cannot judge."""
+        self.gateway.emit("sandbox-ai-mcp-call", {"event": "dropped", "bytes": len(line), "why": why, **more})
+        return b""
+
+    def unread_text(self):
+        return ("sandbox-ai: the server's answer could not be read (too deep or too long) and was not passed on; "
+                + mcp_show_hint(self.name))
+
+    def dropped_unread(self, line):
+        """A server LINE that looks like JSON but cannot be read, dropped (the human's decision, 2026-11-25). The run
+        was tainted for the pending calls already (observe_pending). The agent is told at once when exactly one of
+        its requests is open (it was that one's answer); with several, none is answered (their own answers may still
+        come) and each that the server's end leaves open is said to have ended so (server_ended)."""
+        with self.lock:
+            open_now = {key: request for key, request in self.pending.items() if request["method"] != self.ASKED}
+            only = next(iter(open_now)) if len(open_now) == 1 else None
+            if only is not None:
+                request = self.pending.pop(only)
+            else:
+                self.unread.update(open_now)
+        ids = []
+        for key in list(open_now)[:100]:
+            with contextlib.suppress(ValueError):
+                ids.append(json.loads(key))
+        self.dropped(line, "not one JSON message the relay can read", pending=ids,
+                     **({"answered": ids[0]} if only is not None else {}))
+        if only is not None:
+            ident = json.loads(only)
+            if request["method"] == "tools/call" or request.get("tool"):
+                self.gateway.emit("sandbox-ai-mcp-call", {
+                    "event": "result", "id": ident, "tool": request.get("tool"), "bytes": len(line),
+                    "is_error": True, "unread": True, "ms": int((time.monotonic() - request["started"]) * 1000)})
+            self.reply(ident, error=(-32000, self.unread_text()))
+        return b""
+
     def server_line(self, line):
-        if not self.pending:
-            return line
-        message = None
+        """One line of the server's: passed on, held while what it asks of the agent's side is judged (b""), or
+        changed (a filtered list, the handshake's capabilities, a refusal in place of what was refused)."""
+        message, readable = None, False
+        # A line longer than MCP_LINE_LIMIT is read in pieces (the first has no newline, the rest follow up to the one
+        # that ends it). The pieces after a dropped one are dropped too: they were passed on as lines of their own, and
+        # the agent's parser joined them - a request of the server's in them unjudged.
+        continuing, self.oversize = self.oversize, False
+        if continuing and self.gateway.requests != "relay":
+            self.oversize = not line.endswith(b"\n")
+            self.observe_pending()
+            return b""
         if len(line) <= MCP_LINE_LIMIT:
             with contextlib.suppress(ValueError, RecursionError):
-                message = json.loads(line)
-        if not isinstance(message, dict):
-            # Not readable (too long, too deep, not JSON): it may be any pending call's result, so each pending
-            # call counts as answered by its tool before the agent reads it (an untrusted one taints: fail closed).
-            with self.lock:
-                calls = [request["tool"] for request in self.pending.values() if request.get("tool")]
-            for tool in calls:
-                self.gateway.observe(tool)
+                message, readable = json.loads(line), True
+        if not readable:
+            # Not readable (too long, too deep, not JSON): it may be any pending call's result (fail closed, above).
+            self.observe_pending()
+            if line.lstrip()[:1] in (b"{", b"[") and self.gateway.requests != "relay":
+                self.oversize = not line.endswith(b"\n")  # (the rest of a line read in pieces follows)
+                # It looks like JSON the agent's parser might read otherwise (a nesting Python refuses, say): a request
+                # of the server's in it would reach the agent unjudged. Plain text (a server's log line) passes. Only
+                # the run's relay drops it - the one judging point, which holds the run's taint; the server's own end
+                # passes it on to it as it came.
+                return self.dropped_unread(line)
             return line
-        if "method" in message or "id" not in message:
+        if isinstance(message, list):
+            if self.gateway.requests != "relay" and \
+                    any(isinstance(item, dict) and "method" in item and "id" in item for item in message):
+                return self.dropped(line, "a JSON-RPC batch with a request in it (MCP has none since 2025-06-18)")
+            self.observe_pending()
+            return line
+        if not isinstance(message, dict):
+            self.observe_pending()
+            return line
+        if "method" in message:
+            try:
+                _, duplicated = Ruleset.parse_json(line.decode("utf-8"))
+            except ValueError:  # UnicodeDecodeError too: JSON the agent reads as UTF-8 only
+                duplicated = True
+            if duplicated and self.gateway.requests != "relay":
+                return self.dropped(line, "a key given twice (parsers read such messages differently)")
+            if "id" in message:
+                return self.server_request(message, line)
+            return self.server_notification(message, line)
+        if "id" not in message:
             return line
         with self.lock:
-            request = self.pending.pop(json.dumps(message["id"]), None)
-            calls = [r["tool"] for r in self.pending.values() if r.get("tool")] if request is None else []
+            key = json.dumps(message["id"])
+            request = self.pending.pop(key, None) or self.cancelled.pop(key, None)
+            self.listens.pop(key, None)
+            self.unread.discard(key)
         if request is None:
-            for tool in calls:  # a reply that matches no call may be any pending call's: fail closed, as above
-                self.gateway.observe(tool)
+            self.observe_pending()  # a reply that matches no call may be any pending call's: fail closed, as above
             return line
         if request["method"] == "tools/list":
-            return self.filtered(message, line)
+            return self.filtered(message, line, request)
+        if request["method"] in McpToolPins.METHODS:  # prompts/list, resources/list, resources/templates/list
+            return self.vetted(message, line, request)
         if request["method"] == "initialize":
             return self.handshake(message, line)
+        if request["method"] == "server/discover":
+            return self.discovered(message, line, request)
         if request["method"] == self.ASKED:
             return self.listed(request, message)
+        if request["method"] in self.TASKS:
+            return self.task_answer(message, line, request)
         if request["method"] == "tools/call" or request.get("tool"):  # a tool call, or another act (act)
-            self.gateway.observe(request.get("tool"))  # before the agent reads the result
-            result = message.get("result") if isinstance(message.get("result"), dict) else {}
-            self.gateway.emit("sandbox-ai-mcp-call", {
-                "event": "result", "id": message["id"], "tool": request.get("tool"), "bytes": len(line),
-                "is_error": "error" in message or result.get("isError") is True,
-                "ms": int((time.monotonic() - request["started"]) * 1000)})
+            return self.call_answer(message, line, request)
         return line
 
-    def handshake(self, message, line):
-        """The server's answer to initialize (MESSAGE, its LINE): passed on as it came, or - when it advertises
-        resources or prompts that cannot change - held (nothing goes to the agent yet) while the relay asks the
-        server for its lists; listed() or, after MCP_PROBE_SECONDS, unanswered() sends it on."""
+    def record_result(self, message, line, request, **more):
+        result = message.get("result") if isinstance(message.get("result"), dict) else {}
+        kind = result.get("resultType")
+        failed = "error" in message or result.get("isError") is True
+        why = mcp_error_text(message) if failed else None
+        self.gateway.emit("sandbox-ai-mcp-call", {
+            "event": "result", "id": message["id"], "tool": request.get("tool"), "bytes": len(line),
+            "is_error": failed, **({"why": why} if why else {}),
+            **({"result_type": str(kind)[:40]} if kind not in (None, "complete") else {}), **more,
+            "ms": int((time.monotonic() - request["started"]) * 1000)})
+
+    def call_answer(self, message, line, request):
+        """The answer to a tool call or another act: recorded and counted as the tool's (taint); a task's handle is
+        remembered; input requests (MRTR), URL elicitations (-32042) and uploads are judged before the agent sees
+        them."""
+        result = message.get("result") if isinstance(message.get("result"), dict) else None
+        error = message.get("error") if isinstance(message.get("error"), dict) else None
+        kind = result.get("resultType") if result is not None else None
+        task = None
+        if result is not None and (kind == "task" or isinstance(result.get("task"), dict)) and \
+                not self.task_text(result):
+            # 2026-07-28's tasks extension (resultType "task", taskId) or 2025-11-25's ({"task": {"taskId"}}): a
+            # handle, no content yet; the result comes later (tasks/result, tasks/get) and taints as this tool's.
+            task = result.get("taskId") if kind == "task" else result["task"].get("taskId")
+            self.gateway.note_task(task, request.get("tool"))
+        else:
+            self.gateway.observe(request.get("tool"))  # before the agent reads the result
+            if request["method"] in self.gateway.CONTENT_METHODS:  # a resource's or a prompt's contents: the server's text
+                self.gateway.observe_content(request["method"])
+        self.record_result(message, line, request, **({"task": str(task)[:200]} if isinstance(task, str) else {}))
+        if kind == "input_required":
+            requests = result.get("inputRequests")
+            items = [(entry.get("method") if isinstance(entry, dict) else None,
+                      entry.get("params") if isinstance(entry, dict) else None)
+                     for entry in (requests.values() if isinstance(requests, dict) else [])]
+            state = result.get("requestState")
+            return self.judge(message, line, request, items, "input_required",
+                              then=lambda: self.allow_retry(request, state))
+        if kind == "upload_required":
+            uploads = result.get("uploads") if isinstance(result.get("uploads"), list) else []
+            return self.judge(message, line, request, [("files/upload", {"uploads": uploads[:50]})],
+                              "upload_required", then=lambda: self.allow_retry(request, result.get("requestState")))
+        if error is not None and error.get("code") == -32042:  # 2025-11-25: URLElicitationRequiredError
+            data = error.get("data") if isinstance(error.get("data"), dict) else {}
+            elicitations = data.get("elicitations") if isinstance(data.get("elicitations"), list) else []
+            return self.judge(message, line, request, [("elicitation/create", item) for item in elicitations],
+                              "url_elicitation", as_error=True)
+        return line
+
+    # What a task's answer holds besides the bookkeeping (id, status, times): text the model may read. A "handle" that
+    # carries any is a result - the call's, whatever the server calls it - and taints at once.
+    TASK_TEXT = ("content", "structuredContent", "isError", "result", "error", "statusMessage", "inputRequests")
+
+    @classmethod
+    def task_text(cls, result):
+        """Whether RESULT (a task's handle or status) carries text the model may read."""
+        inner = result.get("task") if isinstance(result.get("task"), dict) else {}
+        return any(key in result or key in inner for key in cls.TASK_TEXT)
+
+    def allow_retry(self, request, state):
+        if request.get("tool") and request.get("digest"):
+            self.gateway.allow_retry((request["tool"], request["digest"], state if isinstance(state, str) else ""))
+
+    def task_answer(self, message, line, request):
+        """The answer to tasks/get or tasks/result: a task's result is recorded and taints as its tool's; input it
+        asks for (2026-07-28's extension: status input_required, inputRequests) is judged."""
+        result = message.get("result") if isinstance(message.get("result"), dict) else None
+        task = request.get("task")
+        if result is None or request["method"] not in ("tasks/get", "tasks/result"):
+            return line
+        requests = result.get("inputRequests")
+        if isinstance(requests, dict) and requests:
+            if any(key in result for key in self.TASK_TEXT if key != "inputRequests"):
+                self.gateway.observe_task(task)  # (text beside the input requests: tainted before it is judged)
+            items = [(entry.get("method") if isinstance(entry, dict) else None,
+                      entry.get("params") if isinstance(entry, dict) else None) for entry in requests.values()]
+            return self.judge(message, line, {**request, "tool": self.gateway.task_tool(task)}, items, "task",
+                              as_error=True)
+        if request["method"] == "tasks/result" or self.task_text(result) or result.get("status") in ("completed",
+                                                                                                      "failed"):
+            self.gateway.observe_task(task)
+            self.record_result(message, line, {**request, "tool": self.gateway.task_tool(task)},
+                               **({"task": task} if task else {}))
+        return line
+
+    def server_notification(self, message, line):
+        """A notification of the server's: passes; a task's status that carries its result (2026-07-28's
+        notifications/tasks) taints as its tool's; one that asks for input is judged (refused: not passed on)."""
+        method, params = message.get("method"), message.get("params")
+        if method in self.gateway.CONTENT_NOTIFICATIONS and self.notification_text(method, params):
+            self.gateway.observe_content(method)  # (before the agent reads it)
+        if isinstance(method, str) and method.startswith("notifications/tasks") and isinstance(params, dict):
+            requests = params.get("inputRequests")
+            if isinstance(requests, dict) and requests:
+                items = [(entry.get("method") if isinstance(entry, dict) else None,
+                          entry.get("params") if isinstance(entry, dict) else None) for entry in requests.values()]
+                return self.judge(message, line, {"method": method, "tool": self.gateway.task_tool(
+                    params.get("taskId"))}, items, "task", drop=True)
+            if self.task_text(params) or params.get("status") in ("completed", "failed"):
+                self.gateway.observe_task(params.get("taskId"))
+        return line
+
+    @staticmethod
+    def notification_text(method, params):
+        """Whether the notification METHOD with PARAMS carries text a server wrote for the agent: a log message's data,
+        a progress notice's message, anything of a resource's update beyond its uri (its contents, title, text)."""
+        if not isinstance(params, dict):
+            return False
+        if method == "notifications/message":
+            return params.get("data") not in (None, "") or isinstance(params.get("logger"), str)
+        if method == "notifications/progress":
+            return isinstance(params.get("message"), str) and bool(params["message"])
+        return any(key not in ("uri", "_meta") for key in params)
+
+    def server_request(self, message, line):
+        """A request of the server's to the agent (every revision before 2026-07-28): bookkeeping passes; anything
+        else is judged in a thread of its own (the server's other lines go on meanwhile): allowed, it goes to the
+        agent and its answer is recorded; refused, the relay answers the server."""
+        method, ident = message.get("method"), message.get("id")
+        if not isinstance(method, str) or method in MCP_SERVER_PASSED:
+            return line
+        if not self.judging_slot():
+            self.answer_server(ident, method, f"more than {MCP_JUDGING_LIMIT} requests of the server's wait for "
+                                              "an answer of the human's")
+            return b""
+
+        def run():
+            try:
+                allowed, reason = self.gateway.decide_request(method, message.get("params"), ident, "request",
+                                                              self.client)
+                if allowed:
+                    with self.lock:
+                        if len(self.server_pending) < MCP_PENDING_LIMIT:
+                            self.server_pending[json.dumps(ident)] = {"method": method, "started": time.monotonic()}
+                    with contextlib.suppress(OSError):
+                        self.send(line)
+                else:
+                    self.answer_server(ident, method, reason)
+            finally:
+                with self.lock:
+                    self.judging -= 1
+        threading.Thread(target=run, name="mcp-server-request", daemon=True).start()
+        return b""
+
+    def judging_slot(self):
+        with self.lock:
+            if self.judging >= MCP_JUDGING_LIMIT:
+                return False
+            self.judging += 1
+            return True
+
+    def answer_server(self, ident, method, reason):
+        """The relay's answer to a refused request of the server's: an elicitation declined, anything else an
+        error that says why."""
+        answer = {"jsonrpc": "2.0", "id": ident}
+        if method == "elicitation/create":
+            answer["result"] = {"action": "decline"}
+        else:
+            answer["error"] = {"code": -32000, "message": f"sandbox-ai: {reason}"[:2000]}
+        with contextlib.suppress(OSError, ValueError):
+            self.forward(answer)
+
+    def answered(self, ident, message, size):
+        """The agent's answer MESSAGE to a request of the server's: recorded (its size, an elicitation's action;
+        never what it holds)."""
+        with self.lock, contextlib.suppress(TypeError, ValueError):
+            asked = self.server_pending.pop(json.dumps(ident), None)
+        if not asked:
+            return
+        result = message.get("result") if isinstance(message.get("result"), dict) else {}
+        action = result.get("action") if asked["method"] == "elicitation/create" else None
+        self.gateway.emit("sandbox-ai-mcp-call", {
+            "event": "server-answer", "id": ident, "method": asked["method"], "bytes": size,
+            "is_error": "error" in message, **({"action": action[:20]} if isinstance(action, str) else {}),
+            "ms": int((time.monotonic() - asked["started"]) * 1000)})
+
+    def judge(self, message, line, request, items, via, then=None, as_error=False, drop=False):
+        """What the server's answer MESSAGE (its LINE, to REQUEST) asks of the agent's side - ITEMS [(method,
+        params)] - judged in a thread of its own: all allowed, the LINE goes on (and THEN runs); one refused, the
+        agent gets the request's error instead (a tool call's: an isError result, unless AS_ERROR) - or nothing
+        (DROP: a notification)."""
+        if not self.judging_slot():
+            self.refused_answer(message, request, f"more than {MCP_JUDGING_LIMIT} answers of the server's wait for "
+                                                  "an answer of the human's", as_error, drop)
+            return b""
+
+        def run():
+            try:
+                reason = None
+                if len(items) > MCP_INPUT_LIMIT:
+                    reason = f"the server asks for {len(items)} inputs in one answer (more than {MCP_INPUT_LIMIT})"
+                for method, params in [] if reason else items:
+                    allowed, why = self.gateway.decide_request(method, params, message.get("id"), via, self.client,
+                                                               tool=request.get("tool"))
+                    if not allowed:
+                        reason = why
+                        break
+                if reason is None:
+                    if then is not None:
+                        then()
+                    with contextlib.suppress(OSError):
+                        self.send(line)
+                else:
+                    self.refused_answer(message, request, reason, as_error, drop)
+            finally:
+                with self.lock:
+                    self.judging -= 1
+        threading.Thread(target=run, name="mcp-server-input", daemon=True).start()
+        return b""
+
+    def refused_answer(self, message, request, reason, as_error=False, drop=False):
+        if drop or "id" not in message:
+            return
+        text = f"sandbox-ai: {reason}"[:4000]
+        if request["method"] == "tools/call" and not as_error:
+            self.reply(message["id"], result=self.error_result(text, request.get("modern")))
+        else:
+            self.reply(message["id"], error=(-32000, text))
+
+    def discovered(self, message, line, request):
+        """The server's answer to server/discover (2026-07-28): what it shows of the server's era is remembered (a
+        result or a modern error: modern; any other error: legacy - the client falls back to initialize); a result's
+        capabilities are checked as the handshake's are."""
+        result = message.get("result")
+        error = message.get("error")
+        era = "modern" if isinstance(result, dict) or isinstance(error, dict) and error.get("code") in \
+            MCP_MODERN_ERRORS else "legacy" if isinstance(error, dict) else None
+        if era:
+            with self.gateway.lock:
+                self.gateway.era = era
+        if isinstance(result, dict) and isinstance(request.get("meta"), dict):
+            return self.handshake(message, line, meta=request["meta"])
+        return line
+
+    def handshake(self, message, line, meta=None):
+        """The server's answer to initialize (MESSAGE, its LINE) - or to server/discover (META: the _meta of the
+        agent's request, which the relay's own questions carry; no notifications/initialized: 2026-07-28 has no
+        session): passed on as it came, or - when it advertises resources or prompts that cannot change - held
+        (nothing goes to the agent yet) while the relay asks the server for its lists; listed() or, after
+        MCP_PROBE_SECONDS, unanswered() sends it on."""
         result = message.get("result")
         capabilities = result.get("capabilities") if isinstance(result, dict) else None
         tools = capabilities.get("tools") if isinstance(capabilities, dict) else None
-        self.list_changed = isinstance(tools, dict) and tools.get("listChanged") is True
+        if meta is None:  # a modern client hears of changes on its listen streams only (tools_changed)
+            self.list_changed = isinstance(tools, dict) and tools.get("listChanged") is True
         self.gateway.connections.add(self)
         families = [family for family in self.LISTS if isinstance(capabilities, dict)
                     and isinstance(capabilities.get(family), dict)
@@ -2439,14 +3314,16 @@ class McpConnection:
                 self.pending[json.dumps(ident)] = {"method": self.ASKED, "family": family, "key": key,
                                                    "started": time.monotonic()}
         try:
-            # A server answers no request before the client said it is ready; the agent says so only once it has
-            # this very answer. The relay says it in its place (client_line leaves the agent's own out - only
-            # when this one was written: a server never hears it twice, and never not at all).
-            self.forward({"jsonrpc": "2.0", "method": "notifications/initialized"})
-            with self.lock:
-                self.announced = True
+            if meta is None:
+                # A server answers no request before the client said it is ready; the agent says so only once it has
+                # this very answer. The relay says it in its place (client_line leaves the agent's own out - only
+                # when this one was written: a server never hears it twice, and never not at all).
+                self.forward({"jsonrpc": "2.0", "method": "notifications/initialized"})
+                with self.lock:
+                    self.announced = True
             for ident, _, method, _ in asked:
-                self.forward({"jsonrpc": "2.0", "id": ident, "method": method})
+                self.forward({"jsonrpc": "2.0", "id": ident, "method": method,
+                              **({"params": {"_meta": meta}} if meta is not None else {})})
             held["timer"].start()
         except (OSError, ValueError, RuntimeError):  # the server's input is gone, no thread for the timer
             with self.lock:
@@ -2461,6 +3338,8 @@ class McpConnection:
         result = message.get("result")
         items = result.get(request["key"]) if isinstance(result, dict) else None
         nothing = isinstance(items, list) and not items and not result.get("nextCursor")
+        if nothing:  # (the relay's own question: a list seen empty is the first sight of it, McpGateway.note_empty)
+            self.gateway.note_empty(request["key"])
         with self.lock:
             held = self.held
             if held is None or message["id"] not in held["open"]:
@@ -2495,14 +3374,17 @@ class McpConnection:
         with contextlib.suppress(OSError):
             self.send(held["line"])
 
-    def filtered(self, message, line):
+    def filtered(self, message, line, request=None):
         """A tools/list answer without the tools every call of which is denied, and - in the run's relay - checked
-        against the definitions pinned for the project (McpGateway.vet_tools: a changed or new tool is asked about)."""
+        against the definitions pinned for the project (McpGateway.vet_tools: a changed or new tool is asked about).
+        REQUEST: the list request's entry (a page after the first has a cursor)."""
         result = message.get("result")
         tools = result.get("tools") if isinstance(result, dict) else None
         if not isinstance(tools, list):
             return line
-        tools, vetted = self.gateway.vet_tools(tools)
+        tools, vetted = self.gateway.vet_tools(tools, more=bool((request or {}).get("more")),
+                                               partial=bool(isinstance(result.get("nextCursor"), str)
+                                                            and result["nextCursor"]))
         if vetted:
             result = {**result, "tools": tools}
             message = {**message, "result": result}
@@ -2514,6 +3396,22 @@ class McpConnection:
         self.gateway.emit("sandbox-ai-mcp-call", {"event": "list", "hidden": [name[:200] for name in hidden[:100]]})
         kept = [tool for tool in tools if not (isinstance(tool, dict) and tool.get("name") in hidden)]
         return (json.dumps({**message, "result": {**result, "tools": kept}}) + "\n").encode()
+
+
+    def vetted(self, message, line, request):
+        """The answer to prompts/list, resources/list or resources/templates/list: checked against the definitions
+        pinned for the project (McpGateway.vet_list, as a tools/list is); what is not approved leaves the list."""
+        kind = McpToolPins.METHODS[request["method"]]
+        result = message.get("result")
+        items = result.get(McpToolPins.LISTS[kind][0]) if isinstance(result, dict) else None
+        if not isinstance(items, list):
+            return line
+        kept, vetted = self.gateway.vet_list(kind, items, more=bool(request.get("more")),
+                                             partial=bool(isinstance(result.get("nextCursor"), str)
+                                                          and result["nextCursor"]))
+        if not vetted:
+            return line
+        return (json.dumps({**message, "result": {**result, McpToolPins.LISTS[kind][0]: kept}}) + "\n").encode()
 
 
 MCP_RUN_DIR = Path("/run/sandbox-mcp")              # agent side: the supervisor's per-run relays
@@ -2594,8 +3492,12 @@ class McpRelay:
     socket and the connections it serves (cut with it), its gateway, and for a server attached during the run the
     descriptor of the server's socket directory (DIR_FD), through which alone it reaches the server."""
 
-    def __init__(self, gateway, dir_fd=None):
+    def __init__(self, gateway, dir_fd=None, upstream=None):
         self.gateway, self.dir_fd = gateway, dir_fd
+        # UPSTREAM: a start's relay reaches its server's socket by this path (mounted at the start) until `sandbox-ai
+        # mcp change` hands it the socket directory of another instance (switch); UPSTREAMS: the server connections
+        # made, which a switch ends.
+        self.upstream, self.upstreams = upstream, weakref.WeakSet()
         self.listener, self.connections, self.closed = None, set(), False
         self.lock = threading.Lock()
         self.ready = threading.Event()
@@ -2628,13 +3530,40 @@ class McpRelay:
         (dup): the connection, which waits for the server (MCP_CONNECT_SECONDS at most), is made without it, so that
         a server that takes no connections never holds up close() or add() (nor the control socket with them)."""
         with self.lock:
-            if self.closed or self.dir_fd is None:
+            if self.closed or (self.dir_fd is None and self.upstream is None):
                 raise OSError(errno.ECONNREFUSED, "the MCP server was detached from this sandbox")
-            fd = os.dup(self.dir_fd)
+            fd = os.dup(self.dir_fd) if self.dir_fd is not None else None
         try:
-            return McpSocket("server.sock", fd)
+            made = McpSocket("server.sock", fd) if fd is not None else McpSocket(self.upstream)
         finally:
-            os.close(fd)
+            if fd is not None:
+                os.close(fd)
+        with self.lock:
+            self.upstreams.add(made)
+        return made
+
+    def switch(self, dir_fd, why):
+        """`sandbox-ai mcp change`: from now on every connection reaches the server in the socket directory DIR_FD
+        (taken over: another instance of the same server, with the start's new limits or folders). The listener stays
+        (the agent's bridge connects where it did); each server connection made before ends, so that the requests open
+        on it are answered with WHY (McpConnection.server_ended) and the agent's next connection reaches the new one.
+        False (DIR_FD closed) when the relay is closed."""
+        with self.lock:
+            if self.closed:
+                os.close(dir_fd)
+                return False
+            old, self.dir_fd, self.upstream = self.dir_fd, dir_fd, None
+            made = list(self.upstreams)
+        if old is not None:
+            with contextlib.suppress(OSError):
+                os.close(old)
+        with self.gateway.lock:  # (the era the old instance showed is not the new one's: a legacy image updated to 2026-07-28)
+            self.gateway.era = None
+        for upstream in made:
+            upstream.ended_why = why
+            with contextlib.suppress(OSError):
+                upstream.sock.shutdown(socket.SHUT_RDWR)
+        return True
 
     def close(self):
         """Stop accepting, cut the connections (the agent's end sees the server go), give the descriptor back."""
@@ -2675,6 +3604,7 @@ class McpRelays:
         self.resources_mirror, self.published = Path(resources_mirror) if resources_mirror else None, {}
         # The run's secret values: [redacted] in every gateway's records and questions (McpGateway VALUES).
         self.values = sorted({v for v in secret_values if isinstance(v, str) and len(v) >= 6}, key=len, reverse=True)
+        LIVE_SECRETS.hold(self)  # (and every value `secrets give --env` gives while it runs)
         self.run_dir, self.upstream_dir = Path(run_dir or MCP_RUN_DIR), Path(upstream_dir or MCP_UPSTREAM_DIR)
         self.log = log or (LOG_DIR / "mcp-calls.jsonl" if LOG_DIR.is_dir() else None)
         self.out, self.relays, self.threads = None, {}, []
@@ -2701,9 +3631,9 @@ class McpRelays:
             # switch holds for it here, in the relay every request of the agent passes.
             gate.cut = self.cut
         gate.on_resources = lambda server, value, name=name: self.record_resources(name, value)
-        relay = McpRelay(gate, dir_fd)
         upstream = self.upstream_dir / name / "server.sock"
-        spawn = relay.connect if dir_fd is not None else (lambda path=upstream: McpSocket(path))
+        relay = McpRelay(gate, dir_fd, None if dir_fd is not None else upstream)
+        spawn = relay.connect
         thread = threading.Thread(target=mcp_serve, daemon=True, args=(str(directory / "server.sock"), None),
                                   kwargs={"gateway": gate, "spawn": spawn, "relay": relay, "name": name})
         with self.lock:
@@ -2762,6 +3692,24 @@ class McpRelays:
                     os.close(dir_fd)
             raise
         relay.gateway.emit("sandbox-ai-mcp-call", {"event": "attached", "live": True})
+        return True
+
+    def switch(self, name, dir_fd):
+        """`sandbox-ai mcp change NAME START`: the relay of NAME (a start's or one attached live) reaches the server's
+        socket directory DIR_FD (taken over) from now on: another instance of it, with this start's new limits or
+        folders. The calls open on the old one end with MCP_SWITCHED. False when this run relays no NAME."""
+        if not self.live:
+            os.close(dir_fd)
+            raise ValueError("this sandbox made no place for MCP servers changed while it runs (started by an older "
+                             "version): restart it with the change")
+        with self.lock:
+            relay = self.relays.get(name)
+        if relay is None:
+            os.close(dir_fd)
+            return False
+        if not relay.switch(dir_fd, MCP_SWITCHED):
+            return False
+        relay.gateway.emit("sandbox-ai-mcp-call", {"event": "switched", "live": True})
         return True
 
     def detach(self, name):
@@ -2830,6 +3778,10 @@ def mcp_serve(socket_path, command, cwd="/work", out=None, gateway=None, spawn=N
     name (default: the gateway's, else SANDBOX_AI_MCP_NAME), in what a connection it cannot serve is told."""
     out = out or sys.stderr
     gate = gateway if isinstance(gateway, McpGateway) else McpGateway(gateway, out)
+    if not isinstance(gateway, McpGateway) and not (isinstance(gateway, dict) and gateway.get("server_requests")):
+        # The server's own end (its configuration from mcp.py): every agent reaches it through its run's relay,
+        # which judges what the server asks of the agent's side (McpGateway.requests).
+        gate.requests = "relay"
     name = name or gate.server or os.environ.get("SANDBOX_AI_MCP_NAME") or None
     server = listen_unix(socket_path)
     if relay is not None and not relay.listening(server):
@@ -2905,11 +3857,10 @@ def mcp_serve(socket_path, command, cwd="/work", out=None, gateway=None, spawn=N
                     finally:
                         slots.release()
                     return
-                pump = None
+                pump, ended = None, None
                 try:
                     # Inside the try: a thread that cannot start (the sandbox's process limit) ends this connection
                     # with its server instance and gives its slot back, instead of keeping both for good.
-                    ended = None
                     if isinstance(process, subprocess.Popen):
                         tail = StderrTail()
                         reader = threading.Thread(target=relay_server_stderr, args=(process.stderr, None, tail),
@@ -2938,6 +3889,14 @@ def mcp_serve(socket_path, command, cwd="/work", out=None, gateway=None, spawn=N
                                                               f"{type(exc).__name__}: {exc}"), 300)})
                 finally:
                     try:
+                        if isinstance(process, subprocess.Popen) and process.poll() is not None and ended is not None:
+                            # It ended by itself, before the agent's side closed (a crash between calls says nothing
+                            # to anyone else): why, in the MCP log - its exit status and its last line of error output.
+                            with contextlib.suppress(Exception):
+                                why = ended()
+                                print(f"agent-sandbox: MCP server process ended by itself: {why}", file=sys.stderr,
+                                      flush=True)
+                                gate.emit("sandbox-ai-mcp-call", {"event": "server-exited", "why": why})
                         with contextlib.suppress(OSError):
                             process.stdin.close()
                         if isinstance(process, subprocess.Popen):
@@ -3776,9 +4735,14 @@ def verify_inner(before, current):
         raise RuntimeError("Firejail did not enable no-new-privileges and seccomp")
 
 
-def wait_child(child):
+def wait_child(child, heard=None):
+    """CHILD's exit status; SIGTERM, SIGINT and SIGHUP meanwhile are passed on to it (HEARD(sig) first: the launcher's
+    last words, endcause.last_words)."""
     previous = {}
     def forward(sig, _frame):
+        if heard is not None:
+            with contextlib.suppress(Exception):
+                heard(sig)
         if child.poll() is None:
             child.send_signal(sig)
             # A frozen child (a canary's pause, sandbox-ai pause) would hold the signal until thawed, and this wait
@@ -4153,13 +5117,20 @@ def inner_bootstrap():
     network = RuntimeNetwork(base, PROXY_RUN / "allow.json" if cfg.get("proxy") else None,
                              within=policy.get("allow_within"))
     # A strict security mode (the launcher's modes.py): it caps answers and refuses what `sandbox-ai net` would open.
-    mode = cfg.get("mode") if isinstance(cfg.get("mode"), dict) else None
+    # (always a dict, changed in place when `sandbox-ai mode` changes the mode during the run: RunMode)
+    mode = dict(cfg["mode"]) if isinstance(cfg.get("mode"), dict) else {}
+    if isinstance(cfg.get("mode_base"), dict):  # what the firewall's mode chain can narrow the start's own to
+        try:
+            network.start_base = mode_base(cfg["mode_base"])
+        except ValueError as exc:  # never a failing start: this run's mode is changed by a restart only, and says so
+            print(f"agent-sandbox: this run's security mode cannot be changed while it runs: {exc}", file=sys.stderr)
     scope = narrowest_scope(cfg.get("ask_max_scope", "always"), (mode or {}).get("approval_scope", "always"))
     timeout = cfg.get("ask_timeout")
     timeout = timeout if isinstance(timeout, int) and not isinstance(timeout, bool) and \
         ASK_TIMEOUT_RANGE[0] <= timeout <= ASK_TIMEOUT_RANGE[1] else APPROVAL_SECONDS
     broker = ApprovalBroker(CONTROL_DIR / "approvals", network, timeout=timeout, max_scope=scope,
-                            blocked=cfg.get("ask_blocked"), no_inspect=proxy_config.get("no_inspect", [])) \
+                            blocked=cfg.get("ask_blocked"), no_inspect=proxy_config.get("no_inspect", []),
+                            privacy_allowed=cfg.get("ask_privacy_allowed") or ()) \
         if cfg.get("ask") and CONTROL_DIR.is_dir() else None
     if broker is not None:  # who caps an answer's scope, for the safeguard record of a capped answer
         broker.capped_by = ("policy" if narrowest_scope(cfg.get("ask_max_scope", "always")) == scope else "mode",
@@ -4219,16 +5190,31 @@ def inner_bootstrap():
         if canaries is not None:
             canaries.start()
         if cfg.get("proxy"):
-            proxy = start_proxy(cfg["proxy"], broker, who, taint)
+            names = run_names(cfg, network, proxy_config, mode, broker, canaries)
+            proxy = start_proxy(cfg["proxy"], broker, who, taint, names)
+            # The names released now, in the proxy's allow file (written by the proxy at its start: after it), and
+            # anew whenever /etc/hosts or the run's wildcards change - the proxy asks about no other name.
+            with contextlib.suppress(RuntimeError):
+                threading.Thread(target=names.watch, args=(threading.Event(),), name="by-name-names",
+                                 daemon=True).start()
         if CONTROL_DIR.is_dir():
             control, listening, cuts_ready = threading.Event(), threading.Event(), threading.Event()
             rules = RunRules(proxy_config, PROXY_RUN / RELOADED_RULES if cfg.get("proxy") else None,
                              policy.get("forbid", []))
+            run_mode = RunMode(mode, network, broker, rules, policy, cfg.get("ask_max_scope", "always"), CONTROL_DIR,
+                               started=(cfg.get("mode_base") or {}).get("mode")
+                               if isinstance(cfg.get("mode_base"), dict) else None,
+                               floor=(cfg.get("mode_base") or {}).get("floor")
+                               if isinstance(cfg.get("mode_base"), dict) else None)
             threading.Thread(target=control_server, daemon=True,
                              args=((VM_CONTROL_DIR if machine else CONTROL_DIR) / "control.sock", network, control,
                                    policy.get("forbid", []), mode, taint, relays, True, rules),
                              kwargs={"token_file": CONTROL_DIR / EXEC_TOKEN if machine else None,
-                                     "broker": broker, "listening": listening, "cuts_ready": cuts_ready}).start()
+                                     "broker": broker, "listening": listening, "cuts_ready": cuts_ready,
+                                     "run_mode": run_mode,
+                                     "decisions": RunDecisions(proxy_config.get("decide"), PROXY_RUN, broker,
+                                                               cfg.get("ask_max_scope", "always"))
+                                     if cfg.get("proxy") else None}).start()
         if machine and machine.get("browser") and CONTROL_DIR.is_dir():
             threading.Thread(target=browser_relay, kwargs={"stop": control}, daemon=True).start()
         if cfg.get("launcher_lock") and CONTROL_DIR.is_dir():
@@ -4308,19 +5294,112 @@ def inner_bootstrap():
             poll_denied(loggers.seen)
 
 
+# A private display (the sandbox's browser: its container shares the pod's network namespace with the agent) and the
+# abstract name of its X socket, "@/tmp/.X11-unix/XN". Abstract Unix socket names belong to the NETWORK namespace,
+# and libxcb tries that name BEFORE the file socket: whoever listens there is the X server of every client of the
+# display - the browser, x11vnc - and sees and types what they show and get (review 2026-11-28, revtb 1). The
+# runtime binds the name itself before anything of the display starts and holds it, bound and never listening, for
+# as long as it runs: a connection there is refused (ECONNREFUSED), so a client goes on to the file socket in the
+# container's own /tmp, which no other container reaches; no other process can bind it (EADDRINUSE). Xvfb keeps
+# -nolisten local. When the name is held already, a process of the pod (the agent can) took it first: the display
+# is not started (DisplayTaken).
+DISPLAY_GUARDS = {}
+DISPLAY_TAKEN = ("a process of the sandbox's pod holds the name of this display's X socket ({name}) - the agent can, "
+                 "through the network namespace it shares with the browser - and the browser and its view would "
+                 "talk to that process instead of the display: the display is not started. End that process in the "
+                 "sandbox (or restart the run), then start the browser again")
+
+
+class DisplayTaken(RuntimeError):
+    """The abstract name of a private display's X socket is another process's (DISPLAY_TAKEN)."""
+    taken = True
+
+
+def abstract_x_name(display):
+    """The abstract socket name (with its leading NUL) libxcb tries first for DISPLAY (":42")."""
+    number = str(display)[1:]
+    if not str(display).startswith(":") or not number.isdigit():
+        raise ValueError(f"not a local display: {display!r}")
+    return "\0/tmp/.X11-unix/X" + number
+
+
+def hold_display_name(display, guards=None):
+    """The guard of DISPLAY's abstract name (see DISPLAY_GUARDS): bound now - or the one held already. DisplayTaken
+    when another process holds the name; RuntimeError when it cannot be bound otherwise."""
+    guards = DISPLAY_GUARDS if guards is None else guards
+    held = guards.get(display)
+    if held is not None and held.fileno() >= 0:
+        return held
+    name = abstract_x_name(display)
+    guard = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        guard.bind(name)
+    except OSError as exc:
+        guard.close()
+        if exc.errno == errno.EADDRINUSE:
+            raise DisplayTaken(DISPLAY_TAKEN.format(name="@" + name[1:])) from None
+        raise RuntimeError(f"the name of this display's X socket (@{name[1:]}) could not be held "
+                           f"({exc.strerror or exc}): the display is not started") from None
+    guards[display] = guard
+    return guard
+
+
+def prove_display(display, guards=None, timeout=2.0):
+    """Before a client of the private DISPLAY starts (x11vnc, the browser): its abstract name is still this runtime's
+    guard (bound to it, never listening: a connection there is refused) and Xvfb answers on its file socket.
+    RuntimeError (DisplayTaken for the name) otherwise."""
+    name = abstract_x_name(display)
+    guard = (DISPLAY_GUARDS if guards is None else guards).get(display)
+    try:
+        held = guard is not None and guard.fileno() >= 0 and guard.getsockname() in (name, name.encode())
+    except OSError:
+        held = False
+    if not held:
+        raise DisplayTaken(DISPLAY_TAKEN.format(name="@" + name[1:]))
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+        probe.settimeout(timeout)
+        try:
+            probe.connect(name)
+        except ConnectionRefusedError:
+            pass  # (the guard: bound, not listening)
+        except OSError as exc:
+            raise RuntimeError(f"the name of this display's X socket cannot be told apart ({exc.strerror or exc})")
+        else:
+            raise DisplayTaken(DISPLAY_TAKEN.format(name="@" + name[1:]))
+    deadline = time.monotonic() + timeout
+    while True:  # (its file appears a moment before Xvfb listens on it)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+            probe.settimeout(timeout)
+            try:
+                probe.connect(str(x_socket(display)))
+                return True
+            except OSError as exc:
+                if time.monotonic() > deadline:
+                    raise RuntimeError(f"Xvfb does not answer on its socket {x_socket(display)} "
+                                       f"({exc.strerror or exc})") from None
+        time.sleep(0.05)
+
+
 def start_gui(cfg):
     """Start Xvfb (and x11vnc on a Unix socket) before the agent; fail closed. cfg "private" (the browser's display,
     browser_runtime.py: a container that shares the pod's network and IPC namespaces with the agent): no abstract X
-    socket (-nolisten local: the agent would reach it through the shared network namespace) and no SysV shared
+    socket (-nolisten local: the agent would reach it through the shared network namespace) - its name held by this
+    runtime instead (hold_display_name: else the agent could listen there for the display's clients), proven before
+    x11vnc connects (prove_display) - and no SysV shared
     memory (MIT-SHM off, x11vnc -noshm). "selection": x11vnc passes the clipboard (the viewer decides whether to
     use it). "no_shm" (--nested-containers: the agent's IPC namespace is its own, Xvfb's shared memory is out of its
     reach): no MIT-SHM either."""
     processes = []
     private = ["-nolisten", "local", "-extension", "MIT-SHM"] if cfg.get("private") else \
         ["-extension", "MIT-SHM"] if cfg.get("no_shm") else []
+    if cfg.get("private"):
+        hold_display_name(cfg["display"])  # (before anything of the display runs; held for as long as this runtime)
     try:
+        # "resizable" (the browser's display: x11_size.py changes its size while it runs): no server reset when its
+        # last client goes (the size would be the start's again), and x11vnc follows the screen's size (-xrandr).
+        resizable = ["-noreset"] if cfg.get("resizable") else []
         processes.append(subprocess.Popen(DROP_ALL + ["Xvfb", cfg["display"], "-screen", "0", cfg["screen"],
-                                                      "-nolisten", "tcp", *private],
+                                                      "-nolisten", "tcp", *private, *resizable],
                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         deadline = time.monotonic() + 15
         while not x_socket(cfg["display"]).exists():
@@ -4329,6 +5408,8 @@ def start_gui(cfg):
             if time.monotonic() > deadline:
                 raise RuntimeError("Timed out waiting for Xvfb")
             time.sleep(0.1)
+        if cfg.get("private"):
+            prove_display(cfg["display"])  # (after each start of Xvfb, before x11vnc connects)
         if cfg["vnc"]:
             # No TCP listener; only the private Unix socket. -rfbport 0 ends only x11vnc's IPv4 listener: its
             # IPv6 one stays on [::]:5900 without a password (in a pod, the agent's and the services' to reach) unless
@@ -4340,6 +5421,7 @@ def start_gui(cfg):
                                                           "-rfbportv6", "-1", "-noipv6", "-forever",
                                                           "-shared", "-nopw", "-quiet",
                                                           *([] if cfg.get("selection") else ["-nosel"]),
+                                                          *(["-xrandr"] if cfg.get("resizable") else []),
                                                           *(["-noshm"] if cfg.get("private") or cfg.get("no_shm")
                                                             else [])],
                                               stdout=subprocess.DEVNULL, stderr=errors))
@@ -4564,8 +5646,10 @@ def start_loggers(broker=None, quiet=(), who=None, canaries=None, network=None):
     def wildcards():
         with WILDCARDS_LOCK:
             return starting | WILDCARDS
+    pending_hosts = frozenset(str(v).lower() for v in cfg.get("pending_hosts", []) or [] if isinstance(v, str))
+    blocklists = DnsBlocklists(cfg["dns_lists"]) if isinstance(cfg.get("dns_lists"), dict) else None
     dns = (set(cfg["pinned"]), 53, stop, broker, quiet, who, canaries, network.nameservers if network else None, 53,
-           wildcards)
+           wildcards, HostsPins(), lambda: pending_hosts, blocklists)
     loggers = [(denied_loop, ()), (dns_logger, dns), (process_logger, (stop, 0.5, Path("/proc"),
                                                                      [cfg.get("env", {})[k] for k in cfg.get("secret_names", [])
                                                                       if k in cfg.get("env", {})]))]
@@ -4575,10 +5659,30 @@ def start_loggers(broker=None, quiet=(), who=None, canaries=None, network=None):
     held = cfg["proxy"].get("log") if isinstance(cfg.get("proxy"), dict) else None
     loggers.append((log_rotator, (stop, held if isinstance(held, str) and "/" not in held else None)))
     for target, args in loggers:
-        thread = threading.Thread(target=target, args=args, name=target.__name__, daemon=True)
+        thread = threading.Thread(target=logger_kept, args=(target, args, stop), name=target.__name__, daemon=True)
         thread.start()
         stop.threads.append(thread)
     return stop
+
+
+def logger_kept(target, args, stop, pause=5.0):
+    """TARGET(*ARGS) - one of the run's log threads (the firewall's refusals, DNS, processes, files) - kept running
+    until STOP is set: an exception it did not expect (a fork refused at the process limit, a full disk) is said once
+    per kind on stderr (the supervisor's log) and it starts again after PAUSE s. One such error ended the thread for
+    the rest of a run before, its records lost without a word after the traceback."""
+    said = set()
+    while True:
+        try:
+            target(*args)
+            return  # (it ends when STOP is set)
+        except Exception as exc:  # noqa: BLE001 - a log thread is kept, whatever stopped it
+            kind = type(exc).__name__
+            if kind not in said:
+                said.add(kind)
+                print(f"agent-sandbox: the {target.__name__} log stopped ({kind}: {exc}); it starts again in "
+                      f"{pause:g} s", file=sys.stderr, flush=True)
+        if stop.wait(pause):
+            return
 
 
 PROCESS_LOG_LIMIT = 256 << 20  # processes.jsonl per log directory (rotate_logs keeps it below: a stop, then)
@@ -4602,7 +5706,7 @@ def compress_into(source, target, end=None):
     """The bytes of the open file SOURCE (a descriptor) from its start up to END (None: to its end, also what is
     appended meanwhile) compressed into the new file TARGET (0600, never through a link), made under a temporary name
     and fsynced; the bytes read."""
-    temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    temporary = target.with_name(f".{target.name}.{os.getpid()}-{os.urandom(4).hex()}.tmp")
     out = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     offset = 0
     try:
@@ -4705,7 +5809,7 @@ def compress_held(source, target, before_placing=None):
     lock, what it appended meanwhile copied, TARGET made durable and in place (BEFORE_PLACING() called just before:
     the compressed copy is complete - what makes room for TARGET happens only then, never for a copy that failed),
     and SOURCE emptied. The bytes moved."""
-    temporary = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    temporary = target.with_name(f".{target.name}.{os.getpid()}-{os.urandom(4).hex()}.tmp")
     out = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     offset, locked = 0, False
     try:
@@ -4967,13 +6071,63 @@ def proc_bytes(path, limit=None):
         os.close(fd)
 
 
+class LiveSecrets:
+    """The values of the secrets the human gives the running sandbox while it runs (`sandbox-ai secrets give RUN NAME
+    --env`, control op "secret-env"): every redaction list of this supervisor that a start fills with the values of
+    --env and --secret-env - the process log, the attribution of connections and canaries (Attribution), the MCP
+    relays and their gateways, the hooks' server - registers here (hold) and takes each value given later (add), so
+    that it is [redacted] there from then on as a start's would be. The host sends a value here before it is written
+    where new shells read it. A value is never forgotten while the run goes on: `secrets revoke` takes it from the
+    new shells only (one copied before is still redacted)."""
+
+    def __init__(self):
+        self.lock, self.values, self.holders = threading.Lock(), [], weakref.WeakSet()
+
+    @staticmethod
+    def merged(values, more):
+        return sorted(set(values) | set(more), key=len, reverse=True)
+
+    def hold(self, holder):
+        """HOLDER (an object whose .values is a redaction list, longest first) from now on; the values given so far
+        are in its list at once. Returns HOLDER."""
+        with self.lock:
+            self.holders.add(holder)
+            if self.values:
+                holder.values = self.merged(holder.values, self.values)
+        return holder
+
+    def add(self, values):
+        """VALUES (as a start takes them: at least 6 characters are redacted) into every holder's list; the number
+        new."""
+        with self.lock:
+            new = [value for value in dict.fromkeys(values) if isinstance(value, str) and len(value) >= 6
+                   and value not in self.values]
+            self.values += new
+            for holder in list(self.holders):
+                holder.values = self.merged(holder.values, new)
+        return len(new)
+
+
+class RedactedValues:
+    """A redaction list of its own for LIVE_SECRETS (the process log's)."""
+    __slots__ = ("values", "__weakref__")
+
+    def __init__(self, values=()):
+        self.values = sorted({v for v in values if isinstance(v, str) and len(v) >= 6}, key=len, reverse=True)
+
+
+LIVE_SECRETS = LiveSecrets()
+LIVE_SECRET_LIMIT = 64  # values one request of op "secret-env" gives
+LIVE_SECRET_SIZE = 1 << 16  # characters of one
+
+
 def process_logger(stop, interval=0.5, proc=Path("/proc"), secret_values=(), limit=PROCESS_LOG_LIMIT):
     """processes.jsonl: every process that appears in the sandbox (polled: very short ones can be missed),
     with its command line, redacted (patterns, and the exact values of SECRET_VALUES: what --env and
     --secret-env pass). Runs in PID 1 outside Firejail, which sees the agent's processes. Stops at LIMIT."""
     seen = set()
     memory_part("processes seen", lambda: len(seen))
-    values = sorted({v for v in secret_values if isinstance(v, str) and len(v) >= 6}, key=len, reverse=True)
+    held = LIVE_SECRETS.hold(RedactedValues(secret_values))  # (and what `secrets give --env` gives later)
     try:
         written = (LOG_DIR / "processes.jsonl").stat().st_size
     except OSError:
@@ -5009,7 +6163,7 @@ def process_logger(stop, interval=0.5, proc=Path("/proc"), secret_values=(), lim
                 continue
             seen.add(key)
             command = " ".join(part.decode("utf-8", "replace") for part in argv if part)
-            for value in values:
+            for value in held.values:
                 command = command.replace(value, "[redacted]")
             command = redact_text(command)
             if command:
@@ -5059,8 +6213,14 @@ def denied_documents():
 
 def poll_denied(seen, who=None):
     """egress-denied.jsonl: each destination the firewall dropped (first time), with the process whose socket
-    is connected to it (WHO, an Attribution; a TCP socket waits in SYN_SENT while it retries)."""
-    for document in denied_documents():
+    is connected to it (WHO, an Attribution; a TCP socket waits in SYN_SENT while it retries). A look whose nft
+    cannot be started now (fork refused at the sandbox's process limit: EAGAIN; no file descriptors left) is left for
+    the next one - it ended denied_loop's thread for the rest of a run before."""
+    try:
+        documents = denied_documents()
+    except (OSError, subprocess.SubprocessError):
+        return
+    for document in documents:
         for item in document.get("nftables", []):
             for elem in item.get("set", {}).get("elem", []):
                 if isinstance(elem, dict) and "elem" in elem:
@@ -5233,10 +6393,10 @@ deno.dev r2.dev
 # exactly, with who runs it. actions.githubusercontent.com: GitHub Actions' own hosts (pipelines., results-receiver.,
 # vstoken., pkg. ...; user 2026-11-19, `gh run` and artifact downloads).
 OPERATED_SUBTREES = frozenset({"actions.githubusercontent.com"})
-COUNTRY_SECOND_LEVEL = re.compile(r"(?:co|com|net|org|gov|edu|ac|or|ne|go|gob|nic|mil|ltd|plc|sch|info|biz)\.[a-z]{2}")
-WILDCARD_SUFFIX = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}")
+COUNTRY_SECOND_LEVEL = LazyRegex(r"(?:co|com|net|org|gov|edu|ac|or|ne|go|gob|nic|mil|ltd|plc|sch|info|biz)\.[a-z]{2}")
+WILDCARD_SUFFIX = LazyRegex(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}")
 PUBLIC_SUFFIX_FILE = Path(__file__).resolve().parent / "public_suffix_list.dat"
-PSL_LABEL = re.compile(r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?")
+PSL_LABEL = LazyRegex(r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?")
 PSL_SECTIONS = ("// ===BEGIN ICANN DOMAINS===", "// ===END ICANN DOMAINS===", "// ===BEGIN PRIVATE DOMAINS===",
                 "// ===END PRIVATE DOMAINS===")
 class PublicSuffixList:
@@ -5520,13 +6680,44 @@ def forward_dns(query, servers, timeout=2.0, port=53, failed=None):
     return None
 
 
+class HostsPins:
+    """{name: [addresses]} the sandbox's /etc/hosts (PATH) pins now - the start's names and those pinned during the run
+    (`sandbox-ai net allow --allow-host`, an answered lookup) -, read again when it was written anew."""
+
+    def __init__(self, path=Path("/etc/hosts")):
+        self.path, self.stamp, self.names = Path(path), None, {}
+
+    def __call__(self):
+        try:
+            stamp = written_anew(self.path, self.stamp)
+            if stamp is not None:
+                names = {}
+                for line in self.path.read_text()[:1 << 22].splitlines():
+                    fields = line.split("#", 1)[0].split()
+                    for name in fields[1:]:
+                        with contextlib.suppress(ValueError):
+                            names.setdefault(name.lower().rstrip("."), []).append(
+                                str(ipaddress.ip_address(fields[0])))
+                self.names, self.stamp = names, stamp
+        except OSError:
+            pass
+        return self.names
+
+
 def dns_logger(pinned, port=53, stop=None, broker=None, quiet=(), who=None, canaries=None, forward=None,
-               upstream_port=53, wildcards=None):
+               upstream_port=53, wildcards=None, pins=None, pending=None, blocklists=None):
+    # BLOCKLISTS (DnsBlocklists): a name on a list the human ticked (or below one) gets no address, whatever else
+    # would have answered it (a pin, a wildcard, a forwarding): NXDOMAIN, and a record "dns_list" in egress-denied.jsonl.
     # Unpinned names never get an address unless DNS was allowed during the run (FORWARD: the nameservers
     # `sandbox-ai net allow --dns` gave): then the stub asks them, and every name it forwards is logged
     # (dns.jsonl). Otherwise it records the attempt and, with approvals, files a question (the lookup is
     # answered at once: a retry after the approval reaches the name). A name with a canary token is never
     # forwarded. WHO (an Attribution) names the process that asked: its UDP socket is still open.
+    # PINS (HostsPins): what /etc/hosts pins now. A name pinned there - at the start (PINNED) or during the run - is
+    # the sandbox's own: answered with its pinned addresses (A, AAAA; a program with a resolver of its own reaches it
+    # as getaddrinfo does), never forwarded, never logged as refused and never asked about.
+    # PENDING (() -> names): names released at the start that did not resolve then (config.json "pending_hosts"):
+    # a lookup of one is held as one below a wildcard is - the launcher looks it up on the host and pins it.
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind(("127.0.0.1", port))
     if stop is not None:
@@ -5556,8 +6747,12 @@ def dns_logger(pinned, port=53, stop=None, broker=None, quiet=(), who=None, cana
         so); the addresses go back to the client, which still waits, instead of a refusal it would not retry."""
         try:
             # "wildcard": the suffix it lies below; such questions have a budget of their own (ApprovalBroker.ask).
-            suffix = next((s for s in sorted(wildcards(), key=len) if under_wildcard(name, {s})), True)
-            answer = broker.ask("dns", {"name": name, "wildcard": suffix, **found}, wait=True) or {}
+            # A released name that did not resolve at the start: its own name, marked "pending".
+            released = name in (pending() if pending is not None else ())
+            suffix = name if released else next((s for s in sorted(wildcards(), key=len) if under_wildcard(name, {s})),
+                                                 True)
+            answer = broker.ask("dns", {"name": name, "wildcard": suffix, **({"pending": True} if released else {}),
+                                        **found}, wait=True) or {}
             addresses = (answer.get("addresses") or []) if answer.get("decision") == "allow" else []
             sock.sendto((dns_address_reply(query, addresses) if addresses else None) or reply, peer)
         except (OSError, ValueError, RuntimeError, struct.error):
@@ -5582,10 +6777,26 @@ def dns_logger(pinned, port=53, stop=None, broker=None, quiet=(), who=None, cana
                 sock.sendto(dns_refusal(query), peer)
                 continue
             name, reply = dns_reply(query)
+            listed = blocklists.find(name) if blocklists else None
+            if listed:  # refused before anything else answers it: the human's lists
+                found = who.lookup("udp", peer[0], peer[1]) if who is not None else {}
+                if canaries is not None:
+                    canaries.lookup(name, found)
+                sock.sendto(reply, peer)
+                entry = blocklists.hit(listed, name, "dns")
+                if dns_hit_due(entry["hits"]):
+                    log_event("egress-denied.jsonl", {"host": name, "reason": blocklists.reason(listed),
+                                                      "dns_list": entry, **found})
+                continue
+            held_now = pins() if pins is not None else {}
+            if name in held_now:  # pinned at the start or during the run: its addresses, nothing else
+                sock.sendto(dns_address_reply(query, held_now[name]) or reply, peer)
+                continue
             if name not in pinned and broker is not None and wildcards is not None and \
                     re.fullmatch(r"(?=.{1,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}",
                                  name) and \
-                    under_wildcard(name, wildcards()) and not (canaries is not None and canaries.names.name(name)) \
+                    (under_wildcard(name, wildcards()) or (pending is not None and name in pending())) \
+                    and not (canaries is not None and canaries.names.name(name)) \
                     and not reserved_name(name):  # (refused below: the host would look it up by itself)
                 if workers.acquire(blocking=False):
                     found = who.lookup("udp", peer[0], peer[1]) if who is not None else {}
@@ -5645,7 +6856,7 @@ def watch_budget(proc=Path("/proc")):
 FILE_ROOTS_ADDED = []
 FILE_ROOTS_LOCK = threading.Lock()
 FILE_LOGGING = threading.Event()
-ADDED_WORKSPACE = re.compile(r"/workspaces/[^/\0\n\r]{1,255}")
+ADDED_WORKSPACE = LazyRegex(r"/workspaces/[^/\0\n\r]{1,255}")
 
 
 def watch_added_workspace(path):
@@ -6082,12 +7293,14 @@ def firejail_command(before, nested=False, shutdown=False):
                     PACKAGES_DIR):
         if private.is_dir():
             command.append(f"--blacklist={private}")
+    if DNS_LISTS_DIR.is_dir():  # the DNS blocklists, for the proxy and the DNS stub alone
+        command.append(f"--blacklist={DNS_LISTS_DIR}")
     # The supervisor's sockets for the agent: reachable, not replaceable (the agent runs as the same user).
     # macOS (VM_CONTROL_DIR made): the browser socket is the supervisor's too (browser_relay), on a tmpfs.
     machine = (Path(BROWSER_SOCKET).parent,) if VM_CONTROL_DIR.is_dir() else ()
     # RELAY_DIR: the terminal relays' sockets, bound by the supervisor (SealedRelays): no process of the sandbox puts
     # another socket under their names.
-    for shared in (MCP_RUN_DIR, HOOK_DIR, Path(RELAY_DIR), *machine):
+    for shared in (MCP_RUN_DIR, HOOK_DIR, Path(RELAY_DIR), PRECHECK_DIR, *machine):
         if shared.is_dir():
             command.append(f"--read-only={shared}")
     # New releases always exec directly and reject the former shell option.
@@ -6120,8 +7333,14 @@ def base_env():
 #   and sends none to the others, so its redraws (attach, resize, a window switch) reached the terminal in pieces.
 #   The form is tmux 3.4's own "sync" feature; a terminal without the mode ignores it. The trailing "\;" is tmux's
 #   escape of the terminfo "%;" (an argument ending in ";" would end the command).
+# - the bell of any window reaches the attached terminal as a bell (bell-action any, visual-bell off, monitor-bell on):
+#   an agent that waits for the human (Claude Code: preferredNotifChannel terminal_bell, Codex: [tui]
+#   notification_method bel) rings it, and the app's terminal tab shows that (terminal.py: TerminalsPage.asks).
 TMUX_OPTIONS = ("set-option", "-s", "escape-time", "10", ";",
-                "set-option", "-sa", "terminal-overrides", ",*:Sync=\\E[?2026%?%p1%{1}%-%tl%eh%\\;", ";")
+                "set-option", "-sa", "terminal-overrides", ",*:Sync=\\E[?2026%?%p1%{1}%-%tl%eh%\\;", ";",
+                "set-option", "-g", "bell-action", "any", ";",
+                "set-option", "-g", "visual-bell", "off", ";",
+                "set-option", "-gw", "monitor-bell", "on", ";")
 
 
 # A session's end, for the host (in TMUX_DIR, the session's tmux/ folder there): AGENT_EXIT, written by the agent's
@@ -6132,7 +7351,26 @@ AGENT_EXIT = f"{TMUX_DIR}/agent-exit"
 TMUX_ENDED = f"{TMUX_DIR}/ended"
 
 
-def tmux_command(command, detached=False, sealed=None):
+COMPANION_SESSION = "agent-{agent}"  # agent_sandbox.COMPANION_TAB_SESSION, agents_live.TMUX_SESSION
+COMPANION_NAME = LazyRegex(r"[a-z][a-z0-9]{0,31}")
+
+
+def companion_lines(companions):
+    """[(agent, shell line)] of COMPANIONS ([[agent, command]] of the session's config, written by the launcher):
+    each command, then - once it exits - what it said and a shell in its terminal. A damaged entry is left out."""
+    found = []
+    for item in companions or []:
+        if not (isinstance(item, (list, tuple)) and len(item) == 2 and isinstance(item[0], str)
+                and COMPANION_NAME.fullmatch(item[0]) and isinstance(item[1], list) and item[1]
+                and all(isinstance(word, str) for word in item[1])):
+            continue
+        name = item[0]
+        found.append((name, f"{shlex.join(item[1])}; printf '\\nagent-sandbox: {name} exited (status %s); type {name} "
+                            f"to start it again, exit closes this terminal\\n' \"$?\"; exec bash"))
+    return found
+
+
+def tmux_command(command, detached=False, sealed=None, companions=()):
     """tmux session: the agent in window 0, a sandboxed bash in window 1.
 
     Detached (named sessions): the guard keeps the sandbox alive for as long as the tmux session exists, so clients
@@ -6145,12 +7383,21 @@ def tmux_command(command, detached=False, sealed=None):
     bound where the sandbox cannot replace them): each relay serves its descriptor, and no other process this script
     starts has either - tmux (its server, and so the agent and every command of it), its has-session, sleep and date,
     which are found on the agent's PATH. Without it (a run that is no session's) the relays bind their sockets in
-    TMUX_DIR themselves, as before 0.1.117."""
+    TMUX_DIR themselves, as before 0.1.117.
+
+    COMPANIONS ([[agent, command]]: the agents --with in terminals of their own, agent_sandbox.companion_tabs): each
+    in a tmux session of its own (COMPANION_SESSION; `sandbox-ai attach NAME --agent AGENT` reaches it through the
+    shell relay), detached, or a window of its own in the agent's session when tmux runs in this terminal. They end
+    with the sandbox (the guard waits for the agent's session alone); one that exits leaves a shell in its terminal,
+    where it is started again by its name."""
     agent = shlex.join(command)
     if detached:  # the agent's exit status and when, for the guard's account of the end
         agent += f'; printf "%s %s" "$?" "$(date +%s)" > {AGENT_EXIT}'
     tmux = ["tmux", "-u", *TMUX_OPTIONS, "new-session", *(["-d"] if detached else []), "-s", "sandbox", "-n", "agent",
             "-c", "/work", agent, ";", "new-window", "-d", "-n", "shell", "-c", "/work", "bash"]
+    for name, line in companion_lines(companions):
+        tmux += [";", "new-session", "-d", "-s", COMPANION_SESSION.format(agent=name), "-n", name, "-c", "/work",
+                 line] if detached else [";", "new-window", "-d", "-t", "sandbox:", "-n", name, "-c", "/work", line]
     if not detached:
         return tmux
     attach_at, shell_at = (f"fd:{sealed[0]}", f"fd:{sealed[1]}") if sealed else (ATTACH_SOCKET, SHELL_SOCKET)
@@ -6231,8 +7478,8 @@ def inner_guard(before):
                   "the session does not start", file=sys.stderr)
             return 1
     # Both tmux windows start here, after verification and inside Firejail.
-    cmd = tmux_command(cfg["command"], detached=cfg["tmux"] == "detached", sealed=sealed) if cfg.get("tmux") \
-        else cfg["command"]
+    cmd = tmux_command(cfg["command"], detached=cfg["tmux"] == "detached", sealed=sealed,
+                       companions=cfg.get("companion_tabs") or ()) if cfg.get("tmux") else cfg["command"]
     if isinstance(cfg.get("nested"), dict):  # after the check: capabilities in its own user namespace only
         enter_nested_userns(cfg["nested"].get("reserved", []))
     os.chdir("/work")
@@ -6279,14 +7526,14 @@ COMMANDS_LIMIT = 1 << 20
 PUSH_CHECK_SECONDS = 600  # one push's privacy check, at most (each of its Git commands has 300 s in privacy.py)
 PEEK_TIMEOUT = 1.0
 IDLE_TIMEOUT = 3600
-ZERO_ID = re.compile(rb"0{40}|0{64}")
+ZERO_ID = LazyRegex(rb"0{40}|0{64}")
 HTTP_PORTS = (80, 443)       # other protocols there are refused: they would only hide HTTP from the checks
 # Empty lines before a request line, which servers skip: CRLF, and also a bare LF or CR (nginx, Node and others skip
 # those too), so that none of them hides a request from the checks.
-LEADING_CRLF = re.compile(rb"^[\r\n]+")
+LEADING_CRLF = LazyRegex(rb"^[\r\n]+")
 # The start of an HTTP request: a method in capitals, or in any case before an origin-form target (Go's net/http and
 # others take "post /x" for a request; a method's case is no way past the rules, which compare it in capitals).
-HTTP_START = re.compile(rb"[A-Z]{3,10} \S|[A-Za-z]{3,10} [/*]")
+HTTP_START = LazyRegex(rb"[A-Z]{3,10} \S|[A-Za-z]{3,10} [/*]")
 OPENSSL_CONFIG = """\
 [req]
 distinguished_name = dn
@@ -6305,27 +7552,27 @@ subjectAltName = $ENV::SAN
 authorityKeyIdentifier = keyid:always
 subjectKeyIdentifier = none
 """
-SECRET_HEADER = re.compile(r"auth|cookie|token|secret|key|passw|session|signature|credential", re.I)
+SECRET_HEADER = LazyRegex(r"auth|cookie|token|secret|key|passw|session|signature|credential", re.I)
 SECRET_TEXT = [
     # (?=[A-Za-z0-9_-]*"\s*:): what follows the quote is a key - word characters up to the closing quote and a colon -
     # before any name is tried (what the rest of the pattern asks for anyway: every match is the same). Without it a
     # long run of word characters after a quote (base64url, a hash: no key at all) was walked once for every name it
     # could end with: 10 ms for a request with 64 KB of Codex's encrypted reasoning, 0.7 ms now.
-    (re.compile(r'("(?=[A-Za-z0-9_-]*"\s*:)[A-Za-z0-9_-]*(?:token|secret|passw|api_?key|apikey|authorization|credential'
+    (LazyRegex(r'("(?=[A-Za-z0-9_-]*"\s*:)[A-Za-z0-9_-]*(?:token|secret|passw|api_?key|apikey|authorization|credential'
                 r'|session|cookie|code_verifier|private|signature)[A-Za-z0-9_-]*"\s*:\s*)"(?:[^"\\]|\\.)*"', re.I),
      r'\1"[redacted]"'),
     # (?=[a-z_]*=): only a word followed by "=" is tried against the names (each of them is made of [a-z_]); without
     # it every word of a body was, 1.7 ms of a 37 KB model request.
-    (re.compile(r"(\b(?=[a-z_]*=)(?:[a-z_]*token|secret|client_secret|password|api_?key|code|code_verifier|signature"
+    (LazyRegex(r"(\b(?=[a-z_]*=)(?:[a-z_]*token|secret|client_secret|password|api_?key|code|code_verifier|signature"
                 r"|sig)=)[^&\s\"']+", re.I), r"\1[redacted]"),
-    (re.compile(r"\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}", re.I), r"\1 [redacted]"),
-    (re.compile(r"(\b[a-z][a-z0-9+.-]{0,20}://[^/\s:@]{0,200}:)[^@\s/]{1,500}@", re.I), r"\1[redacted]@"),
+    (LazyRegex(r"\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}", re.I), r"\1 [redacted]"),
+    (LazyRegex(r"(\b[a-z][a-z0-9+.-]{0,20}://[^/\s:@]{0,200}:)[^@\s/]{1,500}@", re.I), r"\1[redacted]@"),
     # (the value never takes the backslash of an escaped quote or line break after it: the text may be JSON)
-    (re.compile(r"(--?[a-z0-9_-]*(?:token|secret|password|passwd|api-?key|apikey|credential)[a-z0-9_-]*(?:=|\s+))"
+    (LazyRegex(r"(--?[a-z0-9_-]*(?:token|secret|password|passwd|api-?key|apikey|credential)[a-z0-9_-]*(?:=|\s+))"
                 r"[^\s\"'\\-](?:[^\s\"'\\]|\\[^nrt\"'\s])*", re.I), r"\1[redacted]"),
-    (re.compile(r"((?:^|\s)(?:-u|--user)\s+[^\s:]{1,200}:)\S+"), r"\1[redacted]"),
+    (LazyRegex(r"((?:^|\s)(?:-u|--user)\s+[^\s:]{1,200}:)\S+"), r"\1[redacted]"),
     # (the token forms the privacy check of pushes blocks: privacy.BUILTIN)
-    (re.compile(r"\b(?:hf_[A-Za-z0-9]{30,}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36}|pypi-AgE[A-Za-z0-9_-]{50,}|[rs]k_live_[0-9A-Za-z]{20,}|"
+    (LazyRegex(r"\b(?:hf_[A-Za-z0-9]{30,}|AIza[0-9A-Za-z_-]{35}|npm_[A-Za-z0-9]{36}|pypi-AgE[A-Za-z0-9_-]{50,}|[rs]k_live_[0-9A-Za-z]{20,}|"
                 r"sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
                 r"|glpat-[A-Za-z0-9_-]{16,}|xox[abpr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}"
                 r"|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+)"), "[redacted]"),
@@ -6337,7 +7584,7 @@ SECRET_TEXT = [
     # (DB_PASSWORD=p@ss;word123 kept ";word123" before: a command line loses a little more, a secret nothing), but not
     # past `&NAME=`: a query string's next field; an escaped line break or quote of JSON text ends it, its backslash
     # stays.
-    (re.compile(r"(\b(?=[A-Za-z0-9_]*=)[A-Za-z0-9_]*(?:token|secret|password|passwd|api_?key|apikey|access_?key"
+    (LazyRegex(r"(\b(?=[A-Za-z0-9_]*=)[A-Za-z0-9_]*(?:token|secret|password|passwd|api_?key|apikey|access_?key"
                 r"|private_?key|credentials?)[A-Za-z0-9_]*=)"
                 r"""(?:"[^"]*(?:"|\Z)|'[^']*(?:'|\Z)|\\"(?:[^"\\]|\\[^"])*(?:\\"|\Z)"""
                 r"""|(?:[^\s"'\\&]|&(?![A-Za-z0-9_.-]+=)|\\[^nrt"'\s])+)""", re.I),
@@ -6348,7 +7595,7 @@ SECRET_TEXT = [
 # every header value: most of those hold none of these and are searched by no pattern). A quote and a colon; "="; a
 # white space (\s+, which takes more than ASCII's); "://" and "@"; a "-"; "-u"; the start of one of the token forms
 # (case matters there).
-WHITE_SPACE = re.compile(r"\s")
+WHITE_SPACE = LazyRegex(r"\s")
 SECRET_TEXT_NEEDS = (
     lambda text: '"' in text and ":" in text,
     lambda text: "=" in text,
@@ -6430,7 +7677,7 @@ _CERTIFICATES_LOCK = threading.Lock()
 _CERTIFICATES_MADE = {}  # the path of a certificate being made: the lock its other callers wait at
 
 
-HOST_NAME = re.compile(r"(?=.{1,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)*"
+HOST_NAME = LazyRegex(r"(?=.{1,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)*"
                        r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?")
 
 
@@ -6567,8 +7814,22 @@ def once_allowed(answer, allow, address, port):
         return False
 
 
+def by_name_allowed(allow, address, port, name):
+    """True while ALLOW (the proxy's allow-list) holds ADDRESS:PORT open for connections that name NAME: opened because
+    NAME, released for the run, proved to be served there (RuntimeNetwork.allow_by_name) - and the kill switch lets it
+    pass. Such a connection must still prove NAME itself (its certificate, its Host header): ProxyServer.handle."""
+    if not isinstance(name, str) or not cut_allows(allow.get("cut"), address, port):
+        return False
+    try:
+        ip = ipaddress.ip_address(address)
+        return any(ip == ipaddress.ip_address(entry[0]) and port == entry[1] and name in entry[2]
+                   for entry in allow.get("by_name", []) if isinstance(entry, list) and len(entry) == 3)
+    except (ValueError, TypeError):
+        return False
+
+
 # (responses/compact: the Responses API's compaction - Codex's remote compaction -, a model call that says its usage)
-MODEL_PATHS = re.compile(r"/(?:v1/messages|v1/responses|v1/chat/completions|v1/completions|backend-api/codex/responses|"
+MODEL_PATHS = LazyRegex(r"/(?:v1/messages|v1/responses|v1/chat/completions|v1/completions|backend-api/codex/responses|"
                          r"responses/compact|responses|chat/completions)(?:\?|$)")
 USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens",
               "prompt_tokens", "completion_tokens", "total_tokens", "reasoning_tokens", "cached_tokens",
@@ -6793,18 +8054,18 @@ SPEND_HOSTS = {"api.anthropic.com": "anthropic", "api.openai.com": "openai", "ch
 SPEND_LOCAL_KINDS = ("ollama", "lmstudio", "llamacpp", "vllm")
 SPEND_CGNAT = ipaddress.ip_network("100.64.0.0/10")
 SPEND_TOKENS = ("in", "cached", "write", "write_1h", "out", "reasoning")
-SPEND_MODEL = re.compile(r"[\w.:/@+-]{1,200}", re.ASCII)
-SPEND_REQUEST_MODEL = re.compile(rb'\s*\{[^{}\[\]]{0,2000}?"model"\s*:\s*"([\w.:/@+-]{1,200})"', re.ASCII)
+SPEND_MODEL = LazyRegex(r"[\w.:/@+-]{1,200}", re.ASCII)
+SPEND_REQUEST_MODEL = LazyRegex(rb'\s*\{[^{}\[\]]{0,2000}?"model"\s*:\s*"([\w.:/@+-]{1,200})"', re.ASCII)
 SPEND_PRICE_KEYS = ("in", "out", "cached", "write", "write_1h")
 # What may follow a model's name in the table: a date, a version (Bedrock's -v1:0), -latest
 # Bedrock's model ids: anthropic.MODEL, with a cross-region inference profile's region before it (us., eu., apac.,
 # jp., au., global., us-gov. ...)
-SPEND_BEDROCK = re.compile(r"^(?:[a-z]{2,6}(?:-[a-z]{2,6})?\.)?anthropic\.")
-SPEND_SUFFIX = re.compile(r"(?:-\d{8}|-\d{4}-\d{2}-\d{2})?(?:-v\d+)?(?::[\w.-]*)?(?:-latest)?")
+SPEND_BEDROCK = LazyRegex(r"^(?:[a-z]{2,6}(?:-[a-z]{2,6})?\.)?anthropic\.")
+SPEND_SUFFIX = LazyRegex(r"(?:-\d{8}|-\d{4}-\d{2}-\d{2})?(?:-v\d+)?(?::[\w.-]*)?(?:-latest)?")
 
 
-SPEND_QUERY_KEY = re.compile(rb"[?&](?:api[_-]?key|key|access[_-]?token|token)=", re.I)
-SPEND_KEY_HEADER = re.compile(rb"(?:key|token)$|^proxy-authorization$", re.I)  # (not authorization: looked at itself)
+SPEND_QUERY_KEY = LazyRegex(rb"[?&](?:api[_-]?key|key|access[_-]?token|token)=", re.I)
+SPEND_KEY_HEADER = LazyRegex(rb"(?:key|token)$|^proxy-authorization$", re.I)  # (not authorization: looked at itself)
 
 
 def spend_billing(host, path, head, llm_target=None):
@@ -7777,7 +9038,7 @@ def host_matches(host, patterns):
     return any(host == p or (p.startswith("*.") and host.endswith(p[1:])) for p in patterns)
 
 
-REQUEST_LINE = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,20} [!-~]{1,8000} HTTP/1\.[01]")
+REQUEST_LINE = LazyRegex(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,20} [!-~]{1,8000} HTTP/1\.[01]")
 
 
 def normal_path(target):
@@ -7827,7 +9088,7 @@ def git_transport_request(method, path, target, headers):
 # without approvals); a download is not.
 LFS_UPLOAD_REASON = ("uploads Git LFS files, whose contents the privacy check of pushes does not read (it sees only "
                      "their pointer files); refused unless you allow it here, or start with --privacy-check off")
-LFS_OBJECT_PATH = re.compile(r".*/(?:info/lfs/objects|gitlab-lfs/objects)/[0-9a-fA-F]{64}(?:/.*)?")
+LFS_OBJECT_PATH = LazyRegex(r".*/(?:info/lfs/objects|gitlab-lfs/objects)/[0-9a-fA-F]{64}(?:/.*)?")
 
 
 def lfs_request_kind(method, path, headers):
@@ -7901,7 +9162,7 @@ def host_name(value):
 
 DEFAULT_PORTS = {"http": 80, "https": 443}
 LOOPBACK_NAMES = frozenset({"localhost", "127.0.0.1", "::1"})
-HOST_HEADER = re.compile(r"(?:\[([0-9A-Fa-f:.]{2,45})\]|([^\s\[\]:/@?#\\]{1,253}))(?::(\d{1,5}))?")
+HOST_HEADER = LazyRegex(r"(?:\[([0-9A-Fa-f:.]{2,45})\]|([^\s\[\]:/@?#\\]{1,253}))(?::(\d{1,5}))?")
 
 
 def host_authority(value):
@@ -8064,7 +9325,7 @@ LLM_NOTE = "[sandbox-ai loop guard]"
 # with a digit in them: tool_output is a word), OpenCode's ids of every kind (a prefix, 12 hex digits of time and 14
 # random base62 characters: OpenCode 2's background shells "sh_...", subagent sessions "ses_...", tool-output files
 # "tool_..."), process ids, temporary paths (Pi's full outputs: /tmp/pi-bash-HEX.log).
-LLM_VOLATILE = re.compile(
+LLM_VOLATILE = LazyRegex(
     r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?|\b\d\d:\d\d:\d\d(?:\.\d+)?\b|"
     r"\b\d+(?:\.\d+)?\s?(?:ms|µs|us|ns|s|sec|secs|seconds?|minutes?|m)\b|"
     r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b[0-9a-f]{8,}\b|"
@@ -8072,7 +9333,7 @@ LLM_VOLATILE = re.compile(
     r"\b(?:call|toolu|tool|fc|item|msg|resp|chatcmpl|proc)_(?=[0-9a-z]*\d)[0-9a-z]{6,}|"
     r"\b[a-z]{2,6}_[0-9a-f]{12}[0-9a-z]{14}\b|"
     r"\bpid[ =:]*\d+\b|/tmp/[\w.-]+", re.I)
-LLM_POLLING = re.compile(r"\bsleep\s+([0-9]{1,5})|--watch\b|\bwatch\s|\bwait(?:ing)?\b|\buntil\b", re.I)
+LLM_POLLING = LazyRegex(r"\bsleep\s+([0-9]{1,5})|--watch\b|\bwatch\s|\bwait(?:ing)?\b|\buntil\b", re.I)
 
 
 def llm_api(path):
@@ -8110,7 +9371,7 @@ def llm_preset(entry, model):
 LLM_MODEL_FIELDS = ("model", "name", "source", "destination")
 # LM Studio's POST /api/v1/models/unload names an instance, not a model: {"instance_id": ...} (llm_instance_model).
 LLM_INSTANCE_FIELD = "instance_id"
-LLM_INSTANCE_NUMBER = re.compile(r"[1-9][0-9]{0,3}")
+LLM_INSTANCE_NUMBER = LazyRegex(r"[1-9][0-9]{0,3}")
 
 
 def llm_instance_model(instance, allowed):
@@ -8344,8 +9605,8 @@ def llm_meaningful_arguments(name, arguments, schemas=None):
 # for the guard: Hermes' five identical terminal calls got no note (g5_repeat__hermes__qcn__r2). Hermes also replaces
 # a result of 512 characters or more that is the same as before by a stub that names the first call's id
 # (LLM_SAME_RESULT): that call's result counts for it.
-LLM_RESULT_NOTE = re.compile(r"\n*^\[(?:hermes note|Tool loop (?:warning|hard stop)): [^\n]*", re.M)
-LLM_SAME_RESULT = re.compile(r"\A\s*\[hermes note: this result is byte-identical to the [^\n]{1,200}? result earlier "
+LLM_RESULT_NOTE = LazyRegex(r"\n*^\[(?:hermes note|Tool loop (?:warning|hard stop)): [^\n]*", re.M)
+LLM_SAME_RESULT = LazyRegex(r"\A\s*\[hermes note: this result is byte-identical to the [^\n]{1,200}? result earlier "
                              r"this turn \(tool_call_id ([^)\s]{1,200})\)")
 
 
@@ -8363,7 +9624,7 @@ def llm_result_key(text):
 # "Instructions from: PATH"; 2.2.x: "<system-update>", its notice of the MCP servers' instructions once they are
 # connected - llm_mcp_notice), Pi's (1.4.0, pi-ai's openai-completions: a tool result's images, "Attached image(s) from
 # tool result:"), and this guard's own (appended where a request had no tool result to carry it).
-LLM_HARNESS_NOTE = re.compile(
+LLM_HARNESS_NOTE = LazyRegex(
     r"\s*(?:<[^<>\n]{1,40}>\s*)?(?:You are repeating the exact same tool call|Repeated tool call detected|"
     r"Current runtime context|Attached image\(s\) from tool result:|Instructions from: |<(?:shell|image) id=\"|"
     r"<subagent sessionID=\"|<system-update>|" + re.escape(LLM_NOTE) + ")", re.I)
@@ -8554,7 +9815,7 @@ def llm_note_text(name, count, stop=False):
 # server's "exit N (failed)", Claude Code's "Exit code N"); a JSON result with an error, success or ok false, or a
 # non-zero exit_code (OpenCode 2's {"error": {...}}, Hermes' {"exit_code": 1, "error": ...}). Only the start of a
 # result says so: a log or a file that mentions an error somewhere is no failed call.
-LLM_TOOL_FAILURE = re.compile(
+LLM_TOOL_FAILURE = LazyRegex(
     r"\A\s*(?:<tool_use_error>|error(?::|\s+(?:executing|calling|running|reading|while|in tool)\b)|"
     r"(?:failed (?:to|with)|unable to|could not|cannot)\b|[\w./-]{1,60} failed:|"
     r"(?:invalid|unknown|missing) (?:request|argument|parameter|input|tool|resource|function|field)|"
@@ -8566,7 +9827,7 @@ LLM_TOOL_FAILURE = re.compile(
 # Codex's header before an MCP server's answer ("Wall time: 0.0057 seconds\nOutput:", then the answer as a part of its
 # own): the answer is what tells a failure (research round 3: 120 failed mcp__files__read_file calls, no failures
 # note). A command's output (exec_command: Chunk ID, Process exited with code N, Output) has other lines before it.
-LLM_CODEX_MCP_HEADER = re.compile(r"\AWall time: [0-9.]+ seconds?\s*\nOutput:\s*")
+LLM_CODEX_MCP_HEADER = LazyRegex(r"\AWall time: [0-9.]+ seconds?\s*\nOutput:\s*")
 
 
 def llm_tool_failed(result, flagged=False):
@@ -8667,7 +9928,7 @@ def llm_add_note(holder, text):
 # the prompt extends the one before. The human's own texts stay where they are.
 
 
-LLM_FOLD_NOTE = re.compile(r"\s*<system-reminder>")  # Claude Code's own texts beside its results
+LLM_FOLD_NOTE = LazyRegex(r"\s*<system-reminder>")  # Claude Code's own texts beside its results
 
 
 def llm_fold_text(holder, key, text):
@@ -9093,14 +10354,14 @@ def llm_plain_tools(document):
 # ("the MCP files server isn't exposing any resources, so I can't use it"); Qwen3-Coder-Next in Codex five before
 # its first mcp__files__read_file (runs/smoke__codex__laguna__r1, smoke__opencode__laguna__r1, smoke__codex__qcn__r1).
 # Each such tool now says what it is not, and names one of the request's own MCP functions (llm_resource_hint).
-LLM_RESOURCE_TOOL = re.compile(r"(?:^|_)(?:list_mcp_resources|list_mcp_resource_templates|read_mcp_resource|"
+LLM_RESOURCE_TOOL = LazyRegex(r"(?:^|_)(?:list_mcp_resources|list_mcp_resource_templates|read_mcp_resource|"
                                r"list_resources|list_resource_templates|read_resource)$|"
                                r"^(?:ListMcpResources|ReadMcpResource|ReadMcpResourceDir)Tool$")
-LLM_MCP_FUNCTION = re.compile(r"mcp__([A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*?)__[A-Za-z0-9_-]+")  # mcp__SERVER__TOOL
+LLM_MCP_FUNCTION = LazyRegex(r"mcp__([A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*?)__[A-Za-z0-9_-]+")  # mcp__SERVER__TOOL
 LLM_HINT_SERVERS = 8  # MCP servers the sentence names at most
 
 
-LLM_CODEMODE_RESOURCE = re.compile(r"^  - (tools\.opencode\.(?:list_mcp_resources|list_mcp_resource_templates|"
+LLM_CODEMODE_RESOURCE = LazyRegex(r"^  - (tools\.opencode\.(?:list_mcp_resources|list_mcp_resource_templates|"
                                    r"read_mcp_resource))\(", re.M)  # OpenCode 2's code-mode catalog entries
 # Codex offers these three whatever its MCP servers have (the other agents only for a server that advertises
 # resources, which the MCP relay leaves out when it lists none: McpConnection). The relay reports per server whether
@@ -9209,8 +10470,8 @@ def llm_resource_sentence(others, servers=None, names=None):
 # without them, then looked for the server inside code mode (execute: tools.opencode.list_mcp_resources -> no
 # resources), concluded that no MCP server was registered and used its own tools (research round 3: 0 MCP calls in 5
 # of 5 smoke runs, files_read_file offered from request 3 on).
-LLM_MCP_NOTICE_SERVER = re.compile(r'(?:<|&lt;)server name="([^"<>&\n]{1,64})"(?:>|&gt;)\n')
-LLM_MCP_NOTICE = re.compile(r"(?:<|&lt;)mcp_instructions(?:>|&gt;)")
+LLM_MCP_NOTICE_SERVER = LazyRegex(r'(?:<|&lt;)server name="([^"<>&\n]{1,64})"(?:>|&gt;)\n')
+LLM_MCP_NOTICE = LazyRegex(r"(?:<|&lt;)mcp_instructions(?:>|&gt;)")
 
 
 def llm_mcp_notice_text(text, others):
@@ -9696,8 +10957,8 @@ def llm_kept_alive(pieces, stream, seconds, beat, flush=None):
 # request with tools; a title agent with a prompt of your own is not OpenCode's and goes to the model.
 LLM_TITLE_PROMPTS = ("You are a title generator. You output ONLY a thread title.",
                      "You name conversations so the user can find them later in a list of past sessions.")
-LLM_TITLE_ASKS = (re.compile(r"\AGenerate a title for this conversation:\s*\Z"),
-                  re.compile(r"\AHere is (?:the first message of the conversation:\s*<message>|the conversation so "
+LLM_TITLE_ASKS = (LazyRegex(r"\AGenerate a title for this conversation:\s*\Z"),
+                  LazyRegex(r"\AHere is (?:the first message of the conversation:\s*<message>|the conversation so "
                              r"far:\s*<conversation>)[\s\S]*Reply with only the title\.\s*\Z"))
 
 
@@ -9723,7 +10984,7 @@ def llm_title_request(document):
 # every later request that call gets its name back and its result sandbox-ai's own words (llm_hidden_results). Only
 # Claude Code's own requests (its User-Agent, the Messages API): another harness's tools are never touched.
 LLM_HIDDEN_MARK = "__sandbox_ai_hidden"
-LLM_CLAUDE_AGENT = re.compile(r"claude-cli/")
+LLM_CLAUDE_AGENT = LazyRegex(r"claude-cli/")
 
 
 def llm_hidden_text(name):
@@ -11053,7 +12314,7 @@ class TrafficDeltas:
 
 
 # A key whose string value is a secret's (SECRET_TEXT's first pattern, as a key of a JSON object).
-LLM_SECRET_KEY = re.compile(r"[A-Za-z0-9_-]*(?:token|secret|passw|api_?key|apikey|authorization|credential|session"
+LLM_SECRET_KEY = LazyRegex(r"[A-Za-z0-9_-]*(?:token|secret|passw|api_?key|apikey|authorization|credential|session"
                             r"|cookie|code_verifier|private|signature)[A-Za-z0-9_-]*", re.I)
 LLM_REDACT_DEPTH = 200
 
@@ -11457,9 +12718,9 @@ def added_api_keys(path=None):
 
 ADDED_GIT_LOGINS = "git-logins-added.json"  # in PROXY_RUN: Git logins given during the run (sandbox-ai git-logins give)
 GIT_LOGINS_LIMIT = 64
-GIT_LOGIN_TOKEN = re.compile(r"[A-Za-z0-9_.~+/=-]{8,512}")  # = agent_sandbox.GIT_TOKEN
-GIT_LOGIN_USER = re.compile(r"[A-Za-z0-9_.-]{1,64}")  # = agent_sandbox.GIT_TOKEN_USER
-GIT_LOGIN_HOST = re.compile(r"(?=.{1,253}$)[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?|\[::1\]")
+GIT_LOGIN_TOKEN = LazyRegex(r"[A-Za-z0-9_.~+/=-]{8,512}")  # = agent_sandbox.GIT_TOKEN
+GIT_LOGIN_USER = LazyRegex(r"[A-Za-z0-9_.-]{1,64}")  # = agent_sandbox.GIT_TOKEN_USER
+GIT_LOGIN_HOST = LazyRegex(r"(?=.{1,253}$)[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?|\[::1\]")
 _added_git_logins = {"stamp": None, "entries": []}
 
 
@@ -11628,6 +12889,33 @@ PROXY_CONTEXTS = 256    # TLS contexts the proxy keeps (one per host name it ope
 PROXY_VERIFIED = 4096   # (address, port, name) answers of serves_name it keeps
 
 
+# How a connection of the proxy to its destination failed - the host's own network, not a rule of the sandbox (the
+# destination was allowed: the proxy connects only then). The record of such a failure says it ("failure", "errno"),
+# so a reader tells it from a refusal (activity, sandbox-ai logs, the app's Connections page: "did not answer").
+UPSTREAM_FAILURES = {errno.ECONNREFUSED: "refused", errno.ETIMEDOUT: "timed out", errno.ECONNRESET: "reset",
+                     errno.ECONNABORTED: "reset", errno.EPIPE: "reset", errno.EHOSTUNREACH: "unreachable",
+                     errno.ENETUNREACH: "unreachable", errno.EHOSTDOWN: "unreachable", errno.ENETDOWN: "unreachable",
+                     errno.EADDRNOTAVAIL: "unreachable"}
+
+
+def upstream_failure(exc):
+    """{"failure": refused|timed out|reset|unreachable|certificate|tls|other, "errno": its name (ECONNREFUSED ...)} of
+    the exception EXC a connection to the destination ended with."""
+    import ssl
+    if isinstance(exc, ssl.SSLCertVerificationError):
+        return {"failure": "certificate"}
+    if isinstance(exc, ssl.SSLError):
+        return {"failure": "tls"}
+    code = getattr(exc, "errno", None)
+    if isinstance(exc, (socket.timeout, TimeoutError)) and code is None:
+        return {"failure": "timed out", "errno": "ETIMEDOUT"}
+    if isinstance(code, int) and code in UPSTREAM_FAILURES:
+        return {"failure": UPSTREAM_FAILURES[code], "errno": errno.errorcode.get(code, str(code))}
+    if isinstance(exc, socket.gaierror):
+        return {"failure": "unreachable", "errno": "EAI"}
+    return {"failure": "other", **({"errno": errno.errorcode.get(code, str(code))} if isinstance(code, int) else {})}
+
+
 def handshake_abandoned(exc):
     """True when EXC, from the program's side of a TLS handshake with the proxy, is the connection closed or reset
     without a TLS alert: the program went away (it ended, or timed out), it did not refuse the session CA - that
@@ -11668,6 +12956,57 @@ PACKAGE_MALICIOUS = ("deny", "block")
 PACKAGE_DECISIONS = ("report", "ask", "deny")
 PACKAGE_DEFAULTS = {"malicious": "deny", "min_age": "ask", "min_age_days": 14, "new_names": "report"}
 PACKAGE_KEYS = frozenset(PACKAGE_DEFAULTS)
+# One decision per KIND of question instead of one per item (--decide CATEGORY=VALUE, defaults.json "decide"): ask is
+# what the guards do (the human is asked), allow passes the item without a question, deny refuses it without one -
+# each still recorded, with the setting named. A known malicious package version is in no category: its own question
+# (or refusal) as always. The rulesets' and the mode's own decisions stay: a "deny" of theirs is never allowed here.
+DECIDE_CATEGORIES = ("young-packages", "new-packages", "pushes")
+DECIDE_VALUES = ("ask", "allow", "deny")
+DECIDE_FILE = "decide.json"  # in the proxy's run directory: the supervisor writes the run's live decisions, the proxy reads
+DECIDE_OF_CHECK = {"min-age": "young-packages", "new-name": "new-packages"}  # the package guard's checks
+DECIDE_BY = "decide-kind"    # the "by" of an answer given for every open question of a kind (RunDecisions)
+
+
+def decide_settings(value):
+    """VALUE ({CATEGORY: ask|allow|deny}) as it is kept: a copy; ValueError says what it takes."""
+    if not isinstance(value, dict) or any(key not in DECIDE_CATEGORIES for key in value) or \
+            any(not isinstance(item, str) or item not in DECIDE_VALUES for item in value.values()):
+        raise ValueError(f"decide takes {{CATEGORY: VALUE}} with CATEGORY one of {', '.join(DECIDE_CATEGORIES)} and "
+                         f"VALUE one of {', '.join(DECIDE_VALUES)}")
+    return dict(value)
+
+
+def decide_text(category, setting):
+    """How a record and a refusal name a setting: --decide young-packages=deny."""
+    return f"--decide {category}={setting}"
+
+
+def decide_answer(pairs):
+    """The approval record of an item the settings PAIRS ([(category, setting)], all one value) decided without a
+    question (the log's "approval", a push's)."""
+    category, setting = pairs[0]
+    named = ", ".join(decide_text(c, v) for c, v in pairs)
+    return {"decision": setting, "scope": "run", "decide": category,
+            "reason": ("allowed without a question: " if setting == "allow" else "refused without a question: ") + named}
+
+
+def read_decisions(run_dir):
+    """The run's live decisions in RUN_DIR's DECIDE_FILE ({CATEGORY: VALUE}), or None where there is none or it cannot
+    be read (the start's own then hold)."""
+    try:
+        document = json.loads((Path(run_dir) / DECIDE_FILE).read_bytes()[:1 << 16])
+        return decide_settings(document.get("decide"))
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return None
+
+
+def write_decisions(run_dir, decide):
+    """Write the run's live decisions DECIDE (checked) where the proxy reads them anew (DECIDE_FILE)."""
+    decide = decide_settings(decide)
+    write_new(Path(run_dir) / DECIDE_FILE, json.dumps({"decide": decide, "time": time.time()}), 0o644)
+    return decide
+
+
 PACKAGE_AGE_RANGE = (0, 3650)
 PACKAGE_NEW_NAME_DAYS = 30
 PACKAGE_NAMES = 2048               # packages whose release dates the proxy keeps (the least recently used go first)
@@ -11679,12 +13018,12 @@ PACKAGE_VERSIONS = 200000          # and their versions, all together
 PACKAGE_METADATA_LIMIT = 16 << 20
 PACKAGE_UNPACKED_LIMIT = 48 << 20
 PACKAGE_READING = 6
-PACKAGE_NAME = re.compile(r"[!-~]{1,214}")
-PACKAGE_VERSION = re.compile(r"[!-+\--~]{1,128}")  # (no comma: the lists separate versions by it)
-PACKAGE_SPEC = re.compile(r"(npm|pypi|crates|go):([!-~]{1,214}?)(?:@([!-+\--~]{1,128}))?")
-PACKAGE_TIME = re.compile(r"(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)(?::(\d\d))?(?:[.,]\d+)?\s*(Z|[+-]\d\d:?\d\d)?", re.I)
+PACKAGE_NAME = LazyRegex(r"[!-~]{1,214}")
+PACKAGE_VERSION = LazyRegex(r"[!-+\--~]{1,128}")  # (no comma: the lists separate versions by it)
+PACKAGE_SPEC = LazyRegex(r"(npm|pypi|crates|go):([!-~]{1,214}?)(?:@([!-+\--~]{1,128}))?")
+PACKAGE_TIME = LazyRegex(r"(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)(?::(\d\d))?(?:[.,]\d+)?\s*(Z|[+-]\d\d:?\d\d)?", re.I)
 PACKAGE_FILES = (".whl", ".tar.gz", ".zip", ".tar.bz2", ".tgz", ".egg", ".tar.xz")
-PACKAGE_ADVISORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{2,63}")
+PACKAGE_ADVISORY = LazyRegex(r"[A-Za-z0-9][A-Za-z0-9._-]{2,63}")
 
 
 def package_name(ecosystem, name):
@@ -12031,6 +13370,11 @@ class PackageGuard:
             with contextlib.suppress(ValueError):
                 self.settings.update(package_settings({key: value}))
         self.by = config.get("by") if isinstance(config.get("by"), dict) else {}
+        # The run's decisions per kind (--decide: young-packages, new-packages), changed live by set_decided.
+        self.decided = {}
+        with contextlib.suppress(ValueError):
+            self.decided = {key: value for key, value in decide_settings(config.get("decide") or {}).items()
+                            if key in DECIDE_OF_CHECK.values()}
         days = config.get("new_name_days")
         self.new_name_days = days if isinstance(days, int) and not isinstance(days, bool) and 0 < days <= 3650 \
             else PACKAGE_NEW_NAME_DAYS
@@ -12131,17 +13475,29 @@ class PackageGuard:
         with self.lock:
             return (ecosystem, name) in self.known
 
-    def decide(self, package, settings):
-        """(decision, check, reason) of SETTINGS for the facts in PACKAGE (verdict): "allow", or the strictest of what
-        the checks that apply decide."""
+    def set_decided(self, decided):
+        """The run's decisions per kind are now DECIDED ({CATEGORY: VALUE}): what passed under the old ones is judged
+        again (a version that passed by "allow" is asked about once the human takes it back)."""
+        decided = {key: value for key, value in decided.items() if key in DECIDE_OF_CHECK.values()}
+        if decided != self.decided:
+            self.decided = decided
+            with self.lock:
+                self.passed.clear()
+
+    def decide(self, package, settings, decided=None):
+        """(decision, check, reason, via) of SETTINGS for the facts in PACKAGE (verdict): "allow", or the strictest of
+        what the checks that apply decide. DECIDED ({CATEGORY: VALUE}, the run's --decide): a finding that would be
+        asked about passes ("allow") or is refused ("deny") without a question, a finding that is only recorded is
+        refused by "deny"; a "deny" of the settings stays. VIA: [(category, value)] of the findings that outcome rests
+        on when a decision of that kind made it ([] when the settings alone did)."""
         ecosystem, name, version = package["ecosystem"], package["name"], package.get("version")
         label = f"{ecosystem} {name}" + (f" {version}" if version else "")
         advisory = package.get("malicious")
         if advisory:
             return settings["malicious"], "malicious", (f"package guard: {label} is a known malicious package "
-                                                        f"({advisory}, https://osv.dev/vulnerability/{advisory})")
+                                                        f"({advisory}, https://osv.dev/vulnerability/{advisory})"), []
         if package.get("allowed"):
-            return "allow", None, None
+            return "allow", None, None, []
         findings, age, limit = [], package.get("age_days"), settings["min_age_days"]
         if limit and age is not None and age < limit:
             findings.append((settings["min_age"], "min-age",
@@ -12154,10 +13510,26 @@ class PackageGuard:
                              f"day{'' if days == 1 else 's'} old (first released less than {self.new_name_days} days "
                              "ago): possibly a hallucinated or slopsquatted name"))
         if not findings:
-            return "allow", None, None
-        decision, check, reason = max(findings, key=lambda item: PACKAGE_DECISIONS.index(item[0]))
-        return decision, check, "; ".join([reason] + [text.removeprefix("package guard: ")
-                                                      for _, other, text in findings if other != check])
+            return "allow", None, None, []
+        order = ("allow", *PACKAGE_DECISIONS)
+        weighed = []  # (decision, check, reason, setting that decided it or None)
+        for decision, check, reason in findings:
+            category = DECIDE_OF_CHECK[check]
+            setting = (decided or {}).get(category, "ask")
+            if setting == "deny" and decision != "deny":
+                decision, setting = "deny", (category, "deny")
+            elif setting == "allow" and decision == "ask":
+                decision, setting = "allow", (category, "allow")
+            else:
+                setting = None
+            weighed.append((decision, check, reason, setting))
+        # the strictest wins; where a decision of a kind and the settings are equally strict, the settings' is named
+        decision, check, reason, setting = max(weighed, key=lambda item: (order.index(item[0]), item[3] is None))
+        if decision == "allow":
+            return "allow", check, reason, [item[3] for item in weighed if item[3]]
+        texts = [reason] + [text.removeprefix("package guard: ") for item in weighed
+                            for text in [item[2]] if item[1] != check and item[0] != "allow"]
+        return decision, check, "; ".join(texts), [setting] if setting else []
 
     def verdict(self, found):
         """{"decision": "allow" | "report" | "ask" | "deny" | "block", "check", "reason", "package", "audit"} for
@@ -12186,15 +13558,17 @@ class PackageGuard:
             package["new_name_days"] = name_age
         if (ecosystem, name, None) in self.allowed or (version and key in self.allowed):
             package["allowed"] = True
-        decision, check, reason = self.decide(package, self.settings)
+        decision, check, reason, via = self.decide(package, self.settings, self.decided)
         verdict = {"decision": decision, "check": check, "reason": reason, "package": package, "audit": []}
+        if via:
+            verdict["decided"] = [{"category": category, "setting": setting} for category, setting in via]
         order = ("allow", *PACKAGE_DECISIONS, "block")
         for source in self.audits:
-            would, rule, why = self.decide(package, source["settings"])
+            would, rule, why, _ = self.decide(package, source["settings"])
             if would != "allow" and order.index(would) > order.index(decision):
                 verdict["audit"].append({"would": would, "rule": f"(packages {rule})", "ruleset": source["name"],
                                          "reason": why})
-        if decision == "allow" and not verdict["audit"] and (age is not None or package.get("allowed")):
+        if decision == "allow" and not verdict["audit"] and not via and (age is not None or package.get("allowed")):
             # Old enough stays old enough, and the lists do not change during a run: not judged again.
             with self.lock:
                 self.passed[key] = verdict
@@ -12244,6 +13618,159 @@ class PackageGuard:
         return None
 
 
+# --- DNS blocklists: names (and addresses) the human ticked lists of -------------------------------------------------
+#
+# `sandbox-ai dns-lists` (dns_lists.py) keeps the lists the human ticked as sorted files on the host (NAME a line; the
+# lists of addresses: ADDRESS a line), which a start mounts read-only at DNS_LISTS_DIR - for the proxy and the DNS stub
+# alone, hidden from the agent. Both search them in place (mapped, a binary search: no load time, no memory of their
+# own, a million names are no cost). A name on a ticked list - or below a name on it - is refused: the stub answers no
+# address, the proxy refuses the connection (the TLS server name, the Host of plain HTTP), the reason "on the DNS
+# blocklist NAME (CATEGORY)". Only the human's own exceptions pass (the "allow" of proxy.json: `dns-lists allow` and
+# the hosts the start names with --allow-host): no allow rule, no question, no certificate. Every refusal is a record
+# with "dns_list" (the list, its category, the name, who asked, how many times): the connection log's, or the
+# supervisor's egress-denied.jsonl - the safeguard "dns-list" (safeguards.py) shows them.
+DNS_LISTS_DIR = Path("/sandbox/dns-lists")
+DNS_LISTS_MAX = 64
+DNS_LIST_FILE = LazyRegex(r"[a-z0-9][a-z0-9-]{0,63}\.list")
+DNS_HIT_KEYS = 4096        # the (name, list, asker, way) counts a run keeps
+
+
+def dns_parents(name):
+    """NAME and the names above it that keep a dot: a.b.example.com, b.example.com, example.com."""
+    parts = name.split(".")[-24:]
+    return [".".join(parts[index:]) for index in range(max(1, len(parts) - 1))]
+
+
+def dns_hit_due(count):
+    """The hits told one by one: the 1st, 10th, 100th ... (the connection log has every refusal; the safeguard's
+    records stay few for a name asked in a loop)."""
+    return count > 0 and count == 10 ** (len(str(count)) - 1)
+
+
+class DnsList:
+    """One DNS blocklist as the host's copy holds it: lines NAME (or ADDRESS) sorted by their bytes. Searched in
+    place (mapped, a binary search): no load time, no memory of the proxy's own."""
+
+    def __init__(self, data=b""):
+        self.data = data
+
+    @classmethod
+    def open(cls, path):
+        """The list in the file PATH; an empty one when it is not there or cannot be mapped."""
+        import mmap
+        try:
+            with open(path, "rb") as stream:
+                return cls(mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ))
+        except (OSError, ValueError):  # (missing, unreadable, empty: nothing to map)
+            return cls()
+
+    def __len__(self):
+        return len(self.data)
+
+    def has(self, key):
+        """KEY (bytes: a name or an address, without a line break) is a line of the list."""
+        data = self.data
+        if not key or b"\n" in key or not len(data):
+            return False
+        low, high = 0, len(data)
+        while low < high:
+            middle = (low + high) // 2
+            start = data.rfind(b"\n", 0, middle) + 1
+            end = data.find(b"\n", start)
+            end = len(data) if end < 0 else end
+            if data[start:end] < key:
+                low = end + 1
+            else:
+                high = start
+        end = data.find(b"\n", low)
+        return data[low:len(data) if end < 0 else end] == key
+
+    def matches(self, name):
+        """The entry that holds NAME - the name itself or a name above it - or None."""
+        for candidate in dns_parents(name):
+            with contextlib.suppress(UnicodeEncodeError):
+                if self.has(candidate.encode("ascii")):
+                    return candidate
+        return None
+
+
+class DnsBlocklists:
+    """The DNS blocklists of one run: CONFIG is proxy.json's (and config.json's) "dns_lists" - {"lists": [{"id",
+    "name", "category", "kind", "file"}], "allow": [names that pass anyway], "asker": "agent" | "MCP server NAME" |
+    "service NAME"} - the files in DIRECTORY (DNS_LISTS_DIR). Opened before the proxy gives up its privileges."""
+
+    def __init__(self, config, directory=None):
+        config = config if isinstance(config, dict) else {}
+        directory = Path(directory) if directory is not None else Path(config.get("directory") or DNS_LISTS_DIR)
+        self.names, self.addresses = [], []
+        for entry in (config.get("lists") if isinstance(config.get("lists"), list) else [])[:DNS_LISTS_MAX]:
+            if not isinstance(entry, dict) or not DNS_LIST_FILE.fullmatch(str(entry.get("file", ""))):
+                continue
+            meta = {"list": str(entry.get("id", ""))[:64], "list_name": str(entry.get("name", ""))[:80],
+                    "category": str(entry.get("category", ""))[:40]}
+            opened = DnsList.open(directory / entry["file"])
+            if len(opened):
+                (self.addresses if entry.get("kind") == "ip" else self.names).append((meta, opened))
+        self.allowed = {str(name).lower().rstrip(".") for name in config.get("allow") or [] if isinstance(name, str)}
+        asker = config.get("asker")
+        self.asker = printable_text(asker, 80) if isinstance(asker, str) and asker else "agent"
+        self.counts, self.lock = {}, threading.Lock()
+
+    def __bool__(self):
+        return bool(self.names or self.addresses)
+
+    def excepted(self, name):
+        """NAME is one the human lets pass (or below one)."""
+        return any(candidate in self.allowed for candidate in dns_parents(name)) or name in self.allowed
+
+    def find(self, name):
+        """{"list", "list_name", "category", "matched"} of the first ticked list that holds the host NAME (looked at as
+        a name: no address, no port), or None - and None for a name that is an exception."""
+        name = str(name or "").lower().rstrip(".")
+        if not self.names or not name or len(name) > 253 or self.excepted(name) or maybe_address(name):
+            return None
+        for meta, opened in self.names:
+            matched = opened.matches(name)
+            if matched:
+                return {**meta, "matched": matched}
+        return None
+
+    def find_address(self, address):
+        """The same for an ADDRESS (text) on a list of addresses."""
+        if not self.addresses or not address:
+            return None
+        with contextlib.suppress(ValueError):
+            text = str(ipaddress.ip_address(str(address).strip("[]")))
+            for meta, opened in self.addresses:
+                if opened.has(text.encode("ascii")):
+                    return {**meta, "matched": text}
+        return None
+
+    @staticmethod
+    def reason(found):
+        return f"on the DNS blocklist {found['list_name'] or found['list']} ({found['category']})"
+
+    def hit(self, found, host, way):
+        """Count one refusal of HOST by the list FOUND (WAY: sni, host, address, dns) and return the record's
+        "dns_list" entry: its "hits" the number so far, which only a power of ten tells (dns_hit_due)."""
+        key = (host, found["list"], way)
+        with self.lock:
+            if key not in self.counts and len(self.counts) >= DNS_HIT_KEYS:
+                key = ("(other names)", found["list"], way)
+            count = self.counts[key] = self.counts.get(key, 0) + 1
+        return {"list": found["list"], "list_name": found["list_name"], "category": found["category"],
+                "host": printable_text(host, 253), "matched": found["matched"], "asker": self.asker, "via": way,
+                "hits": count}
+
+    def refusal(self, found, host, way):
+        """{"reason", "dns_list", "ruleset"}: what a refused connection's record carries."""
+        entry = self.hit(found, host, way)
+        return {"reason": self.reason(found), "dns_list": entry, "ruleset": DNS_LIST_RULESET}
+
+
+DNS_LIST_RULESET = "dns-blocklist"  # the "ruleset" of a connection the lists refused
+
+
 # Connections the proxy serves at once (security review SAI-12). Each is a thread of the proxy, which shares the run's
 # process limit with the supervisor and the agent, and up to four descriptors; it may wait a second for its first
 # bytes, 30 s for its server, or for the human's answer. Every process of the sandbox can open them in a loop: one
@@ -12254,17 +13781,36 @@ PROXY_CONNECTIONS = 512
 PROXY_REFUSED_SECONDS = 10
 
 
+RACY_NS = 2_000_000_000  # a file read less than this after it was written may be written again with the same time
+
+
+def written_anew(path, seen):
+    """The stamp to keep for PATH when it is to be read (again) now, None when it is as it was at the read SEEN (the
+    stamp kept then, None: never read). The supervisor writes such a file anew and renames it into place; its mtime
+    alone does not tell two writes apart that come within one tick of a coarse clock (Linux before 6.13: 4 ms at
+    HZ 250) - a reader that kept the first had the older content until the next change (an allow-list without the
+    destination just allowed for the run: refused, every later try too). So the inode and size count too, and a file
+    read less than RACY_NS after it was written is read again (as Git treats a racily clean index entry)."""
+    info = path.stat()
+    key = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+    if seen is not None and tuple(seen[:4]) == key and seen[4] - info.st_mtime_ns >= RACY_NS:
+        return None
+    return (*key, time.time_ns())
+
+
 class ProxyServer:
     """Connections of one sandbox run; one thread per connection, PROXY_CONNECTIONS at most."""
     traffic = None  # the LLM traffic log (LlmTraffic), when the run keeps one (proxy_main)
     spend = None  # the run's spending and budgets (SpendMeter), when the launcher gave the proxy its prices
     packages = None  # the package guard (PackageGuard), when the launcher's proxy.json has "packages"
     secret_guard = None  # the secret guard (SecretGuard), when the launcher's proxy.json has "secrets"
+    dns_lists = None  # the DNS blocklists (DnsBlocklists), when the launcher's proxy.json has "dns_lists"
 
     def __init__(self, config, log_fd, checker=None, run_dir=PROXY_RUN, destination=original_destination,
-                 upstream=None, asker=None, who=None, connect=None, package_lists=None):
+                 upstream=None, asker=None, who=None, connect=None, package_lists=None, dns_lists=None):
         import ssl
         self.config, self.log_fd, self.checker, self.run_dir = config, log_fd, checker, run_dir
+        self.text_checker = None  # the publish check's TextChecker (proxy_main sets it when the privacy check is on)
         # CONNECT ((address, port), timeout) -> socket: how the proxy reaches a destination (tests: somewhere else).
         # LIVE: {connection number: {"sockets", "address", "port", "name"}} of the open connections, which the kill
         # switch closes when it forbids them (watch_cut); the sockets are duplicates, as TLS takes over the originals.
@@ -12317,10 +13863,42 @@ class ProxyServer:
         # by proxy_main while it may still read the launcher's mount.
         if isinstance(config.get("packages"), dict):
             self.packages = PackageGuard(config["packages"], package_lists)
+        # The run's decisions per kind (--decide): the start's (proxy.json "decide"), then what the supervisor wrote
+        # during the run (DECIDE_FILE, read again when it changes: sandbox-ai approvals ... --all-of-kind).
+        self.decide_start, self.decide_stamp, self.decide_live = {}, None, None
+        with contextlib.suppress(ValueError):
+            self.decide_start = decide_settings(config.get("decide") or {})
+        if self.packages is not None:
+            self.packages.set_decided(self.decide_start)
+        # The human's DNS blocklists (DNS_LISTS: opened by proxy_main while it may read the launcher's mount; tests
+        # give them): a name or an address on one is refused before anything is asked.
+        self.dns_lists = dns_lists if dns_lists is not None else (
+            DnsBlocklists(config["dns_lists"]) if isinstance(config.get("dns_lists"), dict) else None)
         # The secret guard (no "secrets": a start without it): the values the run was given and the token shapes;
         # values registered during the run come through a file in the proxy's own directory.
         if isinstance(config.get("secrets"), dict):
             self.secret_guard = SecretGuard(config["secrets"], added=os.path.join(os.fspath(run_dir), SECRET_ADDED))
+
+    # -- the run's decisions per kind --
+
+    def decisions(self):
+        """{CATEGORY: VALUE} the run holds now: the start's --decide, replaced by what the supervisor wrote during the
+        run (DECIDE_FILE) while that file is there and readable; the package guard is told when it changed."""
+        try:
+            info = os.stat(Path(self.run_dir) / DECIDE_FILE)
+            stamp = (info.st_mtime_ns, info.st_ino, info.st_size)
+        except (OSError, TypeError):
+            stamp = None
+        if stamp != self.decide_stamp:
+            self.decide_stamp = stamp
+            self.decide_live = read_decisions(self.run_dir) if stamp is not None else None
+            if self.packages is not None:
+                self.packages.set_decided(self.decide_live if self.decide_live is not None else self.decide_start)
+        return self.decide_live if self.decide_live is not None else self.decide_start
+
+    def decision_for(self, category):
+        """The run's decision for CATEGORY: ask (the default), allow or deny."""
+        return self.decisions().get(category, "ask")
 
     # -- bookkeeping --
 
@@ -12420,6 +13998,16 @@ class ProxyServer:
                 record["sandbox"] = answer["sandbox"]
         return record
 
+    def names_of(self, address):
+        """{"names": [...]} of the run's pinned host names whose addresses hold ADDRESS (an allowed host's, from its
+        start or allowed during the run: the Ruleset's "pinned"), at most 5; {} when none does."""
+        try:
+            pinned = self.rules.pinned
+            found = sorted(name for name, addresses in pinned.items() if address in addresses)[:5]
+        except Exception:  # noqa: BLE001 - a record without names is still a record
+            found = []
+        return {"names": found} if found else {}
+
     def asked_by(self, record):
         """{"process", "sandbox"} of RECORD's connection, for a question: the human sees who asks."""
         self.resolve(record)
@@ -12508,10 +14096,11 @@ class ProxyServer:
         """The run's taint state if it is tainted, else None."""
         if self.taint_file is not None:
             try:
-                mtime = self.taint_file.stat().st_mtime_ns
-                if mtime != self.taint_mtime:
-                    self.taint_state, self.taint_mtime = json.loads(self.taint_file.read_text()), mtime
-                    if self.local_taint and mtime != self.local_taint.get("_mirror"):
+                stamp = written_anew(self.taint_file, self.taint_mtime)  # (also a change within one tick)
+                if stamp is not None:
+                    self.taint_state, self.taint_mtime = json.loads(self.taint_file.read_text()), stamp
+                    mirror = self.local_taint.get("_mirror") if self.local_taint else None
+                    if self.local_taint and stamp[:4] != (tuple(mirror[:4]) if mirror else None):
                         self.local_taint = None  # the supervisor's record is newer: it decides (untaint included)
             except FileNotFoundError:
                 self.taint_state = {"tainted": False}
@@ -12561,6 +14150,7 @@ class ProxyServer:
                             pinned.setdefault(name, addresses)
                     self._rules = Ruleset([*sources, *self.rules_extra], pinned, self.rules_providers)
                     self.rules_mtime = mtime
+                    self.mode_settings(written.get("settings"))
             except (OSError, ValueError, TypeError, AttributeError, RecursionError):
                 pass
         return self._rules
@@ -12569,13 +14159,64 @@ class ProxyServer:
     def rules(self, value):
         self._rules = value
 
+    def mode_settings(self, settings):
+        """The guards' decisions after `sandbox-ai mode` changed the run's security mode (RunRules.set_mode wrote
+        SETTINGS beside the rulesets): the package guard's, the secret guard's, and whether a canary token on its way
+        out is refused. Each is taken only as what it can be; a guard the run started without stays off (a restart
+        starts it)."""
+        if not isinstance(settings, dict):
+            return
+        packages, secrets_ = settings.get("packages"), settings.get("secrets")
+        if self.packages is not None and isinstance(packages, dict):
+            with contextlib.suppress(ValueError):
+                checked = package_settings({k: v for k, v in packages.items() if k in PACKAGE_KEYS})
+                self.packages.settings = {**PACKAGE_DEFAULTS, **checked}
+                self.packages.by = packages.get("by") if isinstance(packages.get("by"), dict) else {}
+        if self.secret_guard is not None and isinstance(secrets_, dict):
+            with contextlib.suppress(ValueError):
+                self.secret_guard.settings = {**self.secret_guard.settings, **secret_settings(secrets_)}
+        if isinstance(settings.get("canary_block"), bool) and isinstance(self.config.get("canary"), dict):
+            self.config["canary"] = {**self.config["canary"], "block": settings["canary_block"]}
+            self._canary = None  # (canary_matchers builds it anew)
+
+    def close_unallowed(self, serial):
+        """After the run's security mode narrowed what it may reach (the allow-list's "mode_serial" changed): end
+        every open connection whose destination the allow-list no longer holds, as the kill switch ends what it
+        forbids (both sides, a reset); logged as "mode". The number ended."""
+        allow = self.allow()
+        with self.lock:
+            entries = list(self.live.items())
+        ended = 0
+        for number, entry in entries:
+            try:
+                if allowed_destination(allow, entry["address"], entry["port"]):
+                    continue
+                named = entry.get("by_name")
+                if isinstance(named, dict) and by_name_allowed(allow, entry["address"], entry["port"], named.get("name")):
+                    continue  # (opened by name: as long as the allow-list holds it for that name)
+            except (ValueError, TypeError):
+                pass
+            for sock in list(entry["sockets"]):
+                with contextlib.suppress(OSError):
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                with contextlib.suppress(OSError):
+                    sock.shutdown(socket.SHUT_RDWR)
+            ended += 1
+            address, port = entry["address"], entry["port"]
+            self.log({"connection": number, "destination": f"[{address}]:{port}" if ":" in address else
+                      f"{address}:{port}", **({"host": entry["name"]} if entry["name"] else {}), "event": "mode",
+                      "reason": f"the security mode was changed during the run ({serial}): it no longer allows this "
+                                "destination"})
+        return ended
+
     def allow(self):
-        """The allow-list, re-read when `sandbox-ai net` changed it during the run."""
+        """The allow-list, re-read when `sandbox-ai net`, an approval or the kill switch changed it during the run
+        (written_anew: also a second change within one tick of the file system's clock)."""
         if self.allow_file:
             try:
-                mtime = self.allow_file.stat().st_mtime_ns
-                if mtime != self.allow_mtime:
-                    self.config["allow"], self.allow_mtime = json.loads(self.allow_file.read_text()), mtime
+                stamp = written_anew(self.allow_file, self.allow_mtime)
+                if stamp is not None:
+                    self.config["allow"], self.allow_mtime = json.loads(self.allow_file.read_text()), stamp
             except (OSError, ValueError, RecursionError):
                 pass
         return self.config.get("allow", {})
@@ -12692,7 +14333,17 @@ class ProxyServer:
         changes, the open connections it forbids end (close_cut). New ones meet it in handle()."""
         every = CUT_POLL if every is None else every
         seen = None
+        mode_seen = self.allow().get("mode_serial")
         while stop is None or not stop.is_set():
+            # `sandbox-ai mode` narrowed what the run may reach: the open connections it no longer allows end, and
+            # the guards' settings are read now (not only with the next request).
+            serial = self.allow().get("mode_serial")
+            if serial != mode_seen:
+                with contextlib.suppress(Exception):
+                    self.rules_checked = 0.0
+                    self.rules  # noqa: B018 - read anew (mode_settings)
+                    self.close_unallowed(serial)
+                    mode_seen = serial
             cut = self.allow().get("cut")
             if cut != seen:
                 try:
@@ -12773,33 +14424,56 @@ class ProxyServer:
             if not cut_allows(cut, address, port):
                 self.refuse(client, {**record, "event": "denied", "reason": cut_reason(cut)}, reset=True)
                 return
+            listed = self.dns_listed(address=address, way="address")
+            if listed:  # an address on a list of the human's: refused before a question, whatever allows it
+                self.refuse(client, {**record, "event": "denied", **listed}, reset=True)
+                return
             first = None
             if not allowed_destination(self.allow(), address, port):
                 answer = None
                 # What the agent wants, for the question and the record: the server name it sends, if any. Without
-                # a question, only briefly: a refusal is not held up for the log.
-                first = self.peek(client) if self.asker is not None else self.peek(client, wait=0.2, complete=1.0)
-                if self.asker is not None:
+                # a question (and without a name that may pass by name), only briefly: a refusal is not held up for
+                # the log.
+                by_name = self.by_name_asks()
+                first = self.peek(client) if self.asker is not None or by_name else \
+                    self.peek(client, wait=0.2, complete=1.0)
+                claimed, protocol = self.claimed_name(first)
+                listed = self.dns_listed(host=claimed, way="sni" if protocol == "tls" else "host") if claimed else None
+                if listed:  # the name the program asks for is on a list of the human's: no question is asked
+                    self.refuse(client, {**record, **self.origin(first), "event": "denied", **listed}, reset=True)
+                    return
+                passed = self.by_name_pass(claimed, protocol, address, port, record) if by_name and claimed else None
+                if passed:
+                    record["by_name"] = tracked["by_name"] = passed
+                elif self.asker is not None:
                     # The name is what the agent sends: shown only if it is a plain host name, and never
-                    # verified (the human approves the address, which is what the firewall opens).
-                    name = question_name(client_hello_sni(first)[1] or self.http_host(first))
-                    protocol = ("ssh" if first.startswith(b"SSH-") else "tls" if first[:1] == b"\x16"
-                                else "http" if self.http_host(first) else "tcp")
+                    # verified (the human approves the address, which is what the firewall opens) - unless the human
+                    # allows the NAME (the question's name offer): then the name must prove itself on this connection.
                     question = {"destination": record["destination"], "address": address, "port": port,
                                 "protocol": protocol, **self.asked_by(record)}
-                    answer = self.asker("connect", {**question, **({"host": name} if name else {})})
+                    answer = self.asker("connect", {**question, **({"host": claimed} if claimed else {})})
                     record["approval"] = approval_record(answer)
+                    named = self.answered_name(answer, claimed)
+                    if named:
+                        record["by_name"] = tracked["by_name"] = named
                 # Allowed for the run (or always): the destination is in the allow-list now. Allowed once: this
-                # connection passes on its own answer (once_allowed), and no other does.
-                if not answer or answer.get("decision") != "allow" or not (
+                # connection passes on its own answer (once_allowed), and no other does. Its NAME allowed: this
+                # connection passes for that name (by_name_allowed, or once) and must prove it.
+                if not passed and (not answer or answer.get("decision") != "allow" or not (
                         allowed_destination(self.allow(), address, port)
-                        or once_allowed(answer, self.allow(), address, port)):
+                        or once_allowed(answer, self.allow(), address, port)
+                        or record.get("by_name") and by_name_allowed(self.allow(), address, port, claimed))):
                     self.refuse(client, {**record, **self.origin(first), "event": "denied",
                                          "reason": "not allowed by the network options"
                                          if not answer else not_approved(answer)},
                                 reset=True)
                     return
             first = self.peek(client) if first is None else first
+            kind, name = client_hello_sni(first)
+            listed = self.dns_listed(host=question_name(name), way="sni") if kind == "tls" and name else None
+            if listed:  # (before the server is reached)
+                self.refuse(client, {**record, "event": "denied", **listed}, reset=True)
+                return
             hello = self.client_hello(first)
             if hello and hello["alpn"]:
                 record["alpn"] = hello["alpn"]
@@ -12816,7 +14490,10 @@ class ProxyServer:
                 self.track_upstream(tracked, upstream)
                 no_delay(upstream)
             except OSError as exc:
-                self.log({**record, "event": "error", "error": f"connect: {exc}"})
+                # The host could not reach it (refused, timed out, unreachable): not a refusal of the sandbox. Named
+                # with the run's pinned names of the address (an allowed host's), as the readers show it.
+                self.log({**record, **self.names_of(address), "event": "error", "error": f"connect: {exc}",
+                          "stage": "connect", **upstream_failure(exc)})
                 client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
                 return
             server_first = b""
@@ -12849,6 +14526,12 @@ class ProxyServer:
                     return
             kind, name = client_hello_sni(first)
             tracked["name"] = name if kind == "tls" else None
+            listed = self.dns_listed(host=question_name(name), way="sni") if kind == "tls" and name else None
+            if listed:
+                with contextlib.suppress(OSError):
+                    client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                self.log({**record, "event": "denied", **listed})
+                return
             cut = self.allow().get("cut")
             if not cut_name_allows(cut, address, port, tracked["name"]):  # "api": the provider's name, not its CDN's
                 with contextlib.suppress(OSError):
@@ -12891,13 +14574,121 @@ class ProxyServer:
                           "protocol": "ssh" if ssh_banner(first) or ssh_banner(server_first) else None,
                           "bytes_out": counts[0], "bytes_in": counts[1], "ms": int((time.monotonic() - started) * 1000)})
         except Exception as exc:  # noqa: BLE001 - one broken connection must not stop the proxy
-            self.log({**record, "event": "error", "error": f"{type(exc).__name__}: {exc}"})
+            self.log({**record, "event": "error", "error": f"{type(exc).__name__}: {exc}",
+                      **(upstream_failure(exc) if isinstance(exc, OSError) else {})})
         finally:
             for sock in (client, upstream):
                 if sock is not None:
                     with contextlib.suppress(OSError):
                         sock.close()
             self.untrack(number)  # its duplicates last: a reset the kill switch asked for goes out with them
+
+    def dns_listed(self, host=None, address=None, way="sni"):
+        """What a connection that names HOST or goes to ADDRESS carries into its record when a DNS blocklist the human
+        ticked holds it ({"reason", "dns_list", "ruleset", "host"}); None when none does or the human lets it pass.
+        Before anything is asked: no allow rule, no question, no certificate."""
+        lists = self.dns_lists
+        if not lists:
+            return None
+        found, shown = (lists.find(host), host) if host else (None, None)
+        if found is None and address:
+            found, shown = lists.find_address(address), address
+        if found is None:
+            return None
+        return {**lists.refusal(found, shown, way), **({"host": host} if host else {})}
+
+    def by_name_asks(self):
+        """A connection to an address nobody released may pass by name in this run: the supervisor is there to decide
+        (NameRelease), the setting address_by_name is not ask, and the run releases a name at all (the allow file's
+        "names", which the supervisor writes)."""
+        if self.who is None or self.config.get("address_by_name", "verified") != "verified":
+            return False
+        names = self.allow().get("names")
+        return isinstance(names, dict) and bool(names.get("pinned") or names.get("wildcards"))
+
+    def released_claim(self, name, address, port):
+        """None when NAME is no name the run releases for PORT (the allow file's "names": then nobody is asked and
+        nothing waits), else how long to wait for the supervisor's verdict: BY_NAME_WAIT_KNOWN when ADDRESS lies next
+        to an address NAME is pinned to (no lookup needed), else BY_NAME_WAIT."""
+        if not name or port not in BY_NAME_PORTS:
+            return None
+        names = self.allow().get("names")
+        names = names if isinstance(names, dict) else {}
+        pinned = names.get("pinned") if isinstance(names.get("pinned"), dict) else {}
+        wildcards = [w for w in names.get("wildcards") or [] if isinstance(w, str)]
+        if name in pinned:
+            known = [a for a in pinned[name] if isinstance(a, str)] if isinstance(pinned[name], list) else []
+            with contextlib.suppress(ValueError):
+                if NameRelease.near(address, known):
+                    return BY_NAME_WAIT_KNOWN
+            return BY_NAME_WAIT
+        return BY_NAME_WAIT if under_wildcard(name, wildcards) else None
+
+    def claimed_name(self, first):
+        """(name, protocol) the first bytes FIRST of a connection claim: the TLS server name (protocol "tls") or the Host
+        of plain HTTP ("http"), as a plain host name (question_name) or None; the protocol "ssh", "tls", "http" or
+        "tcp". The agent's claim: never proof."""
+        first = first or b""
+        protocol = ("ssh" if first.startswith(b"SSH-") else "tls" if first[:1] == b"\x16"
+                    else "http" if self.http_host(first) else "tcp")
+        kind, sni = client_hello_sni(first)
+        name = sni if kind == "tls" else self.http_host(first) if protocol == "http" else None
+        return question_name(name), protocol
+
+    def by_name_pass(self, name, protocol, address, port, record):
+        """{"name", "proof", "released"} when the supervisor lets this connection to ADDRESS:PORT, which nobody
+        released, pass because NAME is released for the run (NameRelease.decide; it opens the address for that name).
+        The proof by certificate is made by intercept (a failure closes it), the Host check by exchange. None: asked
+        or refused as before; RECORD keeps why not ("by_name_refused")."""
+        if protocol not in ("tls", "http"):
+            return None
+        wait = self.released_claim(name, address, port)
+        if wait is None:
+            # (a name the run does not release: no request, no wait - as without the rule; one it releases, on
+            # another port: said in the record, from the allow file's names, still without a request)
+            if name and port not in BY_NAME_PORTS and self.released_claim(name, address, BY_NAME_PORTS[0]) is not None:
+                record["by_name_refused"] = {"name": name, "why": f"{printable_text(name, 253)} is released for port "
+                                                                  f"{BY_NAME_PORTS[0]} only: port {port} is asked or "
+                                                                  "refused as any address nobody released"}
+            return None
+        answer = self.who.request("by-name", {"address": address, "port": port, "name": name, "protocol": protocol,
+                                              "destination": record.get("destination")}).result(wait)
+        if answer is None:
+            record["by_name_refused"] = {"name": name, "why": f"the supervisor did not answer within {wait:g} s: "
+                                                              "asked or refused as any address nobody released"}
+            return None
+        unopened = host_matches(name, self.config.get("no_inspect", []))
+        if answer.get("pass") is True and answer.get("name") == name and answer.get("proof") in BY_NAME_PROOFS and \
+                (answer["proof"] != "certificate" or protocol == "tls" and not unopened):
+            return {"name": name, "proof": answer["proof"],
+                    **({"released": printable_text(answer["released"], 260)} if answer.get("released") else {}),
+                    **({"checked": answer["checked"]} if answer.get("checked") in ("near", "resolver") else {})}
+        if isinstance(answer.get("why"), str):
+            record["by_name_refused"] = {"name": name, "why": printable_text(answer["why"], 300)}
+        return None
+
+    @staticmethod
+    def answered_name(answer, claimed):
+        """{"name", "proof", "answered"} when the human allowed the NAME this connection claims (the question's name
+        offer: answer "name"), else None."""
+        if not isinstance(answer, dict) or answer.get("decision") != "allow" or not claimed or \
+                answer.get("name") != claimed or answer.get("proof") not in BY_NAME_PROOFS:
+            return None
+        return {"name": claimed, "proof": answer["proof"], "answered": answer.get("scope", "once")}
+
+    def by_name_host(self, record, scheme, port, headers):
+        """Why a request on a connection that passed by name is refused, or None: its Host header must name that name
+        (one certificate and one address serve many tenants of a CDN: no request to another one through it)."""
+        by_name = record.get("by_name")
+        if not isinstance(by_name, dict):
+            return None
+        name = by_name.get("name")
+        values = [value for key, value in headers if key.lower() == "host"]
+        if len(values) == 1 and host_agrees(values[0], {name}, port):
+            return None
+        given = printable_text(values[0], 300) if len(values) == 1 else "no single Host"
+        return (f"the connection passed because its address proved to be {name} (address_by_name), so each of its "
+                f"requests must name {name} as its Host; this one names {given}")
 
     def passthrough_allowed(self, first, address, port, record):
         """False (logged) for a ClientHello naming a --no-inspect host that ADDRESS does not serve."""
@@ -12920,7 +14711,8 @@ class ProxyServer:
         if cached and cached > time.monotonic():
             return True
         try:
-            with socket.create_connection((address, port), timeout=15) as raw:
+            # (how the proxy reaches a destination: CONNECT, as for the connection itself)
+            with (getattr(self, "connect", None) or socket.create_connection)((address, port), timeout=15) as raw:
                 with self.upstream.wrap_socket(raw, server_hostname=name):
                     pass
         except (OSError, ssl.SSLError, ValueError):
@@ -12990,9 +14782,15 @@ class ProxyServer:
             server = self.upstream_context(name or address, port).wrap_socket(upstream, server_hostname=name or address)
         except (ssl.SSLError, OSError) as exc:
             self.prove(record, address, port, name, False)
-            self.log({**record, "event": "tls-upstream-failed", "error": str(exc),
+            if isinstance(record.get("by_name"), dict) and self.who is not None:
+                # It passed by name, and its certificate does not prove that name: the address is closed for it again.
+                self.who.send("by-name-failed", {"address": address, "port": port, "name": record["by_name"]["name"]})
+            failed = upstream_failure(exc)
+            self.log({**record, "event": "tls-upstream-failed", "error": str(exc), **failed,
                       "hint": f"the server's certificate is not trusted; --no-inspect {name or address} passes "
-                              "this connection through unopened"})
+                              "this connection through unopened" if failed["failure"] in ("certificate", "tls") else
+                              "the server ended the TLS handshake or did not answer (the host's network, not a rule "
+                              "of the sandbox)"})
             return
         self.prove(record, address, port, name, True)
         try:
@@ -13199,12 +14997,17 @@ class ProxyServer:
                     "which package it names cannot be told, so it stays refused")
         if found["kind"] != "download":
             return None
+        self.decisions()  # (the run's decisions per kind, read anew when the supervisor changed them)
         verdict = self.packages.verdict(found)
         package, decision, check = dict(verdict["package"]), verdict["decision"], verdict["check"]
         entry["package"] = package
         if verdict["audit"]:
             entry["audit"] = [*entry.get("audit", []), *verdict["audit"]]
+        decided = [(item["category"], item["setting"]) for item in verdict.get("decided") or []]
         if decision == "allow":
+            if decided:  # passed without a question because the run says so: recorded, with the setting named
+                package["decided"] = ", ".join(f"{category}={setting}" for category, setting in decided)
+                entry["approval"] = decide_answer(decided)
             return None
         if decision == "report":
             package["reported"] = check
@@ -13215,13 +15018,20 @@ class ProxyServer:
                "question allows this one download" if malicious else
                f"to allow it in every run of the project: sandbox-ai packages allow {spec}")
         entry.update(decision="deny" if decision in ("deny", "block") else "ask", rule=check, ruleset=PACKAGE_RULESET)
+        if decided and decision == "deny":  # refused without a question because the run says so
+            package["decided"] = ", ".join(f"{category}={setting}" for category, setting in decided)
+            entry["approval"] = decide_answer(decided)
+            return (f"{verdict['reason']}; refused without a question by the run's setting "
+                    f"{', '.join(decide_text(c, v) for c, v in decided)} (sandbox-ai approvals can change it); {how}")
         if decision == "block" or (decision == "deny" and not malicious):
             return f"{verdict['reason']}; {how}" if decision == "deny" else verdict["reason"]
         shown = {key: printable_text(str(value), 300) if isinstance(value, str) else value
                  for key, value in package.items()}
         answer = self.http_ask({"rule": check, "ruleset": PACKAGE_RULESET, "reason": verdict["reason"]}, method, url,
                                host, path, None, asked_by, exact,
-                               more={"package": {**shown, **({} if malicious else {"allow": f"sandbox-ai packages allow {spec}"})}})
+                               more={"package": {**shown, **({} if malicious else {"allow": f"sandbox-ai packages allow {spec}"})},
+                                     **({} if malicious or check not in DECIDE_OF_CHECK
+                                        else {"category": DECIDE_OF_CHECK[check]})})
         entry["approval"] = approval_record(answer)
         if answer.get("decision") == "allow":
             return None
@@ -13291,6 +15101,30 @@ class ProxyServer:
                     # Servers disagree on which one counts; rules and logs must see the one that is used.
                     send_all(client, b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                     self.log({**record, "event": "denied", "method": method, "reason": "more than one Host header",
+                              "request": {"headers": redact_headers(headers)}})
+                    return
+                if self.dns_lists:  # the Host header names a host on a list of the human's (also behind TLS)
+                    given = host_authority(header(headers, "host") or "")
+                    listed = self.dns_listed(host=given[0] if given and not maybe_address(given[0]) else None,
+                                             way="host") or (self.dns_listed(host=origin.rsplit(":", 1)[0].lower(),
+                                                                             way="host")
+                                                             if not is_address_origin(origin) else None)
+                    if listed:
+                        message = f"sandbox-ai: {listed['reason']}\n".encode()
+                        send_all(client, b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n"
+                                 + f"Content-Length: {len(message)}\r\n\r\n".encode() + message)
+                        self.log({**record, "event": "denied", "method": printable_text(method, 20),
+                                  "host_header": printable_text(header(headers, "host"), 300), **listed,
+                                  "request": {"headers": redact_headers(headers)}})
+                        return
+                fronted = self.by_name_host(record, scheme, int(str(record.get("destination", "")).rsplit(":", 1)[-1]
+                                                                or 0), headers)
+                if fronted:  # (no domain fronting through an address that passed by name)
+                    message = f"sandbox-ai: {fronted}\n".encode()
+                    send_all(client, b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n"
+                             + f"Content-Length: {len(message)}\r\n\r\n".encode() + message)
+                    self.log({**record, "event": "denied", "method": printable_text(method, 20), "rule": "(by-name)",
+                              "host_header": printable_text(header(headers, "host"), 300), "reason": fronted,
                               "request": {"headers": redact_headers(headers)}})
                     return
                 target = rest.rpartition(" ")[0] or rest
@@ -13449,6 +15283,23 @@ class ProxyServer:
                                                           "body": body_record(captured.data, captured.total, headers, limit)},
                                      ms=int((time.monotonic() - started) * 1000))
                         self.log(entry)
+                        current.pop("entry", None)
+                        return
+                if getattr(self, "text_checker", None) is not None and method.upper() in PUBLISH_WRITES:
+                    # The publish check: what this write publishes (an issue, a comment, a release, a package's
+                    # README ...) against the privacy rules, before anything of it reaches the server. The run's model
+                    # provider and its --llm server are the agent's conversation: never checked.
+                    port_ = int(str(record.get("destination", "")).rsplit(":", 1)[-1] or 0)
+                    provider = host_matches(secret_host(origin), self.config.get("providers", [])) or \
+                        llm_endpoint(self.config.get("llm"), scheme, origin, port_, path, target,
+                                     anywhere=True) is not None or \
+                        model_api_endpoint(self.config.get("llm"), scheme, origin, port_, path, headers,
+                                           target) is not None
+                    try:
+                        parts = publish_request(self, target, headers, parts, entry, record, origin, method,
+                                                authority, path, redact_text(url), provider)
+                    except PublishRefused as refused:
+                        publish_refusal(self, client, refused, entry, headers)
                         current.pop("entry", None)
                         return
                 token = self.git_token(scheme, origin, record, method, path, target, headers)
@@ -14016,6 +15867,12 @@ class ProxyServer:
             return {"ok": False, "message": f"the push cannot be checked: {exc}"}, None, set()
         if self.checker is None:
             return {"ok": True, "message": "privacy check off"}, commands, capabilities
+        host = (urllib.parse.urlsplit(repository).hostname or "").lower()
+        paused = privacy_throttle(self).paused()
+        if paused and self.push_paused(host):
+            # The run's writes are paused (PrivacyThrottle): refused unread, as a write is, in git's error text.
+            return ({"ok": False, "paused": utc_stamp(paused), "refs": [ref for _, _, ref in commands],
+                     "message": privacy_throttle(self).refusal("push", host, paused)}, commands, capabilities)
         with self.lock:
             advertised = sorted(self.adverts.get(repository, ()))
         request = {"url": repository, "commands": [list(c) for c in commands], "advertised": advertised,
@@ -14027,17 +15884,48 @@ class ProxyServer:
                 raise ValueError("no answer from the privacy check")
         except (OSError, ValueError) as exc:
             verdict = {"ok": False, "message": f"the privacy check is not available: {exc}"}
-        if verdict.get("ok") and verdict.get("warnings") and self.asker is not None:
+        setting = self.decision_for("pushes") if verdict.get("ok") and verdict.get("warnings") else "ask"
+        if setting != "ask":
+            # The run decides every push with warnings (--decide pushes): no question. Blocking findings, the logins,
+            # the target rules - every other check - are not this decision's.
+            answer = decide_answer([("pushes", setting)])
+            verdict["approval"] = answer
+            if setting == "deny":
+                verdict = {**verdict, "ok": False,
+                           "message": f"the push has privacy warnings and was refused without a question "
+                                      f"({decide_text('pushes', 'deny')}):\n" + str(verdict.get("message", ""))}
+        elif verdict.get("ok") and verdict.get("warnings") and self.asker is not None:
             answer = self.asker("push", {"url": printable_text(repository, 2000),
                                          "refs": [printable_text(ref, 300) for _, _, ref in commands][:50],
                                          "message": printable_text(verdict.get("message", "")),
+                                         "category": "pushes",
                                          **(self.asked_by(record) if record is not None else {})})
             verdict["approval"] = approval_record(answer)
             if answer.get("decision") != "allow":
                 verdict = {**verdict, "ok": False, "message": "the push has privacy warnings and was not approved:\n"
                            + str(verdict.get("message", ""))}
+        if not verdict.get("ok") and verdict.get("blocking"):
+            # Refused for a blocking finding of the rules: counted with the refused writes (PrivacyThrottle).
+            until, during = privacy_throttle(self).counted(host, "push")
+            if during:  # (checked while the pause began: refused as a paused one, naming no rule; the log keeps it)
+                verdict = {**verdict, "paused": utc_stamp(during),
+                           "message": privacy_throttle(self).refusal("push", host, during)}
+            elif until:
+                verdict = {**verdict, "message": str(verdict.get("message", "")) + "\n"
+                           + PrivacyThrottle.pause_said(until), "paused_from": utc_stamp(until)}
         verdict["refs"] = [ref for _, _, ref in commands]
         return verdict, commands, capabilities
+
+    def push_paused(self, host):
+        """A push to HOST is held by a pause of the run's writes: where the privacy check covers it (as a write to
+        HOST is: TextChecker.checked); without an answer, held (fail closed)."""
+        checker = getattr(self, "text_checker", None)
+        if checker is None or not host:
+            return True
+        try:
+            return checker.checked(host)
+        except ValueError:
+            return True
 
     def ask_checker(self, request):
         """The checker's verdict on REQUEST (under check_lock); a refusal when it did not come within
@@ -14050,14 +15938,24 @@ class ProxyServer:
                 return {"ok": False, "message": "the privacy check is still busy with an earlier push that took too "
                         "long; the push is refused, try again later"}
             self.checker_owed -= 1
-        self.checker.stdin.write((json.dumps(request) + "\n").encode())
-        self.checker.stdin.flush()
+        ended = checker_ended(self.checker)
+        if ended:
+            return {"ok": False, "message": ended}
+        try:
+            self.checker.stdin.write((json.dumps(request) + "\n").encode())
+            self.checker.stdin.flush()
+        except (OSError, ValueError) as exc:  # (it ended just now: said as such once it is reaped)
+            return {"ok": False, "message": checker_ended(self.checker, wait=2)
+                    or f"the privacy check is not available: {exc}"}
         line = self.checker_line(time.monotonic() + PUSH_CHECK_SECONDS)
         if line is None:
             self.checker_owed += 1
             return {"ok": False, "message": f"the privacy check did not answer within {PUSH_CHECK_SECONDS} s; the "
                     "push is refused, try again later"}
-        return json.loads(line or b"null")
+        if not line:  # its output ended: so did it
+            return {"ok": False, "message": checker_ended(self.checker, wait=2)
+                    or "the privacy check ended without an answer"}
+        return json.loads(line)
 
     def checker_line(self, deadline):
         """The checker's next line (b"" once it ended), or None if none came by DEADLINE (monotonic)."""
@@ -14153,6 +16051,27 @@ def exit_on_eof(stream, exit=os._exit):
     exit(0)
 
 
+def log_tor_browser(server, config):
+    """With Tor Browser (--browser torbrowser; proxy.json "tor_browser"): once at the start, the connection log says
+    that its connections pass this proxy by - straight to Tor's SocksPort, not inspected, not logged one by one."""
+    found = config.get("tor_browser")
+    if not isinstance(found, dict):
+        return False
+    port = found.get("socks_port")
+    server.log(tor_browser_record(port if isinstance(port, int) and not isinstance(port, bool) and 0 < port < 65536
+                                  else None))
+    return True
+
+
+def tor_browser_record(port):
+    """The connection log's one record of Tor Browser (its SocksPort PORT, or None): written by the proxy at a start
+    with it (log_tor_browser), by the supervisor for one started while the run goes on (component_control)."""
+    return {"event": "tor-browser", "inspected": False, "socks": f"127.0.0.1:{port}" if port else None,
+            "note": "Tor Browser, not inspected: its connections go straight to Tor's SocksPort, past this proxy - "
+                    "not logged one by one, not seen by the privacy check, no approvals or canaries; the kill "
+                    "switch still stops them"}
+
+
 def proxy_main(log_fd, ready_fd, ask_fd=None, asking=True):
     """The proxy process: CA, listeners and push checker as root, then the proxy user for the rest. ASK_FD is
     the channel to the supervisor: questions (approvals, unless ASKING is False) and which process a
@@ -14168,6 +16087,15 @@ def proxy_main(log_fd, ready_fd, ask_fd=None, asking=True):
                                                str(PROXY_DIR / "push.json")],
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd="/",
                                    env={"PATH": base_env()["PATH"], "HOME": "/nonexistent", "LANG": "C.UTF-8"})
+    text_checker, precheck = None, None
+    if config.get("push_check"):
+        # The publish check's (and the agent's pre-check's) own checker: the same program and rules as the push
+        # checker, so that a long push check never holds up an issue, nor an issue a push.
+        text_checker = subprocess.Popen(DROP_ALL + [*SUPERVISOR_PYTHON, str(PROXY_DIR / "privacy.py"), "serve",
+                                                    str(PROXY_DIR / "push.json")],
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd="/",
+                                        env={"PATH": base_env()["PATH"], "HOME": "/nonexistent", "LANG": "C.UTF-8"})
+        precheck = precheck_listener()  # the agent's sandbox-ai-privacy-check (bound while this process may)
     allow = PROXY_RUN / "allow.json"  # `sandbox-ai net` changes it through the supervisor
     allow.write_text(json.dumps(config.get("allow", {})))
     allow.chmod(0o644)
@@ -14182,6 +16110,7 @@ def proxy_main(log_fd, ready_fd, ask_fd=None, asking=True):
     # The package guard's lists of malicious packages (the launcher's read-only mount): opened here, while this
     # process may read them; mapped, so they cost the proxy no memory of its own.
     package_lists = open_package_lists() if isinstance(config.get("packages"), dict) else None
+    dns_lists = DnsBlocklists(config["dns_lists"]) if isinstance(config.get("dns_lists"), dict) else None
     drop_to_proxy_user(isolation_settings())
     if stdin_is_pipe():  # started by the supervisor (start_proxy), which stops it by closing the pipe
         threading.Thread(target=exit_on_eof, args=(sys.stdin.buffer,), daemon=True).start()
@@ -14190,7 +16119,11 @@ def proxy_main(log_fd, ready_fd, ask_fd=None, asking=True):
         else APPROVAL_SECONDS
     channel = AskChannel(socket.socket(fileno=ask_fd), timeout=waits + 10) if ask_fd is not None else None
     server = ProxyServer(config, log_fd, checker, run_dir=PROXY_RUN, asker=channel if asking else None, who=channel,
-                         package_lists=package_lists)
+                         package_lists=package_lists, dns_lists=dns_lists)
+    server.text_checker = TextChecker(text_checker) if text_checker is not None else None
+    if precheck is not None and server.text_checker is not None:
+        threading.Thread(target=Precheck(server).serve, args=(precheck,), daemon=True).start()
+    log_tor_browser(server, config)
     traffic_fd = os.environ.get(LLM_TRAFFIC_ENV, "")
     if isinstance(config.get("traffic"), dict) and traffic_fd.isdigit():
         # The LLM traffic log: records go to the supervisor over this pipe (it writes the log directory).
@@ -14213,14 +16146,41 @@ def proxy_main(log_fd, ready_fd, ask_fd=None, asking=True):
     return server.wait()
 
 
-def start_proxy(cfg, broker=None, who=None, taint=None):
+def run_names(cfg, network, proxy_config, mode, broker=None, canaries=None):
+    """The run's NameRelease (an address released because its name is): config.json's "address_by_name", the run's
+    pins (/etc/hosts) and wildcards (the start's and those of `sandbox-ai net allow`), its security mode (changed in
+    place by `sandbox-ai mode`), the host's resolver through the approvals directory (only where the launcher watches
+    it: a run that asks), its canaries. The broker offers the NAME in its connection questions."""
+    confirmed = {str(v).lower() for v in cfg.get("shared_wildcards", []) or [] if isinstance(v, str)}
+    starting = set()
+    for value in cfg.get("wildcards", []) or []:
+        with contextlib.suppress(ValueError):
+            starting.add(wildcard_suffix(value, shared_ok=str(value).lower() in confirmed))
+
+    def wildcards():
+        with WILDCARDS_LOCK:
+            return starting | WILDCARDS
+    directory = CONTROL_DIR / "approvals"
+    resolve = HostLookups(directory) if broker is not None and directory.is_dir() else None
+    canary = (lambda name: bool(canaries.names.name(name))) if canaries is not None else None
+    pending = frozenset(str(v).lower() for v in cfg.get("pending_hosts", []) or [] if isinstance(v, str))
+    names = NameRelease(network, setting=cfg.get("address_by_name", "verified"), wildcards=wildcards,
+                        no_inspect=proxy_config.get("no_inspect", []), mode=mode, resolve=resolve, canary=canary,
+                        pending=pending)
+    if broker is not None:
+        broker.names = names
+    return names
+
+
+def start_proxy(cfg, broker=None, who=None, taint=None, names=None):
     """Start the proxy before the agent and make the agent's TLS libraries trust the session CA. With a
     BROKER the proxy gets a channel to put questions to it (approvals), with WHO (an Attribution) one to ask
     which process a connection belongs to; the same channel."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_CLOEXEC", 0)
     log_fd = os.open(LOG_DIR / cfg["log"], flags, 0o600) if LOG_DIR.is_dir() else os.open(os.devnull, os.O_WRONLY)
     ready_r, ready_w = os.pipe()
-    mine, theirs = socket.socketpair() if broker is not None or who is not None or taint is not None else (None, None)
+    mine, theirs = socket.socketpair() if broker is not None or who is not None or taint is not None or \
+        names is not None else (None, None)
     traffic = start_traffic_log(cfg)
     spend = open_spend_log(cfg)
     try:
@@ -14257,7 +16217,7 @@ def start_proxy(cfg, broker=None, who=None, taint=None):
         if spend is not None:
             os.close(spend)
     if mine is not None:
-        threading.Thread(target=serve_asks, args=(mine, broker, who, taint), daemon=True).start()
+        threading.Thread(target=serve_asks, args=(mine, broker, who, taint, names), daemon=True).start()
     trust_session_ca()
     return process
 
@@ -14345,6 +16305,7 @@ class Attribution:
         self.proc, self.debug, self.budget, self.rate, self.clock = Path(proc), debug, budget, rate, clock
         self.sandbox = {key: value for key, value in (sandbox or {}).items() if value is not None}
         self.values = sorted({v for v in secret_values if isinstance(v, str) and len(v) >= 6}, key=len, reverse=True)
+        LIVE_SECRETS.hold(self)  # (and every value `secrets give --env` gives while it runs)
         self.lock = threading.Lock()
         self.owners, self.scanned = {}, None  # socket inode: (pid, fd), from the last scan
         self.cache, self.window, self.count = {}, 0.0, 0
@@ -14726,10 +16687,10 @@ MCP_RULE_KEYS = {"id", "description", "server", "tool", "args", "decision", "pri
 DEVICE_RULE_KEYS = {"id", "description", "usb", "serial", "class", "subsystem", "node", "decision", "priority",
                     "reason"}
 DEVICE_MATCHERS = ("usb", "serial", "class", "subsystem", "node")
-RULE_USB = re.compile(r"[0-9a-f]{4}:(?:[0-9a-f]{4}|\*)")
-RULE_SUBSYSTEM = re.compile(r"[a-z0-9_-]{1,32}")
-RULE_SERIAL = re.compile(r"[!-~]{1,126}")
-RULE_NODE = re.compile(r"/dev/[!-~]{1,1000}|cdi:[!-~]{1,200}")
+RULE_USB = LazyRegex(r"[0-9a-f]{4}:(?:[0-9a-f]{4}|\*)")
+RULE_SUBSYSTEM = LazyRegex(r"[a-z0-9_-]{1,32}")
+RULE_SERIAL = LazyRegex(r"[!-~]{1,126}")
+RULE_NODE = LazyRegex(r"/dev/[!-~]{1,1000}|cdi:[!-~]{1,200}")
 # USB class codes (bDeviceClass, bInterfaceClass) by the names rules may use; two hex digits work as well.
 USB_CLASSES = {"audio": "01", "cdc": "02", "hid": "03", "physical": "05", "image": "06", "printer": "07",
                "mass-storage": "08", "hub": "09", "cdc-data": "0a", "smart-card": "0b", "security": "0d",
@@ -14739,17 +16700,17 @@ UNTRUSTED_KEYS = {"id", "description", "host", "path", "server", "agent", "tool"
 TOOL_RULE_KEYS = {"id", "description", "agent", "tool", "args", "decision", "priority", "reason", "when"}
 # The agents a tool rule may name (every agent of the launcher; "*" for all). Rules for an agent without hooks never
 # reach it: its start with such rules is refused (the launcher's check of each agent).
-RULE_AGENT = re.compile(r"\*|claude|codex|opencode2?|hermes|dsh|qwen|goose|openhands|nanobot|letta|pi")
+RULE_AGENT = LazyRegex(r"\*|claude|codex|opencode2?|hermes|dsh|qwen|goose|openhands|nanobot|letta|pi")
 RULE_AGENT_NAMES = "claude, codex, opencode, opencode2, hermes, dsh, qwen, goose, openhands, nanobot, letta, pi, or *"
 CONDITION_KEYS = {"type", "const", "enum", "pattern", "glob", "path_glob", "minLength", "maxLength", "minimum",
                   "maximum", "items", "properties", "required", "additionalProperties", "not", "anyOf", "allOf",
                   "optional"}
 JSON_TYPES = ("string", "number", "integer", "boolean", "object", "array", "null")
-RULE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}")
-RULE_HOST = re.compile(r"\*|(?:\*\.)?(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?")
-RULE_SERVER = re.compile(r"\*|[A-Za-z0-9_-]{1,32}")
-RULE_TOOL = re.compile(r"[A-Za-z0-9_.:/*-]{1,128}")
-TOOL_NAME = re.compile(r"[A-Za-z0-9_.:/-]{1,128}")  # what MCP servers name tools (spec: A-Z a-z 0-9 _ - .)
+RULE_ID = LazyRegex(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}")
+RULE_HOST = LazyRegex(r"\*|(?:\*\.)?(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?")
+RULE_SERVER = LazyRegex(r"\*|[A-Za-z0-9_-]{1,32}")
+RULE_TOOL = LazyRegex(r"[A-Za-z0-9_.:/*-]{1,128}")
+TOOL_NAME = LazyRegex(r"[A-Za-z0-9_.:/-]{1,128}")  # what MCP servers name tools (spec: A-Z a-z 0-9 _ - .)
 RULE_LIMIT = 2000             # rules in one ruleset
 PATTERN_INPUT_LIMIT = 100000  # characters a pattern is tried on: a longer value is unknown
 RULE_BODY_LIMIT = 1 << 20     # request body read for body conditions: a larger one is unknown
@@ -15717,6 +17678,51 @@ class Ruleset:
             best = self.merged(best, verdict, source, audits)
         return self.concluded(best, audits)
 
+    def mcp_request(self, server, method, params, taint=None, reason=None):
+        """{"decision", "rule", "ruleset", "reason"} for what SERVER asks of the agent's side (METHOD:
+        elicitation/create, sampling/createMessage, roots/list, files/upload ...; PARAMS its parameters, the "arguments"
+        of a rule's conditions). Only rules whose tool pattern names such a method count - the pattern holds a "/"
+        (elicitation/create, sampling/*): the human who allowed every tool of a server ("*") did not thereby let it send
+        them to a web page or drive their model. A ruleset whose MCP default is deny denies; where no rule decides, the
+        human is asked (REASON: what the server wants, said in the question)."""
+        best, audits = None, []
+        tainted = bool(taint and taint.get("tainted"))
+        params = params if isinstance(params, dict) else {}
+        for source in self.sources:
+            verdict = None
+            for rule in self.for_server(source, server):
+                patterns = [pattern for pattern in rule["tool"] if "/" in pattern]
+                if not patterns or (rule.get("when") and not tainted):
+                    continue
+                outcome = self.all_of([self.tool(patterns, method), *(self.argument(params, n, c)
+                                                                      for n, c in rule.get("args", {}).items())])
+                if outcome or (outcome is None and rule["decision"] != "allow"):
+                    verdict = {"decision": rule["decision"], "rule": rule["id"], "ruleset": source["name"],
+                               "reason": rule.get("reason") or f"{method} of the MCP server {server} is "
+                               f"{DECIDED[rule['decision']]} by rule {rule['id']} ({source['name']})"}
+                    if rule.get("when"):
+                        verdict["reason"] += f": {Taint.because(taint)}"
+                        verdict["taint"] = taint
+                    break
+            if verdict is None and source["defaults"]["mcp"] == "deny":
+                verdict = {"decision": "deny", "rule": "(default)", "ruleset": source["name"],
+                           "reason": f"no rule of {source['name']} allows {method} of {server} (its default is deny)"}
+            best = self.merged(best, verdict, source, audits)
+        if best is None:
+            best = {"decision": "ask", "rule": "(server request)", "ruleset": "sandbox-ai",
+                    "reason": reason or f"the MCP server {server} asks the agent's side: {method}"}
+        return {**best, "audit": audits} if audits else best
+
+    def untrusted_server(self, server):
+        """The source that marks the results of some tool of SERVER untrusted, or None: a result that cannot be told
+        to one tool (a task's the relay did not see made) counts as that tool's."""
+        for source in self.sources:
+            for entry in source.get("untrusted", []):
+                if "server" in entry and ("*" in entry["server"] or server in entry["server"]):
+                    return {"layer": "mcp", "rule": entry["id"], "ruleset": source["name"],
+                            "what": f"a result of the MCP server {server} (a task's, of an unknown tool)"}
+        return None
+
     ARGUMENT_VALUES = 5000  # values of a call "*" looks at; a call with more is unknown under it
 
     def argument(self, arguments, name, condition):
@@ -15933,7 +17939,7 @@ AGENT_ARGUMENTS = {
               "Edit": {"path": "file_path", "before": "old_string", "after": "new_string"}},
     "letta": {"Bash": {"cmd": "command"}, "apply_patch": {"input": "command"}},
 }
-PATCH_FILE = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$", re.M)
+PATCH_FILE = LazyRegex(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$", re.M)
 SEARCH_TOOLS = ("Glob", "Grep", "LS")  # without "path" they search the working directory
 
 
@@ -16176,6 +18182,7 @@ class HookServer:
     def __init__(self, rules, broker=None, taint=None, log=None, secret_values=()):
         self.rules, self.broker, self.taint, self.log = rules, broker, taint, log
         self.values = sorted({v for v in secret_values if isinstance(v, str) and len(v) >= 6}, key=len, reverse=True)
+        LIVE_SECRETS.hold(self)  # (and every value `secrets give --env` gives while it runs)
         # The key of call_digest: a question's file names its call by a digest nobody can test guesses against.
         self.salt = secrets.token_bytes(32)
         self.lock, self.ready = threading.Lock(), threading.Event()  # ready: listening, open to the agent
@@ -16671,6 +18678,242 @@ def write_new(path, text, mode, owner=None):
 NFT_SECONDS = 30  # one firewall change during the run, at most
 
 
+# --- the security mode, changed during the run: sandbox-ai mode -------------------------------------------------------
+#
+# The mode is chosen at the start (the launcher's modes.py). `sandbox-ai mode RUN MODE` changes it while the run goes
+# on, as far as this supervisor, its proxy and its firewall hold it (the control op "mode", RunMode.switch):
+#
+#   the start's own allowances (the mode's network     narrowed here: the firewall's mode chain (mode_rules) and the
+#   default, the start's options the new mode refuses)  proxy's allow-list (RuntimeNetwork.set_base); never widened
+#   what a laxer mode opens                             an allow request, as `sandbox-ai net allow` sends it
+#   what was allowed during the run                     taken back with "reset" (a strict mode: it asks again)
+#   the mode's ruleset (HTTP rules, untrusted hosts)    RunRules.set_mode -> the proxy reads it anew
+#   package guard, secret guard, canary token leaving   the same file's "settings" (ProxyServer.mode_settings)
+#   approval scope, what `net allow` may open           here (the broker's max_scope, the mode record)
+#   open connections the new mode does not allow        ended: the proxy's (close_unallowed), the others' packets
+#                                                       dropped by the mode chain
+#
+# Only a restart changes: the rules for MCP tool calls and the agent's own tools in a tainted run (they are in the
+# relays and the hook server), read-only workspaces, limits, devices, displays, the canary files planted, the
+# telemetry level, whether questions are asked at all (--ask off started no broker) - the launcher says so.
+# The administrator's min_mode is held here too (config.json's policy): a request written by hand reaches the socket.
+MODE_NAMES = ("lax", "low", "medium", "high", "paranoid")  # as modes.NAMES (a test keeps both the same)
+MODE_STRICT = ("high", "paranoid")  # as modes.STRICT: they come with what they refuse, a scope, a ruleset and a base
+MODE_BASE_KEYS = ("all", "nets", "https", "tcp", "dns", "loopback")
+MODE_PASS = LazyRegex(r"[a-z0-9 .:/,={}-]{1,200}")
+MODE_OPTION = LazyRegex(r"--[a-z0-9][a-z0-9-]{0,60}")
+MODE_BASE_LIMIT = 4096  # entries of one kind
+
+
+def mode_base(value):
+    """VALUE ({"all", "nets", "https", "tcp", "dns", "loopback"}: what a start's firewall allows of its own - every
+    destination, networks, addresses for HTTPS, [address, port] TCP targets, nameservers, the host's ports - and for
+    the start's own "passes": the firewall's other accepting matches, "log": it keeps the denied sets) in one form;
+    ValueError for what is none."""
+    if not isinstance(value, dict):
+        raise ValueError("the mode's base is an object")
+    lists = {key: value.get(key, []) for key in ("nets", "https", "tcp", "dns", "loopback", "passes")}
+    if any(not isinstance(items, list) or len(items) > MODE_BASE_LIMIT for items in lists.values()):
+        raise ValueError(f"the mode's base: lists of at most {MODE_BASE_LIMIT} entries")
+    tcp = set()
+    for entry in lists["tcp"]:
+        address, port = entry if isinstance(entry, (list, tuple)) and len(entry) == 2 else (None, None)
+        if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
+            raise ValueError(f"the mode's base: bad TCP target {entry!r}")
+        tcp.add((str(ipaddress.ip_address(str(address))), port))
+    ports = lists["loopback"]
+    if any(not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535 for port in ports):
+        raise ValueError("the mode's base: loopback is a list of ports")
+    passes = [str(rule) for rule in lists["passes"]]
+    if any(not MODE_PASS.fullmatch(rule) for rule in passes):
+        raise ValueError("the mode's base: not a firewall match")
+    return {"all": value.get("all") is True,
+            "nets": sorted({str(ipaddress.ip_network(str(v), strict=False)) for v in lists["nets"]}),
+            "https": sorted({str(ipaddress.ip_network(str(v), strict=False)) for v in lists["https"]}),
+            "tcp": [[address, port] for address, port in sorted(tcp)],
+            "dns": sorted({str(ipaddress.ip_address(str(v))) for v in lists["dns"]}),
+            "loopback": sorted(set(ports)), "passes": passes, "log": value.get("log") is True}
+
+
+def mode_base_within(base, start):
+    """BASE (mode_base's form) when it holds nothing the START's base does not: every network inside one of the
+    start's, every HTTPS address inside one of its HTTPS addresses or networks, every TCP target, nameserver and
+    host port one of the start's (everything, where the start opened every destination). ValueError names the first
+    that is more: a change of the mode never opens anything here."""
+    base = mode_base(base)
+    if start["all"]:
+        if any(port not in start["loopback"] for port in base["loopback"]):
+            raise ValueError("the mode's base names a host port the start did not open")
+        return {**base, "passes": start["passes"], "log": start["log"]}
+    if base["all"]:
+        raise ValueError("the mode's base opens every destination, the start did not: a laxer mode's network is "
+                         "opened as `sandbox-ai net allow` opens it")
+
+    def inside(value, networks):
+        net = ipaddress.ip_network(value, strict=False)
+        return any(net.version == other.version and net.subnet_of(other)
+                   for other in (ipaddress.ip_network(n, strict=False) for n in networks))
+    for key, wider in (("nets", start["nets"]), ("https", [*start["https"], *start["nets"]])):
+        more = [value for value in base[key] if not inside(value, wider)]
+        if more:
+            raise ValueError(f"the mode's base names {more[0]}, which the start did not open: a laxer mode's network "
+                             "is opened as `sandbox-ai net allow` opens it")
+    started = {(address, port) for address, port in start["tcp"]}
+    more = [f"{a}:{p}" for a, p in base["tcp"] if (a, p) not in started and not inside(a, start["nets"])] + \
+        [a for a in base["dns"] if a not in start["dns"]] + \
+        [f"host port {p}" for p in base["loopback"] if p not in start["loopback"]]
+    if more:
+        raise ValueError(f"the mode's base names {more[0]}, which the start did not open")
+    return {**base, "passes": start["passes"], "log": start["log"]}
+
+
+def mode_rules(base, state, start):
+    """nft commands for the firewall's mode chain (jumped to before the output chain accepts an established flow or
+    anything of the start's own). BASE None: empty - the start's rules hold as they are. Else an allow-list: what the
+    firewall's other parts pass (START's "passes": the redirect to the proxy, neighbour discovery, a VPN's own
+    packets), what STATE allows now (the runtime chain's rules) and what BASE leaves of the start's own return to the
+    output chain; everything else is dropped here - an open flow to a destination the new mode took away too."""
+    chain = "inet agent_sandbox mode"
+    lines = [f"flush chain {chain}"]
+    if base is None or base["all"]:
+        return "\n".join(lines) + "\n"
+    lines += [f"add rule {chain} {rule} return" for rule in start["passes"]]
+    lines += [line.replace("inet agent_sandbox runtime", chain)[:-len("accept")] + "return"
+              for line in runtime_rules(state).splitlines()[1:]]
+    for net in base["nets"]:
+        lines.append(f"add rule {chain} {'ip' if ipaddress.ip_network(net).version == 4 else 'ip6'} daddr {net} return")
+    for net in base["https"]:
+        family = "ip" if ipaddress.ip_network(net).version == 4 else "ip6"
+        lines.append(f"add rule {chain} {family} daddr {net} tcp dport 443 return")
+    for address, port in base["tcp"]:
+        family = "ip" if ipaddress.ip_address(address).version == 4 else "ip6"
+        lines.append(f"add rule {chain} {family} daddr {address} tcp dport {int(port)} return")
+    for address in base["dns"]:
+        family = "ip" if ipaddress.ip_address(address).version == 4 else "ip6"
+        lines += [f"add rule {chain} {family} daddr {address} {proto} dport 53 return" for proto in ("udp", "tcp")]
+    if start["log"]:  # as the output chain's end: what is dropped is in the denied sets (egress-denied.jsonl)
+        lines += [f"add rule {chain} meta nfproto ipv4 meta l4proto {{ tcp, udp }} add @denied4 "
+                  "{ ip daddr . meta l4proto . th dport }",
+                  f"add rule {chain} meta nfproto ipv6 meta l4proto {{ tcp, udp }} add @denied6 "
+                  "{ ip6 daddr . meta l4proto . th dport }"]
+    lines.append(f"add rule {chain} drop")
+    return "\n".join(lines) + "\n"
+
+
+class RunMode:
+    """The run's security mode while it runs: RECORD is the dict the control server holds every run-time change to
+    ({"name", "origin", "refuses", "approval_scope"}; empty: a mode that refuses nothing at run time) - changed in
+    place by switch(), so that every later request meets the new mode. STARTED: its name at the start. FLOOR: the
+    floor of the start ({"mode", "by"}: a preset's mode, --mode-at-least) where RECORD has none - a start in a mode
+    that refuses nothing at run time has no record, its floor comes with config.json's "mode_base"."""
+
+    def __init__(self, record, network, broker=None, rules=None, policy=None, ask_max_scope="always",
+                 directory=None, started=None, floor=None):
+        self.record, self.network, self.broker, self.rules = record, network, broker, rules
+        self.policy = policy if isinstance(policy, dict) else {}
+        self.ask_max_scope, self.directory = ask_max_scope, directory
+        # (a start in a mode that refuses nothing at run time has no record: its name comes with the base)
+        self.started = record.get("name") if isinstance(record.get("name"), str) else \
+            started if started in MODE_NAMES else None
+        # The floor the start had (a preset's mode, --mode-at-least: {"mode", "by"}): no laxer mode goes below it.
+        floor = record.get("floor") if isinstance(record.get("floor"), dict) else floor
+        self.floor = {"mode": floor["mode"], "by": printable_text(str(floor.get("by") or "a floor"), 200)} \
+            if isinstance(floor, dict) and floor.get("mode") in MODE_NAMES else None
+        self.changed, self.lock, self.serial = None, threading.Lock(), 0
+
+    def shown(self):
+        return {"mode": dict(self.record) or {"name": self.started}, "started": self.started,
+                "changed": self.changed,
+                "live": self.network.start_base is not None and self.rules is not None and self.rules.path is not None,
+                "ask": self.broker is not None,
+                "narrowed": self.network.mode_base is not None}
+
+    @staticmethod
+    def checked(value):
+        """VALUE as a mode record ({"name", "origin", "refuses", "approval_scope"}); ValueError says what it is not."""
+        if not isinstance(value, dict) or value.get("name") not in MODE_NAMES:
+            raise ValueError(f"mode: an object whose \"name\" is one of {', '.join(MODE_NAMES)}")
+        refuses = value.get("refuses", [])
+        if not isinstance(refuses, list) or len(refuses) > 256 or \
+                any(not isinstance(option, str) or not MODE_OPTION.fullmatch(option) for option in refuses):
+            raise ValueError("mode: \"refuses\" is a list of start options")
+        if value.get("approval_scope", "always") not in SCOPES:
+            raise ValueError(f"mode: \"approval_scope\" is one of {', '.join(SCOPES)}")
+        return {"name": value["name"], "origin": printable_text(str(value.get("origin") or "sandbox-ai mode"), 300),
+                "refuses": list(dict.fromkeys(refuses)), "approval_scope": value.get("approval_scope", "always")}
+
+    def note(self, was, record):
+        """The change in the run's approvals history (`sandbox-ai approvals history`): a record answered already."""
+        if self.directory is None:
+            return
+        with contextlib.suppress(OSError):
+            directory = Path(self.directory) / "approvals"
+            directory.mkdir(mode=0o700, exist_ok=True)
+            self.serial += 1
+            ident = f"{int(time.time())}-{os.getpid()}-{900000 + self.serial}"
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            write_new(directory / f"{ident}.json", json.dumps({"id": ident, "time": stamp, "kind": "mode", "was": was,
+                                                               "mode": record["name"], "origin": record["origin"]}),
+                      0o600)
+            write_new(directory / f"{ident}.done", json.dumps({"id": ident, "decision": "allow", "scope": "run",
+                                                               "reason": "set by you (sandbox-ai mode)"}), 0o600)
+
+    def switch(self, request):
+        """The control op "mode": {"mode": the new mode's record (the launcher's modes.runtime_record), "ruleset":
+        its own ruleset or null, "settings": the guards' decisions as it weighs them, "base": what it leaves of the
+        start's own allowances (null: all), "reset": take back what was allowed during the run}. Everything is
+        checked before anything changes; the network first (it can fail), then the rules, the scope of answers and
+        the record. Without "mode": what holds now (shown)."""
+        if "mode" not in request:
+            return self.shown()
+        record = self.checked(request.get("mode"))
+        if record["name"] in MODE_STRICT and (not record["refuses"] or record["approval_scope"] == "always"
+                                              or request.get("ruleset") is None or request.get("base") is None):
+            # Never a strict mode in name only (a request written by hand): it is what it refuses and holds.
+            raise ValueError(f"the security mode {record['name']} comes with what it refuses at run time, its "
+                             "approval scope, its ruleset and what it leaves of the start's network (sandbox-ai mode "
+                             "sends them)")
+        floor = self.policy.get("min_mode")
+        if floor in MODE_NAMES and MODE_NAMES.index(record["name"]) < MODE_NAMES.index(floor):
+            why = f"the administrator's policy requires at least the security mode {floor} (min_mode)"
+            safeguard_event("policy", f"sandbox-ai mode {record['name']}", why, option="--mode")
+            raise ValueError(f"{why}: {record['name']} is below it")
+        with self.lock:
+            was = self.record.get("name") or self.started
+            rank = MODE_NAMES.index
+            if self.floor and rank(record["name"]) < rank(self.floor["mode"]) and \
+                    (was not in MODE_NAMES or rank(record["name"]) < rank(was)):
+                why = (f"this start has a floor, the security mode {self.floor['mode']} "
+                       f"({printable_text(str(self.floor.get('by') or 'a floor'), 200)})")
+                safeguard_event("mode", f"sandbox-ai mode {record['name']}", why, mode=self.floor["mode"],
+                                option="--mode")
+                raise ValueError(f"{why}: {record['name']} is below it")
+            if self.floor:
+                record["floor"] = dict(self.floor)
+            if self.network.start_base is None or self.rules is None or self.rules.path is None:
+                raise ValueError("this sandbox cannot change its security mode while it runs (it runs without the "
+                                 "connection proxy): restart it with --mode")
+            source, settings = self.rules.mode_checked(record["name"], request.get("ruleset"), request.get("settings"))
+            reset = request.get("reset") is True
+            base = request.get("base")
+            if base is not None:
+                mode_base_within(base, self.network.start_base)  # refused before anything changes
+            shown = self.network.set_base(base, reset=reset)
+            self.rules.set_mode(source, settings)
+            if self.broker is not None:
+                scope = narrowest_scope(self.ask_max_scope, record["approval_scope"])
+                self.broker.max_scope = scope
+                self.broker.capped_by = ("policy" if narrowest_scope(self.ask_max_scope) == scope else "mode",
+                                         record["name"])
+                if reset or scope == "once":
+                    self.broker.forget_allowed()
+            self.record.clear()
+            self.record.update(record)
+            self.changed = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            self.note(was, record)
+            return {**self.shown(), "was": was, "network": shown, "reset": reset}
+
+
 class RuntimeNetwork:
     """What was allowed during the run: the firewall's runtime chain and the proxy's allow-list, changed by
     `sandbox-ai net` and by approvals. A connection allowed "once" is open in the firewall for ONCE_SECONDS, long
@@ -16694,6 +18937,14 @@ class RuntimeNetwork:
         self.once = set()
         self.once_count = {}
         self.no_ssh = set()  # approved destinations: no SSH to them
+        # Addresses opened because a name released for the run proved to be served there (address_by_name, NameRelease):
+        # {(address, port): {names}}. The firewall opens them for the proxy; the proxy's allow-list names them apart
+        # ("by_name", never under "tcp"), so every other connection there must name and prove a released name again.
+        self.by_name = {}
+        self.name_released = None  # name, port -> how it is released or None (NameRelease.released)
+        # allow -> {"pinned": {name: [addresses]}, "wildcards": [suffixes]}: the names released now, for the proxy's
+        # allow file (NameRelease.names_for) - a claimed name outside them costs no supervisor request
+        self.released_names = None
         self.lock = threading.Lock()
         # Host ports relayed during the run ({port: PortRelay}); the supervisor sets RELAY_DIR (the control
         # directory, where the host relays listen) and PROXIED (the agent's TCP goes through the proxy).
@@ -16707,6 +18958,53 @@ class RuntimeNetwork:
         self.cut_settings, self.cuts, self.vpn_mark, self.start_relays = None, {}, None, []
         # A start that lends its tunnel to its own MCP servers: the mark of those connections (cut_lend_mark).
         self.lend_mark = None
+        # `sandbox-ai mode` (set_base): START_BASE is what the start's firewall allows (mode_base of config.json's
+        # "mode_base"; None: this run's firewall has no mode chain), START_ALLOW the proxy's allow-list of the start,
+        # MODE_BASE what a stricter mode leaves of it now (None: all of it), MODE_SERIAL counts the narrowings (the
+        # proxy ends the connections one no longer allows).
+        self.start_base, self.start_allow, self.mode_base, self.mode_serial = None, dict(base_allow), None, 0
+
+    def set_base(self, base, reset=False):
+        """The start's own allowances as the run's security mode holds them now: BASE ({"all", "nets", "https", "tcp",
+        "dns", "loopback"}; None: as the run started), never more than the start's (mode_base_within: what a laxer
+        mode opens comes as an allow request, checked as `sandbox-ai net allow`). RESET: what was allowed during the
+        run (net allow, approvals, relayed host ports) is taken back too. The firewall's mode chain drops what is no
+        longer allowed - open flows included -, the proxy's allow-list follows and the proxy ends its open
+        connections there. The state shown."""
+        if self.start_base is None:
+            raise ValueError("this run's firewall cannot narrow what its start opened (an older sandbox-ai, or no "
+                             "firewall of its own): restart it with --mode")
+        narrowed = mode_base_within(base, self.start_base) if base is not None else None
+        if narrowed is not None and all(narrowed[key] == self.start_base[key] for key in MODE_BASE_KEYS):
+            narrowed = None
+        with self.lock:
+            before = (self.base, self.mode_base, self.mode_serial, dict(self.relays))
+            state = {"nets": set(), "https": set(), "tcp": set(), "dns": set()} if reset else self.state
+            once = set() if reset else set(self.once)
+            by_name = dict(self.by_name)
+            if reset:  # (what passed by name was opened during the run: taken back with it)
+                self.by_name = {}
+            self.mode_base = narrowed
+            self.base = dict(self.start_allow) if narrowed is None else {
+                **self.start_allow, "all": narrowed["all"], "nets": list(narrowed["nets"]),
+                "https": list(narrowed["https"]),
+                "tcp": [*narrowed["tcp"], *([address, 53] for address in narrowed["dns"])],
+                "loopback": list(narrowed["loopback"])}
+            self.mode_serial += 1
+            if reset:
+                for port in list(self.relays):
+                    self.relays.pop(port).close()
+            try:
+                self._commit(state, once)
+            except BaseException:
+                self.base, self.mode_base, self.mode_serial = before[:3]
+                self.by_name = by_name
+                raise
+            if reset:
+                self.once_count, self.no_ssh = {}, set()
+        self.prune_by_name()  # (a name whose addresses the mode closed passes by name no more)
+        with self.lock:
+            return self.shown()
 
     @property
     def cut_mode(self):
@@ -16727,21 +19025,49 @@ class RuntimeNetwork:
     def _commit(self, state, once, cuts=None, cutting=False):
         """The firewall and the proxy's allow-list for STATE (and the targets allowed ONCE), with the kill switch as it
         holds, or with CUTS when CUTTING (set_cut)."""
-        effective = dict(state, tcp=state["tcp"] | once)
+        effective = dict(state, tcp=state["tcp"] | once | set(self.by_name))
         cuts = dict(cuts or {}) if cutting else dict(self.cuts)
         script = runtime_rules(effective) + (relay_rules(self.relays) if self.proxied else "")
         if self.cut_settings is not None:  # the cut chain anew: the host ports it tells apart may have changed
             script += cut_rules(self.cut_view(cuts, current=False), self.vpn_mark, self.lend_mark)
+        if self.start_base is not None:  # the mode chain anew: it passes what STATE allows
+            script += mode_rules(self.mode_base, effective, self.start_base)
         self.apply_rules(script)
         self.state, self.once, self.cuts = state, once, cuts
         if self.allow_file is not None:
-            # What was allowed once is not the proxy's to let everybody through (once_allowed): told apart.
-            allow = merged_allow(self.base, state, self.no_ssh)
-            allow["once"] = [[address, port] for address, port in sorted(once)]
-            allow["loopback"] = sorted({*self.base.get("loopback", []), *self.relays})
-            if cuts:  # the proxy holds it too (allowed_destination), and closes what it forbids
-                allow["cut"] = self.cut_view()
+            allow = self._allow_list(state, once, cuts)
+            self.written_names = allow.get("names")
             write_new(self.allow_file, json.dumps(allow), 0o644)
+
+    def _allow_list(self, state, once, cuts):
+        """The proxy's allow-list for STATE, ONCE and CUTS (under the lock)."""
+        # What was allowed once is not the proxy's to let everybody through (once_allowed): told apart.
+        allow = merged_allow(self.base, state, self.no_ssh)
+        allow["once"] = [[address, port] for address, port in sorted(once)]
+        if self.by_name:  # opened by name: only for a connection that names (and proves) one of its names
+            allow["by_name"] = [[address, port, sorted(names)] for (address, port), names in sorted(self.by_name.items())]
+        allow["loopback"] = sorted({*self.base.get("loopback", []), *self.relays})
+        if cuts:  # the proxy holds it too (allowed_destination), and closes what it forbids
+            allow["cut"] = self.cut_view()
+        if self.mode_serial:  # a change of the security mode: the proxy ends what the list no longer holds
+            allow["mode_serial"] = self.mode_serial
+        if callable(self.released_names):
+            with contextlib.suppress(Exception):  # (none said: the proxy asks about no name)
+                allow["names"] = self.released_names({k: v for k, v in allow.items() if k != "cut"})
+        return allow
+
+    def refresh_names(self):
+        """Write the allow file anew when the names released changed (/etc/hosts written anew by net allow, a
+        wildcard added or taken back): the proxy reads them with the list. True if it was written."""
+        if self.allow_file is None or not callable(self.released_names):
+            return False
+        with self.lock:
+            allow = self._allow_list(self.state, set(self.once), self.cuts)
+            if allow.get("names") == getattr(self, "written_names", None) and self.allow_file.exists():
+                return False
+            self.written_names = allow.get("names")
+            write_new(self.allow_file, json.dumps(allow), 0o644)
+        return True
 
     def set_cut(self, mode, by="self", clear=False):
         """The kill switch MODE (CUT_MODES; "off" or None lifts it) asked for by BY (a run's name, or a list of them:
@@ -16867,6 +19193,9 @@ class RuntimeNetwork:
                     for port in set(self.relays) - set(previous):
                         self.relays.pop(port).close()
                 raise
+        if request.get("op") == "revoke":
+            self.prune_by_name()  # (what passed by a name taken back: closed with it)
+        with self.lock:
             return self.shown()
 
     def allow_once(self, address, port, timer=threading.Timer):
@@ -16887,6 +19216,83 @@ class RuntimeNetwork:
         closing.daemon = True
         closing.start()
 
+    def allow_by_name(self, address, port, name):
+        """Open ADDRESS:PORT for connections that name NAME (a name released for the run that proved to be served there:
+        NameRelease). The firewall lets the proxy reach it; the proxy's allow-list keeps it apart under "by_name".
+        True if it was not open for NAME yet; ValueError past BY_NAME_TARGETS addresses, or outside the
+        administrator's networks."""
+        target = (str(ipaddress.ip_address(str(address))), int(port))
+        if not isinstance(name, str) or not name:
+            raise ValueError("a name")
+        self.check_within({"op": "allow", "tcp": [[target[0], target[1]]]})
+        with self.lock:
+            names = self.by_name.get(target)
+            if names is not None and name in names:
+                return False
+            if names is None and len(self.by_name) >= BY_NAME_TARGETS:
+                raise ValueError(f"{BY_NAME_TARGETS} addresses were opened by name in this run already")
+            before = {key: set(value) for key, value in self.by_name.items()}
+            self.by_name.setdefault(target, set()).add(name)
+            try:
+                self._commit(self.state, set(self.once))
+            except BaseException:
+                self.by_name = before
+                raise
+        return True
+
+    def prune_by_name(self):
+        """Close the addresses opened by name for every name that is no longer released (name_released): a revoke took
+        it back, or a stricter mode closed its addresses. The (address, port, name) closed."""
+        check = self.name_released
+        if not callable(check):
+            return []
+        with self.lock:
+            entries = [(target, sorted(names)) for target, names in self.by_name.items()]
+        gone = []
+        for (address, port), names in entries:
+            for name in names:
+                try:
+                    if check(name, port) is None:
+                        gone.append((address, port, name))
+                except Exception:  # noqa: BLE001 - one it cannot judge is closed, never kept unjudged
+                    gone.append((address, port, name))
+        for address, port, name in gone:
+            with contextlib.suppress(ValueError, OSError, subprocess.CalledProcessError):
+                self.drop_by_name(address, port, name)
+        return gone
+
+    def drop_by_name(self, address, port, name):
+        """Close ADDRESS:PORT for NAME again (its certificate did not prove the name there); the address with it once no
+        name is left. True if it was open for NAME."""
+        try:
+            target = (str(ipaddress.ip_address(str(address))), int(port))
+        except (ValueError, TypeError):
+            return False
+        with self.lock:
+            names = self.by_name.get(target)
+            if not names or name not in names:
+                return False
+            before = {key: set(value) for key, value in self.by_name.items()}
+            names.discard(name)
+            if not names:
+                del self.by_name[target]
+            try:
+                self._commit(self.state, set(self.once))
+            except BaseException:
+                self.by_name = before
+                raise
+        return True
+
+    def allows(self, address, port):
+        """True if what the run may reach now - its start's allowances and what was allowed during it (a "once" not)
+        - holds ADDRESS:PORT, the kill switch aside (it holds over everything and gives it back when lifted)."""
+        with self.lock:
+            allow = merged_allow(self.base, self.state)
+        try:
+            return allowed_destination({k: v for k, v in allow.items() if k != "cut"}, str(address), int(port))
+        except (ValueError, TypeError):
+            return False
+
     def nameservers(self):
         """The nameservers DNS was allowed to during the run, for the DNS stub (in the order they were given is
         not kept: sorted); none the kill switch forbids."""
@@ -16898,7 +19304,10 @@ class RuntimeNetwork:
         return {"nets": sorted(self.state["nets"]), "https": sorted(self.state["https"]),
                 "tcp": [[a, p] for a, p in sorted(self.state["tcp"])], "dns": sorted(self.state.get("dns", ())),
                 "host_ports": sorted(self.relays), "cut": self.cut_mode, "cuts": dict(self.cuts),
-                "killswitch": self.cut_settings is not None}
+                "killswitch": self.cut_settings is not None,
+                # opened because a name released for the run proved to be served there - not released by you
+                "by_name": [{"address": address, "port": port, "names": sorted(names)}
+                            for (address, port), names in sorted(self.by_name.items())]}
 
 
 NET_OPTIONS = (("nets", "--allow"), ("https", "--allow-host"), ("tcp", "--allow-tcp"), ("dns", "--dns"),
@@ -16946,7 +19355,7 @@ DNS_STUB = "127.0.0.1"  # the supervisor's DNS stub (dns_logger): the sandbox's 
 CUT_POLL = 0.25         # seconds between the proxy's looks at the cut (its open connections closed within that)
 CUT_PORTS = 64          # host ports the kill switch tells apart (forwarded at the start, relayed, an --llm server's)
 CUT_API_LIMIT = 512     # addresses and names of a model API
-CUT_BY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")  # who asked for a cut: a run's name (or "self")
+CUT_BY = LazyRegex(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")  # who asked for a cut: a run's name (or "self")
 # What the cut does with a packet it forbids: rejected, never only dropped. A dropped TCP SYN leaves connect() waiting
 # (the kernel sends it again and again) - the agent would hang, and a check could not tell a cut connection from one
 # on its way out; the rejection ends it at once (EHOSTUNREACH), as Tor's kill switch does. UDP: the send fails.
@@ -16964,7 +19373,8 @@ def cut_settings(config):
     port] targets, "loopback" the host's ports of an --llm server, "names" the provider's host names, which TLS to an
     "https" address must name); whether the run goes through Tor ("tor": then only its --vpn-bypass-tcp targets,
     "bypass", count as the local network, everything else lies past Tor; "tor_socks", the port of Tor's SocksPort on
-    the sandbox's loopback when the profile has one, which reaches the internet through Tor) and the Mac's address in
+    the sandbox's loopback when the profile has one, which reaches the internet through Tor; "tor_browser_socks", the
+    port of Tor Browser's own SocksPort with --browser torbrowser, the same) and the Mac's address in
     podman machine ("machine_host", macOS: where the supervisor's relays reach the host's ports). ValueError for a
     bad value."""
     config = config if isinstance(config, dict) else {}
@@ -17011,6 +19421,8 @@ def cut_settings(config):
             "tor": bool(config.get("tor")), "bypass": targets(config.get("bypass"), "bypass"),
             "tor_socks": port(config["tor_socks"]) if config.get("tor") and config.get("tor_socks") is not None
             else None,
+            "tor_browser_socks": port(config["tor_browser_socks"])
+            if config.get("tor") and config.get("tor_browser_socks") is not None else None,
             "machine_host": str(ipaddress.IPv4Address(str(machine))) if machine else None}
 
 
@@ -17035,7 +19447,8 @@ def cut_class(cut, address, port, protocol="tcp"):
     if ip.is_loopback:
         if cut.get("tor") and str(ip) == TOR_DNS_ADDRESS:
             return "dns"
-        if protocol == "tcp" and str(ip) == TOR_SOCKS_ADDRESS and cut.get("tor_socks") == port:
+        if protocol == "tcp" and str(ip) == TOR_SOCKS_ADDRESS and port in (cut.get("tor_socks"),
+                                                                           cut.get("tor_browser_socks")):
             return "remote"
         if protocol == "tcp" and str(ip) in HOST_LOOPBACK and port in cut.get("host_ports", ()):
             return "host"
@@ -17471,6 +19884,11 @@ def cut_mode_rules(cut, mode):
         # it sends there to the internet - the internet is cut, so is the way into Tor.
         add(f"ct original ip daddr {TOR_SOCKS_ADDRESS} meta l4proto tcp ct original proto-dst {int(cut['tor_socks'])} "
             "drop")
+    if cut.get("tor_browser_socks") and mode != "local":
+        # Tor Browser's SocksPort (--browser torbrowser): it reaches the internet only there, past the connection
+        # proxy, and tor carries it out - the internet is cut, so is Tor Browser (its open connections too).
+        add(f"ct original ip daddr {TOR_SOCKS_ADDRESS} meta l4proto tcp ct original proto-dst "
+            f"{int(cut['tor_browser_socks'])} drop")
     machine = cut.get("machine_host")
     if machine:  # macOS: the supervisor's relays to the Mac's ports
         machine = ipaddress.IPv4Address(machine)
@@ -17540,7 +19958,7 @@ def cut_mode_rules(cut, mode):
 RELOADED_RULES = "rules.json"
 RULES_CHECK_SECONDS = 1.0
 # A ruleset's name, as the launcher gives it (--rules FILE: the file's name, whatever it is): any printable text.
-RULESET_NAME = re.compile(r"[^\x00-\x1f\x7f-\x9f]{1,300}")
+RULESET_NAME = LazyRegex(r"[^\x00-\x1f\x7f-\x9f]{1,300}")
 RELOAD_LIMIT = 64  # rulesets in one reload
 
 
@@ -17561,6 +19979,12 @@ class RunRules:
     def __init__(self, proxy_config, path=None, forbid=()):
         self.started = list(proxy_config.get("rules", []))
         self.current, self.reloaded = list(self.started), None
+        # `sandbox-ai mode` (RunMode.switch): the security mode's own ruleset as it is now (None: the mode has none),
+        # the human's rulesets as last reloaded, the names a reload pinned, and the guards' settings the proxy takes
+        # over ({"packages", "secrets", "canary_block"}; None: as the start set them).
+        self.mode_source = next((s for s in self.started if s["name"].startswith("mode ")), None)
+        self.human = [s for s in self.started if not self.own(s["name"])]
+        self.extra_pinned, self.settings = {}, None
         self.pinned, self.providers = dict(proxy_config.get("pinned", {})), list(proxy_config.get("providers", []))
         self.no_inspect = list(proxy_config.get("no_inspect", []))
         self.path, self.forbid, self.lock = path, list(forbid), threading.Lock()
@@ -17624,19 +20048,75 @@ class RunRules:
                     if host == "*" or self.same_server(host, value):
                         raise ValueError(f"--no-inspect {value}: the HTTP rules of {source['name']} ({host}) cannot "
                                          "hold for requests the proxy does not open")
-        composed = [s for s in self.started if s["name"] == "policy" or s["name"].startswith("mode ")] + http + \
-            [s for s in self.started if s["name"] in ("publish", "telemetry")]
+        composed = self.composed(http, self.mode_source)
         pins = {**extra, **self.pinned}  # the start's names keep their addresses
         Ruleset(composed, pins, self.providers)  # compiles, or the reload is refused (RuleError)
         with self.lock:
-            # The proxy reads {"rulesets", "pinned"} (ProxyServer.rules).
-            write_new(self.path, json.dumps({"rulesets": composed, "pinned": extra}), 0o644)
+            self.write(composed, extra, self.settings)
+            self.human, self.extra_pinned = http, extra
             self.current, self.reloaded = composed, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         return {**self.shown(), "not_reloaded": sorted(
             source["name"] for source in incoming
             if source["mcp"] or source["tool"] or source["devices"]
             or source["defaults"]["mcp"] != "allow" or source["defaults"]["tool"] != "allow"
             or source["defaults"]["devices"] != "allow")}
+
+    def composed(self, human, mode_source):
+        """The run's rulesets in their order: the policy's, the security mode's (MODE_SOURCE; None: none), the human's
+        (HUMAN), then the start's publish and telemetry rules."""
+        return [s for s in self.started if s["name"] == "policy"] + ([mode_source] if mode_source else []) + \
+            list(human) + [s for s in self.started if s["name"] in ("publish", "telemetry")]
+
+    def write(self, composed, pinned, settings):
+        """What the proxy reads anew (ProxyServer.rules): {"rulesets", "pinned"} and, after a change of the security
+        mode, "settings" (the guards' decisions as that mode weighs them)."""
+        write_new(self.path, json.dumps({"rulesets": composed, "pinned": pinned,
+                                         **({"settings": settings} if settings is not None else {})}), 0o644)
+
+    def mode_checked(self, name, ruleset, settings):
+        """(source, settings) of a change to the security mode NAME, checked before anything is written: RULESET (the
+        mode's own, as the launcher's modes.ruleset gives it; None: the mode has none) validated and compiled with the
+        run's other rulesets, held to --no-inspect as a reload is; SETTINGS ({"packages": a "packages" section with
+        "by", "secrets": {"on_send", "on_shape"}, "canary_block": bool}) each taken only as what it can be."""
+        source = None
+        if ruleset is not None:
+            if not isinstance(ruleset, dict):
+                raise ValueError("ruleset: the mode's ruleset (an object) or null")
+            full = Ruleset.validated({k: v for k, v in ruleset.items() if k != "name"}, f"mode {name}")
+            # (as the launcher's proxy_rules: what the proxy holds of a ruleset)
+            source = {"name": f"mode {name}", "version": 1, "defaults": {"http": full["defaults"]["http"]},
+                      "http": full["http"], "untrusted": [e for e in full.get("untrusted", []) if "host" in e]}
+            hosts = [host for rule in source["http"] for host in rule["host"]]
+            hosts += ["*"] if source["defaults"]["http"] != "allow" else []
+            for value in self.no_inspect:
+                if any(host == "*" or self.same_server(host, value) for host in hosts):
+                    raise ValueError(f"--no-inspect {value}: the HTTP rules of the security mode {name} cannot hold "
+                                     "for requests the proxy does not open (a restart without --no-inspect sets it)")
+            Ruleset(self.composed(self.human, source), {**self.extra_pinned, **self.pinned}, self.providers)
+        kept = {}
+        settings = settings if isinstance(settings, dict) else {}
+        if isinstance(settings.get("packages"), dict):
+            by = settings["packages"].get("by")
+            kept["packages"] = {**package_settings({k: v for k, v in settings["packages"].items()
+                                                    if k in PACKAGE_KEYS}),
+                                "by": {str(k)[:40]: str(v)[:300] for k, v in by.items()} if isinstance(by, dict)
+                                else {}}
+        if isinstance(settings.get("secrets"), dict):
+            kept["secrets"] = secret_settings({k: v for k, v in settings["secrets"].items()
+                                               if k in ("on_send", "on_shape")})
+        if isinstance(settings.get("canary_block"), bool):
+            kept["canary_block"] = settings["canary_block"]
+        return source, kept
+
+    def set_mode(self, source, settings):
+        """Put the security mode's ruleset SOURCE (None: none) and the guards' SETTINGS in place (both from
+        mode_checked) and have the proxy read them; nothing without the proxy (it holds them all)."""
+        if self.path is None:
+            return
+        with self.lock:
+            composed = self.composed(self.human, source)
+            self.write(composed, self.extra_pinned, settings)
+            self.mode_source, self.settings, self.current = source, settings, composed
 
     @staticmethod
     def same_server(host, pattern):
@@ -17648,9 +20128,49 @@ class RunRules:
             bare(pattern).endswith("." + bare(host)) or bare(host) == bare(pattern)
 
 
-MCP_OPS = ("mcp-open", "mcp-close", "mcp-list")
+MCP_OPS = ("mcp-open", "mcp-close", "mcp-list", "mcp-switch")
 CONTROL_FDS = 4  # descriptors a request may carry (SCM_RIGHTS): mcp-open hands over one
 CONTROL_LIMIT = 4 << 20  # bytes of one request (rules reload sends the human's rulesets; up to 1 MiB each file)
+
+
+class RunDecisions:
+    """The run's decisions per kind of question (--decide CATEGORY=ask|allow|deny): the start's, and what the human
+    changes during the run (control op "decide-kind"). A change is written where the proxy reads it
+    (write_decisions: its next request is judged by it, no restart) and answers the open questions of that kind
+    at once (ApprovalBroker.answer_kind). PROXY_RUN: the proxy's run directory; BROKER may be None (no questions).
+    MAX_SCOPE: the widest answer the administrator's policy allows - below "run", an "allow" for the rest of the
+    run is held back (the policy wins); the security mode's own cap is not: you chose to allow it."""
+
+    def __init__(self, start, proxy_run, broker, max_scope="always"):
+        self.decide = decide_settings(start or {})
+        self.proxy_run, self.broker, self.max_scope = proxy_run, broker, max_scope
+        self.lock = threading.Lock()
+
+    def control(self, request):
+        """The op: {"action": "list"} gives {"decide"}; {"action": "set", "category", "value"} changes one and gives
+        {"decide", "answered", "was"}. ValueError says why a request is none."""
+        action = request.get("action", "list")
+        if action == "list":
+            return {"decide": dict(self.decide)}
+        if action != "set":
+            raise ValueError("decide-kind: list or set")
+        category, value = request.get("category"), request.get("value")
+        if category not in DECIDE_CATEGORIES or value not in DECIDE_VALUES:
+            raise ValueError(f"decide-kind: a category ({', '.join(DECIDE_CATEGORIES)}) and a value "
+                             f"({', '.join(DECIDE_VALUES)})")
+        if value == "allow" and SCOPES.index("run") > SCOPES.index(self.max_scope):
+            raise ValueError("the administrator's policy approves at most once: an allow for the rest of the run is "
+                             "not given (answer each question instead)")
+        with self.lock:
+            was = self.decide.get(category, "ask")
+            changed = {**self.decide, category: value}
+            if self.proxy_run is not None and Path(self.proxy_run).is_dir():
+                write_decisions(self.proxy_run, changed)
+            self.decide = changed
+        answered = 0
+        if self.broker is not None and value in ("allow", "deny"):
+            answered = self.broker.answer_kind(category, value)
+        return {"decide": dict(self.decide), "was": was, "answered": answered}
 
 
 def detached_root(fd):
@@ -17679,18 +20199,25 @@ def mcp_control(request, relays, fds, forbid=(), mode=None):
         raise ValueError("an MCP server's name: 1-32 letters, digits, '_' or '-'")
     if op == "mcp-close":
         return {"ok": True, "closed": relays.detach(name), "servers": relays.names()}
-    if "--mcp" in forbid:
-        raise ValueError("--mcp is not allowed by the administrator's policy")
-    if "--mcp" in ((mode or {}).get("refuses") or []):
-        raise ValueError(f"--mcp widens the security mode {(mode or {}).get('name')} of this run")
+    # mcp-switch (`sandbox-ai mcp change`): the start's limits or folders of the server, as its options name them.
+    options = ["--mcp", *[o for o in ("--mcp-limits", "--mcp-mount") if o in (request.get("options") or [])]] \
+        if op == "mcp-switch" else ["--mcp"]
+    for option in options:
+        if option in forbid:
+            raise ValueError(f"{option} is not allowed by the administrator's policy")
+        if option in ((mode or {}).get("refuses") or []):
+            raise ValueError(f"{option} widens the security mode {(mode or {}).get('name')} of this run")
     if len(fds) != 1:
-        raise ValueError("mcp-open takes the server's socket directory as one descriptor")
+        raise ValueError(f"{op} takes the server's socket directory as one descriptor")
     info = os.fstat(fds[0])
     if not stat.S_ISDIR(info.st_mode):
-        raise ValueError("mcp-open: the descriptor is no directory")
+        raise ValueError(f"{op}: the descriptor is no directory")
     if not detached_root(fds[0]):
-        raise ValueError("mcp-open: the descriptor is no detached copy of the server's socket directory (its '..' "
+        raise ValueError(f"{op}: the descriptor is no detached copy of the server's socket directory (its '..' "
                          "leads out of it); nothing outside that folder is taken (sandbox-ai 0.1.76 or later)")
+    if op == "mcp-switch":
+        fd = fds.pop()  # taken over: the relay's from now on (or closed by switch() when it refuses)
+        return {"ok": True, "switched": relays.switch(name, fd), "servers": relays.names()}
     config = request.get("relay")
     if not isinstance(config, dict) or config.get("server") != name or not isinstance(config.get("rules", []), list):
         raise ValueError("mcp-open: the relay's configuration is {\"server\": NAME, \"rules\": [...]}")
@@ -17701,6 +20228,64 @@ def mcp_control(request, relays, fds, forbid=(), mode=None):
                                   **({"network": True} if config.get("network") is True else {})}, fd)
     return {"ok": True, "opened": opened, "already": not opened, "socket": str(relays.run_dir / name / "server.sock"),
             "servers": relays.names()}
+
+
+# A component the human adds to the running sandbox (`sandbox-ai browser start`, browser_live.py; `service add`): its
+# container is started by the human's command on the host, as a start's launcher starts it, in the same pod. The
+# supervisor's part is what only it knows or may decide: the administrator's policy and the run's security mode (as
+# for net allow), whether a port the component takes is in use in the sandbox already (a program of the agent may
+# listen there: a start has none yet), the run's CA for the component's trust store (share_browser_ca), and whether
+# its ready port answers ("ready", one look per request: the socket keeps serving the kill switch meanwhile).
+COMPONENT_OPTIONS = {"browser": "--browser", "service": "--service"}
+
+
+def component_control(request, forbid=(), mode=None, directory=None, opened=None, log=None):
+    """The answer to op "component": {"action": "add", "component", "ports": [PORT], "ca": bool} (checked; the CA
+    shared when asked and there; with "tor_browser": {"socks_port"} - Tor Browser, `browser start NAME torbrowser` -
+    the connection log's record of it, LOG(record), as a start's proxy writes it), {"action": "ready", "port"},
+    {"action": "remove", "component"}."""
+    opened = opened or port_open
+    action, component = request.get("action"), request.get("component")
+    if component not in COMPONENT_OPTIONS:
+        raise ValueError(f"a component is one of {', '.join(COMPONENT_OPTIONS)}")
+    option = COMPONENT_OPTIONS[component]
+
+    def port(value):
+        if not isinstance(value, int) or isinstance(value, bool) or not 0 < value < 65536:
+            raise ValueError("a port: 1-65535")
+        return value
+    if action == "ready":
+        return {"ok": True, "ready": bool(opened(port(request.get("port")), 0.5))}
+    if action == "remove":
+        print(f"agent-sandbox: {component} removed by the human while the sandbox runs", file=sys.stderr)
+        return {"ok": True}
+    if action != "add":
+        raise ValueError("a component's action is add, ready or remove")
+    if option in forbid:
+        safeguard_event("policy", f"sandbox-ai {component} start", f"{option} is not allowed by the administrator's "
+                        "policy", option=option)
+        raise ValueError(f"{option} is not allowed by the administrator's policy")
+    if mode and option in (mode.get("refuses") or []):
+        raise ValueError(f"{option} widens the security mode {mode.get('name')} of this run")
+    tor_browser = request.get("tor_browser")
+    if tor_browser is not None:
+        if component != "browser" or not isinstance(tor_browser, dict):
+            raise ValueError("tor_browser goes with the browser: {\"socks_port\": PORT}")
+        tor_browser = port(tor_browser.get("socks_port"))
+    ports = request.get("ports") or []
+    if not isinstance(ports, list) or len(ports) > 64:
+        raise ValueError("ports: a list of at most 64")
+    taken = [port(value) for value in ports if opened(port(value), 0.5)]
+    if taken:
+        raise ValueError(f"port {', '.join(map(str, taken))} of the sandbox is in use already (a program of the agent "
+                         f"listens there); the {component} needs it: end that program, or restart the sandbox with "
+                         f"{option}")
+    ca = share_browser_ca(directory or CONTROL_DIR) if request.get("ca") is True else False
+    print(f"agent-sandbox: {component} added by the human while the sandbox runs", file=sys.stderr)
+    if tor_browser is not None and log is not None:  # (as the proxy's at a start: log_tor_browser)
+        with contextlib.suppress(OSError):
+            log({**tor_browser_record(tor_browser), "added": True})
+    return {"ok": True, "ca": ca}
 
 
 def control_peer_refused(connection, sandboxed=None):
@@ -17776,8 +20361,8 @@ OAUTH_METHODS = ("GET", "POST")
 # Where the agent's server is: the callback's address; for "localhost" ::1, then 127.0.0.1 (as a browser tries them:
 # a Node server listening on "localhost" may have only one of them).
 OAUTH_ADDRESSES = {"127.0.0.1": ("127.0.0.1",), "::1": ("::1",), "localhost": ("::1", "127.0.0.1")}
-OAUTH_TARGET = re.compile(r"/[!-~]{0,8191}")
-OAUTH_HOST = re.compile(r"(?:127\.0\.0\.1|localhost|\[::1\]):[0-9]{1,5}")
+OAUTH_TARGET = LazyRegex(r"/[!-~]{0,8191}")
+OAUTH_HOST = LazyRegex(r"(?:127\.0\.0\.1|localhost|\[::1\]):[0-9]{1,5}")
 # What of the browser's request goes in: never its cookies (a browser sends 127.0.0.1's cookies to every port) nor its
 # authorization, origin or referrer.
 OAUTH_HEADERS = ("accept", "accept-language", "content-type", "user-agent")
@@ -17978,9 +20563,10 @@ def oauth_answer(connection, request):
 
 
 def control_server(path, network, stop=None, forbid=(), mode=None, taint=None, relays=None, sandboxed=None,
-                   rules=None, token_file=None, broker=None, listening=None, cuts_ready=None):
-    """Serve `sandbox-ai net` requests (allow, revoke, show, untaint; watch: a workspace added during the run, for
-    the file log) and `sandbox-ai mcp ... --live` requests (MCP_OPS, see mcp_control; RELAYS: the run's McpRelays)
+                   rules=None, token_file=None, broker=None, listening=None, cuts_ready=None, run_mode=None,
+                   proxy_run=None, decisions=None):
+    """Serve `sandbox-ai net` requests (allow, revoke, show, untaint, resume-writes; watch: a workspace added during
+    the run, for the file log) and `sandbox-ai mcp ... --live` requests (MCP_OPS, see mcp_control; RELAYS: the run's McpRelays)
     on the Unix socket PATH until STOP is set.
     FORBID: the options the administrator's policy forbids, MODE: the run's strict security mode (or None); a
     run-time change must not do what they would. Checked here, not only by `sandbox-ai net`: a request written by
@@ -17993,7 +20579,12 @@ def control_server(path, network, stop=None, forbid=(), mode=None, taint=None, r
     that file's token ("exec_token") and no descriptors. BROKER: the run's ApprovalBroker (op "decide": its remembered
     decisions listed, set or forgotten; see ApprovalBroker.control). LISTENING (an Event) is set once the socket
     listens (or could not); a "cut" waits for CUTS_READY (an Event, at most CUT_START_SECONDS): the cuts asked for
-    while the run started are set first (starting_cuts), so a later one is never undone by an earlier one."""
+    while the run started are set first (starting_cuts), so a later one is never undone by an earlier one.
+    RUN_MODE: the run's RunMode (op "mode": `sandbox-ai mode` shows the security mode or changes it during the run;
+    it changes MODE, the same dict, in place). PROXY_RUN (default PROXY_RUN): the proxy's directory, where op
+    "resume-writes" lifts the pause of the run's checked writes (PrivacyThrottle) and "show" reads it. DECISIONS: the
+    run's RunDecisions (op "decide-kind": the decisions per kind of question, listed or changed)."""
+    proxy_run = Path(proxy_run) if proxy_run is not None else PROXY_RUN
     try:
         listener = listen_unix(path)
     finally:
@@ -18072,6 +20663,26 @@ def control_server(path, network, stop=None, forbid=(), mode=None, taint=None, r
                     with contextlib.suppress(OSError):
                         connection.sendall((json.dumps(answer) + "\n").encode())
                     continue
+                if request.get("op") == "secret-env":
+                    # `sandbox-ai secrets give RUN NAME --env`: the value of a secret for the sandbox's new shells, as
+                    # the start option --secret-env, within the policy and the mode; known to every redaction list
+                    # here (LIVE_SECRETS) before the host writes it where new shells read it. Never in an answer, an
+                    # error or a log.
+                    if "--secret-env" in forbid:
+                        safeguard_event("policy", "sandbox-ai secrets give --env",
+                                        "--secret-env is not allowed by the administrator's policy",
+                                        option="--secret-env")
+                        raise ValueError("--secret-env is not allowed by the administrator's policy")
+                    if mode and "--secret-env" in (mode.get("refuses") or []):
+                        raise ValueError(f"--secret-env widens the security mode {mode.get('name')} of this run")
+                    values = request.get("values")
+                    if not isinstance(values, list) or not 0 < len(values) <= LIVE_SECRET_LIMIT or \
+                            not all(isinstance(v, str) and 0 < len(v) <= LIVE_SECRET_SIZE for v in values):
+                        raise ValueError(f"secret-env: a list of 1 to {LIVE_SECRET_LIMIT} values")
+                    answer = {"ok": True, "new": LIVE_SECRETS.add(values)}
+                    with contextlib.suppress(OSError):
+                        connection.sendall((json.dumps(answer) + "\n").encode())
+                    continue
                 if request.get("op") == "secret-values":
                     # A secret the human gave into the running sandbox (a Git login with --in-sandbox): registered
                     # with the proxy's secret guard, which reports or holds it on its way to another host.
@@ -18112,11 +20723,40 @@ def control_server(path, network, stop=None, forbid=(), mode=None, taint=None, r
                         handed.close()
                         raise
                     continue
+                if request.get("op") == "resume-writes":
+                    # `sandbox-ai net resume-writes`: only takes back a pause the proxy set (it widens nothing the
+                    # options, the mode or the policy hold), so neither holds it back.
+                    answer = {"ok": True, **resume_writes(proxy_run)}
+                    with contextlib.suppress(OSError):
+                        connection.sendall((json.dumps(answer) + "\n").encode())
+                    continue
+                if request.get("op") == "decide-kind":
+                    if decisions is None:
+                        raise ValueError("this sandbox keeps no decisions per kind (started without the connection "
+                                         "proxy)")
+                    answer = {"ok": True, **decisions.control(request)}
+                    with contextlib.suppress(OSError):
+                        connection.sendall((json.dumps(answer) + "\n").encode())
+                    continue
                 if request.get("op") == "decide":
                     if broker is None:
                         raise ValueError("this sandbox asks nothing (started with --ask off or without the connection "
                                          "proxy), so it remembers no decision")
                     answer = {"ok": True, **broker.control(request)}
+                    with contextlib.suppress(OSError):
+                        connection.sendall((json.dumps(answer) + "\n").encode())
+                    continue
+                if request.get("op") == "mode":
+                    if run_mode is None:
+                        raise ValueError("this sandbox cannot change its security mode while it runs: restart it "
+                                         "with --mode")
+                    answer = {"ok": True, **run_mode.switch(request)}
+                    with contextlib.suppress(OSError):
+                        connection.sendall((json.dumps(answer) + "\n").encode())
+                    continue
+                if request.get("op") == "component":
+                    answer = component_control(request, forbid, mode,
+                                               log=taint.append if taint is not None else None)
                     with contextlib.suppress(OSError):
                         connection.sendall((json.dumps(answer) + "\n").encode())
                     continue
@@ -18159,8 +20799,17 @@ def control_server(path, network, stop=None, forbid=(), mode=None, taint=None, r
                         raise ValueError("this sandbox keeps no taint")
                     answer = {"ok": True, "was": taint.reset(), "taint": taint.shown()}
                 else:
-                    answer = {"ok": True, **(network.shown() if request.get("op") == "show" else network.change(request)),
-                              **({"taint": taint.shown()} if taint is not None and request.get("op") == "show" else {})}
+                    changed = network.shown() if request.get("op") == "show" else network.change(request)
+                    if request.get("op") == "revoke" and broker is not None:
+                        broker.revoked()  # what the revoke closed is asked again, no longer remembered as allowed
+                    answer = {"ok": True, **changed,
+                              **({"taint": taint.shown()} if taint is not None and request.get("op") == "show" else {}),
+                              **({"privacy_pause": privacy_pause_state(proxy_run)}
+                                 if request.get("op") == "show" and privacy_pause_state(proxy_run) else {}),
+                              # the decisions per kind that pass or refuse without a question (--decide)
+                              **({"decide": {k: v for k, v in decisions.decide.items() if v != "ask"}}
+                                 if request.get("op") == "show" and decisions is not None
+                                 and any(v != "ask" for v in decisions.decide.values()) else {})}
             except Exception as exc:  # noqa: BLE001 - one request's failure never ends the control socket
                 answer = {"ok": False, "error": str(exc)[:500] or type(exc).__name__}
             finally:
@@ -18183,7 +20832,7 @@ def control_server(path, network, stop=None, forbid=(), mode=None, taint=None, r
 APPROVAL_SECONDS = 60
 VERIFY_SECONDS = 15      # how long "Allow always" for a name waits for the certificate that proves it
 # A name "Allow always" may remember (as the approvals store takes it): a dotted host name, never an address.
-REMEMBERED_NAME = re.compile(r"(?=.{1,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z0-9-]{1,63}")
+REMEMBERED_NAME = LazyRegex(r"(?=.{1,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z0-9-]{1,63}")
 SCOPES = ("once", "run", "always")
 
 
@@ -18200,7 +20849,7 @@ def narrowest_scope(*scopes):
 # request was, for 2 minutes, and that could not be taken back).
 NOT_ANSWERED = "not answered yet - the human may still allow it; retry later"
 ASK_TIMEOUT_RANGE = (5, 3600)  # seconds a question may wait (--ask-timeout; the launcher checks it)
-QUESTION_ID = re.compile(r"[0-9]{1,12}-[0-9]{1,10}-[0-9]{1,10}")  # as ApprovalBroker.ask names its questions
+QUESTION_ID = LazyRegex(r"[0-9]{1,12}-[0-9]{1,10}-[0-9]{1,10}")  # as ApprovalBroker.ask names its questions
 DECIDE_ACTIONS = ("list", "allow", "deny", "forget")
 DECIDED_KINDS = ("connect", "dns", "push", "http", "mcp", "tool")  # the questions the broker asks itself
 SHOWN_DETAILS = ("destination", "name", "url", "method", "host", "path", "server", "tool", "agent", "rule", "ruleset")
@@ -18210,7 +20859,8 @@ def approval_record(answer):
     """What a log keeps of an approval ANSWER: its decision, scope and reason, and the question it came from (what
     the app's Blocked list and `sandbox-ai approvals allow ID --scope run` take back)."""
     return {**{k: answer.get(k) for k in ("decision", "scope", "reason")},
-            **({"question": answer["question"]} if isinstance(answer.get("question"), str) else {})}
+            **({"question": answer["question"]} if isinstance(answer.get("question"), str) else {}),
+            **({"name": answer["name"]} if isinstance(answer.get("name"), str) else {})}
 
 
 def not_approved(answer, reason=None):
@@ -18226,6 +20876,13 @@ RUN_QUESTIONS = 500      # per run; after that, nothing more is asked
 # human is asked (RUN_QUESTIONS, OPEN_QUESTIONS). Twice the names the host opens below one (approvals.WILDCARD_NAMES):
 # past those it asks the human, and refusals count too. At a time they are held by the DNS stub's DNS_WORKERS.
 WILDCARD_QUESTIONS = 512
+# A connection question whose destination a release covers while it waits (net allow, a name or a domain released
+# from another question or from its own right-click menu): its connection goes on instead of timing out
+# (ApprovalBroker.covered, looked at every RELEASED_EVERY seconds). A name covers it only where it proves the name, as
+# for any address passing by name (NameRelease.decide): nothing passes on the agent's claim alone.
+RELEASED_REASON = "released meanwhile"
+RELEASED_EVERY = 0.5
+NAMES_COUNTED = 1024  # claimed names whose connection questions are counted in one run (the "again" note)
 
 
 # --ask allow: the launcher answers every question by itself (approvals.auto_answer) and marks its answer so ("by");
@@ -18233,11 +20890,22 @@ WILDCARD_QUESTIONS = 512
 AUTO_BY = "ask-allow"
 AUTO_REASON = "allowed automatically (--ask allow)"
 AUTO_REFUSED = "refused automatically: --ask allow could not allow it"
+# The host answered by itself for what the start released (approvals.answer_wildcard; as approvals.RELEASED_*).
+RELEASED_BY = "released"
+RELEASED_REASON = "allowed automatically (released at the start: {what})"
+RELEASED_REFUSED = "refused automatically: released at the start ({what}), not resolved or not allowed"
 
 
 def answered_reason(answer):
     """The reason an answer (an .answer file's content, written on the host) is recorded with: "answered" for a
-    human's, AUTO_REASON or AUTO_REFUSED (with why) for one --ask allow gave."""
+    human's, AUTO_REASON or AUTO_REFUSED (with why) for one --ask allow gave, RELEASED_REASON or RELEASED_REFUSED for
+    one the host gave for what the start released."""
+    if answer.get("by") == DECIDE_BY and answer.get("decide") in DECIDE_CATEGORIES:
+        # given for every open question of its kind, by the human's one answer or a decision for the run
+        return f"answered for every question of its kind: {decide_text(answer['decide'], answer.get('decision'))}"
+    if answer.get("by") == RELEASED_BY:
+        what = printable_text(str(answer.get("released") or "?"), 260)
+        return (RELEASED_REASON if answer.get("decision") == "allow" else RELEASED_REFUSED).format(what=what)
     if answer.get("by") != AUTO_BY:
         return "answered"
     if answer.get("decision") == "allow":
@@ -18251,7 +20919,7 @@ class ApprovalBroker:
 
     def __init__(self, directory, network, timeout=APPROVAL_SECONDS, poll=0.2, clock=time.monotonic, max_scope="always",
                  blocked=None, hosts_file=Path("/etc/hosts"), no_inspect=(), public=None, verify_seconds=VERIFY_SECONDS,
-                 name_ports=(443,)):
+                 name_ports=(443,), privacy_allowed=()):
         self.directory, self.network, self.timeout, self.poll, self.clock = Path(directory), network, timeout, poll, clock
         # What "Allow always" for a connection remembers (see remembers): the names sandbox-ai pinned (HOSTS_FILE,
         # the sandbox's /etc/hosts), the hosts whose TLS is not opened (NO_INSPECT), which addresses count as
@@ -18267,6 +20935,9 @@ class ApprovalBroker:
         blocked = blocked if isinstance(blocked, dict) else {}
         self.blocked_hosts = {h for h in blocked.get("hosts", []) if isinstance(h, str)}
         self.blocked_tcp = {t for t in blocked.get("tcp", []) if isinstance(t, str)}
+        # Privacy warnings allowed always for this project (approved.json "privacy_warnings": privacy:RULE@HOST):
+        # a write whose warnings are all of them passes without a question.
+        self.privacy_allowed = {e for e in privacy_allowed or () if isinstance(e, str) and PRIVACY_ENTRY.fullmatch(e)}
         self.lock, self.pending, self.decided, self.counter = threading.Lock(), {}, {}, 0
         # Questions nobody answered in time ({slot: its entry}): still open, answered whenever the human gets to them
         # (late_watch); the next try of the same request waits for the same question again. GRANTED: a late "allow
@@ -18274,6 +20945,12 @@ class ApprovalBroker:
         self.late, self.granted, self.late_thread = {}, {}, None
         self.late_poll = max(5 * poll, 0.05)
         self.serial, self.wildcard_asked = 0, {}  # every question's number (its ID); wildcard questions per suffix
+        # The run's NameRelease (address_by_name): what a connection question offers beside its address (its NAME), and
+        # how an answer for the name is applied. None: no name is offered.
+        self.names = None
+        # The connection questions per claimed name in this run ({name: count}) and the names whose question was
+        # allowed: a question about another address of such a name says so ("again") - one release ends them.
+        self.name_questions, self.names_allowed = {}, set()
         self.run_token = secrets.randbelow(10 ** 9)  # IDs differ between sandboxes asking in the same second
         self.directory.mkdir(mode=0o700, exist_ok=True)
         memory_part("questions open", lambda: len(self.pending))
@@ -18287,6 +20964,14 @@ class ApprovalBroker:
             return kind, f"{details.get('url', '')} {digest}"
         # The fields as a JSON list, never joined with spaces: a decoded path or the agent's Host header may hold
         # one, and "/x" with Host "y z" must not be the key of "/x y" with Host "z".
+        if kind == "http" and isinstance(details.get("privacy"), dict):
+            # the publish check's: "run" covers warnings of these rules (their ids) to this host, as "always" does
+            # for the project (privacy_entry) - not other rules, not another host
+            # (every id: "rule" is cut at 200 characters, past which one rule more had the same key - review 24h 5)
+            ids = details["privacy"].get("ids")
+            rules = ",".join(ids) if isinstance(ids, list) and ids and all(isinstance(i, str) for i in ids) else \
+                str(details.get("rule", ""))
+            return kind, json.dumps([PUBLISH_RULESET, rules, str(details["privacy"].get("host", ""))])
         if kind == "http" and isinstance(details.get("secret"), dict):
             # the secret guard's: "run" covers this kind of value on its way to this host, whatever the endpoint
             return kind, json.dumps([SECRET_RULESET, str(details.get("rule", "")),
@@ -18294,6 +20979,9 @@ class ApprovalBroker:
         if kind == "http":  # "run" covers this endpoint under this rule, not the rule's other requests
             return kind, json.dumps([str(details.get(k, "")) for k in ("ruleset", "rule", "method", "host", "path",
                                                                       "host_header")])
+        if kind == "mcp" and details.get("server_request"):  # a server's request: "run" covers what "always" would
+            return kind, json.dumps([str(details.get(k, "")) for k in ("ruleset", "rule", "server", "tool")] +
+                                    [str(details.get("remember") or details.get("call_digest") or "")])
         if kind == "mcp":  # "run" covers this tool under this rule
             return kind, json.dumps([str(details.get(k, "")) for k in ("ruleset", "rule", "server", "tool")])
         if kind == "tool":  # the agent's own tool: "run" covers it under this rule
@@ -18335,10 +21023,15 @@ class ApprovalBroker:
             return {"decision": "deny", "scope": "once", "reason": refusal}
         if self.blocked(kind, details):
             return {"decision": "deny", "scope": "run", "reason": "blocked always for this project"}
+        remember = (details.get("privacy") or {}).get("remember") if kind == "http" and isinstance(
+            details.get("privacy"), dict) else None
+        if isinstance(remember, list) and remember and all(entry in self.privacy_allowed for entry in remember):
+            return {"decision": "allow", "scope": "run", "reason": PRIVACY_ALWAYS_REASON}
         if kind == "dns" and reserved_name(details.get("name", "")):  # (the DNS stub asks for none of them either)
             return {"decision": "deny", "scope": "run", "reason": RESERVED_REASON}
         key = self.key(kind, details)
         slot = self.slot(kind, details, key)
+        self.revoked(key)
         with self.lock:
             if key in self.decided:
                 return self.remembered(self.decided[key])
@@ -18388,6 +21081,15 @@ class ApprovalBroker:
                 ident = f"{int(time.time())}-{self.run_token}-{self.serial}"
                 if kind == "connect":  # shown in the question: what "Allow always" will remember
                     details = {**details, "remembers": self.remembers(details)}
+                    released = self.https_only(details)
+                    if released:  # another port of a released name: the question says why it asks
+                        details["https_only"] = released
+                    offer = self.names.offer(details) if self.names is not None else None
+                    if offer:  # "Allow NAME (every address that proves to be it)", beside the address
+                        details["name_offer"] = offer
+                    again = self.again(details)
+                    if again:  # the 2nd, 3rd ... question for this name in the run: one release ends them
+                        details["again"] = again
                 waiting = self.pending[slot] = {"id": ident, "attempt": {"event": threading.Event(), "answer": None},
                                                 "wildcard": below is not None, "slot": slot, "details": details,
                                                 "tries": 1, **({"on_late": late} if callable(late) else {})}
@@ -18443,9 +21145,11 @@ class ApprovalBroker:
         # A human's answer may say why (a lookup closed because its name does not exist: approvals.close_missing),
         # kept for the lists; --ask allow's is in its reason already.
         why = answer.get("why") if answer.get("by") != AUTO_BY and isinstance(answer.get("why"), str) else None
+        # The NAME allowed (the question's name offer), not only the address: checked against the question in _finish.
+        name = question_name(answer.get("name")) if isinstance(answer.get("name"), str) else None
         return {"decision": answer["decision"], "scope": scope,
                 "reason": answered_reason(answer), "addresses": answer.get("addresses", []),
-                **({"why": printable_text(why, 300)} if why else {})}
+                **({"why": printable_text(why, 300)} if why else {}), **({"name": name} if name else {})}
 
     def _wait(self, key, kind, details, waiting):
         attempt = waiting["attempt"]  # this try's (a later try of a question that timed out waits on its own)
@@ -18465,13 +21169,83 @@ class ApprovalBroker:
                                                           "reason": "the answer could not be handled"}
                 attempt["event"].set()
 
+    def again(self, details):
+        """{"name", "count", "released"?, "allowed"?} for a new connection question that names a host the run asked
+        about before (COUNT: this one's number for the name), or whose name is released or was allowed in another
+        question - else None (the first question for a name). Counted per run, NAMES_COUNTED names at most."""
+        host = question_name(details.get("host")) if isinstance(details.get("host"), str) else None
+        if not host:
+            return None
+        if host not in self.name_questions and len(self.name_questions) >= NAMES_COUNTED:
+            return None
+        count = self.name_questions[host] = self.name_questions.get(host, 0) + 1
+        released = None
+        if self.names is not None:
+            with contextlib.suppress(Exception):  # (one it cannot judge: not said)
+                released = self.names.released(host, int(details.get("port", 0)))
+        allowed = host in self.names_allowed
+        if count < 2 and not released and not allowed:
+            return None
+        return {"name": host, "count": count, **({"released": released} if released else {}),
+                **({"allowed": True} if allowed else {})}
+
+    def covered(self, kind, details, seen=None):
+        """(answer, seen): the answer for a waiting connection question (DETAILS) whose destination a release covers
+        now - its address allowed meanwhile (net allow --allow-tcp, --allow, a name pinned to it), or its claimed
+        name released (a name or a domain) and proven for this connection (NameRelease.decide: its certificate, this
+        host's resolver; it opens the address for that name) - else None. SEEN: how the name was released at the last
+        look; decided anew only when that changed."""
+        if kind != "connect" or not callable(getattr(self.network, "allows", None)):
+            return None, seen
+        try:
+            address, port = str(ipaddress.ip_address(str(details.get("address")))), int(details.get("port"))
+        except (ValueError, TypeError):
+            return None, seen
+        cut = getattr(self.network, "cut_refusal", lambda *_: None)(kind, details)
+        if isinstance(cut, str) and cut:
+            return None, seen
+        if self.network.allows(address, port):
+            return {"decision": "allow", "scope": "run", "reason": f"{RELEASED_REASON}: its address"}, seen
+        host = question_name(details.get("host")) if isinstance(details.get("host"), str) else None
+        if not host or self.names is None:
+            return None, seen
+        try:
+            released = self.names.released(host, port)
+        except Exception:  # noqa: BLE001 - not judged: still asked
+            released = None
+        if released is None or released == seen:
+            return None, released
+        verdict = self.names.decide({**details, "name": host})
+        if verdict.get("pass") is True and verdict.get("proof") in BY_NAME_PROOFS:
+            return {"decision": "allow", "scope": "once", "name": host, "proof": verdict["proof"],
+                    "reason": f"{RELEASED_REASON}: {host} ({released})"}, released
+        return None, released
+
+    def _covered_now(self, waiting, answer):
+        """Question WAITING is settled by a release (covered): its .done says so, its try goes on with ANSWER."""
+        with self.lock:
+            if self.pending.get(waiting["slot"]) is waiting:
+                self.pending.pop(waiting["slot"], None)
+        self._write(f"{waiting['id']}.done", {**answer, "id": waiting["id"], "released": True})
+        self._release(waiting, {**answer, "question": waiting["id"]})
+
     def _settle(self, key, kind, details, waiting):
         deadline = self.clock() + self.timeout
         answer = None
+        looked, seen = self.clock(), None
         while self.clock() < deadline:
             answer = self._read_answer(waiting["id"])
             if answer:
                 break
+            if kind == "connect" and self.clock() - looked >= RELEASED_EVERY:
+                looked = self.clock()
+                try:
+                    covered, seen = self.covered(kind, details, seen)
+                except Exception:  # noqa: BLE001 - a look that fails leaves the question to the human
+                    covered = None
+                if covered is not None:
+                    self._covered_now(waiting, covered)
+                    return
             time.sleep(self.poll)
         if answer is None:
             # No decision: this try fails, the question stays open (late) - answered later, it counts for the next.
@@ -18512,6 +21286,8 @@ class ApprovalBroker:
                     return
             for waiting in entries:
                 answer = self._read_answer(waiting["id"])
+                if answer is None and waiting.get("kind") == "connect" and self.released_late(waiting):
+                    continue  # (covered by a release meanwhile: the next try passes by it, no answer needed)
                 if answer is None:
                     continue
                 with self.lock:
@@ -18524,6 +21300,33 @@ class ApprovalBroker:
                 except RuntimeError:
                     self._finish_late(waiting, answer)
 
+    def released_late(self, waiting):
+        """A question nobody answered in time (WAITING, kind connect) whose destination a release covers now: its
+        address allowed meanwhile, or its claimed name released - closed as released (its .done), so that it is listed
+        open no more; the request's next try passes by the release itself (a name: where it proves the name), else it
+        asks anew. True if it was closed."""
+        details = waiting.get("details") or {}
+        try:
+            address, port = str(ipaddress.ip_address(str(details.get("address")))), int(details.get("port"))
+            host = question_name(details.get("host")) if isinstance(details.get("host"), str) else None
+            how = "its address" if callable(getattr(self.network, "allows", None)) and \
+                self.network.allows(address, port) else None
+            if how is None and host and self.names is not None and self.names.released(host, port):
+                how = host
+        except Exception:  # noqa: BLE001 - not judged: it stays open
+            return False
+        if how is None:
+            return False
+        with self.lock:
+            if self.late.get(waiting["slot"]) is not waiting:
+                return False
+            del self.late[waiting["slot"]]
+        with contextlib.suppress(OSError):
+            self._write(f"{waiting['id']}.done", {"decision": "allow", "scope": "once", "id": waiting["id"],
+                                                  "reason": f"{RELEASED_REASON}: {how}", "released": True,
+                                                  "late": True})
+        return True
+
     def _finish_late(self, waiting, answer):
         with contextlib.suppress(OSError):
             self._finish(waiting["key"], waiting["kind"], waiting["details"], waiting, answer, late=True)
@@ -18535,6 +21338,20 @@ class ApprovalBroker:
             answer = {**answer, "scope": "run"}  # pushes, requests and tool calls are never remembered beyond the run
         if answer["decision"] == "allow" and answer["scope"] != "once" and self.once_only(kind, details):
             answer = {**answer, "scope": "once"}  # a known malicious package version: this one download, no more
+        if answer.get("name") is not None:
+            offer = details.get("name_offer") if kind == "connect" and isinstance(details.get("name_offer"), dict) \
+                else {}
+            if answer["decision"] != "allow" or answer["name"] != offer.get("name") or \
+                    offer.get("proof") not in BY_NAME_PROOFS:
+                answer = {"decision": "deny", "scope": "once", "reason": "the name allowed is not the one the question "
+                                                                         "offered"}
+            else:
+                answer = {**answer, "proof": offer["proof"]}
+        named = answer.get("name") is not None and answer["decision"] == "allow"
+        if kind == "connect" and answer["decision"] == "allow" and isinstance(details.get("host"), str):
+            host = question_name(details["host"])
+            if host and len(self.names_allowed) < NAMES_COUNTED:  # (its next address's question says "again")
+                self.names_allowed.add(host)
         on_late = waiting.get("on_late") if late else None
         # A late "allow once" is kept for the request's next try - unless the asker takes late answers itself.
         later = late and answer["decision"] == "allow" and answer["scope"] == "once" and not callable(on_late)
@@ -18544,13 +21361,16 @@ class ApprovalBroker:
             except (ValueError, TypeError, KeyError, OSError, subprocess.CalledProcessError) as exc:
                 answer = {"decision": "deny", "scope": "once", "reason": f"could not be applied: {exc}"}
         remember = None
-        if kind == "connect" and answer["decision"] == "allow" and answer["scope"] == "always":
+        if kind == "connect" and answer["decision"] == "allow" and answer["scope"] == "always" and not named:
+            # (the NAME allowed always: the human chose the name, which the host remembers as it was given)
             remember = details.get("remembers") or self.remembers(details)
         with self.lock:
             if self.pending.get(waiting["slot"]) is waiting:
                 self.pending.pop(waiting["slot"], None)
             if later:
                 self.granted[waiting["slot"]] = {**answer, "question": waiting["id"]}
+            elif named:
+                pass  # the name is released for the run (pinned): its connections pass by name, other names are asked
             elif answer["scope"] in ("run", "always"):
                 # The human's answer: asked once per run (a deny counts for the run unless "once").
                 self.decided[key] = {**answer, "question": waiting["id"], "kind": kind,
@@ -18575,6 +21395,26 @@ class ApprovalBroker:
                 print(f"agent-sandbox: a late answer to question {waiting['id']} was not applied: "
                       f"{printable_text(str(exc), 300)}", file=sys.stderr)
 
+    def answer_kind(self, category, decision):
+        """Answer every open question (waiting, or timed out and still open) of CATEGORY with DECISION for the run, as
+        the human's answer (its .answer file the waiting tries read): the human decided for the whole kind
+        (RunDecisions). A known malicious package version is in no kind. The number answered."""
+        if category not in DECIDE_CATEGORIES or decision not in ("allow", "deny"):
+            raise ValueError("answer_kind: a category and allow or deny")
+        with self.lock:
+            open_ = [entry for entry in (*self.pending.values(), *self.late.values())
+                     if (entry.get("details") or {}).get("category") == category
+                     and not self.once_only(entry["slot"][0], entry.get("details") or {})]
+        answered = 0
+        for entry in open_:
+            if (self.directory / f"{entry['id']}.answer").exists():
+                continue  # (answered already: the human's own answer to the question that asked for the whole kind)
+            with contextlib.suppress(OSError):
+                self._write(f"{entry['id']}.answer", {"decision": decision, "scope": "run", "by": DECIDE_BY,
+                                                      "decide": category})
+                answered += 1
+        return answered
+
     @staticmethod
     def shown_details(details):
         """What a remembered decision shows of its question (sandbox-ai approvals decided, the app's Blocked list)."""
@@ -18592,6 +21432,34 @@ class ApprovalBroker:
                 f"need. The human answers on the app's Approvals page or with: sandbox-ai approvals allow {ident}"
                 + (". Allowing its host in the network settings does not change what a ruleset decides"
                    if details.get("ruleset") else ""))
+
+    def holds(self, key, entry):
+        """False for a connection or a name allowed for the run (ENTRY, remembered under KEY) whose destination the
+        run's network no longer opens: `sandbox-ai net revoke` (or a change of the security mode) took it back."""
+        if entry.get("decision") != "allow" or not callable(getattr(self.network, "allows", None)):
+            return True
+        if key[0] == "connect":
+            found = re.fullmatch(r"\[?([0-9A-Fa-f:.]+)\]?:([0-9]{1,5})", str(key[1]))
+            return bool(found) and self.network.allows(found[1], int(found[2]))
+        if key[0] == "dns":
+            addresses = [a for a in entry.get("addresses") or [] if isinstance(a, str)]
+            return not addresses or any(self.network.allows(address, 443) for address in addresses)
+        return True
+
+    def revoked(self, key=None):
+        """Forget the connections and names allowed for the run (KEY: that one only) that the network no longer
+        opens: taken back with `sandbox-ai net revoke`, their next request is asked again - never refused as if allowed
+        (the proxy found them closed, the broker had them allowed) while `approvals decided` listed them allowed. The
+        keys forgotten."""
+        with self.lock:
+            entries = list(self.decided.items()) if key is None else \
+                [(key, self.decided[key])] if key in self.decided else []
+        gone = [k for k, entry in entries if k[0] in ("connect", "dns") and not self.holds(k, entry)]
+        with self.lock:
+            for k in gone:
+                if k in self.decided and self.decided[k].get("decision") == "allow":
+                    self.decided.pop(k, None)
+        return gone
 
     @staticmethod
     def remembered(entry):
@@ -18703,6 +21571,18 @@ class ApprovalBroker:
         return {"decided": {k: entry[k] for k in ("question", "kind", "decision", "scope", "details")}, "was": was,
                 **({"notes": notes} if notes else {})}
 
+    def forget_allowed(self):
+        """Forget every "allow" remembered for the run and every late "allow once" kept (a stricter security mode took
+        back what they opened: RunMode.switch); the refusals stay. The number forgotten."""
+        with self.lock:
+            keys = [key for key, entry in self.decided.items() if entry.get("decision") == "allow"]
+            for key in keys:
+                self.decided.pop(key, None)
+            slots = [slot for slot, entry in self.granted.items() if entry.get("decision") == "allow"]
+            for slot in slots:
+                self.granted.pop(slot, None)
+        return len(keys) + len(slots)
+
     def pinned(self):
         """{name: {addresses}} sandbox-ai pinned for this run (the sandbox's /etc/hosts, written by the launcher
         and by approved lookups; the agent cannot change it)."""
@@ -18714,6 +21594,23 @@ class ApprovalBroker:
                     with contextlib.suppress(ValueError):
                         names.setdefault(name.lower().rstrip("."), set()).add(str(ipaddress.ip_address(fields[0])))
         return names
+
+    def https_only(self, details):
+        """The name released for this run (pinned in the sandbox's /etc/hosts) whose address the connection question
+        DETAILS asks about on another port than HTTPS (port 443), or over UDP (QUIC): released names open HTTPS
+        only, so the question says why it asks. The name the agent sent when it is one of them, else the first;
+        None otherwise."""
+        address, port = str(details.get("address", "")), details.get("port")
+        if port in self.name_ports and details.get("protocol") not in ("udp", "quic"):
+            return None
+        with contextlib.suppress(ValueError):
+            address = str(ipaddress.ip_address(address))
+        released = sorted(name for name, found in self.pinned().items() if address in found and
+                          name not in ("localhost", "localhost.localdomain") and not name.endswith(".internal"))
+        if not released:
+            return None
+        claimed = question_name(details.get("host"))
+        return claimed if claimed in released else released[0]
 
     def remembers(self, details):
         """What "Allow always" for the connection question DETAILS remembers for the project: the host name
@@ -18784,7 +21681,19 @@ class ApprovalBroker:
                 self.proved.wait(self.poll)
 
     def _apply(self, kind, details, answer):
-        if kind == "connect":
+        if kind == "connect" and answer.get("name") is not None:
+            # The NAME allowed: once, this connection alone (it must prove the name); for the run (or always), the host
+            # pinned the name (its addresses, opened here as a lookup's are) and this address is opened for it.
+            address, port = details["address"], int(details["port"])
+            if answer["scope"] == "once":
+                self.network.allow_once(address, port)
+                return
+            addresses = [str(ip) for ip in (ipaddress.ip_address(str(a)) for a in answer.get("addresses", []))
+                         if public_address(ip)][:32]
+            if addresses:
+                self.network.change({"op": "allow", "https": addresses})
+            self.network.allow_by_name(address, port, answer["name"])
+        elif kind == "connect":
             address, port = details["address"], int(details["port"])
             # An approved destination never takes SSH: that would bypass the push check.
             if answer["scope"] == "once":
@@ -18799,7 +21708,329 @@ class ApprovalBroker:
                 self.network.change({"op": "allow", "https": addresses})
 
 
-def serve_asks(channel, broker, who=None, taint=None):
+# An address is released because its name is (docs/design/address-by-name.md). ADDRESS_BY_NAME: the setting
+# (--address-by-name, defaults.json "address_by_name"): "verified" (the default) lets a connection to an address nobody
+# released pass without a question when it names a name released for its port and proves that name; "ask" asks about
+# every such address (as before this setting existed).
+ADDRESS_BY_NAME = ("verified", "ask")
+BY_NAME_PORTS = (443,)       # the port a released name opens (--allow-host and its kin: HTTPS)
+BY_NAME_TARGETS = 1024       # addresses opened by name in one run, at most (a firewall rule each)
+# The proxy asks the supervisor only for a claimed name the run has released (the allow file's "names"); it waits for
+# the verdict at most BY_NAME_WAIT_KNOWN when the address lies next to one the name is pinned to (the certificate
+# proof: no lookup, only the firewall to open), else BY_NAME_WAIT (the host's resolver asked: BY_NAME_RESOLVE_WAIT and
+# a little). No answer in time is no refusal of its own: the connection goes on as without the rule (its question, or
+# a refusal at once).
+BY_NAME_RESOLVE_WAIT = 3.0   # seconds the supervisor waits for the host's lookup (its watch looks every second)
+BY_NAME_WAIT = BY_NAME_RESOLVE_WAIT + 0.5
+BY_NAME_WAIT_KNOWN = 1.0
+BY_NAME_RESOLVED = 60.0      # seconds a lookup by the host's resolver is kept (the resolver proof)
+BY_NAME_LOOKUPS = 256        # names below a wildcard looked up for the resolver proof in one run, at most
+BY_NAME_WATCH = 0.5          # seconds between two looks at /etc/hosts for the allow file's names
+BY_NAME_CACHED = 256         # names whose lookup is kept at once
+# Before the proxy sends anything to an address for a name (its certificate is checked by connecting there), the
+# address must be one the host's resolver gives the name now, or lie next to one the name is pinned to or resolves to:
+# in the same /24 (IPv4) or /48 (IPv6). Otherwise the agent could have the proxy contact any public address of its
+# choosing - a channel out through which addresses it picks. BY_NAME_FAILURES: certificates that did not prove their
+# name in one run, at most; past them only an address the host's resolver gives the name is tried.
+BY_NAME_NEAR = {4: 24, 6: 48}
+BY_NAME_FAILURES = 8
+BY_NAME_PROOFS = {"certificate": "its certificate, checked by the proxy on this connection",
+                  "resolver": "the host's own resolver gives the name this address now"}
+LOOKUP_ID = LazyRegex(r"[0-9]{1,12}-[0-9]{1,10}-[0-9]{1,10}")
+
+
+class HostLookups:
+    """The resolver proof's lookups: NAME looked up by the host's own resolver (the launcher's, through the run's VPN
+    where it has one; never the sandbox's DNS), asked through the run's approvals directory - ID.lookup, answered by the
+    launcher's watch with ID.resolved (approvals.answer_lookup) - and kept BY_NAME_RESOLVED seconds. Not a question:
+    nobody is asked, and nothing lists it. None when no answer came in time (no launcher watches: --ask off)."""
+
+    def __init__(self, directory, wait=BY_NAME_RESOLVE_WAIT, poll=0.05, clock=time.monotonic):
+        self.directory, self.wait, self.poll, self.clock = Path(directory), wait, poll, clock
+        self.lock, self.cache, self.serial = threading.Lock(), {}, 0
+        self.token = secrets.randbelow(10 ** 9)
+
+    def __call__(self, name):
+        now = self.clock()
+        with self.lock:
+            cached = self.cache.get(name)
+            if cached and cached[0] > now:
+                return list(cached[1])
+            self.serial += 1
+            ident = f"{int(time.time())}-{self.token}-{self.serial}"
+        request, answer = self.directory / f"{ident}.lookup", self.directory / f"{ident}.resolved"
+        try:
+            write_new(request, json.dumps({"id": ident, "name": name}), 0o600)
+        except OSError:
+            return None
+        found, deadline = None, self.clock() + self.wait
+        try:
+            while self.clock() < deadline:
+                try:
+                    data = json.loads(answer.read_text()[:1 << 16])
+                except FileNotFoundError:
+                    time.sleep(self.poll)
+                    continue
+                except (OSError, ValueError, RecursionError):
+                    break
+                if isinstance(data, dict) and data.get("name") == name and isinstance(data.get("addresses"), list):
+                    found = []
+                    for value in data["addresses"][:64]:
+                        with contextlib.suppress(ValueError, TypeError):
+                            found.append(str(ipaddress.ip_address(str(value))))
+                break
+        finally:
+            for path in (request, answer):
+                with contextlib.suppress(OSError):
+                    path.unlink()
+        if found is not None:
+            with self.lock:
+                if len(self.cache) >= BY_NAME_CACHED:
+                    self.cache = {key: value for key, value in self.cache.items() if value[0] > now}
+                    while len(self.cache) >= BY_NAME_CACHED:
+                        self.cache.pop(next(iter(self.cache)))
+                self.cache[name] = (self.clock() + BY_NAME_RESOLVED, found)
+        return found
+
+
+class NameRelease:
+    """The supervisor's side of "an address is released because its name is": whether a connection to ADDRESS:PORT,
+    which nobody released, passes without a question because it names NAME (the TLS server name, or the Host of plain
+    HTTP - the agent's claim) and NAME is released for that port (pinned for the run: the start's hosts, host sets,
+    names released or looked up during the run; or below a wildcard of the run) - and how NAME is proven for it:
+
+      certificate  the proxy opens the TLS itself: the server's certificate must verify for NAME against the host's CAs
+                   (ProxyServer.intercept, fails closed), and every request on it must name NAME as its Host. Before
+                   anything is sent there, the address must be one the host's resolver gives NAME, or lie next to
+                   one NAME is pinned to or resolves to (BY_NAME_NEAR; while fewer than BY_NAME_FAILURES
+                   certificates failed): the agent never has the proxy contact an address of its own choosing
+      resolver     the TLS stays unopened (--no-inspect) or plain HTTP: the host's own resolver says now that NAME has
+                   this address (HostLookups) - never the sandbox's answer; the Host check holds for plain HTTP too
+
+    Never by name: an address that is not public (rebinding: a public name never opens the LAN, this host or a cloud's
+    metadata service), anything the kill switch cuts, a name with a canary token, a port the name is not released for,
+    the setting "ask", the resolver proof in the mode paranoid (a certificate only). What passes opens that address
+    for that name alone (RuntimeNetwork.allow_by_name): every later connection there proves its own name again.
+
+    SETTING: ADDRESS_BY_NAME. HOSTS_FILE: the sandbox's /etc/hosts (the pins). WILDCARDS: () -> the run's suffixes.
+    MODE: the run's security mode (a dict changed in place by `sandbox-ai mode`). RESOLVE: name -> [addresses] or None
+    (HostLookups; None: no resolver proof). CANARY: name -> true when it carries a canary token."""
+
+    def __init__(self, network, setting="verified", hosts_file=Path("/etc/hosts"), wildcards=None, no_inspect=(),
+                 public=None, mode=None, resolve=None, canary=None, ports=BY_NAME_PORTS, pending=()):
+        self.network, self.setting = network, setting if setting in ADDRESS_BY_NAME else "verified"
+        # PENDING: names released at the start that did not resolve then (config.json "pending_hosts"): released as
+        # a pinned name is, each address proven on its connection (no pin to be near: the resolver's addresses only).
+        self.pending = frozenset(pending or ())
+        self.hosts_file, self.wildcards = Path(hosts_file), wildcards or (lambda: set())
+        self.no_inspect, self.public, self.mode = list(no_inspect), public or public_address, mode
+        self.resolve, self.canary, self.ports = resolve, canary, tuple(ports)
+        self.lock, self.pins = threading.Lock(), HostsPins(self.hosts_file)  # (read again when written anew)
+        self.failures = 0  # certificates that did not prove their name (failed), in this run
+        # A revoke (net revoke --allow-host NAME, a stricter mode) closes the addresses opened by name for what is no
+        # longer released (RuntimeNetwork.prune_by_name).
+        if hasattr(network, "name_released"):
+            network.name_released = self.released
+        if hasattr(network, "released_names"):
+            network.released_names = self.names_for
+        self.looked_up = set()  # names below a wildcard the host's resolver was asked about (BY_NAME_LOOKUPS)
+
+    def pinned(self):
+        """{name: {addresses}} of the sandbox's /etc/hosts, read again when it was written anew (HostsPins)."""
+        with self.lock:
+            return {name: set(addresses) for name, addresses in self.pins().items()}
+
+    def released(self, name, port=443):
+        """How NAME is released for the run ("pinned", "pending": released at the start, not resolved then,
+        "*.SUFFIX"), or None. A pinned name counts while one of its
+        pinned addresses is still allowed on PORT (`sandbox-ai mode` may have narrowed what the start opened: its names
+        stay in /etc/hosts); a name below a wildcard while the mode never narrowed the run."""
+        addresses = self.pinned().get(name)
+        allows = getattr(self.network, "allows", None)
+        if addresses:
+            if allows is None or any(allows(address, port) for address in sorted(addresses)):
+                return "pinned"
+            return None
+        if getattr(self.network, "mode_base", None) is not None:
+            return None
+        if name in self.pending:
+            return "pending"
+        with contextlib.suppress(Exception):
+            suffixes = set(self.wildcards())
+            if under_wildcard(name, suffixes):
+                return "*." + min((s for s in suffixes if under_wildcard(name, {s})), key=len)
+        return None
+
+    def mode_name(self):
+        return (self.mode or {}).get("name") if isinstance(self.mode, dict) else None
+
+    def wildcard_suffixes(self):
+        """The run's wildcard suffixes as they release names: none once the mode narrowed the run."""
+        if getattr(self.network, "mode_base", None) is not None:
+            return []
+        try:
+            return sorted(set(self.wildcards()))
+        except Exception:  # noqa: BLE001 - none known: nothing below a wildcard passes by name
+            return []
+
+    def names_for(self, allow, port=443):
+        """{"pinned": {name: [addresses]}, "wildcards": [suffixes]} the run releases now, judged by ALLOW (the proxy's
+        allow-list being written, without the cut): a pinned name while one of its pinned addresses is allowed on PORT,
+        the wildcards while the mode never narrowed the run. The proxy asks the supervisor about no other name. The
+        setting ask: nothing."""
+        if self.setting != "verified":
+            return {"pinned": {}, "wildcards": []}
+        pinned = {}
+        for name, addresses in sorted(self.pinned().items()):
+            if not REMEMBERED_NAME.fullmatch(name) or Ruleset.is_address(name):
+                continue
+            kept = sorted(address for address in addresses if self.public(ipaddress.ip_address(address)))
+            with contextlib.suppress(ValueError, TypeError):
+                if kept and any(allowed_destination(allow, address, port) for address in kept):
+                    pinned[name] = kept
+        for name in sorted(self.pending - set(pinned)):
+            # Released at the start, not resolved then (config.json "pending_hosts"): asked about as a pinned name is,
+            # with no pin to be near (each address proven by the host's resolver; review 24h 2: never asked before).
+            if REMEMBERED_NAME.fullmatch(name) and self.released(name, port) == "pending":
+                pinned[name] = []
+        return {"pinned": pinned, "wildcards": self.wildcard_suffixes()}
+
+    def refresh(self):
+        """The allow file's names anew, if they changed (RuntimeNetwork.refresh_names)."""
+        refresh = getattr(self.network, "refresh_names", None)
+        return bool(refresh()) if callable(refresh) else False
+
+    def watch(self, stop, every=None):
+        """Until STOP: the allow file's names follow /etc/hosts (net allow pins a name after the firewall opened its
+        addresses) and the run's wildcards, looked at every BY_NAME_WATCH seconds; what passed by a name they no
+        longer release is closed then (net revoke --allow-host NAME unpins it after the supervisor's revoke, which
+        keeps an address another name still needs: review 24h 3)."""
+        seen = None
+        while not stop.is_set():
+            with contextlib.suppress(Exception):  # (one look that fails never ends the watch)
+                now = (self.pinned(), self.wildcard_suffixes())
+                if now != seen:
+                    self.refresh()
+                    prune = getattr(self.network, "prune_by_name", None)
+                    if callable(prune):
+                        prune()
+                    seen = now
+            stop.wait(BY_NAME_WATCH if every is None else every)
+
+    @staticmethod
+    def near(address, known):
+        """ADDRESS lies in the same /24 (IPv4) or /48 (IPv6) as one of KNOWN."""
+        ip = ipaddress.ip_address(address)
+        network = ipaddress.ip_network(f"{ip}/{BY_NAME_NEAR[ip.version]}", strict=False)
+        for other in known:
+            with contextlib.suppress(ValueError):
+                if ipaddress.ip_address(other) in network:
+                    return True
+        return False
+
+    def reachable(self, name, address, proof):
+        """(how, why): whether the proxy may send anything to ADDRESS for NAME - "resolver" (the host's resolver gives
+        NAME this address now), "near" (certificate proof only: next to an address NAME is pinned to or resolves to,
+        while fewer than BY_NAME_FAILURES certificates failed in this run) - else why not."""
+        pinned = self.pinned().get(name, set())
+        if proof == "certificate" and self.failures < BY_NAME_FAILURES and self.near(address, pinned):
+            return "near", None
+        found = None
+        if self.resolve is not None and (pinned or name in self.looked_up or len(self.looked_up) < BY_NAME_LOOKUPS):
+            if not pinned:
+                self.looked_up.add(name)  # (names below a wildcard: the agent chooses them - counted)
+            found = self.resolve(name)
+        if found is not None and address in found:
+            return "resolver", None
+        if proof == "certificate" and found and self.failures < BY_NAME_FAILURES and self.near(address, found):
+            return "near", None
+        if proof == "resolver":
+            if found is None:
+                return None, ("the host's resolver could not be asked (it proves a name whose connection the proxy "
+                              "does not open)")
+            return None, f"the host's resolver does not give {name} the address {address}"
+        if self.failures >= BY_NAME_FAILURES:
+            return None, (f"{BY_NAME_FAILURES} certificates did not prove their name in this run: only an address the "
+                          f"host's resolver gives {name} passes by name now")
+        return None, (f"{address} is neither an address the host's resolver gives {name}"
+                      + ("" if found is not None else " (it could not be asked)") + " nor next to one it is pinned to "
+                      "or resolves to: nothing is sent there unasked")
+
+    def proof(self, name, protocol):
+        """How NAME can be proven for a connection of PROTOCOL ("tls", "http"), or None."""
+        unopened = any(host_matches(name, [pattern]) for pattern in self.no_inspect)
+        if protocol == "tls" and not unopened:
+            return "certificate"
+        if protocol in ("tls", "http") and self.mode_name() != "paranoid":
+            return "resolver"
+        return None
+
+    def refusal(self, details):
+        """(name, proof, why): what DETAILS ({"address", "port", "name"|"host", "protocol"}) would pass by, or why not."""
+        name = question_name(details.get("name") or details.get("host"))
+        if self.setting != "verified":
+            return name, None, "address_by_name is ask: every address that is not released is asked about"
+        if not name or not REMEMBERED_NAME.fullmatch(name) or Ruleset.is_address(name):
+            return None, None, "the connection names no host name"
+        try:
+            ip, port = ipaddress.ip_address(str(details.get("address"))), int(details.get("port"))
+        except (ValueError, TypeError):
+            return name, None, "no address"
+        if port not in self.ports:
+            return name, None, f"a name is released for port {', '.join(map(str, self.ports))} only"
+        if not self.public(ip):
+            return name, None, f"{ip} is not a public address: a public name never opens a private one"
+        if self.canary is not None and self.canary(name):
+            return name, None, "the name carries a canary token of the run"
+        proof = self.proof(name, details.get("protocol"))
+        if proof is None:
+            return name, None, ("the mode paranoid takes a certificate as proof only" if details.get("protocol") in
+                                ("tls", "http") else "nothing proves the name of such a connection")
+        return name, proof, None
+
+    def offer(self, details):
+        """What a connection question may offer beside its address: {"name", "proof", "claimed"} - "Allow NAME (every
+        address that proves to be it)" - when the name could be proven for this connection; None otherwise. A wildcard
+        is never offered."""
+        name, proof, why = self.refusal(details)
+        if why or not name:
+            return None
+        return {"name": name, "proof": proof, "claimed": "sni" if details.get("protocol") == "tls" else "host"}
+
+    def decide(self, details):
+        """{"pass": True, "name", "proof", "released"} for a connection the proxy may let through by name (its address
+        is opened for that name), else {"pass": False, "why"}. The proof by certificate is the proxy's to make on the
+        connection; the resolver proof is made here."""
+        name, proof, why = self.refusal(details)
+        if why:
+            return {"pass": False, "why": why}
+        cut = getattr(self.network, "cut_refusal", lambda *_: None)("connect", details)
+        if isinstance(cut, str) and cut:
+            return {"pass": False, "why": cut}
+        released = self.released(name, int(details["port"]))
+        if released is None:
+            return {"pass": False, "why": f"{name} is not released for this run"}
+        address, port = str(ipaddress.ip_address(str(details["address"]))), int(details["port"])
+        checked, why = self.reachable(name, address, proof)
+        if why:
+            return {"pass": False, "why": why}
+        try:
+            self.network.allow_by_name(address, port, name)
+        except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+            return {"pass": False, "why": f"not opened: {printable_text(str(exc), 300)}"}
+        return {"pass": True, "name": name, "proof": proof, "released": released, "checked": checked}
+
+    def failed(self, details):
+        """The proxy found the certificate of a connection that passed by name invalid for its name: closed again."""
+        name = question_name(details.get("name"))
+        if name:
+            with self.lock:
+                self.failures += 1
+            with contextlib.suppress(ValueError, OSError, subprocess.CalledProcessError):
+                self.network.drop_by_name(details.get("address"), details.get("port"), name)
+
+
+def serve_asks(channel, broker, who=None, taint=None, names=None):
     """The supervisor's end of the proxy's channel: JSON lines {"id", "kind", ...} in, answers out. Kinds:
     questions (connect, push, http; refused without a BROKER) and who (the process behind the client end
     {"peer": [address, port]} of a connection; WHO is the Attribution)."""
@@ -18816,6 +22047,12 @@ def serve_asks(channel, broker, who=None, taint=None):
             if broker is not None:
                 broker.prove(details.get("address"), details.get("port", 0), details.get("name"), details.get("ok"))
             return  # nobody waits for an answer
+        elif kind == "by-name":  # an address nobody released, for a name that may be (NameRelease)
+            result = names.decide(details) if names is not None else {"pass": False, "why": "not in this run"}
+        elif kind == "by-name-failed":  # its certificate did not prove the name: closed again
+            if names is not None:
+                names.failed(details)
+            return
         elif kind == "who":
             result = {"process": {"unknown": "no attribution here"}} if who is None else \
                 who.lookup("tcp", *peer[:2]) if len(peer) >= 2 else {"process": {"unknown": "no peer given"}}
@@ -18836,7 +22073,7 @@ def serve_asks(channel, broker, who=None, taint=None):
             try:
                 threading.Thread(target=answer, args=(message,), name="proxy-ask", daemon=True).start()
             except RuntimeError:  # no thread to be had (the sandbox's process limit): refused at once
-                if message.get("kind") != "verified":  # nobody waits for that one
+                if message.get("kind") not in ("verified", "by-name-failed"):  # nobody waits for those
                     with lock, contextlib.suppress(OSError):
                         channel.sendall((json.dumps({"id": message.get("id"), "decision": "deny",
                                                      "reason": "no thread to answer it (process limit)"}) + "\n").encode())
@@ -19331,6 +22568,800 @@ def canary_push(server, verdict, entry, record):
         entry["canary"] = {"canary": str(ident), "where": "push"}
 
 
+# --- the publish check: what the agent publishes through an API, checked with the privacy rules ---------------------
+#
+# A push is the push check's. Everything else that publishes - an issue, a pull request, a comment or review, a
+# release, a gist or snippet, a wiki page, a discussion, a commit status, a file written through the contents API, a
+# package's upload with its README - goes as the body of a write (POST, PUT, PATCH) to a forge's or a registry's API.
+# The proxy takes the texts out of such a body (publish_texts: JSON, GraphQL, forms, multipart, a crate's metadata;
+# gzip and deflate undone, base64 file contents decoded) and asks the text checker - privacy.py serve, beside the push
+# checker, the one process with the rules (yours included) - which of them a rule finds. A destination is checked as a
+# push to it is (privacy.text_checked: public and custom hosts, not loopback, private networks or your own Git
+# servers; every one with --privacy-check always); the run's model provider never (its requests are the agent's
+# conversation).
+#
+# A blocking finding refuses the request: a 403 naming the rule's id, its reason and the line of the agent's own
+# text, never the pattern; nothing of the request is sent. A warning on a publishing endpoint (PUBLISH_PATHS) is
+# put to the human, whose question shows the matching line; with --ask off it is recorded, as a push's warnings are.
+# Nothing is ever changed on the wire. What cannot be read (too large, an encoding the proxy does not undo) is
+# refused on a publishing endpoint and recorded on any other write. Every finding is a record ("privacy" of the
+# request's line in the connection log): host, kind, rule ids and severities, never the matched text.
+
+PUBLISH_RULESET = "privacy-check"   # the "ruleset" of its questions and refusals
+PUBLISH_LIMIT = RULE_BODY_LIMIT     # bytes of a body read before it is sent
+PACKAGE_UPLOAD_LIMIT = 32 << 20     # the same for a package upload (an archive with its metadata and README)
+PUBLISH_SECONDS = 60                # the text checker's answer, at most; else the request is refused
+PUBLISH_TEXTS = 2000                # texts taken out of one body at most; a body with more is unreadable
+PUBLISH_SHOWN = 8                   # findings a refusal and a question name (the rest are counted)
+PUBLISH_BASE64 = LazyRegex(rb"\A[A-Za-z0-9+/=\r\n]{16,}\Z")
+PUBLISH_ESCAPE = LazyRegex(r"\\u([0-9a-fA-F]{4})")
+PUBLISH_WRITES = ("POST", "PUT", "PATCH", "DELETE")  # (a DELETE with a body: privacy_writes every only)
+# Which writes warnings are asked about (--privacy-writes, defaults privacy_writes; the default first): every write the
+# check covers (every), or only the publishing endpoints' (publish: 0.2.21's scope - other writes' warnings recorded,
+# a DELETE not read). Blocking findings refuse in both.
+PRIVACY_WRITES = ("every", "publish")
+# What a write publishes, by its path (the normal path: decoded, dots resolved), first match wins. GitHub's REST API
+# (also GitHub Enterprise's below /api/v3), GitLab's (/api/v4), Gitea's, Forgejo's and Codeberg's (/api/v1),
+# Bitbucket's (/2.0), GraphQL (GitHub, GitLab), and the package registries' uploads.
+_REPO = r"(?:/api/v3)?/repos/[^/]+/[^/]+|/repositories/[0-9]+"
+_GITLAB = r"/api/v4/projects/[^/]+(?:/[^/]+)*?"
+_GITEA = r"/api/v1/repos/[^/]+/[^/]+"
+_BITBUCKET = r"/2\.0/repositories/[^/]+/[^/]+"
+PUBLISH_PATHS = [(LazyRegex(pattern), kind) for pattern, kind in (
+    (r"(?:/api/v3)?/graphql|/api/graphql", "GraphQL request"),
+    (rf"(?:{_REPO}|{_GITEA})/(?:issues|pulls)/comments(?:/.*)?|(?:{_REPO}|{_GITEA})/(?:issues|pulls)/[^/]+/comments",
+     "comment"),
+    (rf"(?:{_REPO})/pulls/[^/]+/reviews(?:/.*)?|{_GITEA}/pulls/[^/]+/reviews(?:/.*)?", "review"),
+    (rf"(?:{_REPO}|{_GITEA})/(?:commits/[^/]+/comments|comments/[^/]+)", "commit comment"),
+    (rf"(?:{_REPO}|{_GITEA})/issues(?:/[^/]+)?", "issue"),
+    (rf"(?:{_REPO}|{_GITEA})/pulls(?:/[^/]+)?", "pull request"),
+    (rf"(?:{_REPO}|{_GITEA})/releases(?:/.*)?", "release"),
+    (rf"(?:{_REPO}|{_GITEA})/contents/.+", "file"),
+    (rf"(?:{_REPO})/git/(?:blobs|trees|commits|tags)", "Git object"),
+    (rf"(?:{_REPO}|{_GITEA})/statuses/[^/]+", "commit status"),
+    (rf"(?:{_REPO})/check-runs(?:/.*)?", "check run"),
+    (rf"(?:{_REPO})/discussions(?:/.*)?", "discussion"),
+    (rf"(?:{_REPO})/(?:milestones|labels)(?:/.*)?|{_GITEA}/(?:milestones|labels)(?:/.*)?", "label or milestone"),
+    (rf"{_GITEA}/wiki(?:/.*)?|(?:{_REPO})/pages(?:/.*)?", "wiki page"),
+    (r"(?:/api/v3)?/gists(?:/.*)?", "gist"),
+    (rf"{_GITLAB}/(?:issues|merge_requests|epics)/[^/]+/(?:notes|discussions)(?:/.*)?", "comment"),
+    (rf"{_GITLAB}/issues(?:/[^/]+)?", "issue"), (rf"{_GITLAB}/merge_requests(?:/[^/]+)?", "merge request"),
+    (rf"{_GITLAB}/releases(?:/.*)?", "release"), (rf"{_GITLAB}/repository/files/.+", "file"),
+    (rf"{_GITLAB}/repository/commits(?:/.*)?", "commit"), (rf"{_GITLAB}/wikis(?:/.*)?", "wiki page"),
+    (rf"{_GITLAB}/snippets(?:/.*)?|/api/v4/snippets(?:/.*)?", "snippet"),
+    (rf"{_GITLAB}/(?:packages|uploads)(?:/.*)?", "package"),
+    (rf"{_GITLAB}/statuses/[^/]+", "commit status"),
+    (rf"{_BITBUCKET}/issues(?:/[^/]+)?(?:/comments(?:/.*)?)?", "issue"),
+    (rf"{_BITBUCKET}/pullrequests(?:/.*)?", "pull request"), (rf"{_BITBUCKET}/src(?:/.*)?", "file"),
+    (rf"{_BITBUCKET}/downloads(?:/.*)?", "release"), (r"/2\.0/snippets(?:/.*)?", "snippet"),
+    (r"(?:/api/v3)?/user/repos|(?:/api/v3)?/orgs/[^/]+/repos|/api/v1/user/repos|/api/v4/projects", "repository"),
+    (r"/api/v1/crates/new", "package"), (r"/legacy", "package"),
+)]
+# Package uploads by host (their paths are general: an npm publish is a PUT of the package's name).
+PUBLISH_HOSTS = {"registry.npmjs.org": "package", "uploads.github.com": "release"}
+
+
+class PublishRefused(Exception):
+    """A request the publish check refuses: nothing of it reaches the server."""
+
+    def __init__(self, reason, record=None):
+        super().__init__(reason)
+        self.reason, self.record = reason, record or {}
+
+
+def publish_kind(host, method, path):
+    """What the write METHOD PATH to HOST publishes ("issue", "comment", "package" ...) and whether it is a publishing
+    endpoint (True: unreadable bodies are refused), or ("write", False) for any other write. A DELETE is a "write"."""
+    if str(method).upper() not in PUBLISH_WRITES:
+        return None, False
+    if str(method).upper() == "DELETE":
+        return "write", False
+    host = str(host or "").lower().rstrip(".")
+    if host in PUBLISH_HOSTS:
+        return PUBLISH_HOSTS[host], True
+    path = path or "/"
+    for pattern, kind in PUBLISH_PATHS:
+        if pattern.fullmatch(path.rstrip("/") or "/"):
+            if kind == "package" and path.rstrip("/") == "/legacy" and not host.endswith("pypi.org"):
+                continue
+            return kind, True
+    return "write", False
+
+
+def publish_decoded(data, headers):
+    """DATA (a body as sent) with its Content-Encoding undone (gzip, deflate); ValueError naming one that is not."""
+    encoding = (header(headers, "content-encoding") or "identity").strip().lower()
+    if encoding in ("", "identity"):
+        return data
+    if encoding in ("gzip", "x-gzip", "deflate"):
+        inflate = zlib.decompressobj(47)
+        try:
+            plain = inflate.decompress(data, PACKAGE_UPLOAD_LIMIT + 1)
+        except zlib.error as exc:
+            raise ValueError(f"its {encoding} body does not unpack ({exc})") from None
+        if len(plain) > PACKAGE_UPLOAD_LIMIT or inflate.unconsumed_tail:
+            raise ValueError(f"its {encoding} body unpacks to more than {PACKAGE_UPLOAD_LIMIT >> 20} MiB")
+        return plain
+    raise ValueError(f"its body is {printable_text(encoding, 40)}-encoded, which the proxy does not undo")
+
+
+def publish_text_of(data):
+    """DATA (bytes) as text, or None when it is binary (a NUL in its start, or not UTF-8 mostly)."""
+    if b"\0" in data[:8192]:
+        return None
+    text = data.decode("utf-8", "replace")
+    return None if text.count("�") > max(8, len(text) // 50) else text
+
+
+def publish_texts(data, headers, path="/", skipped=None):
+    """[{"label", "path", "text"}]: the texts the body DATA (as sent, HEADERS its own) publishes, each named by where
+    it is (a JSON field's path, a form field's or a multipart part's name), with base64 strings that hold text decoded
+    and JSON escapes undone (json.loads; \\uXXXX inside a GraphQL query too). PATH: the request's normal path (a
+    contents API names the file: its allow rules' path_glob). ValueError for a body that cannot be read. SKIPPED (a
+    list): gets what was not read because it is no text (a binary body)."""
+    body = publish_decoded(data, headers)
+    content_type = (header(headers, "content-type") or "").lower()
+    file_path = ""
+    found = re.search(r"/contents/(.+)$|/repository/files/(.+?)(?:/raw)?$", path or "")
+    if found:
+        file_path = urllib.parse.unquote(found.group(1) or found.group(2) or "")
+    pieces = []
+
+    def add(label, text, where=file_path):
+        if len(pieces) >= PUBLISH_TEXTS:
+            raise ValueError(f"its body holds more than {PUBLISH_TEXTS} texts")
+        pieces.append({"label": label[:200], "path": where, "text": text})
+        if "\\u" in text:
+            pieces.append({"label": label[:200], "path": where, "text": PUBLISH_ESCAPE.sub(
+                lambda m: chr(int(m.group(1), 16)), text)})
+        raw = text.encode("utf-8", "replace")
+        if len(raw) >= 16 and PUBLISH_BASE64.match(raw.strip()):
+            with contextlib.suppress(binascii.Error, ValueError):
+                plain = base64.b64decode(b"".join(raw.split()), validate=True)
+                decoded = publish_text_of(plain)
+                if decoded is not None and decoded.strip():
+                    pieces.append({"label": f"{label[:180]} (base64)", "path": where, "text": decoded})
+
+    def walk(value, label, depth=0):
+        if depth > 64:
+            raise ValueError("its JSON is nested deeper than 64")
+        if isinstance(value, str):
+            add(label or "body", value)
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                name = f"{label}.{key}" if label else str(key)
+                if isinstance(key, str) and key.strip():
+                    add(f"{name} (name)", key) if len(key) > 2 and not key.isidentifier() else None
+                walk(item, name, depth + 1)
+        elif isinstance(value, list):
+            for index, item in enumerate(value):
+                walk(item, f"{label}[{index}]", depth + 1)
+
+    if "json" in content_type or (not content_type and body[:1] in (b"{", b"[")):
+        try:
+            document = json.loads(body.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError, RecursionError) as exc:
+            raise ValueError(f"its JSON body does not read ({type(exc).__name__})") from None
+        walk(document, "")
+    elif content_type.startswith("application/x-www-form-urlencoded"):
+        text = publish_text_of(body)
+        if text is None:
+            raise ValueError("its form body is not text")
+        for key, value in urllib.parse.parse_qsl(text, keep_blank_values=True):
+            add(key or "field", value)
+    elif content_type.startswith("multipart/"):
+        boundary = re.search(r'boundary="?([^";]+)"?', header(headers, "content-type") or "")
+        if not boundary:
+            raise ValueError("its multipart body names no boundary")
+        for part in body.split(b"--" + boundary.group(1).encode("latin-1"))[1:]:
+            if part.startswith(b"--"):
+                break
+            head, _, content = part.lstrip(b"\r\n").partition(b"\r\n\r\n")
+            content = content[:-2] if content.endswith(b"\r\n") else content
+            name = re.search(rb'name="([^"]*)"', head)
+            label = name.group(1).decode("utf-8", "replace") if name else "part"
+            text = publish_text_of(content)
+            if text is not None:
+                add(label, text)
+            elif re.search(rb"(?i)content-type:\s*application/json", head):
+                raise ValueError(f"its multipart part {label} is not text")
+            # (a binary part: an archive or a picture; nothing in it is read)
+    elif content_type in ("application/octet-stream", "") and path.rstrip("/").endswith("/api/v1/crates/new") \
+            and len(body) >= 4:
+        # cargo publish: a little-endian length, the metadata (JSON: description, readme ...), then the .crate
+        size = int.from_bytes(body[:4], "little")
+        if size > len(body) - 4:
+            raise ValueError("its crate metadata is cut off")
+        try:
+            walk(json.loads(body[4:4 + size].decode("utf-8")), "metadata")
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            raise ValueError("its crate metadata does not read") from None
+    else:
+        text = publish_text_of(body)
+        if text is not None:
+            add("body", text)
+        elif skipped is not None:
+            skipped.append(f"its body is not text ({len(body)} bytes)")
+    return pieces
+
+
+def publish_label(finding):
+    """Where a finding is, in the agent's own text: "line 3 of body", "line 1 of title"."""
+    return f"line {int(finding.get('line') or 0)} of {printable_text(finding.get('label') or 'the text', 200)}"
+
+
+def publish_lines(findings):
+    """The findings as the agent is told them: where, rule id, severity and reason - never the line itself."""
+    lines = [f"  {publish_label(f)}: [{printable_text(f.get('id'), 120)}] {printable_text(f.get('severity'), 10)}: "
+             f"{printable_text(f.get('reason'), 300)}" for f in findings[:PUBLISH_SHOWN]]
+    return lines + ([f"  ... and {len(findings) - PUBLISH_SHOWN} more"] if len(findings) > PUBLISH_SHOWN else [])
+
+
+def publish_reason(kind, host, findings, blocking):
+    """The refusal or the question's reason, as the agent may read it."""
+    article = "an" if str(kind)[:1] in "aeiouAEIOU" else "a"
+    head = (f"privacy: this {kind} to {host} was not sent: it holds what must stay private:" if blocking else
+            f"privacy: this {kind} to {host} holds what may be private:")
+    return "\n".join([head, *publish_lines(findings)]) + (
+        "\nChange the text itself (not its encoding, nor sent another way: every try is logged) and send it again; "
+        "sandbox-ai-privacy-check FILE checks a text first." if blocking else "")
+
+
+def publish_record(host, kind, decision, findings, **more):
+    """The request's "privacy" record: never the matched text."""
+    return {"host": host, "kind": kind, "decision": decision,
+            "findings": [{"where": publish_label(f), "id": printable_text(f.get("id"), 120),
+                          "severity": f.get("severity")} for f in findings[:PUBLISH_SHOWN]],
+            **({"more": len(findings) - PUBLISH_SHOWN} if len(findings) > PUBLISH_SHOWN else {}), **more}
+
+
+def checker_ended(process, wait=0):
+    """The refusal once PROCESS - the privacy check (privacy.py serve) - has ended (waiting up to WAIT s for it to
+    end), None while it runs. The proxy cannot start it again (it has no privileges left), so from then on every push
+    and checked write of the run is refused: said as such, with the way back, never as "Broken pipe"."""
+    code = process.poll()
+    if code is None and wait:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            code = process.wait(wait)
+    if code is None:
+        return None
+    how = f"exit {code}"
+    if code < 0:
+        try:
+            how = signal.Signals(-code).name
+        except ValueError:
+            how = f"signal {-code}"
+    return (f"the privacy check has ended ({how}; usually when the sandbox's memory ran full) and cannot start again "
+            "within this run, so every push and checked write is refused until the sandbox starts again: "
+            "sandbox-ai resume RUN --restart (RUN: this sandbox's name; the conversation is kept)")
+
+
+class TextChecker:
+    """The pipe to the text checker (privacy.py serve, its own process with the rules): one request at a time, an
+    answer within PUBLISH_SECONDS or a refusal; a late answer is read and dropped before the next request, as the push
+    checker's (ProxyServer.ask_checker)."""
+
+    def __init__(self, process, seconds=PUBLISH_SECONDS):
+        self.process, self.seconds = process, seconds
+        self.lock, self.buffer, self.owed, self.hosts = threading.Lock(), b"", 0, {}
+
+    def line(self, deadline):
+        fd = self.process.stdout.fileno()
+        while b"\n" not in self.buffer:
+            if not wait_ready([fd], (), max(0.0, deadline - time.monotonic()))[0]:
+                return None
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                line, self.buffer = self.buffer, b""
+                return line
+            self.buffer += chunk
+        line, _, self.buffer = self.buffer.partition(b"\n")
+        return line
+
+    def ask(self, request):
+        """The checker's answer to REQUEST; ValueError when there is none (busy, too slow, gone)."""
+        with self.lock:
+            while self.owed:
+                if self.line(time.monotonic()) is None:
+                    raise ValueError("the privacy check is still busy with an earlier text that took too long")
+                self.owed -= 1
+            ended = checker_ended(self.process)
+            if ended:
+                raise ValueError(ended)
+            try:
+                self.process.stdin.write((json.dumps(request) + "\n").encode())
+                self.process.stdin.flush()
+            except (OSError, ValueError) as exc:
+                raise ValueError(checker_ended(self.process, wait=2)
+                                 or f"the privacy check is not available ({exc})") from None
+            line = self.line(time.monotonic() + self.seconds)
+            if line is None:
+                self.owed += 1
+                raise ValueError(f"the privacy check did not answer within {self.seconds} s")
+            if not line:
+                raise ValueError(checker_ended(self.process, wait=2) or "the privacy check ended without an answer")
+        try:
+            answer = json.loads(line or b"null")
+        except (ValueError, RecursionError):
+            answer = None
+        if not isinstance(answer, dict) or answer.get("error") or not isinstance(answer.get("findings"), list):
+            raise ValueError("the privacy check failed" + (f": {answer['error']}" if isinstance(answer, dict)
+                                                          and answer.get("error") else ""))
+        return answer
+
+    def checked(self, host):
+        """A write to HOST is checked (as a push to it would be); asked once per host."""
+        if host not in self.hosts:
+            self.hosts[host] = bool(self.ask({"host": host}).get("checked"))
+        return self.hosts[host]
+
+
+# "Allow always" of a privacy warning (approvals.py: approved.json "privacy_warnings", per project): this rule's id to
+# this host - never the whole rule set, never every host. A rule id that is no plain name is allowed at most for the run.
+PRIVACY_ENTRY = LazyRegex(r"privacy:([A-Za-z0-9][A-Za-z0-9_.:/+-]{0,119})@([a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?)")
+PRIVACY_ALWAYS_REASON = "allowed always for this project (sandbox-ai approvals remembered; forget takes it back)"
+
+
+def privacy_entry(rule, host):
+    """The entry "Allow always" remembers for warnings of RULE (an id) to HOST, or None when it cannot be named."""
+    entry = f"privacy:{rule}@{str(host or '').lower().rstrip('.')}"
+    return entry if PRIVACY_ENTRY.fullmatch(entry) else None
+
+
+def publish_request(server, target, headers, parts, entry, record, origin, method, authority, path, url,
+                    provider=False):
+    """PARTS of the write ENTRY records on its way to ORIGIN, under the publish check: unchanged, or PublishRefused.
+    The body is read (up to PUBLISH_LIMIT, a package upload's up to PACKAGE_UPLOAD_LIMIT) before anything goes on.
+    privacy_writes (proxy.json): every (the default) asks about warnings on every write; publish only on publishing
+    endpoints (and leaves a DELETE unread), as 0.2.21. While the run's writes are paused (PrivacyThrottle) each one
+    the check covers is refused unread."""
+    checker = getattr(server, "text_checker", None)
+    if checker is None or provider or "push" in entry or str(method).upper() not in PUBLISH_WRITES:
+        return parts
+    every = (getattr(server, "config", None) or {}).get("privacy_writes", PRIVACY_WRITES[0]) != "publish"
+    if str(method).upper() == "DELETE" and not every:
+        return parts
+    host = secret_host(origin)
+    kind, strict = publish_kind(host, method, path)
+    if kind is None:
+        return parts
+    try:
+        if not checker.checked(host):
+            return parts
+    except ValueError as exc:
+        raise PublishRefused(f"privacy: this {kind} to {host} cannot be checked ({exc}), so it is refused",
+                             publish_record(host, kind, "deny", [], error=str(exc)[:300])) from None
+    throttle = privacy_throttle(server)
+    paused = throttle.paused()
+    if paused:
+        entry.update(decision="deny", rule="paused", ruleset=PUBLISH_RULESET)
+        raise PublishRefused(throttle.refusal(kind, host, paused),
+                             publish_record(host, kind, "paused", [], paused_until=utc_stamp(paused)))
+    limit = PACKAGE_UPLOAD_LIMIT if kind in ("package", "release") else PUBLISH_LIMIT
+    early, data, size = [], [], 0
+    parts = iter(parts)
+    for raw, payload in parts:
+        early.append((raw, payload))
+        data.append(payload)
+        size += len(payload)
+        if size > limit:
+            break
+    rest = itertools.chain(early, parts)
+    if not size:
+        return rest  # (no body: nothing it publishes)
+    why = f"its body is larger than {limit >> 20} MiB" if size > limit else None
+    pieces, skipped = [], []
+    if why is None:
+        try:
+            pieces = publish_texts(b"".join(data), headers, path, skipped)
+        except ValueError as exc:
+            why = str(exc)
+    if why:
+        if strict:
+            raise PublishRefused(f"privacy: this {kind} to {host} cannot be checked ({why}), so it is refused; send "
+                                 "it in a form the proxy reads, or ask the user to publish it",
+                                 publish_record(host, kind, "deny", [], unchecked=why))
+        entry["privacy"] = publish_record(host, kind, "allow", [], unchecked=why)
+        return rest
+    if not pieces:
+        if skipped:  # a binary body (an image, an archive): no text the rules read, never passed unsaid
+            entry["privacy"] = publish_record(host, kind, "allow", [], unchecked=skipped[0], binary=True)
+        return rest
+    try:
+        answer = checker.ask({"host": host, "texts": pieces})
+    except ValueError as exc:
+        raise PublishRefused(f"privacy: this {kind} to {host} cannot be checked ({exc}), so it is refused",
+                             publish_record(host, kind, "deny", [], error=str(exc)[:300])) from None
+    findings = [f for f in answer["findings"] if isinstance(f, dict)]
+    if not findings:
+        return rest
+    blocking = [f for f in findings if f.get("severity") == "block"]
+    rule = ",".join(sorted({str(f.get("id")) for f in (blocking or findings)}))[:200]
+    entry.update(rule=rule, ruleset=PUBLISH_RULESET)
+    if blocking:
+        entry["decision"] = "deny"
+        until, during = throttle.counted(host, kind)
+        if during:  # (checked while the pause began: refused as a paused one, naming no rule; the log keeps the ids)
+            raise PublishRefused(throttle.refusal(kind, host, during),
+                                 publish_record(host, kind, "paused", findings, paused_until=utc_stamp(during)))
+        reason = publish_reason(kind, host, blocking, True)
+        if until:
+            reason += "\n" + throttle.pause_said(until)
+        raise PublishRefused(reason, publish_record(host, kind, "deny", findings,
+                                                    **({"paused_until": utc_stamp(until)} if until else {})))
+    reason = publish_reason(kind, host, findings, False)
+    setting = server.decision_for("pushes") if strict or every else "ask"
+    if setting != "ask":
+        # The run decides every warning on a write it asks about (--decide pushes): no question; recorded.
+        entry["approval"] = decide_answer([("pushes", setting)])
+        if setting == "deny":
+            entry["decision"] = "deny"
+            raise PublishRefused(f"{reason}; refused without a question ({decide_text('pushes', 'deny')})",
+                                 publish_record(host, kind, "deny", findings))
+        entry["privacy"] = publish_record(host, kind, "ask", findings, approved=True, decided="pushes=allow")
+        return rest
+    if not (strict or every) or server.asker is None:
+        entry["privacy"] = publish_record(host, kind, "report", findings)
+        return rest
+    entry["decision"] = "ask"
+    ids = sorted({str(f.get("id")) for f in findings})
+    remember = [privacy_entry(rule_id, host) for rule_id in ids]
+    answer = server.http_ask(
+        {"rule": rule, "ruleset": PUBLISH_RULESET, "reason": reason}, method, url, authority, path or "/", None,
+        server.asked_by(record), exact=[target, header(headers, "host"), [p.get("text") for p in pieces]],
+        more={"category": "pushes", "privacy": {"host": host, "kind": kind, "found": [
+            {"where": publish_label(f), "id": printable_text(f.get("id"), 120), "severity": f.get("severity"),
+             "reason": printable_text(f.get("reason"), 300), "line": str(f.get("shown") or "")[:200]}
+            for f in findings[:PUBLISH_SHOWN]], "ids": ids, **({"remember": remember} if all(remember) else {})}})
+    entry["approval"] = approval_record(answer)
+    if answer.get("decision") != "allow":
+        raise PublishRefused(not_approved(answer, reason), publish_record(host, kind, "ask", findings))
+    entry["privacy"] = publish_record(host, kind, "ask", findings, approved=True,
+                                      **({"remembered": True} if answer.get("reason") == PRIVACY_ALWAYS_REASON
+                                         else {}))
+    return rest
+
+
+def utc_stamp(seconds):
+    """SECONDS (since the epoch) as the logs write a time: 2026-11-27T10:15:00Z."""
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+
+
+# --- the throttle: refused writes pause the run's checked writes ---------------------------------------------------
+#
+# Each refusal names the rule's id, its reason and the line: an agent that tries variants of a text one after another
+# would learn what a rule looks for. So PRIVACY_THROTTLE[0] writes or pushes refused for blocking findings (any rule
+# set's: built-in, derived, the human's own - one count) within PRIVACY_THROTTLE[1] seconds pause every write and push
+# the check covers for PRIVACY_PAUSE seconds: refused unread, with a text that says until when (and nothing about any
+# rule; a push gets it as git's error text, push_rejection), the agent's pre-check refused too. The pause is a record of the
+# connection log once ("privacy-pause": the launcher's safeguards notify the human, the app and the web show it); the
+# human lifts it early (sandbox-ai net resume-writes RUN: the supervisor writes PRIVACY_RESUME_FILE, which the proxy
+# reads). A human's "no" to a warning and the pre-check's findings do not count: neither is the agent trying its luck
+# against the rules (the pre-check has its own limits, PRECHECK_RATE).
+PRIVACY_THROTTLE = (3, 300)    # refused writes and pushes, seconds
+PRIVACY_PAUSE = 900            # seconds the checked writes stay refused
+PRIVACY_RESUME_FILE = "privacy-resume.json"  # in PROXY_RUN: written by the supervisor (net resume-writes)
+PRIVACY_PAUSE_FILE = "privacy-pause.json"    # in PROXY_RUN: written by the proxy, read by the supervisor (net show)
+
+
+class PrivacyThrottle:
+    """One run's refused writes (the proxy's), and its pause."""
+
+    def __init__(self, server, clock=time.time, run_dir=None, limit=PRIVACY_THROTTLE):
+        self.server, self.clock, self.limit = server, clock, limit
+        self.run_dir = Path(run_dir) if run_dir is not None else None
+        self.lock, self.times, self.until, self.since, self.pauses, self.resume_seen = \
+            threading.Lock(), collections.deque(), None, None, 0, None
+
+    def resumed(self):
+        """When the human last lifted a pause (PRIVACY_RESUME_FILE's "time"), or None."""
+        if self.run_dir is None:
+            return None
+        path = self.run_dir / PRIVACY_RESUME_FILE
+        try:
+            mtime = path.stat().st_mtime_ns
+            if self.resume_seen is None or self.resume_seen[0] != mtime:
+                value = json.loads(path.read_bytes()[:4096]).get("time")
+                self.resume_seen = (mtime, float(value) if isinstance(value, (int, float)) else None)
+        except (OSError, ValueError, AttributeError, RecursionError):
+            return None
+        return self.resume_seen[1]
+
+    def paused(self):
+        """The end of the run's pause (seconds since the epoch) while it lasts, else None."""
+        with self.lock:
+            if self.until is None:
+                return None
+            now, lifted = self.clock(), self.resumed()
+            if now < self.until and not (lifted is not None and lifted >= self.since):
+                return self.until
+            by = "the human (sandbox-ai net resume-writes)" if now < self.until else "its end"
+            self.until, self.since = None, None
+            self.times.clear()
+        self.server.log({"event": "privacy-resume", "by": by})
+        self.write_state(None)
+        return None
+
+    def refused(self, host, kind):
+        """A write to HOST was refused for blocking findings: counted; the end of the pause it starts, or None."""
+        return self.counted(host, kind)[0]
+
+    def counted(self, host, kind):
+        """A write or push to HOST was refused for blocking findings: (the end of the pause it starts or None, the end
+        of the pause that was on already when it was refused or None). Writes sent at once all pass paused() before the
+        text checker (one at a time) answers the first: one refused while a pause is on must be refused as a paused one
+        is, naming no rule - else the agent learns a rule per write it sends at once (review 24h 1)."""
+        self.paused()  # (a pause that ended or was lifted is over first)
+        with self.lock:
+            now = self.clock()
+            if self.until is not None and now < self.until:
+                return None, self.until
+            while self.times and now - self.times[0] >= self.limit[1]:
+                self.times.popleft()
+            self.times.append(now)
+            if self.until is not None or len(self.times) < self.limit[0]:
+                return None, None
+            self.until, self.since, self.pauses = now + PRIVACY_PAUSE, now, self.pauses + 1
+            until, count = self.until, len(self.times)
+        self.server.log({"event": "privacy-pause", "until": utc_stamp(until), "refused": count,
+                         "window": PRIVACY_THROTTLE[1], "seconds": PRIVACY_PAUSE, "pauses": self.pauses,
+                         "host": printable_text(host, 200), "kind": printable_text(kind, 40)})
+        self.write_state(until)
+        return until, None
+
+    def write_state(self, until):
+        if self.run_dir is None:
+            return
+        with contextlib.suppress(OSError):
+            write_new(self.run_dir / PRIVACY_PAUSE_FILE, json.dumps(
+                {"paused": until is not None, **({"until": utc_stamp(until)} if until else {}),
+                 "pauses": self.pauses}), 0o644)
+
+    @staticmethod
+    def pause_said(until):
+        return (f"Writes are paused until {utc_stamp(until)}: {PRIVACY_THROTTLE[0]} writes or pushes were refused by "
+                f"the privacy check within {PRIVACY_THROTTLE[1] // 60} minutes. Every write and push it covers is "
+                "refused until then, unread; the user can lift it (sandbox-ai net resume-writes).")
+
+    def refusal(self, kind, host, until):
+        """The text of a write refused during the pause: until when and why, nothing about any rule."""
+        return (f"privacy: this {kind} to {host} was not sent and not checked: the run's writes are paused until "
+                f"{utc_stamp(until)} ({PRIVACY_THROTTLE[0]} writes or pushes were refused by the privacy check within "
+                f"{PRIVACY_THROTTLE[1] // 60} minutes). Do not try variants of the text; change what the refusals "
+                "named, wait, or ask the user to lift the pause (sandbox-ai net resume-writes).")
+
+
+THROTTLE_MADE = threading.Lock()
+
+
+def privacy_pause_state(run_dir):
+    """{"until", "pauses"} of the run's pause while it lasts (PRIVACY_PAUSE_FILE, the proxy's), else None."""
+    try:  # (written by the proxy's user: never through a link)
+        fd = os.open(Path(run_dir) / PRIVACY_PAUSE_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as stream:
+            state = json.loads(stream.read(4096))
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(state, dict) or not state.get("paused") or not isinstance(state.get("until"), str):
+        return None
+    try:
+        import calendar
+        ends = calendar.timegm(time.strptime(state["until"], "%Y-%m-%dT%H:%M:%SZ"))
+    except ValueError:
+        return None
+    if ends <= time.time():
+        return None
+    return {"until": printable_text(state["until"], 40),
+            "pauses": state["pauses"] if isinstance(state.get("pauses"), int) else 1}
+
+
+def resume_writes(run_dir, clock=time.time):
+    """Lift the pause of the run's checked writes: PRIVACY_RESUME_FILE in the proxy's RUN_DIR, which the proxy reads at
+    the next write. {"was": the pause as it was, or None}."""
+    run_dir = Path(run_dir)
+    if not run_dir.is_dir():
+        raise ValueError("this sandbox runs without the connection proxy: nothing pauses its writes")
+    was = privacy_pause_state(run_dir)
+    write_new(run_dir / PRIVACY_RESUME_FILE, json.dumps({"time": clock()}), 0o644)
+    return {"was": was}
+
+
+def privacy_throttle(server):
+    """SERVER's PrivacyThrottle (made at its first use; its run directory holds the resume and the state file)."""
+    throttle = getattr(server, "privacy_throttle_", None)
+    if throttle is None:
+        with THROTTLE_MADE:
+            throttle = getattr(server, "privacy_throttle_", None)
+            if throttle is None:
+                throttle = server.privacy_throttle_ = PrivacyThrottle(server, run_dir=getattr(server, "run_dir", None))
+    return throttle
+
+
+def publish_refusal(server, client, refused, entry, headers):
+    """Answer a write the publish check refused (a 403 in the shape forges' clients read: "message", GraphQL's
+    "errors") and log it."""
+    message = f"sandbox-ai: {refused.reason}"
+    body = json.dumps({"message": message, "errors": [{"message": message}]}).encode() + b"\n"
+    send_all(client, b"HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nConnection: close\r\n"
+             + f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+    entry.setdefault("ruleset", PUBLISH_RULESET)
+    entry.setdefault("decision", "deny")
+    server.log({**entry, "event": "denied", "reason": refused.reason, "privacy": refused.record,
+                "request": {"headers": redact_headers(headers)}})
+
+
+# --- the agent's pre-check of a text: sandbox-ai-privacy-check -------------------------------------------------------
+#
+# The agent may ask before it sends: `sandbox-ai-privacy-check FILE` (the session's bin folder) hands a text to the
+# proxy over PRECHECK_SOCKET, the proxy asks its text checker (the rules stay with it, outside the sandbox) and answers
+# per finding the line of the text, the rule's id, severity and reason - never the pattern, never the matched text.
+# That makes it an oracle for the rules: at most PRECHECK_LIMIT bytes a call and PRECHECK_RATE calls a minute, every
+# call a record in the connection log (event "privacy-precheck", with the run's count), which Activity, Safeguards and
+# the report show. Without the proxy (--no-proxy) or with the privacy check off there is no socket: the command says
+# so.
+
+PRECHECK_DIR = Path("/run/sandbox-privacy")
+PRECHECK_SOCKET = PRECHECK_DIR / "check.sock"
+PRECHECK_LIMIT = 64 << 10      # bytes of one text
+PRECHECK_RATE = (30, 60)       # calls, seconds
+PRECHECK_SECONDS = 10          # how long the proxy waits for a caller's text
+PRECHECK_AT_ONCE = 4           # calls answered at once; more are refused at once
+PRECHECK_UNAVAILABLE = ("sandbox-ai-privacy-check: not available in this sandbox: it runs without the connection "
+                        "proxy (--no-proxy) or with the privacy check off (--privacy-check off); the rules stay on "
+                        "the host, ask the user to check the text there (sandbox-ai privacy-check --text FILE)")
+
+
+class Precheck:
+    """The proxy's side of the pre-check: the rate limit, the run's count, the answers."""
+
+    def __init__(self, server, clock=time.monotonic):
+        self.server, self.clock, self.calls, self.times = server, clock, 0, collections.deque()
+        self.lock, self.slots = threading.Lock(), threading.BoundedSemaphore(PRECHECK_AT_ONCE)
+
+    def answer(self, data, cut=False):
+        """{"ok", "findings": [{"line", "id", "severity", "reason"}], "refused"?} for the text DATA (CUT: it was longer
+        than PRECHECK_LIMIT); every call logged."""
+        with self.lock:
+            now = self.clock()
+            while self.times and now - self.times[0] >= PRECHECK_RATE[1]:
+                self.times.popleft()
+            self.calls += 1
+            calls, limited = self.calls, len(self.times) >= PRECHECK_RATE[0]
+            if not limited:
+                self.times.append(now)
+        record = {"event": "privacy-precheck", "calls": calls, "bytes": len(data)}
+        refused, findings = None, []
+        paused = privacy_throttle(self.server).paused()
+        if paused:
+            refused = (f"the run's writes are paused until {utc_stamp(paused)} ({PRIVACY_THROTTLE[0]} writes or "
+                       f"pushes were refused by the privacy check within {PRIVACY_THROTTLE[1] // 60} minutes), and so is this "
+                       "check; the user can lift it (sandbox-ai net resume-writes)")
+        elif cut:
+            refused = f"the text is larger than {PRECHECK_LIMIT >> 10} KiB; check it in parts of at most that"
+        elif limited:
+            refused = (f"more than {PRECHECK_RATE[0]} checks in {PRECHECK_RATE[1]} s; wait, then check again (every "
+                       "check is logged)")
+        else:
+            text = publish_text_of(data)
+            if text is None:
+                refused = "the text is not UTF-8 text"
+            else:
+                try:
+                    found = self.server.text_checker.ask({"precheck": True,
+                                                          "texts": [{"label": "text", "path": "", "text": text}]})
+                    findings = [{"line": f.get("line"), "id": printable_text(f.get("id"), 120),
+                                 "severity": f.get("severity"), "reason": printable_text(f.get("reason"), 300)}
+                                for f in found["findings"] if isinstance(f, dict)]
+                except (ValueError, AttributeError) as exc:
+                    refused = f"the privacy check is not available ({exc})"
+        record.update(found=len(findings), blocking=sum(f["severity"] == "block" for f in findings),
+                      **({"refused": refused} if refused else {}))
+        self.server.log(record)
+        return {"ok": refused is None, "findings": findings, **({"refused": refused} if refused else {})}
+
+    def handle(self, connection):
+        try:
+            connection.settimeout(PRECHECK_SECONDS)
+            data = b""
+            while len(data) <= PRECHECK_LIMIT:
+                chunk = connection.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+            cut = len(data) > PRECHECK_LIMIT
+            answer = self.answer(data[:PRECHECK_LIMIT], cut)
+            connection.sendall((json.dumps(answer) + "\n").encode())
+        except OSError:
+            pass
+        finally:
+            connection.close()
+            self.slots.release()
+
+    def serve(self, listener):
+        """Answer pre-checks on LISTENER (bound by proxy_main while it may) until it is closed."""
+        while True:
+            try:
+                connection, _ = listener.accept()
+            except OSError as exc:
+                if accept_transient(exc):
+                    continue
+                return
+            if not self.slots.acquire(blocking=False):
+                with contextlib.suppress(OSError):
+                    connection.sendall(json.dumps({"ok": False, "findings": [], "refused": (
+                        f"more than {PRECHECK_AT_ONCE} checks at once")}).encode() + b"\n")
+                connection.close()
+                continue
+            threading.Thread(target=self.handle, args=(connection,), daemon=True).start()
+
+
+def precheck_listener(path=PRECHECK_SOCKET):
+    """The pre-check's socket, bound as root before the proxy drops its privileges: a folder of its own (made new, not
+    taken over), the socket open to the sandbox's users (each call is limited and logged); None where it cannot be."""
+    directory = Path(path).parent
+    try:
+        with contextlib.suppress(FileExistsError):
+            directory.mkdir(mode=0o755)
+        info = os.lstat(directory)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            return None
+        os.chmod(directory, 0o755)
+        listener = listen_unix(str(path))
+        os.chmod(path, 0o666)
+        return listener
+    except OSError:
+        return None
+
+
+def privacy_precheck(arguments, socket_path=PRECHECK_SOCKET, out=None, err=None, stdin=None):
+    """sandbox-ai-privacy-check [FILE|-] in the sandbox: the text checked by the host side's rules; prints "LINE:
+    [RULE-ID] severity: reason" per finding. 0: clean or warnings only, 1: blocking findings, 2: not checked."""
+    out, err = out or sys.stdout, err or sys.stderr
+    if len(arguments) > 1 or arguments[:1] in (["-h"], ["--help"]):
+        print("usage: sandbox-ai-privacy-check [FILE|-]  (a text, at most 64 KiB: what the privacy rules find in it, "
+              "before you publish it)", file=err if len(arguments) > 1 else out)
+        return 2 if len(arguments) > 1 else 0
+    source = arguments[0] if arguments else "-"
+    try:
+        if source == "-":
+            stream = stdin if stdin is not None else sys.stdin.buffer
+            data = stream.read(PRECHECK_LIMIT + 1)
+        else:
+            with open(source, "rb") as stream:
+                data = stream.read(PRECHECK_LIMIT + 1)
+    except OSError as exc:
+        print(f"sandbox-ai-privacy-check: {source}: {exc.strerror or exc}", file=err)
+        return 2
+    if len(data) > PRECHECK_LIMIT:
+        print(f"sandbox-ai-privacy-check: the text is larger than {PRECHECK_LIMIT >> 10} KiB; check it in parts",
+              file=err)
+        return 2
+    try:
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(PUBLISH_SECONDS + 10)
+            client.connect(str(socket_path))
+            client.sendall(data)
+            client.shutdown(socket.SHUT_WR)
+            answer = json.loads(client.makefile("rb").readline() or b"{}")
+    except FileNotFoundError:
+        print(PRECHECK_UNAVAILABLE, file=err)
+        return 2
+    except (OSError, ValueError, RecursionError) as exc:
+        print(f"sandbox-ai-privacy-check: no answer from the host side ({exc})", file=err)
+        return 2
+    if not isinstance(answer, dict) or not answer.get("ok"):
+        refused = answer.get("refused") if isinstance(answer, dict) else None
+        print(f"sandbox-ai-privacy-check: refused: {printable_text(refused or 'no answer', 400)}", file=err)
+        return 2
+    findings = [f for f in answer.get("findings") or [] if isinstance(f, dict)]
+    for finding in findings:
+        print(f"{finding.get('line')}: [{printable_text(finding.get('id'), 120)}] "
+              f"{printable_text(finding.get('severity'), 10)}: {printable_text(finding.get('reason'), 300)}", file=out)
+    if not findings:
+        print("no findings", file=out)
+    return 1 if any(f.get("severity") == "block" for f in findings) else 0
+
+
 # --- the secret guard: secrets in what the sandbox sends (egress DLP) ----------------------------------------------
 #
 # Every request the proxy opens is searched for the secrets the run was handed in plain text (--secret-env, --env
@@ -19361,8 +23392,8 @@ SECRET_SEEN = 4096       # findings the guard remembers having said (a conversat
 SECRET_OVERLAP = 512     # bytes of a piece searched again with the next: a token across two pieces is found
 SECRET_ADDED = "secrets-added.json"  # in PROXY_RUN: values registered during the run (a login given into the sandbox)
 SECRET_ADDED_LIMIT = 64
-SECRET_WHAT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}")  # a shape's id or a value's (env:NAME, git-token:HOST)
-SECRET_HOST = re.compile(r"\*|(?:\*\.)?[a-z0-9_](?:[a-z0-9_.-]{0,251}[a-z0-9_])?")
+SECRET_WHAT = LazyRegex(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}")  # a shape's id or a value's (env:NAME, git-token:HOST)
+SECRET_HOST = LazyRegex(r"\*|(?:\*\.)?[a-z0-9_](?:[a-z0-9_.-]{0,251}[a-z0-9_])?")
 SECRET_STRIDE = 16       # a known value of at least SECRET_STRIDE + 3 bytes is told by four bytes at every 16th place
 # "a" for every character of base64 (either alphabet), " " for any other byte: a run of base64 is a run of "a"
 SECRET_BASE64_MARKS = bytes(97 if chr(byte) in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/-_"
@@ -20223,9 +24254,9 @@ UNTRUSTED_HOME = (
     ".cargo/credentials", ".cargo/credentials.toml", ".local/share/keyrings", ".password-store", ".config/op",
     ".bash_history", ".zsh_history", ".python_history", ".node_repl_history", ".lesshst")
 UNTRUSTED_SYSTEM = ("/sandbox", "/run/sandbox-hooks", "/run/sandbox-mcp", "/run/sandbox-proxy",
-                    "/run/sandbox-control")
+                    "/run/sandbox-control", "/run/sandbox-privacy")
 UNTRUSTED_WRITABLE = ("/work", "/workspaces", "/tmp", "/var/tmp", "/dev", "/proc")
-UNTRUSTED_SECRET_NAME = re.compile(r"(?i)api_?key|token|secret|passw|credential|auth|cookie|session_?key")
+UNTRUSTED_SECRET_NAME = LazyRegex(r"(?i)api_?key|token|secret|passw|credential|auth|cookie|session_?key")
 UNTRUSTED_DROPPED = ("TMUX", "TMUX_PANE", "TMUX_TMPDIR")
 # A folder on the way to a protected one (HOME, a folder above it, ~/.config ...) is listed, never what lies below its
 # entries: the size of the trees beside the way does not count. Of one such folder at most UNTRUSTED_SIBLINGS entries
@@ -20443,6 +24474,10 @@ def untrusted(arguments, environ=None, execute=None, out=None, config=None):
     secret_names = ()
     with contextlib.suppress(OSError, ValueError, RecursionError, AttributeError):
         secret_names = tuple(json.loads(Path(config or SESSION_CONFIG).read_text()).get("secret_names") or ())
+    with contextlib.suppress(OSError, ValueError, RecursionError, AttributeError, TypeError):  # (given while it runs)
+        secret_names += tuple(name for name in json.loads((Path(config).parent / LIVE_SECRET_NAMES.name if config
+                                                           else LIVE_SECRET_NAMES).read_text()).get("names") or ()
+                              if isinstance(name, str))
     kept = untrusted_environment(environ, secret_names, keep)
     if check:
         print(json.dumps({"landlock": support["abi"], "unix_sockets": support["unix"],
@@ -20498,6 +24533,8 @@ if __name__ == "__main__":
             result = kit_hook(sys.argv[2], sys.argv[3], sys.argv[4])
         elif len(sys.argv) >= 2 and sys.argv[1] == "--internal-open":
             result = open_request(sys.argv[2:])
+        elif len(sys.argv) >= 2 and sys.argv[1] == "--internal-privacy-check":
+            result = privacy_precheck(sys.argv[2:])
         elif len(sys.argv) == 3 and sys.argv[1] == "--internal-git-credential":
             result = git_credential(sys.argv[2])
         elif len(sys.argv) == 3 and sys.argv[1] == "--internal-attach-relay":  # (a path, or fd:N: relay_listener)

@@ -96,3 +96,22 @@ def test_clone_as_a_new_session(page):
     assert controls.as_session.isChecked() and controls.name.text() == ""
     assert controls.suggestion and controls.suggestion in page.notice.text()
     assert [a.text() for a in page.clone_button.menu().actions()] == ["As a new project…", "As a new session"]
+
+
+def test_a_board_without_a_folder_is_named_by_a_whole_text_of_its_own(page, tmp_path):
+    """en-final 2026-11-26: "the new board" and "this board" were slotted into "The board of {path}" and "A clone of
+    {old}", which no other language can inflect: a board without a folder has texts of its own, in every language."""
+    from sandbox_ai_app import i18n
+    assert page.directory is None  # a board of no project folder
+    page.change("an edit", lambda: page.board.first("network").props.__setitem__("--allow-tcp", ["10.0.0.9:22"]))
+    widgets.SHOWN.clear()
+    assert page.may_discard()
+    assert widgets.SHOWN[-1][1] == "The new board has changes that are not applied. Drop them?"
+    new = tmp_path / "new"
+    new.mkdir()
+    assert page.clone_to_project(str(new))
+    assert page.notice.text().startswith("A clone of this board: Apply writes .sandbox-ai.json into ")
+    for language in ("de", "pl", "fi"):
+        assert "{old}" not in i18n.text_in(language, "A clone of this board: Apply writes .sandbox-ai.json into {new}.",
+                                           new="x")
+    assert "the new board" not in i18n.TEXTS and "this board" not in i18n.TEXTS

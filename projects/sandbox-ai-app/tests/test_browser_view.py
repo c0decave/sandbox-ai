@@ -6,6 +6,7 @@ socket it refuses (not yours, not a socket, a folder others can open), the keybo
 the Sessions page and of a tab's menu, and the board's Browser part. With Xvfb and x11vnc on this machine, the view
 also connects to a real x11vnc on a Unix socket, as the browser's container serves it."""
 import os
+import select
 from pathlib import Path
 import shutil
 import socket
@@ -264,7 +265,8 @@ def test_the_clipboard_only_when_shared(qapp, tmp_path):
     clipboard.setText("mine again")
     qapp.processEvents()
     assert sent[-1] == struct.pack(">BxxxI", 6, 10) + b"mine again"
-    assert "the agent can use" in window.note.text()
+    assert "the agent can use" in window.who.toolTip(), "who controls it: the icon says it on hover"
+    assert "the agent can use" not in window.note.text() and not window.status.isVisible(), "no line that repeats it"
     window.close()
 
 
@@ -348,7 +350,8 @@ def test_the_browser_button_of_the_sandboxes_page(qapp, sai, tmp_path, monkeypat
 
 
 def test_the_board_has_a_browser_part(sai):
-    assert B.KINDS["browser"].options == ("--browser", "--browser-control", "--browser-profile")
+    assert B.KINDS["browser"].options == ("--browser", "--browser-control", "--browser-profile",
+                                          "--browser-tor-security")
     assert B.OWNER["--browser-control"] == "browser"
     board = B.from_argv(sai, "claude", ["--browser", "--gui"])
     node = board.first("browser")
@@ -381,7 +384,8 @@ def test_a_preset_carries_the_browser_and_builds_its_part(sai):
 def test_the_guided_setup_asks_for_the_browser():
     from sandbox_ai_app import guide
     questions = guide.NODE_QUESTIONS["browser"]
-    assert [question.key for question in questions] == ["--browser", "--browser-control", "--browser-profile"]
+    assert [question.key for question in questions] == ["--browser", "--browser-control", "--browser-profile",
+                                                        "--browser-tor-security"]
     assert dict(questions[1].choices)["agent"] == "the agent" and set(B.KINDS["browser"].options) == {
         question.key for question in questions}
 
@@ -393,15 +397,24 @@ def test_the_view_connects_to_a_real_x11vnc_on_a_unix_socket(qapp, short):
     folder = short / "run.browser-vnc"
     folder.mkdir(mode=0o700)
     path = folder / "vnc.sock"
-    display = f":{60 + os.getpid() % 300}"
-    processes = [subprocess.Popen(["Xvfb", display, "-screen", "0", "320x200x24", "-nolisten", "tcp", "-nolisten",
-                                   "local", "-extension", "MIT-SHM"], stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL)]
+    # Xvfb takes a free display itself and says which (-displayfd): a number made up here met another display once
+    # (the complete run of 2026-11-29 found one of 1920x1080 there) and its socket file said nothing of whose it was.
+    read, write = os.pipe()
+    processes = [subprocess.Popen(["Xvfb", "-displayfd", str(write), "-screen", "0", "320x200x24", "-nolisten", "tcp",
+                                   "-nolisten", "local", "-extension", "MIT-SHM"], stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, pass_fds=[write])]
+    os.close(write)
     try:
         deadline = time.monotonic() + 10
-        while not Path(f"/tmp/.X11-unix/X{display[1:]}").exists():
-            assert time.monotonic() < deadline, "Xvfb did not start"
-            time.sleep(0.05)
+        said = b""
+        while not said.endswith(b"\n"):
+            assert time.monotonic() < deadline and processes[0].poll() is None, "Xvfb did not start"
+            if select.select([read], [], [], 0.2)[0]:
+                piece = os.read(read, 16)
+                assert piece, "Xvfb did not say its display"
+                said += piece
+        os.close(read)
+        display = f":{int(said)}"
         processes.append(subprocess.Popen(["x11vnc", "-display", display, "-unixsock", str(path), "-rfbport", "0",
                                            "-forever", "-shared", "-nopw", "-quiet", "-noshm"],
                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))

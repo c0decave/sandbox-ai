@@ -88,7 +88,7 @@ def test_the_run_chosen_has_its_charts_and_gauges(page, wait):
     page.tree.setCurrentItem(item_of(page, "web"))
     memory = page.memory_chart
     assert len(memory.points) >= 3 and memory.points[0]["mem"] == 6 * GIB, "the history is there at once"
-    assert labels(memory) == ["Memory", "slowed down from (92 %)", "limit (processes ended)"]
+    assert labels(memory) == ["Memory", "slowed down (from 92 % of the limit)", "limit (processes ended)"]
     assert memory.points[-1]["mem"] == int(7.6 * GIB), "the latest look at the end"
     assert memory.title.startswith("web: memory") and memory.span[1] - memory.span[0] == 86400
     assert labels(page.cpu_chart) == ["CPU", "CPU limit"] and page.cpu_chart.points[0]["cpu_lim"] == 2
@@ -142,7 +142,7 @@ def test_the_host_s_charts_a_project_s_sum_and_every_run_stacked(page, wait):
     page.tree.setCurrentItem(None)
     page.selection_changed()
     assert page.memory_chart.title.startswith("local (this machine): memory")
-    assert labels(page.memory_chart) == ["used", "low (warning)", "total", "swap used"]
+    assert labels(page.memory_chart) == ["used", "low-memory warning", "total", "swap used"]
     assert labels(page.net_chart) == ["received", "sent"] and page.net_chart.points[0]["rx"] == 70
     assert page.pids_chart.points[0]["pids"] == 900
     assert page.memory_gauge.level == "bad", "2 of 32 GiB free: below the host's warning"
@@ -196,7 +196,7 @@ def test_german_and_another_host_clears_the_charts(page, wait):
         page.tree.setCurrentItem(item_of(page, "web"))
         page.selection_changed()
         assert labels(page.memory_chart)[0] == "Speicher" and "verlangsamt" in labels(page.memory_chart)[1]
-        assert page.memory_gauge.text == "7.6 von 8.0 GiB (95 %)"
+        assert page.memory_gauge.text == "7,6 von 8,0 GiB (95 %)"  # (the German decimal comma: l10n)
     finally:
         i18n.set_language("en")
     page.host_changed()

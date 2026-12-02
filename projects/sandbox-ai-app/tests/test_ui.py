@@ -581,7 +581,8 @@ def test_approvals_countdown_reaches_timed_out(window, env):
     ask(run, "1700000000-1-3", seconds_ago=0, kind="dns", name="pypi.org")
     page = window.approvals
     page.poll(now=time.time() + 61)
-    assert page.open.item(0, 4).text() == "timed out" and page.open.item(0, 2).text() == "look up the name pypi.org"
+    assert page.open.item(0, 4).text() == "timed out" and page.open.item(0, 2).text() == \
+        "look up the name pypi.org (allowing opens HTTPS (port 443) of its addresses; another port asks again)"
 
 
 # -- statistics --
@@ -897,7 +898,7 @@ def test_images_editor_validates_saves_and_makes_variants(window, env, wait):
     page.revalidate()
     rules = [f["rule"] for f in page.fragment.findings]
     assert rules == ["from", "setuid"] and not page.save_button.isEnabled()
-    assert "2 error(s)" in page.verdict.text() and page.editor_tabs.tabText(4).endswith("(2)")
+    assert "Errors: 2" in page.verdict.text() and page.editor_tabs.tabText(4).endswith("(2)")
     underlined = [s for s in page.fragment.extraSelections()
                   if s.format.underlineStyle() == QtGui.QTextCharFormat.UnderlineStyle.WaveUnderline]
     assert [s.cursor.selectedText() for s in underlined] == ["FROM", "u+s"]
@@ -1131,6 +1132,9 @@ def test_slow_commands_do_not_block_the_window(window, env, monkeypatch, wait):
     monkeypatch.setattr(window.sai, "call", slow_call)
     monkeypatch.setattr(window.sai, "doctor", lambda backend="podman": release.wait(30) and [("ok", "Podman", "5", "")])
     monkeypatch.setattr(window.sai, "dry_run", lambda agent, argv: release.wait(30) and ({"plan": 1}, ""))
+    # (the Board's and the Start page's dry run on this machine too: host_dry_run, since its timeout is said as one)
+    monkeypatch.setattr(window.sai, "host_dry_run",
+                        lambda host, agent, argv: release.wait(30) and ({"plan": 1}, ""))
     monkeypatch.setattr(window.sai, "mcp_catalog", lambda: release.wait(30) and ([], []))
     monkeypatch.setattr(window.sai, "rules_reload", lambda run, host="local": release.wait(30) and {"rules": []})
     monkeypatch.setattr("sandbox_ai_app.state.run_dialog", lambda dialog: [str(env)])
@@ -1148,7 +1152,10 @@ def test_slow_commands_do_not_block_the_window(window, env, monkeypatch, wait):
     window.sandboxes.table.selectRow(0)
     window.sandboxes.reload_rules()
     assert time.monotonic() - began < 3, "the commands run in the background"
-    live_mcp = [window.sandboxes.run_named[key] for key in ("add-mcp", "remove-mcp", "add-kits", "remove-kits")]  # for kept starts only
+    live_mcp = [window.sandboxes.run_named[key] for key in ("add-mcp", "remove-mcp", "add-kits", "remove-kits",
+                                                              "agents-add", "agents-team", "agents-member-add",
+                                                              "agents-member-remove", "agents-swap", "add-service",
+                                                              "remove-service", "restart-with")]  # for kept starts only
     live_mcp.append(window.sandboxes.run_named["browser"])  # for a start with --browser only
     buttons = [window.system.privacy_button, window.system.check_button, window.launch.dry_button,
                window.mcp.load_button, *[b for b in window.sandboxes.run_buttons if b not in live_mcp]]
@@ -1889,11 +1896,12 @@ def test_main_starts_quietly_without_sandbox_ai(qapp, monkeypatch):
     from sandbox_ai_app import main
     monkeypatch.setattr(backend, "locate", lambda: (_ for _ in ()).throw(backend.Unavailable("missing")))
     shown = []
-    monkeypatch.setattr(QtWidgets.QMessageBox, "critical", lambda *a: shown.append(a))
+    # (the app's own message, which waits for its OK: no window yet - widgets.warn(wait=True), never Qt's static)
+    monkeypatch.setattr(widgets, "warn", lambda *a, **kw: shown.append((a, kw)))
     monkeypatch.setattr(QtWidgets, "QApplication", type("A", (), {"__init__": lambda self, *a: None,
                                                                     "instance": staticmethod(lambda: None),
                                                                     "setApplicationName": lambda self, n: None}))
-    assert main.main([]) == 1 and shown
+    assert main.main([]) == 1 and shown and shown[-1][1] == {"wait": True}
 
 
 def test_no_shell_with_untrusted_strings():
@@ -2381,7 +2389,7 @@ def test_approvals_of_every_host_are_one_table_answered_on_their_host(window, en
     assert wait(lambda: page.open.rowCount() == 4 and "ct2" in page.remote_note.text(), 15)
     hosts = [page.open.item(r, 5).text() for r in range(4)]
     assert hosts.count("this machine") == 1 and hosts.count("ct1") == 3
-    assert "of every host" in page.open_box.title() and "(3 waiting on other hosts)" in page.open_box.title()
+    assert "from every host" in page.open_box.title() and "(3 waiting on other hosts)" in page.open_box.title()
     assert window.nav_item("approvals").text() == "Approvals  (4)"
     assert "every host" in window.nav_item("approvals").toolTip()
     assert any("on ct1" in title for title, _ in notes), "a new question of another host is announced too"
@@ -3057,7 +3065,8 @@ def test_allow_on_a_question_s_toast_is_the_answer_no_second_question(window, en
     page.poll()
     key = ("local", "claude-abc", "1700000000-1-1")
     toast, buttons = question_toast(window, qapp, key)
-    assert list(buttons) == ["Allow once", "Always allow", "Always, also for later sessions", "Block",
+    # (0.2.33: for a connection and a lookup Allow for this run stands first)
+    assert list(buttons) == ["Allow for this run", "Allow once", "Allow always", "Deny for this run",
                              "Block always", "Open approvals"]
     widgets.SHOWN.clear()
     buttons["Allow once"].click()
@@ -3073,7 +3082,7 @@ def test_allow_on_a_question_s_toast_is_the_answer_no_second_question(window, en
     ask(run, "1700000000-1-2", kind="dns", name="b.example")
     page.poll()
     _, buttons = question_toast(window, qapp, ("local", "claude-abc", "1700000000-1-2"))
-    buttons["Block"].click()
+    buttons["Deny for this run"].click()
     qapp.processEvents()
     assert wait(lambda: page.answering is None, 90) and widgets.SHOWN == []
     assert json.loads((run / "approvals" / "1700000000-1-2.answer").read_text()) == {"decision": "deny", "scope": "run"}
@@ -3089,7 +3098,7 @@ def test_allow_always_on_a_toast_is_the_answer(window, env, wait, qapp, monkeypa
     page.poll()
     _, buttons = question_toast(window, qapp, ("local", "claude-abc", "1700000000-1-3"))
     widgets.SHOWN.clear()
-    buttons["Always, also for later sessions"].click()
+    buttons["Allow always"].click()
     qapp.processEvents()
     assert wait(lambda: page.answering is None, 90)
     assert widgets.SHOWN == [], "no confirmation"
@@ -3692,7 +3701,9 @@ def test_a_secret_given_to_a_git_servers_host_is_offered_as_a_git_login(window, 
     dialog = C.GiveDialog(page, [running], secret="GH_PUSH", git_hosts=page.git_hosts())
     dialog.show()
     dialog.host.setText("api.example.com")
-    assert not dialog.kinds.isVisibleTo(dialog) and not dialog.as_git_login() and dialog.variable.isVisibleTo(dialog)
+    # (the choice of a key or a variable is there for every host; a Git login only for a Git server's)
+    assert dialog.kinds.isVisibleTo(dialog) and not dialog.as_login.isVisibleTo(dialog)
+    assert not dialog.as_git_login() and dialog.variable.isVisibleTo(dialog)
     dialog.host.setText("GitHub.com")
     assert dialog.kinds.isVisibleTo(dialog) and dialog.as_git_login() and dialog.user.isVisibleTo(dialog)
     assert not dialog.variable.isVisibleTo(dialog) and dialog.problem() is None

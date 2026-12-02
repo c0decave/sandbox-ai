@@ -195,7 +195,7 @@ def test_the_emergency_stop_cuts_everything_at_once_and_says_how_to_lift_it(wind
     assert text.startswith("Cut: claude-abc, mcp-fetch, ") and "web on ct1" in text and "api-9 on ct3" in text
     assert "old-1 on ct1: started by a sandbox-ai older than 0.1.94" in text
     assert "ct2: ssh: connect to host ct2: Connection timed out" in text
-    assert "File › Lift every cut" in text and "sandbox-ai net cut --all-runs off" in text
+    assert "File › Lift every cut…" in text and "sandbox-ai net cut --all-runs off" in text
     assert button is not None and button[0] == "Show the sandboxes"
     # The header's button does the same; File › Lift every cut asks first (a question nothing waits for).
     notices.clear()
@@ -203,6 +203,7 @@ def test_the_emergency_stop_cuts_everything_at_once_and_says_how_to_lift_it(wind
     assert wait(lambda: notices) and calls[-1][4] == "all"
     notices.clear()
     calls.clear()
+    assert window.actions["lift-cut"].text() == "Lift every cut…"  # it asks first: "…" as Stop… has
     window.actions["lift-cut"].trigger()
     assert widgets.SHOWN[-1][0] == "Lift every cut" and "also those you cut one by one" in widgets.SHOWN[-1][1]
     assert wait(lambda: notices) and {call[4] for call in calls} == {"off"}

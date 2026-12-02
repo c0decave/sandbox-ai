@@ -79,6 +79,11 @@ MCP_LOG_PART = int(os.environ.get("SANDBOX_AI_MCP_LOG_PART") or 32 << 20)
 MCP_ARCHIVE_LIMIT = 256 << 20
 MCP_LOCK = ".log.lock"
 APPROVALS_DAYS = 30
+# The answers of runs that ended (approvals.keep_ended: state/approvals-ended/, one file per run) are kept as long, at most
+# ENDED_RUNS files; approvals.py has the same numbers (a test keeps them the same).
+ENDED_DIR = "approvals-ended"
+ENDED_DAYS = APPROVALS_DAYS
+ENDED_RUNS = 200
 # The age limit of the logs (log_days in your defaults; 0: never): sandbox-ai gc and its daily pass remove the log files
 # nothing was written into for longer (old_logs) - the connection log's bodies, file and process records among them.
 # Without log_days, from LOG_DAYS_GRACE days after the first pass found such logs on (LOG_DAYS_FILE).
@@ -1036,7 +1041,7 @@ def compress(path, level=LEVEL):
     when it changed meanwhile (a writer still at it) or the disk could not take the compressed copy (OSError)."""
     path = Path(path)
     target = path.with_name(path.name + ".gz")
-    temporary = path.with_name(f".{path.name}.gz.{os.getpid()}.tmp")
+    temporary = path.with_name(f".{path.name}.gz.{os.getpid()}-{os.urandom(4).hex()}.tmp")
     source = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
     try:
         before = os.fstat(source)
@@ -1155,8 +1160,8 @@ def split(path, keep=SHARED_KEEP, level=LEVEL, when=None):
     path = Path(path)
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(when if when is not None else time.time()))
     archive = path.with_name(f"{path.name}.{stamp}.gz")
-    rest = path.with_name(f".{path.name}.rest.{os.getpid()}.tmp")
-    part = path.with_name(f".{archive.name}.{os.getpid()}.tmp")
+    rest = path.with_name(f".{path.name}.rest.{os.getpid()}-{os.urandom(4).hex()}.tmp")
+    part = path.with_name(f".{archive.name}.{os.getpid()}-{os.urandom(4).hex()}.tmp")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
     source = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0))
     try:
@@ -1335,6 +1340,34 @@ def compact_mcp(mcp_root=None, dry_run=False, now=None, quiet=QUIET, part=None):
             result["errors"].append(f"{folder}: {exc}")
         finally:
             os.close(lock)
+    return result
+
+
+def compact_ended(ended_root=None, dry_run=False, now=None):
+    """The answers of ended runs under ENDED_ROOT (default: the state directory's approvals-ended/): the files older than
+    ENDED_DAYS go, and those beyond the newest ENDED_RUNS (approvals.trim_ended does the same after each write; this is
+    for the days without a run ending). DRY_RUN: only count. {"removed": count, "errors": [...]}."""
+    root = Path(ended_root) if ended_root is not None else state_root() / ENDED_DIR
+    now = time.time() if now is None else now
+    result = {"removed": 0, "errors": []}
+    try:
+        if not stat.S_ISDIR(root.lstat().st_mode):
+            return result
+        found = []
+        for entry in os.scandir(root):
+            if entry.name.endswith(".json") and not entry.name.startswith(".") and entry.is_file(follow_symlinks=False):
+                found.append((entry.stat(follow_symlinks=False).st_mtime, entry.path))
+        found.sort(reverse=True)
+    except OSError:
+        return result
+    for index, (modified, path) in enumerate(found):
+        if index >= ENDED_RUNS or now - modified > ENDED_DAYS * 86400:
+            result["removed"] += 1
+            if not dry_run:
+                try:
+                    os.unlink(path)
+                except OSError as exc:
+                    result["errors"].append(f"{path}: {exc}")
     return result
 
 
@@ -1690,6 +1723,7 @@ def auto_main():
         mcp = {"rotated": [], "compressed": [], "approvals": 0, "errors": [str(exc)]}
     result["compressed"] += [{"path": path} for path in mcp["rotated"] + mcp["compressed"]]
     result["errors"] += mcp["errors"]
+    result["errors"] += compact_ended()["errors"]  # (the answers of ended runs older than their days)
     # the age limit of the logs (log_days; the default's grace counted - in the background it never starts it)
     try:
         aged = starts.expire_logs(shown=False)

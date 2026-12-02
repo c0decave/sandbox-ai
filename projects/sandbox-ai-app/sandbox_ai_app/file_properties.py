@@ -32,11 +32,11 @@ WHO = (N_("Owner"), N_("Group"), N_("Others"))
 WHAT = (N_("Read"), N_("Write"), N_("Execute"))
 BITS = (stat.S_IRUSR, stat.S_IWUSR, stat.S_IXUSR, stat.S_IRGRP, stat.S_IWGRP, stat.S_IXGRP,
         stat.S_IROTH, stat.S_IWOTH, stat.S_IXOTH)
-SPECIAL = ((stat.S_ISUID, N_("Set user ID")), (stat.S_ISGID, N_("Set group ID")), (stat.S_ISVTX, N_("Sticky")))
+SPECIAL = ((stat.S_ISUID, N_("Setuid")), (stat.S_ISGID, N_("Setgid")), (stat.S_ISVTX, N_("Sticky")))
 
 
 def when(seconds):
-    return files.time_text(seconds, "%Y-%m-%d %H:%M:%S")
+    return files.time_text(seconds, exact=True)
 
 
 def value_label(text):
@@ -77,7 +77,7 @@ class PropertiesDialog(QDialog):
                             lambda found, error: found if error is None else ([], [printable(error)]))
         if not isinstance(infos, tuple):  # (a remote root; or a local file system slower than a moment: on_root
             # gave True - still reading - and the dialog took it for what was read, a TypeError)
-            infos = ([], [tr("Read in the background first (files_page.on_root).")])
+            infos = ([], [tr("Not read yet: open Properties again in a moment.")])
         self.infos, problems = list(infos[0]), list(infos[1])
         # (a sandbox's folder itself among the items - ~/projects/ws seen from ~/projects: the agent's, as what is in it)
         untrusted = self.untrusted = untrusted or any(
@@ -234,7 +234,7 @@ class PropertiesDialog(QDialog):
             return text
         bytes_ = plain + counted.bytes
         others = sum(1 for _, _, info, _ in self.infos if not stat.S_ISDIR(info.st_mode))
-        text = tr("{size} ({bytes} bytes) in {files} file(s) and {folders} folder(s)", size=files.size_text(bytes_),
+        text = tr("{size} ({bytes} bytes); files: {files}, folders: {folders}", size=files.size_text(bytes_),
                   bytes=number(bytes_), files=counted.files + others, folders=counted.directories)
         return tr("at least {text}", text=text) if partial else text
 

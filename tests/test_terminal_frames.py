@@ -102,6 +102,17 @@ def test_tmux_options_come_before_the_session():
     assert rt.shlex.join(["tmux", "-u", *options, "new-session", "-d"]) in detached[2]
 
 
+def test_tmux_passes_an_agents_bell_on_to_the_attached_terminal():
+    """An agent that waits for the human rings the bell (Claude Code's terminal_bell, Codex's bel): in any window of
+    the session, shown as a bell and not as a flash of the status line, so the app's tab sees it (user 2026-11-30)."""
+    options = list(rt.TMUX_OPTIONS)
+    words = [" ".join(options[i:i + 4]) for i in range(len(options))]
+    assert any("set-option -g bell-action any" in w for w in words)
+    assert any("set-option -g visual-bell off" in w for w in words)
+    assert any("set-option -gw monitor-bell on" in w for w in words)
+    assert options[-1] == ";"
+
+
 @pytest.mark.skipif(not shutil.which("tmux"), reason="needs tmux")
 def test_tmux_takes_the_options_and_a_tmux_conf_cannot_undo_them(tmp_path):
     """A real tmux: the options are set after its configuration files, the override reads as tmux 3.4's sync."""
@@ -117,6 +128,10 @@ def test_tmux_takes_the_options_and_a_tmux_conf_cannot_undo_them(tmp_path):
         shown = subprocess.run(base + ["show-options", "-s"], capture_output=True, text=True, timeout=20).stdout
         assert "escape-time 10" in shown
         assert '*:Sync=\\\\E[?2026%?%p1%{1}%-%tl%eh%;' in shown
+        assert "bell-action any" in subprocess.run(base + ["show-options", "-g"], capture_output=True, text=True,
+                                                   timeout=20).stdout
+        assert "visual-bell off" in subprocess.run(base + ["show-options", "-g"], capture_output=True, text=True,
+                                                   timeout=20).stdout
         windows = subprocess.run(base + ["list-windows", "-F", "#W"], capture_output=True, text=True,
                                  timeout=20).stdout.split()
         assert windows == ["agent", "shell"]

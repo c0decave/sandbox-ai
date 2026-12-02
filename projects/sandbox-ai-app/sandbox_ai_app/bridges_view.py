@@ -184,7 +184,7 @@ class BridgeDialog(QDialog):
         self.actions = {}
         for action, text, tip in (
                 ("alert", tr("Alert you"), tr("The observer raises an alert: a notification and a line on the bridge")),
-                ("hint", tr("Hint"), tr("The observer puts a note into B's inbox")),
+                ("hint", tr("Give B a hint"), tr("The observer puts a note into B's inbox")),
                 ("net-cut", tr("Cut B's network"), tr("The observer pulls B's kill switch: only its model API stays "
                                                        "reachable; the bridge is suspended")),
                 ("pause", tr("Pause B"), tr("The observer freezes B; only you resume it"))):
@@ -204,7 +204,7 @@ class BridgeDialog(QDialog):
         self.until.setAccessibleName(tr("Until"))
         form.addRow(tr("Until"), self.until)
         self.ask_mode = QComboBox()
-        self.ask_mode.setAccessibleName(tr("Ask you"))
+        self.ask_mode.setAccessibleName(tr("Ask you about"))
         for key, text in BR.ASK_MODES:
             self.ask_mode.addItem(tr(text), key)
         self.ask_mode.setToolTip(tr("Which calls that move content across are asked on the Approvals page (--ask)"))
@@ -378,7 +378,7 @@ def plan_text(plan, values):
     actions = (grants.get("a") or {}).get("actions") if isinstance(grants.get("a"), dict) else None
     if actions:
         lines.append(tr("The observer may: {actions}", actions=", ".join(printable(x) for x in actions)))
-    lines.append(tr("Asked: {mode}; every write is asked with its diff.",
+    lines.append(tr("Asks you about: {mode}; every write with its diff.",
                     mode=tr(dict(BR.ASK_MODES).get(values.get("ask"), "the first call of each tool"))))
     lines.append(tr("Until {time}", time=printable(plan["until"])) if plan.get("until") else
                  tr("Until either session ends (it is not restored on resume)."))

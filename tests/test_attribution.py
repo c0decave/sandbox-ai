@@ -491,12 +491,14 @@ def test_a_client_in_another_sandbox_is_unknown_to_the_gateway(monkeypatch):
 def test_approvals_show_who_asks_escaped():
     question = {"kind": "dns", "name": "evil.example", "sandbox": SANDBOX,
                 "process": {"pid": 30, "ns_pid": 7, "comm": "cu\nrl\x1b", "exe": "/usr/bin/curl"}}
-    assert approvals.describe(question) == ("look up evil.example; asked by cu\\nrl\\x1b (pid 7, /usr/bin/curl) in "
+    assert approvals.describe(question) == ("look up evil.example (allowing opens HTTPS (port 443) of its addresses only); asked by "
+                                            "cu\\nrl\\x1b (pid 7, /usr/bin/curl) in "
                                             "claude-1a2b3c4d")
     question["process"] = {"unknown": "no such socket (closed already)"}
     assert approvals.describe(question).endswith("asked by a process not identified (no such socket (closed already)) "
                                                  "in claude-1a2b3c4d")
-    assert approvals.describe({"kind": "dns", "name": "a.example"}) == "look up a.example"  # older questions
+    assert approvals.describe({"kind": "dns", "name": "a.example"}) == \
+        "look up a.example (allowing opens HTTPS (port 443) of its addresses only)"  # older questions
 
 
 def test_the_logs_command_shows_who_was_refused(tmp_path, capsys):

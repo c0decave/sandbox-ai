@@ -413,9 +413,14 @@ def run_command(args, out):
         for entry in logins:
             if wanted and server(entry["url"])["url"] != wanted:
                 continue
-            ok = store.get(entry["secret"]) is not None
-            missing += not ok
-            out(f"{entry['url']}: {'ok' if ok else 'the secret ' + entry['secret'] + ' is missing'}")
+            token = store.get(entry["secret"])
+            # (a start leaves out a login whose secret is no access token - credentials() - so check says it too:
+            # what is wrong with it, never the value)
+            problem = launcher().token_problem(token.strip()) if token is not None else None
+            missing += token is None or problem is not None
+            out(f"{entry['url']}: " + (f"the secret {entry['secret']} is missing" if token is None else
+                                      f"the secret {entry['secret']} is no access token - {problem}" if problem else
+                                      "ok"))
         return 1 if missing else 0
     except ValueError as exc:
         print(f"sandbox-ai git-logins: {exc}", file=sys.stderr)

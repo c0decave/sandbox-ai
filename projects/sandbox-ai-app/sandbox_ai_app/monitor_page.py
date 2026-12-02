@@ -24,7 +24,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QGroupBox, QHBoxLay
                                QPushButton, QSplitter, QStyledItemDelegate, QTabWidget, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
-from . import applog, backend, monitor_charts as mc, theme, widgets
+from . import l10n
+from . import applog, backend, monitor_charts as mc, stop_keep, theme, widgets
 from .files import printable, printable_text
 from .host_choice import LOCAL, HostChooser, host_label, on_host, valid_host
 from .i18n import N_, tr
@@ -54,7 +55,7 @@ WARNING_TITLES = {"memory": N_("memory near the limit"), "oom": N_("out of memor
 
 
 def gib(value):
-    return f"{(value or 0) / GIB:.1f}"
+    return l10n.decimal((value or 0) / GIB, 1)
 
 
 def gib_text(value):
@@ -69,7 +70,7 @@ def rate_text(value):
     value = float(value or 0)
     for unit in ("B/s", "KiB/s", "MiB/s", "GiB/s"):
         if value < 1024 or unit == "GiB/s":
-            return f"{value:.0f} {unit}" if unit == "B/s" else f"{value:.1f} {unit}"
+            return f"{value:.0f} {unit}" if unit == "B/s" else f"{l10n.decimal(value, 1)} {unit}"
         value /= 1024
     return ""
 
@@ -77,7 +78,7 @@ def rate_text(value):
 def duration_text(seconds):
     seconds = int(seconds or 0)
     if seconds >= 7200:
-        return tr("{hours} h", hours=f"{seconds / 3600:.1f}")
+        return tr("{hours} h", hours=l10n.decimal(seconds / 3600, 1))
     if seconds >= 120:
         return tr("{minutes} min", minutes=seconds // 60)
     return tr("{seconds} s", seconds=seconds)
@@ -96,14 +97,14 @@ def spend_cost(entry):
     usd, unknown = number(entry.get("usd")) or 0.0, number(entry.get("unknown")) or 0
     subscription, local = number(entry.get("subscription")) or 0, number(entry.get("local")) or 0
     if usd or requests - subscription - local - unknown > 0:
-        parts.append(f"USD {usd:.2f}")
+        parts.append(f"USD {l10n.decimal(usd, 2)}")
     if unknown:
         parts.append(tr("{count} of unknown cost", count=int(unknown)))
     if subscription:
         parts.append(tr("subscription"))
     if not parts and local:
         parts.append(tr("0 (local)"))
-    return " + ".join(parts) or "USD 0.00"
+    return " + ".join(parts) or f"USD {l10n.decimal(0, 2)}"
 
 
 def warning_texts(warning, name):
@@ -125,12 +126,12 @@ def warning_texts(warning, name):
                     else tr("Run fewer things at once"))
         if kind == "cpu":
             return (tr("{name} is held back by its CPU limit ({limit} CPUs) in {percent} % of the periods", name=name,
-                       limit=f"{v['limit']:g}", percent=f"{v['throttled']:.0f}"),
+                       limit=l10n.general(v['limit']), percent=f"{v['throttled']:.0f}"),
                     tr("Raise --cpus to {value}: held back in {percent} % of the periods for {duration}", value=value,
                        percent=f"{v['throttled']:.0f}", duration=duration_text(v.get("seconds"))))
         if kind == "io":
             return (tr("{name} waits for the disk {percent} % of the time", name=name, percent=f"{v['some']:.0f}"),
-                    tr("The disk holds it back: run fewer builds or tests at once, keep caches in /tmp (memory), or "
+                    tr("The disk holds it back: run fewer builds or tests at once, keep caches in /tmp (in RAM), or "
                        "move the workspace to a faster disk"))
         if kind == "idle":
             # (what fits the run: a session is kept, a run ends for good; an MCP server and a helper wait between
@@ -142,8 +143,8 @@ def warning_texts(warning, name):
                                       "resume {name} starts it again", **held),
                 "run": lambda: tr("Stop idle run {name}: {memory} GiB for {duration}; it is not kept: what runs in "
                                   "it ends for good", **held),
-                "mcp": lambda: tr("An MCP server waits for calls between them: if no running sandbox uses it any "
-                                  "more, sandbox-ai mcp stop {server} (it ends it for every sandbox that uses it)",
+                "mcp": lambda: tr("An MCP server waits between calls: if no running sandbox uses it any more, stop "
+                                  "it with sandbox-ai mcp stop {server} (that ends it for every sandbox that uses it)",
                                   server=owner),
                 "helper": lambda: tr("A helper waits for its session's tasks between them: it ends with {session} "
                                      "(sandbox-ai stop {session})", session=owner),
@@ -152,9 +153,9 @@ def warning_texts(warning, name):
                        duration=duration_text(v["seconds"]), memory=gib(v["memory"])), advice())
         if kind == "pids":
             if v.get("limit"):
-                return (tr("{name} has {current} of {limit} processes and threads", name=name,
+                return (tr("{name}: processes and threads {current} of {limit}", name=name,
                            current=int(v["current"]), limit=int(v["limit"])),
-                        tr("Raise --pids to {value}: {current} of {limit} processes and threads", value=value,
+                        tr("Raise --pids to {value}: processes and threads {current} of {limit}", value=value,
                            current=int(v["current"]), limit=int(v["limit"])))
             return (tr("{name} has {current} processes and threads", name=name, current=int(v["current"])),
                     tr("{current} processes and threads without a limit: a runaway?", current=int(v["current"])))
@@ -272,13 +273,13 @@ class Chart(QWidget):
         painter.setPen(text)
         for when, align in ((start, Qt.AlignmentFlag.AlignLeft), (end, Qt.AlignmentFlag.AlignRight)):
             painter.drawText(QRectF(area.left(), area.bottom() + 2, area.width(), 16), align,
-                             time.strftime("%d.%m. %H:%M", time.localtime(when)))
+                             l10n.day_time(when))
 
     def scale(self, column, top):
         if self.labels[0] == tr("CPU %") and column == 1:
             return f"{top:.0f} %"
         if column == 1:
-            return f"{top:.2f}"
+            return l10n.decimal(top, 2)
         return f"{gib(top)} GiB"
 
 
@@ -337,11 +338,10 @@ class MonitorPage(QWidget):
         history = QGroupBox(tr("History"))
         history_layout = QVBoxLayout(history)
         history_layout.addWidget(explanation(tr(
-            "The bars: what the run chosen (nothing chosen: the host) uses now of its limits, in the colours of the "
-            "warnings. The charts: the window chosen, from the history and every look since; point at one for the "
-            "exact values at that time.")))
+            "The bars: how much of its limits the run chosen (or, with none chosen, the host) uses now, in warning "
+            "colours near a limit. The charts: the time window chosen; point at one for its exact values then.")))
         self.gauges_row = QWidget()
-        self.gauges_row.setAccessibleName(tr("Now of the limits"))
+        self.gauges_row.setAccessibleName(tr("Limits used now"))
         gauges = QHBoxLayout(self.gauges_row)
         gauges.setContentsMargins(0, 0, 0, 0)
         self.cpu_gauge, self.memory_gauge, self.pids_gauge = (mc.Gauge(tr("CPU")), mc.Gauge(tr("Memory")),
@@ -543,10 +543,10 @@ class MonitorPage(QWidget):
         sample = host.get("sample") if isinstance(host.get("sample"), dict) else {}
         parts = []
         if number(sample.get("cpu_pct")) is not None:
-            parts.append(tr("CPU {percent} % of {cpus}", percent=f"{sample['cpu_pct']:g}", cpus=sample.get("cpus")
+            parts.append(tr("CPU {percent} % of {cpus}", percent=l10n.general(sample['cpu_pct']), cpus=sample.get("cpus")
                             or "?"))
         if number(sample.get("load1")) is not None:
-            parts.append(tr("load {load}", load=f"{sample['load1']:g}"))
+            parts.append(tr("load {load}", load=l10n.general(sample['load1'])))
         if number(sample.get("mem_total")):
             parts.append(tr("memory free {free} of {total} GiB", free=gib(sample.get("mem_avail")),
                             total=gib(sample["mem_total"])))
@@ -591,7 +591,7 @@ class MonitorPage(QWidget):
         for project, group in groups.items():
             members = [row for row in runs if (row.get("project") or "") == project]
             total = lambda key: sum(number((row.get("sample") or {}).get(key)) or 0 for row in members)  # noqa: E731
-            group.setText(2, f"{total('cpu'):.2f}")
+            group.setText(2, l10n.decimal(total('cpu'), 2))
             group.setText(3, gib(total("mem")) + " GiB")
             group.setText(4, rate_text(total("rd") + total("wr")))
             group.setText(5, rate_text(total("rx") + total("tx")))
@@ -613,7 +613,7 @@ class MonitorPage(QWidget):
         else:
             # (each run's recorder's own interval: monitor_interval in the defaults, 10 s unless changed)
             intervals = sorted({number(row.get("interval")) for row in runs} - {None, 0})
-            seconds = "/".join(f"{value:g}" for value in intervals) or "10"
+            seconds = "/".join(l10n.general(value) for value in intervals) or "10"
             self.status.setText(on_host(self.host(), tr("{count} running, sampled every {seconds} s",
                                                         count=len(runs), seconds=seconds)))
         self.show_warnings(runs, host)
@@ -622,7 +622,7 @@ class MonitorPage(QWidget):
     def cells(self, row):
         s = row.get("sample") if isinstance(row.get("sample"), dict) else {}
         name = printable(row.get("name") or row.get("run") or "?")
-        cpu = f"{s['cpu']:.2f} ({s.get('cpu_pct', 0):.0f} %)" if number(s.get("cpu")) is not None else "-"
+        cpu = f"{l10n.decimal(s['cpu'], 2)} ({s.get('cpu_pct', 0):.0f} %)" if number(s.get("cpu")) is not None else "-"
         if number(s.get("mem_lim")):
             memory = f"{gib(s.get('mem'))} / {gib(s['mem_lim'])} GiB"
         else:
@@ -648,7 +648,7 @@ class MonitorPage(QWidget):
             name = printable(row.get("name") if row else host_label(self.host()))
             what, advice = warning_texts(warning, name)
             since = number(warning.get("since"))
-            rows.append([time.strftime("%H:%M", time.localtime(since)) if since else "", name,
+            rows.append([l10n.clock(since) if since else "", name,
                          f"{tr(WARNING_TITLES.get(warning.get('kind'), '?'))}: {what}", advice])
             keys.append({"run": row.get("run") if row else None, "name": row.get("name") if row else None,
                          "warning": warning})
@@ -779,7 +779,7 @@ class MonitorPage(QWidget):
 
     def run_charts(self, name, points, span, window):
         def cpus(value):
-            return tr("{value} CPUs", value=f"{value:.2f}")
+            return tr("{value} CPUs", value=l10n.decimal(value, 2))
 
         def title(what):
             return tr("{name}: {what}, the last {window}", name=name, what=what, window=window)
@@ -788,7 +788,7 @@ class MonitorPage(QWidget):
             line(tr("CPU"), "cpu", "accent", "area"), line(tr("CPU limit"), "cpu_lim", "bad", "limit")], cpus, span)
         self.memory_chart.set_data(title(tr("memory")), points, [
             line(tr("Memory"), "mem", "series1", "area"),
-            line(tr("slowed down from (92 %)"), lambda p: mc.num(p.get("mem_lim")) and p["mem_lim"] * mc.SLOW_SHARE,
+            line(tr("slowed down (from 92 % of the limit)"), lambda p: mc.num(p.get("mem_lim")) and p["mem_lim"] * mc.SLOW_SHARE,
                  "warn", "limit"),
             line(tr("limit (processes ended)"), "mem_lim", "bad", "limit")], gib_text, span)
         self.io_net_charts(title, points, span)
@@ -826,7 +826,7 @@ class MonitorPage(QWidget):
             lambda value: f"{value:.0f} %", span)
         self.memory_chart.set_data(title(tr("memory")), points, [
             line(tr("used"), used, "series1", "area"),
-            line(tr("low (warning)"), lambda p: mc.num(p.get("mem_total")) and p["mem_total"] * (
+            line(tr("low-memory warning"), lambda p: mc.num(p.get("mem_total")) and p["mem_total"] * (
                 1 - mc.HOST_MEMORY_LOW), "warn", "limit"),
             line(tr("total"), "mem_total", "bad", "limit"), line(tr("swap used"), "swap_used", "series4")]
             if any("mem_total" in point for point in points) else
@@ -843,7 +843,7 @@ class MonitorPage(QWidget):
         names = {row["run"]: printable(row.get("name") or row["run"]) for row in runs}
         host = ((self.data or {}).get("host") or {}).get("sample") or {}
         for chart, key, unit, what, limit in (
-                (self.all_cpu_chart, "cpu", lambda value: tr("{value} CPUs", value=f"{value:.2f}"),
+                (self.all_cpu_chart, "cpu", lambda value: tr("{value} CPUs", value=l10n.decimal(value, 2)),
                  tr("Every run's CPUs"), (tr("the host's CPUs"), mc.num(host.get("cpus")))),
                 (self.all_memory_chart, "mem", gib_text, tr("Every run's memory"),
                  (tr("the host's memory"), mc.num(host.get("mem_total"))))):
@@ -875,11 +875,11 @@ class MonitorPage(QWidget):
         elif cpu_lim:
             share = cpu / cpu_lim
             level = "bad" if thr >= mc.THROTTLE_RATIO else mc.level_of(share, 0.9, 2.0, warned.get("cpu"))
-            self.cpu_gauge.set_value(tr("CPU"), share, tr("{used} of {limit} CPUs ({percent} %)", used=f"{cpu:.2f}",
-                                                         limit=f"{cpu_lim:g}", percent=f"{100 * share:.0f}"), level)
+            self.cpu_gauge.set_value(tr("CPU"), share, tr("{used} of {limit} CPUs ({percent} %)", used=l10n.decimal(cpu, 2),
+                                                         limit=l10n.general(cpu_lim), percent=f"{100 * share:.0f}"), level)
         else:
             self.cpu_gauge.set_value(tr("CPU"), (number(s.get("cpu_pct")) or 0) / 100,
-                                     tr("{used} CPUs, no limit", used=f"{cpu:.2f}"),
+                                     tr("{used} CPUs, no limit", used=l10n.decimal(cpu, 2)),
                                      mc.level_of(None, 1, 1, warned.get("cpu")))
         mem, mem_lim = number(s.get("mem")), number(s.get("mem_lim"))
         if mem is None:
@@ -916,7 +916,7 @@ class MonitorPage(QWidget):
         kinds = {warning.get("kind") for warning in host.get("warnings") or [] if isinstance(warning, dict)}
         busy = number(s.get("cpu_pct"))
         self.cpu_gauge.set_value(tr("CPU"), None if busy is None else busy / 100,
-                                 "-" if busy is None else tr("{percent} % busy of {cpus}", percent=f"{busy:.0f}",
+                                 "-" if busy is None else tr("{percent} % busy (CPUs: {cpus})", percent=f"{busy:.0f}",
                                                              cpus=s.get("cpus") or "?"),
                                  mc.level_of(None if busy is None else busy / 100, 0.9, 0.98))
         total, free = number(s.get("mem_total")), number(s.get("mem_avail"))
@@ -1002,15 +1002,15 @@ class MonitorPage(QWidget):
             # Under a budget a model without a price is counted at the table's highest prices (sandbox-ai spend).
             lines.append(tr("{count} request(s) at the fallback price USD {price_in} in / USD {price_out} out per "
                             "million tokens: no price for {models}.", count=int(number(data.get("fallback")) or 0),
-                            price_in=f"{number(data['fallback_price'].get('in')) or 0:.2f}",
-                            price_out=f"{number(data['fallback_price'].get('out')) or 0:.2f}",
+                            price_in=l10n.decimal(number(data['fallback_price'].get('in')) or 0, 2),
+                            price_out=l10n.decimal(number(data['fallback_price'].get('out')) or 0, 2),
                             models=", ".join(printable(m) for m in (data.get("fallback_models") or [])[:10])))
         self.spend_line.setText("\n".join(lines))
         for bar, budget in zip(self.spend_bars, budgets):
             percent = int(round((number(budget.get("share")) or 0) * 100))
             bar.setValue(min(100, max(0, percent)))
             bar.setFormat(tr("{percent} % of USD {usd} - {label}", percent=percent,
-                             usd=f"{number(budget.get('usd')) or 0:.2f}", label=printable(budget.get("label") or "")))
+                             usd=l10n.decimal(number(budget.get('usd')) or 0, 2), label=printable(budget.get("label") or "")))
             bar.setAccessibleName(tr("{label}: {percent} % used", label=printable(budget.get("label") or ""),
                                      percent=percent))
             bar.show()
@@ -1027,10 +1027,11 @@ class MonitorPage(QWidget):
                                          5.0, 0.01, 1000000.0, 2)
         if not ok or usd <= 0:
             return
-        amount = f"{usd:.2f}"
+        amount = f"{usd:.2f}"  # (for sandbox-ai spend raise: its own number)
         if not ask_first(self, "spend-raise", tr("Raise budget"),
                          on_host(host, tr("Let {name} spend USD {usd} more than its budgets? Its refused model "
-                                          "requests go again.", name=printable(name), usd=amount)), tr("Raise")):
+                                          "requests go again.", name=printable(name), usd=l10n.decimal(usd, 2))),
+                         tr("Raise")):
             return
         background(lambda: self.sai.host_run(host, "spend", "raise", run, amount, timeout=60), owner=self, work=True,
                    timeout=90, source=self.raise_button, what=f"sandbox-ai spend raise {run} {amount}",
@@ -1119,22 +1120,38 @@ class MonitorPage(QWidget):
                    source=self.apply_button, what=f"sandbox-ai limits {run} {option} {value}",
                    done=lambda result, error: self.acted(host, tr("Limit raised"), result, error))
 
-    def stop_run(self, chosen=None):
+    def stop_run(self, chosen=None, found=None):
+        """Stop the chosen run, asked first with what it got during its run that its project file lacks (FOUND:
+        stop_keep.read_lists, read first in the background), saved before it stops."""
         chosen = chosen or self.chosen_run()
         if chosen is None:
             return
         run, name = chosen
         host = self.host()
-        if not ask_first(self, "start-stop", tr("Stop"),
-                         on_host(host, tr("Stop {name}? What runs in it ends.", name=printable(name))), tr("Stop")):
+        target = name if backend.valid_run(name) else run
+        if found is None:
+            stop_keep.with_lists(self, self.sai, [(host, target)], lambda lists: self.stop_run(chosen, lists),
+                                 source=self.stop_button, runner=background)
+            return
+        answer = ask_first(self, "start-stop", tr("Stop"),
+                           on_host(host, tr("Stop {name}? What runs in it ends.", name=printable(name))), tr("Stop"),
+                           keep=found)
+        if not answer:
             return
         try:
-            argv = backend.stop_args(name if backend.valid_run(name) else run)
+            argv = backend.stop_args(target)
         except ValueError:
             return
-        background(lambda: self.sai.host_run(host, *argv, timeout=180), owner=self, work=True, timeout=200,
-                   source=self.stop_button, what=f"sandbox-ai stop {name}",
-                   done=lambda result, error: self.acted(host, tr("Stopped"), result, error))
+
+        def ended(result, error):
+            self.acted(host, tr("Stopped"), result, error)
+            stop_keep.said(self)
+
+        def stopping():  # (its thread) what to save first, then the stop
+            stop_keep.save_first(self.sai, answer, found, (host, target))
+            return self.sai.host_run(host, *argv, timeout=180)
+        background(stopping, owner=self, work=True, timeout=300, source=self.stop_button,
+                   what=f"sandbox-ai stop {name}", done=ended)
 
     def acted(self, host, title, result, error):
         status, out, err = outcome(result, error)

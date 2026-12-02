@@ -247,8 +247,8 @@ class LoadedDialog(QDialog):
             return  # asked again meanwhile: only the newest answer counts
         status, out, err = outcome(result, error)
         if status != 0:
-            self.status.setText(tr("The sandbox-ai of {host} has no llm loaded yet: update it there (Hosts › "
-                                   "Update).", host=self.host_label) if LL.too_old(status, err) else
+            self.status.setText(tr("The sandbox-ai of {host} has no llm loaded yet: update it there (Hosts › Update "
+                                   "sandbox-ai).", host=self.host_label) if LL.too_old(status, err) else
                                 tr("Could not read what {name} has loaded: {error}", name=self.name,
                                    error=failure(status, out, err)))
             return
@@ -267,7 +267,7 @@ class LoadedDialog(QDialog):
              keys=[item["instance"] for item in self.entry["instances"] or []])
         jit = LL.jit_instances(self.entry)
         self.note.setText(tr("LM Studio may unload {models} when another sandbox's model is loaded: Auto-Evict; see "
-                             "Help > Keeping models loaded. Keep loaded loads it explicitly.",
+                             "Help › Keeping models loaded on the server. Keep loaded loads it explicitly.",
                              models=", ".join(item["model"] for item in jit)) if jit else "")
         self.note.setVisible(bool(jit))
         if self.entry["instances"] is None:

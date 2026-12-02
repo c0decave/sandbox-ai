@@ -79,7 +79,7 @@ def test_plan_high(m):
     other = m.tmp / "other"
     other.mkdir()
     plan = m.plan("--mode", "high", "--workspace", str(other))
-    assert plan["mode"]["options"] == ["--privacy-check=always", "--memory", "4g", "--pids", "2048"]
+    assert plan["mode"]["options"] == ["--privacy-check=always", "--privacy-writes=every", "--memory", "4g", "--pids", "2048"]
     assert plan["mode"]["approval_scope"] == "run" and plan["mode"]["other_workspaces_read_only"]
     assert plan["https_hosts"] == provider(m) and plan["privacy_check"] == "always"
     assert plan["limits"] == {"memory": "4g", "cpus": "4", "pids": 2048}
@@ -106,8 +106,8 @@ def test_plan_high(m):
 
 def test_plan_paranoid(m):
     plan = m.plan("--mode", "paranoid")
-    assert plan["mode"]["options"] == ["--privacy-check=always", "--memory", "2g", "--cpus", "2", "--pids", "1024",
-                                       "--workspace-ro", "--log-debug"]
+    assert plan["mode"]["options"] == ["--privacy-check=always", "--privacy-writes=every", "--memory", "2g", "--cpus",
+                                       "2", "--pids", "1024", "--workspace-ro", "--log-debug"]
     assert plan["mode"]["approval_scope"] == "once" and plan["workspace_mode"] == "ro" and plan["log_debug"]
     assert plan["https_hosts"] == provider(m) and plan["limits"] == {"memory": "2g", "cpus": "2", "pids": 1024}
     assert plan["rulesets"][0]["name"] == "mode paranoid" and plan["rulesets"][0]["defaults"]["http"] == "deny"
@@ -137,6 +137,8 @@ def normalized(run):
 
 def test_medium_starts_byte_identical_to_a_start_without_mode(m):
     m.monkeypatch.setattr(uuid, "uuid4", lambda: uuid.UUID(int=7))
+    # A run's id is os.urandom's since 0.2.54 (uuid's import cost a start 7 ms): the same bytes for each start here.
+    m.monkeypatch.setattr(os, "urandom", lambda n: bytes(range(7, 7 + n)))
 
     def run(*options):
         # The canary files' tokens are random: the same ones for each start compared here.

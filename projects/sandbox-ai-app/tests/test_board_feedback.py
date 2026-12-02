@@ -184,7 +184,7 @@ def test_the_folders_say_what_they_are():
         assert i18n.tr(B.KINDS["workspace"].title) == "Projektordner"
         assert i18n.tr(B.KINDS["mount"].title) == "Zusatzordner"
         assert "nicht der Ort, an dem der Agent arbeitet" in i18n.tr(B.KINDS["mount"].help)
-        assert i18n.tr("Fit") == "Zentrieren" and i18n.tr("CLI command") == "Cli-Befehl"
+        assert i18n.tr("Fit") == "Zentrieren" and i18n.tr("CLI command") == "CLI-Befehl"
     finally:
         i18n.set_language("en")
 

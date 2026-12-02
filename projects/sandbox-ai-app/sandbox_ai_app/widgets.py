@@ -6,6 +6,7 @@ work never runs on the GUI thread: AsyncCommand runs a command (in its own proce
 and its children), ThreadCall runs a function, Task shows either inline with a Cancel button."""
 from __future__ import annotations
 
+import contextlib
 import html
 import os
 import re
@@ -30,7 +31,7 @@ from PySide6.QtWidgets import (
     QTableView, QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget, QWidgetItem,
 )
 
-from . import i18n, tables, theme
+from . import i18n, l10n, tables, theme
 from . import applog
 from .i18n import tr
 
@@ -45,6 +46,11 @@ SAMPLED_ROWS = 300  # rows a ModelTable's column widths are measured on
 # Tests set this to True or False: confirm() then answers at once, and messages are collected in SHOWN.
 AUTO_ANSWER = None
 SHOWN = []
+# (when, title, text) of the last warning a page showed (inform with warning, warn): a start promised to go on that did
+# not says it in the tab that promised it (prerequisites.promise_tick). QUESTIONS_OPEN: questions waiting for an answer
+# (exec_nonblocking's loops): what a start waits for meanwhile is not taken as stopped.
+LAST_WARNING = None
+QUESTIONS_OPEN = 0
 
 
 # -- text --
@@ -72,11 +78,8 @@ def elide(text, limit=CELL_LIMIT):
 
 
 def number(value):
-    """12,345 or 12.345 (German): thousands separated."""
-    text = f"{value:,.1f}" if isinstance(value, float) and not value.is_integer() else f"{int(value):,}"
-    if i18n.language() == "de":
-        text = text.replace(",", "\0").replace(".", ",").replace("\0", ".")
-    return text
+    """12,345 or 12.345 (German) or 12 345 (Polish, Finnish: a no-break space): thousands separated (l10n.number)."""
+    return l10n.number(value)
 
 
 def ago(seconds):
@@ -102,8 +105,7 @@ def local_time(text, seconds=False):
     moment = parse_time(text)
     if moment is None:
         return str(text or "")
-    pattern = "%d.%m.%Y %H:%M" if i18n.language() == "de" else "%Y-%m-%d %H:%M"
-    return time.strftime(pattern + (":%S" if seconds else ""), time.localtime(moment))
+    return l10n.date_time(moment, seconds=seconds)
 
 
 class LoggedLabel(QLabel):
@@ -141,6 +143,12 @@ class LoggedLabel(QLabel):
     def showEvent(self, event):  # noqa: N802
         super().showEvent(event)
         self.fit()
+
+
+def key_text(key):
+    """KEY (a standard key or "Ctrl+H") as this system writes it (macOS: ⌘F)."""
+    from PySide6.QtGui import QKeySequence
+    return QKeySequence(key).toString(QKeySequence.SequenceFormat.NativeText)
 
 
 def plain_label(text="", word_wrap=True, role=None, selectable=False, log=None, fit=False):
@@ -359,11 +367,18 @@ class ElidedLabel(QLabel):
             return
         from PySide6.QtWidgets import QMenu
         menu = QMenu(self)
+        if callable(getattr(self, "details", None)):  # (what a double click opens: the same by the menu)
+            menu.addAction(tr("Details…"), self.details)
         menu.addAction(tr("Copy"), self.copy_text)
         menu.addAction(tr("Show the whole text…"), self.show_whole)
         exec_dropped(menu, event.globalPos())
 
     def mouseDoubleClickEvent(self, event):  # noqa: N802
+        """The whole text in a window; where the page gave DETAILS (a function), its window of the problem instead
+        (the Board's verdict: the description, and what fixes it)."""
+        if callable(getattr(self, "details", None)) and self.text():
+            self.details()
+            return
         self.show_whole()
 
     def keyPressEvent(self, event):  # noqa: N802
@@ -492,7 +507,9 @@ def set_enabled(widget, enabled, why=None, tooltip=None):
     widget.setEnabled(bool(enabled))
     if not hasattr(widget, "_tooltip"):
         widget._tooltip = tooltip if tooltip is not None else widget.toolTip()
-    widget.setToolTip(widget._tooltip if enabled or not why else safe_tooltip(why))
+    tip = widget._tooltip if enabled or not why else safe_tooltip(why)
+    if widget.toolTip() != tip:  # (set again unchanged, Qt sent the widget a ToolTipChange - every look at the list)
+        widget.setToolTip(tip)
 
 
 # -- dialogs (plain text only) --
@@ -623,6 +640,7 @@ class MessageDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(str(title_text))
         self.setObjectName("message_dialog")
+        self.setSizeGripEnabled(True)  # (a long text or its details: the human can make it larger)
         self._clicked, self._escape = None, None
         layout = QVBoxLayout(self)
         row = QHBoxLayout()
@@ -698,11 +716,17 @@ class MessageDialog(QDialog):
             self.details = wrapping_text("")
             self.details.setObjectName("message_details")
             self.details.setFont(MONO)
-            self.details.setMinimumHeight(120)
+            # (room for ten lines at least; with the dialog's size it takes what is left)
+            self.details.setMinimumHeight(max(120, 10 * self.details.fontMetrics().lineSpacing() + 12))
             self.details.setVisible(False)
             self.layout().insertWidget(1, self.details, 1)
         self.details.setPlainText(str(details))
         self.details_button.setVisible(True)
+
+    def show_details(self):
+        """The details open (a message whose details are what is to be read): as Show details… opens them."""
+        if self.details is not None and not self.details.isVisible():
+            self._toggle_details()
 
     def _toggle_details(self):
         """Show or hide the details: the dialog grows by their room (within the screen) and shrinks back, so the
@@ -725,7 +749,8 @@ class MessageDialog(QDialog):
 
 
 def _box(parent, icon, title_text, text, details=None):
-    if long_message(text):
+    # (details too: QMessageBox shows them in a small box of a fixed size - the app's own dialog gives them room)
+    if long_message(text) or details:
         return MessageDialog(parent, icon, title_text, text, details)
     box = QMessageBox(icon, str(title_text), str(text), QMessageBox.StandardButton.NoButton, parent)
     box.setTextFormat(Qt.TextFormat.PlainText)
@@ -734,8 +759,6 @@ def _box(parent, icon, title_text, text, details=None):
         label.setTextFormat(Qt.TextFormat.PlainText)
         label.setOpenExternalLinks(False)
         label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-    if details:
-        box.setDetailedText(str(details))  # always plain text
     return box
 
 
@@ -780,26 +803,54 @@ def log_answer(parent, title_text, text, answer):
                f"{said(answer, 200)}")
 
 
-def inform(parent, title_text, text, details=None, warning=False, modal=True):
+def inform(parent, title_text, text, details=None, warning=False, modal=True, details_shown=False, wait=False):
     """A message with OK; inform() returns at once - no one waits for an OK (an event loop waiting for it would hold
     back every answer given meanwhile: nested loops return last-in, first-out). MODAL: the page PARENT is on waits
     behind a veil until OK (show_veiled); not MODAL (the outcome of a finished background job): nothing is veiled,
-    the Approvals page stays usable while it is open."""
+    the Approvals page stays usable while it is open. DETAILS_SHOWN: the details are what the human has to read or
+    pass on (the words for a team's lead, a command line), open when the dialog comes up - not behind Show details….
+    WAIT: it returns once OK is pressed - only where nothing else runs yet (the app's start, before its window: it
+    would end at once otherwise)."""
     from .files import printable_text
     # (what sandbox-ai, an agent or a host wrote is in many messages: its control characters shown escaped, whoever
     # put the text together - its line breaks and tabs kept)
     text = printable_text(str(text if text is not None else "").replace("\r\n", "\n").replace("\r", "\n"))
     log_message(parent, title_text, text, details, warning)
+    if warning:
+        global LAST_WARNING
+        LAST_WARNING = (time.monotonic(), str(title_text), text)
     if AUTO_ANSWER is not None:
         SHOWN.append((title_text, text, details))
         return
     box = _box(parent, QMessageBox.Icon.Warning if warning else QMessageBox.Icon.Information, title_text, text, details)
     box.addButton(tr("OK"), QMessageBox.ButtonRole.AcceptRole)
+    if wait:
+        if details and details_shown and isinstance(box, MessageDialog):
+            box.show_details()
+        exec_dropped(box)
+        return
     (show_veiled if modal else show_modeless)(box)
+    if details and details_shown and isinstance(box, MessageDialog):
+        box.show_details()
 
 
-def warn(parent, title_text, text, details=None, modal=True):
-    inform(parent, title_text, text, details, warning=True, modal=modal)
+def warn(parent, title_text, text, details=None, modal=True, details_shown=False, wait=False):
+    inform(parent, title_text, text, details, warning=True, modal=modal, details_shown=details_shown, wait=wait)
+
+
+def question_box(parent, title_text, text, accept, destructive=False, reject=None):
+    """(box, accept button) of a question for a caller that does not wait for its answer (it acts on ACCEPT's clicked
+    signal; the emergency stop's Lift every cut): the app's message box as confirm() makes it - its text wrapped and
+    selectable, a long one in a MessageDialog - REJECT (default Cancel) its default and Escape. Shown by the caller
+    (show_modeless)."""
+    box = _box(parent, QMessageBox.Icon.Warning if destructive else QMessageBox.Icon.Question, title_text, text)
+    yes = box.addButton(accept, QMessageBox.ButtonRole.AcceptRole)
+    no = box.addButton(reject or tr("Cancel"), QMessageBox.ButtonRole.RejectRole)
+    if destructive:
+        yes.setProperty("role", "danger")
+    box.setDefaultButton(no)
+    box.setEscapeButton(no)
+    return box, yes
 
 
 # The log in a window of its own (set by the main window): Ctrl+Shift+L opens it from any dialog too.
@@ -1093,6 +1144,7 @@ def nonblocking_dialogs(platform=sys.platform):
     from PySide6.QtWidgets import QFileDialog, QInputDialog
 
     def exec_nonblocking(dialog, *args):
+        global QUESTIONS_OPEN
         log_window_shortcut(dialog)
         if isinstance(dialog, QMessageBox):  # (Qt makes every message box application modal itself)
             dialog.setWindowModality(Qt.WindowModality.NonModal)
@@ -1144,7 +1196,11 @@ def nonblocking_dialogs(platform=sys.platform):
             dialog.raise_()
             dialog.activateWindow()
             if not ended:
-                loop.exec()
+                QUESTIONS_OPEN += 1
+                try:
+                    loop.exec()
+                finally:
+                    QUESTIONS_OPEN -= 1
         finally:
             close()
             for signal, slot in ((dialog.finished, finished), (dialog.destroyed, end)):
@@ -1169,7 +1225,8 @@ def nonblocking_dialogs(platform=sys.platform):
     exec_nonblocking.__doc__ = original.__doc__
     QDialog.exec = exec_nonblocking
     # Qt's own QMessageBox.information/warning/critical/question run their box in C++ (application modal): the same
-    # box, made here and run with the exec() above.
+    # box, made here and run with the exec() above. The app calls inform/warn/confirm/choose instead
+    # (test_message_dialog's guard); a long text that reaches one of them all the same gets a MessageDialog's room.
     icons = {"information": QMessageBox.Icon.Information, "warning": QMessageBox.Icon.Warning,
              "critical": QMessageBox.Icon.Critical, "question": QMessageBox.Icon.Question}
     for name, icon in icons.items():
@@ -1178,6 +1235,8 @@ def nonblocking_dialogs(platform=sys.platform):
             if buttons is None:
                 buttons = QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No if name == "question" \
                     else QMessageBox.StandardButton.Ok
+            if long_message(text):
+                return long_static(parent, icon, title, text, buttons, defaultButton)
             box = QMessageBox(icon, title, text, buttons, parent)
             if defaultButton != QMessageBox.StandardButton.NoButton:
                 box.setDefaultButton(defaultButton)
@@ -1189,6 +1248,30 @@ def nonblocking_dialogs(platform=sys.platform):
                 return QMessageBox.StandardButton.NoButton
         setattr(QMessageBox, name, staticmethod(static))
     input_statics()
+
+
+def long_static(parent, icon, title, text, buttons, default):
+    """QMessageBox.information/warning/critical/question with a long TEXT (long_message): a MessageDialog with those
+    BUTTONS (QMessageBox.StandardButton flags), run as a message box is - the StandardButton chosen, NoButton when
+    the window was closed."""
+    box = MessageDialog(parent, icon, title, text)
+    chosen, mapping = [], {}
+    flags, standard = QMessageBox.StandardButton, QDialogButtonBox.StandardButton
+    for flag, button, accepting in ((flags.Ok, standard.Ok, True), (flags.Yes, standard.Yes, True),
+                                    (flags.No, standard.No, False), (flags.Cancel, standard.Cancel, False),
+                                    (flags.Close, standard.Close, False)):
+        if buttons & flag:
+            found = box.buttons.addButton(button)  # (Qt's own word for it, in the app's language: qtbase_LL.qm)
+            found.clicked.connect(lambda *_, f=flag, b=found, a=accepting: (chosen.append(f), box._chosen(b, a)))
+            mapping[flag] = found
+            if not accepting:
+                box.setEscapeButton(found)
+    if default in mapping:
+        box.setDefaultButton(mapping[default])
+    # (QMessageBox.exec is QDialog.exec - nonblocking_dialogs' own, which runs a MessageDialog as it runs a box)
+    QMessageBox.exec(box)
+    drop_after_exec(box)
+    return chosen[0] if chosen else QMessageBox.StandardButton.NoButton
 
 
 INT_LIMIT = 2147483647  # Qt's own defaults of QInputDialog.getInt/getDouble
@@ -1276,12 +1359,42 @@ SCREEN_MARGIN = 8
 TITLE_ROOM = 150
 
 
+# The window an action was asked in while it runs (placed_over): a dialog it opens of another window - an operator
+# window's action done by a button of the Sessions page - is placed over this one and on its screen (that window may
+# be on another monitor than the main window, or the main window in the tray).
+_placed_over = []
+
+
+@contextlib.contextmanager
+def placed_over(window):
+    """While the block runs, the dialogs opened (of whichever window) are placed over WINDOW, on its screen."""
+    _placed_over.append(weakref.ref(window))
+    try:
+        yield window
+    finally:
+        _placed_over.pop()
+
+
+def placing_over(widget):
+    """The window of placed_over that WIDGET is placed over now, or None."""
+    if not _placed_over:
+        return None
+    over = _placed_over[-1]()
+    try:
+        if over is None or not over.isVisible() or widget is over or over.isAncestorOf(widget):
+            return None
+    except RuntimeError:  # (deleted meanwhile)
+        return None
+    return over
+
+
 def screen_area(widget):
     """The free area of the screen WIDGET is shown on (the screen of the window it belongs to), less a margin and
     the window manager's title bar; None without a screen."""
     parent = widget.parentWidget()
-    screen = (parent.window().screen() if parent is not None else None) or widget.screen() or \
-        QApplication.primaryScreen()
+    over = placing_over(widget)
+    screen = (over.screen() if over is not None else None) or \
+        (parent.window().screen() if parent is not None else None) or widget.screen() or QApplication.primaryScreen()
     if screen is None:
         return None
     return screen.availableGeometry().adjusted(SCREEN_MARGIN, SCREEN_MARGIN + TITLE_BAR, -SCREEN_MARGIN,
@@ -1520,13 +1633,86 @@ def readable_buttons(dialog):
             continue
         metrics = box.fontMetrics()
         readable = READABLE_CHARS * max(1, metrics.averageCharWidth())
-        if metrics.horizontalAdvance(box.text()) <= readable:
+        if metrics.horizontalAdvance(box.text()) > readable:
+            button_lines(box, readable)
+
+
+def narrow(dialog, room):
+    """DIALOG's content made narrower where it needs more width than ROOM (pixels: the most its screen gives it) - a
+    form's long labels above their fields instead of beside them (QFormLayout.WrapLongRows), then a check box's long
+    text on lines that fit beside its form's labels. It was cut at the dialog's right edge instead (the VPN profile's
+    Tailscale options with the largest reading font). True if anything changed."""
+    from PySide6.QtWidgets import QFormLayout
+    layout = dialog.layout()
+    if layout is None:
+        return False
+    layout.activate()
+    if dialog.sizeHint().width() <= room:
+        return False
+    changed = False
+    for form in dialog.findChildren(QFormLayout):
+        if form.rowWrapPolicy() == QFormLayout.RowWrapPolicy.DontWrapRows:
+            form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+            changed = True
+    layout.activate()
+    if dialog.sizeHint().width() > room:
+        changed = flow_rows(dialog, room) or changed
+        layout.activate()
+    over = dialog.sizeHint().width() - room
+    if over > 0:
+        for box in dialog.findChildren(QAbstractButton):
+            if isinstance(box, QCheckBox) and box.isVisibleTo(dialog) and box.sizeHint().width() > over + 120:
+                before = box.text()
+                button_lines(box, box.sizeHint().width() - over - 40)
+                changed = changed or box.text() != before
+        layout.activate()
+    return changed
+
+
+def flow_rows(dialog, room):
+    """The rows of DIALOG (a QHBoxLayout of buttons and fields, in a box layout) wider than ROOM: their widgets in a
+    row that wraps instead (FlowLayout) - a row of seven German buttons with the largest reading font was wider than
+    the screen, and the dialog, held at the screen's width, cut them. True if any was."""
+    from PySide6.QtWidgets import QBoxLayout
+    changed = False
+    margins = dialog.layout().contentsMargins()
+    for row in dialog.findChildren(QHBoxLayout):
+        holder = row.parent()
+        if not isinstance(holder, QBoxLayout) or holder.indexOf(row) < 0 or \
+                row.sizeHint().width() <= room - margins.left() - margins.right():
             continue
-        whole = box.text()
-        box.setProperty("wholeText", whole)
-        if not box.accessibleName():
-            box.setAccessibleName(whole.replace("&&", "\0").replace("&", "").replace("\0", "&"))
-        box.setText(wrapped_lines(whole, metrics, readable))
+        items = [row.itemAt(i) for i in range(row.count())]
+        if any(item.layout() is not None for item in items):
+            continue  # (a row of rows: left as it is)
+        index = holder.indexOf(row)
+        box = QWidget()
+        box.setObjectName("flowedRow")
+        flow = FlowLayout(box)
+        for item in items:
+            if item.widget() is not None:
+                flow.addWidget(item.widget())  # (taken from the row, shown or hidden as it was)
+        while row.count():
+            row.takeAt(0)
+        holder.removeItem(row)
+        row.deleteLater()
+        holder.insertWidget(index, box)
+        changed = True
+    if changed:
+        wide_fields(dialog)  # (a field that shared its row stands alone on a line of its own now: 40 characters)
+    return changed
+
+
+def button_lines(box, width):
+    """BOX (a check box or radio button) with its text on lines of at most about WIDTH pixels; its one-line text stays
+    its accessible name and its property "wholeText"."""
+    whole = box.property("wholeText") or box.text()
+    if getattr(box, "wraps", False) or "\n" in whole:
+        return
+    box.setProperty("wholeText", whole)
+    if not box.accessibleName():
+        box.setAccessibleName(whole.replace("&&", "\0").replace("&", "").replace("\0", "&"))
+    metrics = box.fontMetrics()
+    box.setText(wrapped_lines(whole, metrics, max(width, 12 * max(1, metrics.averageCharWidth()))))
 
 
 def shares_row(field):
@@ -1662,11 +1848,15 @@ def fit_size(dialog):
     layout = dialog.layout()
     if layout is not None:
         layout.activate()
+    if limit is not None:
+        narrow(dialog, limit[0])
     hint = dialog.sizeHint().expandedTo(dialog.minimumSizeHint())
     # The size its code gave it is kept (it may be larger than its hint: a list's room); the one Qt gave it before
     # the texts above were wrapped is not (a long line made an input dialog as wide as the screen).
     given = QWidget.size(dialog) if dialog.testAttribute(Qt.WidgetAttribute.WA_Resized) else QSize(0, 0)
     given = window_share_size(dialog) or given  # (as large as the window it is opened from: as_large_as_window)
+    if not isinstance(dialog.property("ruleGiven"), QSize):  # (refit sizes it from the same base later)
+        dialog.setProperty("ruleGiven", QSize(given))
     # (its title too: an input dialog's layout sets its minimum size from its contents when it is activated, so the
     # minimum make_readable gave it for its title was gone - "Hardware-Limits von NAME" was cut in its title bar)
     width = max(given.width(), hint.width(), min(max(least_width(dialog), title_width(dialog)), dialog.maximumWidth()))
@@ -1705,7 +1895,7 @@ def anchor_of(window):
     """The window WINDOW is placed over: the window of its parent, else the app's active window (the one it was
     opened from); None."""
     parent = window.parentWidget()
-    anchor = parent.window() if parent is not None else QApplication.activeWindow()
+    anchor = placing_over(window) or (parent.window() if parent is not None else QApplication.activeWindow())
     if anchor is window or anchor is None or not anchor.isVisible():
         return None
     return anchor
@@ -1752,7 +1942,10 @@ def place(window):
             size = kept.size().expandedTo(window.minimumSizeHint()).expandedTo(window.minimumSize())
             size = QSize(min(size.width(), limit[0], window.maximumWidth()),
                          min(size.height(), limit[1], window.maximumHeight()))
-            if not isinstance(window, QMessageBox) and size != QWidget.size(window):
+            own = QWidget.size(window)
+            if abs(size.width() - own.width()) > MOVED or abs(size.height() - own.height()) > MOVED:
+                window.setProperty("humanSize", QSize(size))  # (refit keeps it where it is larger than needed)
+            if not isinstance(window, QMessageBox) and size != own:
                 window.resize(size)
             point = inside(area, kept.topLeft(), QWidget.size(window))
         else:
@@ -1835,6 +2028,7 @@ def within_limit(dialog):
         need = max(need, layout.totalHeightForWidth(min(size.width(), limit[0])))
     if need > limit[1] and scroll_contents(dialog):
         dialog.layout().activate()
+        follow_content(dialog)
     if dialog.minimumWidth() > limit[0]:
         dialog.setMinimumWidth(limit[0])
     if dialog.minimumHeight() > limit[1]:
@@ -1853,6 +2047,252 @@ def after_shown(dialog):
         placed = dialog.property("placedAt")
         if isinstance(placed, QRect) and placed.topLeft() == dialog.pos() and placed.size() != QWidget.size(dialog):
             place(dialog)
+        # (and as it is laid out now, at its final width and in its theme: what fit_size measured before it was
+        # shown can be more than it needs - the team's start opened as high as the screen, scrolling, for 560 px)
+        refit(dialog)
+    except RuntimeError:  # (deleted meanwhile)
+        pass
+
+
+# (not its paint: a label measured as it is first drawn - scrolled into view - moved what lies below it then; a text
+# set later is measured by its dialog's refit, or the panel's fit_labels)
+LABEL_EVENTS = (QEvent.Type.Resize, QEvent.Type.Show, QEvent.Type.FontChange)
+
+
+class LabelFollower(QObject):
+    """Keeps the word-wrapped labels it watches (an event filter on each of them alone) as high as their text needs
+    at their width (form_label_height) - where no dialog holds them: the Board's properties."""
+
+    def eventFilter(self, watched, event):  # noqa: N802
+        if event.type() in LABEL_EVENTS and isinstance(watched, QLabel):
+            form_label_height(watched)
+        return False
+
+
+class LayoutWatch(QObject):
+    """Calls back once (in the next turn of the event loop) whenever the layout of the widget it watches asks to be
+    laid out again - an event filter on that widget alone."""
+
+    def __init__(self, widget, callback):
+        super().__init__(widget)
+        self.callback, self.pending = callback, False
+        widget.installEventFilter(self)
+
+    def eventFilter(self, watched, event):  # noqa: N802
+        if event.type() == QEvent.Type.LayoutRequest and not self.pending:
+            self.pending = True
+            QTimer.singleShot(0, self, self.run)
+        return False
+
+    def run(self):
+        self.pending = False
+        self.callback()
+
+
+def on_layout_change(widget, callback):
+    """CALLBACK() after each change of what WIDGET shows that asks for a new layout (rows made, shown or hidden, a text
+    read in the background): a panel sized to its content follows it (the Board's properties)."""
+    return LayoutWatch(widget, callback)
+
+
+def fit_labels(holder):
+    """The word-wrapped labels of HOLDER (the contents of a panel's scrolled area, not a dialog: a dialog does this
+    itself, follow_content) kept as high as their text needs. Again after new rows or texts: each measured anew."""
+    follower = holder.findChild(LabelFollower, None, Qt.FindChildOption.FindDirectChildrenOnly)
+    if follower is None:
+        follower = LabelFollower(holder)
+    for label in holder.findChildren(QLabel):  # (HOLDER is the contents of a scrolled area: all of them)
+        if label.wordWrap() and not label.property("followed"):
+            label.setProperty("followed", True)
+            label.installEventFilter(follower)
+        if label.wordWrap():
+            form_label_height(label)  # (a text set since: measured again)
+
+
+class ContentFollower(QObject):
+    """Watches its dialog (an event filter on that dialog alone, never the app's): when what it shows changes after it
+    was shown - Advanced options opened or folded, another entry of a drop-down that shows other fields, a row or a
+    text shown - refit sizes and places it again (todos 2026-11-26: "wenn man erweiterte optionen angibt, oder was per
+    dropdown, stimmt oft die größe und dann die darstellung vom text nicht")."""
+
+    def __init__(self, dialog):
+        super().__init__(dialog)
+        self.pending = False
+
+    def eventFilter(self, watched, event):  # noqa: N802
+        kind = event.type()
+        dialog = self.parent()
+        if kind == QEvent.Type.LayoutRequest and not self.pending and dialog.isVisible() and \
+                dialog.property("placedAt") is not None:
+            self.pending = True
+            QTimer.singleShot(0, self, self.run)
+        elif watched is not dialog and isinstance(watched, QLabel):
+            if kind in LABEL_EVENTS:
+                form_label_height(watched)
+        elif kind == QEvent.Type.Resize and event.spontaneous() and watched is dialog:  # (the human sized it)
+            placed = watched.property("placedAt")
+            if isinstance(placed, QRect) and (abs(event.size().width() - placed.width()) > MOVED or
+                                              abs(event.size().height() - placed.height()) > MOVED):
+                watched.setProperty("humanSize", QSize(event.size()))
+        return False
+
+    def run(self):
+        self.pending = False
+        follow_content(self.parent())  # (what was made since: a scrolled area's new rows, their labels)
+        refit(self.parent())
+
+
+def follow_content(dialog):
+    """DIALOG (being shown) sized and placed again whenever its content changes (ContentFollower) - also the contents
+    of its scrolled areas (a change there reaches the dialog's layout no more), and its wrapped labels in forms and
+    scrolled areas kept as high as their text needs (form_label_height). Once for each."""
+    follower = dialog.findChild(ContentFollower, None, Qt.FindChildOption.FindDirectChildrenOnly)
+    if follower is None:
+        follower = ContentFollower(dialog)
+        dialog.installEventFilter(follower)
+    for area in dialog.findChildren(QScrollArea):  # (scroll_contents' area, a list of cards, a tab that scrolls)
+        inner = area.widget()
+        if inner is not None and not inner.property("followed"):
+            inner.setProperty("followed", True)
+            inner.installEventFilter(follower)
+    for label in form_labels(dialog):
+        if not label.property("followed"):
+            label.setProperty("followed", True)
+            label.installEventFilter(follower)
+        form_label_height(label)  # (a text set since - its layout asked again, refit runs this: measured again)
+
+
+def form_labels(dialog):
+    """The word-wrapped labels in the forms (QFormLayout) of DIALOG - a row's label, or a label alone in its row - and
+    in its scrolled areas (a scroll area gives its contents the room it has, not what wrapped lines need)."""
+    from PySide6.QtWidgets import QFormLayout
+    found = []
+    for area in dialog.findChildren(QScrollArea):
+        inner = area.widget()
+        if inner is not None and not isinstance(area, QAbstractItemView):
+            found += [label for label in inner.findChildren(QLabel) if label.wordWrap() and label not in found]
+    for form in dialog.findChildren(QFormLayout):
+        for row in range(form.rowCount()):
+            for role in (QFormLayout.ItemRole.LabelRole, QFormLayout.ItemRole.FieldRole,
+                         QFormLayout.ItemRole.SpanningRole):
+                item = form.itemAt(row, role)
+                widget = item.widget() if item is not None else None
+                if isinstance(widget, QLabel) and widget.wordWrap() and widget not in found:
+                    found.append(widget)
+    return found
+
+
+def form_label_height(label):
+    """LABEL (word-wrapped, in a form or a scrolled area) at least as high as its text needs at its width: QFormLayout
+    gives a label of its own row, or a row's long label above its field, the height of its size hint, and its last
+    lines were cut (Settings: a font's note under its drop-down, a long label in the larger fonts; the preset
+    gallery's description)."""
+    try:
+        if not label.isVisible() or label.width() < 50:
+            return  # (laid out yet: a hidden label's width is not its row's)
+        key = (label.text(), label.width(), label.font().key())
+        if label.property("heightFor") == repr(key):
+            return  # (measured for this text at this width: a paint, a resize to the same width)
+        label.setProperty("heightFor", repr(key))
+        old = label.minimumHeight()
+        if old:
+            label.setMinimumHeight(0)  # (QLabel's heightForWidth is never below its minimum height)
+        need = label.heightForWidth(label.width()) if label.text() else 0
+        label.setMinimumHeight(max(0, need))
+    except RuntimeError:  # (deleted meanwhile)
+        pass
+
+
+def scrolled_need(dialog, width=None):
+    """(width, height) DIALOG needs (at WIDTH) to show whole the contents that scroll_contents put in a scroll area
+    when they once needed more than its screen has - the scroll area's own size hint is far less than its contents
+    (refit shrank a dialog to it and its contents scrolled on a screen with room); (0, 0) without that area."""
+    area = dialog.findChild(QScrollArea, "dialogScroll")
+    inner = area.widget() if area is not None else None
+    if inner is None or inner.layout() is None or dialog.layout() is None:
+        return 0, 0
+    outer = dialog.layout().contentsMargins()
+    frame = 2 * area.frameWidth()
+    content = inner.layout()
+    content.activate()
+    hint = content.totalSizeHint().expandedTo(content.totalMinimumSize())
+    rows = dialog.layout()
+    others = [rows.itemAt(i) for i in range(rows.count()) if rows.itemAt(i).widget() is not area]
+    wide = max([hint.width() + frame] + [item.sizeHint().width() for item in others if not item.isEmpty()]) + \
+        outer.left() + outer.right()
+    if width is None:
+        return wide, 0
+    inner_width = max(1, width - outer.left() - outer.right() - frame)
+    high = content.totalHeightForWidth(inner_width) if content.hasHeightForWidth() else hint.height()
+    high = max(high, content.totalMinimumSize().height())
+    rest = needed_height(dialog, width) - area.sizeHint().height()  # (the buttons below it, the margins)
+    return wide, rest + high + frame
+
+
+def refit(dialog):
+    """DIALOG (shown) after its content changed: as large as it needs now by the rule of fit_size (its title, its least
+    width, its wrapping texts at its width, at most SCREEN_SHARE of its screen; beyond that its content scrolls) - so it
+    grows when more is shown and shrinks back when that is folded again. A size the human gave it (humanSize) is kept
+    where it is larger than the content needs, and a wizard only grows (its window does not jump at every page).
+    Placed again by the rule (centred over its window) unless the human moved it; inside the screen either way."""
+    from PySide6.QtWidgets import QWizard
+    try:
+        layout = dialog.layout()
+        placed = dialog.property("placedAt")
+        if isinstance(dialog, QMessageBox) or not dialog.isVisible() or not isinstance(placed, QRect):
+            return
+        readable_labels(dialog)  # (a text set since it was shown - a note for the kind chosen - wraps as the first)
+        if layout is not None:
+            layout.activate()
+        limit = screen_limit(dialog)
+        if limit is not None:
+            narrow(dialog, limit[0])
+        size = QWidget.size(dialog)
+        given = dialog.property("ruleGiven")
+        given = window_share_size(dialog) or (given if isinstance(given, QSize) else QSize(0, 0))
+        hint = dialog.sizeHint().expandedTo(dialog.minimumSizeHint())
+        least = min(max(least_width(dialog), title_width(dialog)), dialog.maximumWidth())
+        # (contents that scroll: what they need, not their scroll area's hint - which counts a scroll bar)
+        width = max(given.width(), scrolled_need(dialog)[0] or hint.width(), least)
+        if limit is not None:
+            width = min(width, limit[0])
+        own = size if isinstance(dialog, QWizard) else dialog.property("humanSize")
+        if isinstance(own, QSize):
+            width = max(width, own.width())
+        height = max(given.height(), scrolled_need(dialog, width)[1] or needed_height(dialog, width))
+        if isinstance(own, QSize):
+            height = max(height, own.height())
+        if limit is not None and height > limit[1]:
+            if layout is not None:
+                need = max(layout.totalMinimumSize().height(),
+                           layout.totalHeightForWidth(width) if layout.hasHeightForWidth() else 0)
+                if need > limit[1] and scroll_contents(dialog):
+                    dialog.layout().activate()
+                    follow_content(dialog)
+                wide = scrolled_need(dialog)[0]
+                if wide:  # (its contents scroll: room for the scroll bar beside them)
+                    bar = dialog.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent, None, dialog)
+                    width = max(width, min(limit[0], wide + bar))
+            height = limit[1]
+        if limit is not None:
+            width = min(width, limit[0])
+            if dialog.minimumWidth() > limit[0]:
+                dialog.setMinimumWidth(limit[0])
+            if dialog.minimumHeight() > limit[1]:
+                dialog.setMinimumHeight(limit[1])
+        width, height = min(width, dialog.maximumWidth()), min(height, dialog.maximumHeight())
+        if (width, height) != (size.width(), size.height()):
+            dialog.resize(width, height)
+        # (moved by the human now, or opened where they left one of its kind (PLACES): it stays there)
+        moved = (dialog.pos() - placed.topLeft()).manhattanLength() > MOVED or place_key(dialog) in PLACES
+        if not moved:
+            place(dialog)
+        else:
+            area = screen_area(dialog)
+            point = inside(area, dialog.pos(), QWidget.size(dialog)) if area is not None else dialog.pos()
+            if point != dialog.pos():
+                dialog.move(point)
+            dialog.setProperty("placedAt", QRect(placed.topLeft(), QWidget.size(dialog)))  # (still moved: kept so)
     except RuntimeError:  # (deleted meanwhile)
         pass
 
@@ -1909,6 +2349,7 @@ def fitting_dialogs():
                 place(dialog)
                 if not isinstance(dialog, Box):  # (a message box sizes itself)
                     QTimer.singleShot(0, lambda d=dialog: after_shown(d))
+                    follow_content(dialog)  # (and again whenever what it shows changes)
             return result
         show_event.fits = True
         cls.showEvent = show_event
@@ -2064,11 +2505,29 @@ def accept_license(parent, what, terms=None, text=None):
     accepted by Enter or by "Fix all"."""
     said = text or tr("{by} publishes it under the {title} ({url}), which forbids passing it on.", by=terms["by"],
                       title=terms["title"], url=terms["url"])
-    return choose(parent, tr("License"), tr(
+    return choose(parent, tr("Licence"), tr(
         "{what} is built on this machine from its publisher's downloads. {said}\n\nsandbox-ai ships nothing of it: "
         "each file is fetched from its publisher, checked against sandbox-ai's signed pins and kept on this "
-        "machine.\n\nDo you accept that license?", what=what, said=said),
+        "machine.\n\nDo you accept that licence?", what=what, said=said),
         [("accept", tr("Accept"))], cancel=tr("Do not accept")) == "accept"
+
+
+def accept_terms(parent, what, terms, building=""):
+    """True when the human accepts the license TERMS of the MCP server WHAT - an entry's "terms" as `mcp catalog --json`
+    and `mcp add --build-plan` say them ({"name", "url", "file", "summary", "kept_in"}): the key sentences, where the
+    full text is, and that the acceptance is kept once for the user (not per start). BUILDING: what is built when
+    they are accepted (the commit, the source archive: a build is asked in the same breath). Accept or Cancel,
+    Cancel the default: a license is never accepted by Enter, by "Fix all" or by a start."""
+    full = terms["url"] + (f" ({terms['file']} in the server's source)" if terms.get("file") else "")
+    where = terms.get("kept_in") or "~/.config/sandbox-ai/mcp-terms.json"
+    return choose(parent, tr("Licence terms of {what}", what=what), tr(
+        "{what} is under the {name}.\n\n{summary}\n\nThe full text: {full}\n\n{building}Accept these terms? Your "
+        "acceptance is kept once for your user in {where} (not per start); with it the server is built on this "
+        "machine and given the variable {variable}={value}. Cancel builds and adds nothing.", what=what,
+        name=terms["name"], summary=terms["summary"], full=full, where=where,
+        building=(building + "\n\n") if building else "", variable=terms.get("accept_env") or "",
+        value=terms.get("accept_value") or "1"),
+        [("accept", tr("Accept"))], cancel=tr("Cancel")) == "accept"
 
 
 def choose(parent, title_text, text, choices, cancel=None, destructive=()):
@@ -2096,11 +2555,20 @@ def choose(parent, title_text, text, choices, cancel=None, destructive=()):
     return chosen[0] if chosen else None
 
 
-def ask_first(parent, action, title_text, text, accept, detail=None, details=None, reject=None):
+def ask_first(parent, action, title_text, text, accept, detail=None, details=None, reject=None, keep=None):
     """The app's one confirmation policy: True when ACTION (a key of backend.NEEDS_CONFIRM or APP_NEEDS_CONFIRM) may
     go ahead - at once when backend.needs_confirm(ACTION, DETAIL) says it needs no confirmation, else only when the
-    human chose ACCEPT in a destructive confirmation (Cancel the default)."""
+    human chose ACCEPT in a destructive confirmation (Cancel the default). KEEP (a stop: {(host, name): listing} of
+    stop_keep.read_lists): where a host asks what of a run to save into its project file, the question shows that list
+    with a tick per item instead (Stop and save, Stop without saving, Cancel; asked whatever DETAIL says) and returns
+    a stop_keep.StopAnswer (true) or False."""
     from . import backend  # here: backend never imports Qt, and the widgets need no backend otherwise
+    if keep:
+        from . import stop_keep
+        lists = stop_keep.asking(keep)
+        text = "\n\n".join([str(text), *stop_keep.unsavable(keep)])
+        if lists:
+            return stop_keep.ask(parent, title_text, text, lists)
     if backend.needs_confirm(action, detail) is None:
         applog.log("INFO", where_of(parent), f"{said(title_text, 200)}: goes ahead without a question (the setting "
                                              f"of {action} needs none)")
@@ -2931,6 +3399,28 @@ def arguments_text(function, args, limit=200):
     return applog.argv_text(shown, limit)
 
 
+# A read of a start that ended between the list and the question ("NAME is stopped: its devices are listed while it
+# runs ...", "NAME does not run now (...)": sandbox-ai net.NotRunning) is no failure: it stopped meanwhile.
+STOPPED_MEANWHILE = re.compile(r"\bis stopped: |\bdoes not run now \(")
+# Called on the GUI thread when a call found its start stopped meanwhile: the list is read again (the Sandboxes page
+# registers its stopped_meanwhile through on_stopped_meanwhile). A page is held weakly (weakref.WeakMethod): a module
+# list that held the page - and through it its window's backend - kept every closed window alive.
+stopped_meanwhile_hooks = []
+
+
+def on_stopped_meanwhile(method):
+    """Call the bound METHOD (a page's) when a call found its start stopped meanwhile, for as long as its object lives:
+    held weakly, never keeping a closed window's page or backend alive; a dead one is dropped at the next call."""
+    import weakref
+    stopped_meanwhile_hooks.append(weakref.WeakMethod(method))
+
+
+def stopped_meanwhile(error):
+    """ERROR (a background call's) says that the start it asked about is stopped now (STOPPED_MEANWHILE)."""
+    return error is not None and not isinstance(error, TimeoutError) and bool(
+        STOPPED_MEANWHILE.search(applog.error_text(error)))
+
+
 def ended_log(what, work, seconds, error, timed_out=False):
     """The end of a background call in the log: work (a human's action) at INFO; a read at DEBUG, its failure at INFO
     once per change of the error (a poll that fails every few seconds is said once, then at DEBUG). TIMED_OUT: its
@@ -2939,6 +3429,22 @@ def ended_log(what, work, seconds, error, timed_out=False):
     late = " (late: its caller had a timeout already, the result is dropped)" if timed_out else ""
     if error is None:
         applog.log("INFO" if work or timed_out else "DEBUG", "background", f"done in {took}: {what}{late}")
+        return
+    if stopped_meanwhile(error):
+        # What it is: the start ended meanwhile - said at INFO, and the list is read again (never "failed ...").
+        applog.log("INFO", "background", f"it stopped meanwhile ({took}): {what}: {applog.error_text(error)}")
+        for hook in list(stopped_meanwhile_hooks):
+            call = hook() if isinstance(hook, weakref.WeakMethod) else hook  # (a test's plain function: as it is)
+            if call is None:  # its page is gone: so is the hook
+                with contextlib.suppress(ValueError):
+                    stopped_meanwhile_hooks.remove(hook)
+                continue
+            try:
+                call()
+            except Exception as exc:  # noqa: BLE001 - a page that is gone: its hook goes too
+                with contextlib.suppress(ValueError):
+                    stopped_meanwhile_hooks.remove(hook)
+                applog.log("DEBUG", "background", f"a refresh after a stop meanwhile was dropped: {exc}")
         return
     said = f"failed after {took}: {what}: {applog.error_text(error)}{late}"
     if work:
@@ -3091,31 +3597,63 @@ def set_row_heading(combo, row):
 
 class MenuGroup:
     """A submenu of a context menu (context_menu): TITLE, opened by pointing at it, with ENTRIES (context_menu's
-    kinds). Left out when none of its entries is shown."""
+    kinds). Left out when none of its entries is shown. LATER(fill): for entries still being read - called once the
+    submenu is made, with fill(ENTRIES), which puts those entries in place of the ones there while the menu is open
+    (and does nothing once it is gone): what is read in the background shows where the human looks (user 2026-11-29:
+    the File manager's "Reading its folders…" never changed while it was open)."""
 
-    def __init__(self, title, entries):
-        self.title, self.entries = title, list(entries)
+    def __init__(self, title, entries, later=None):
+        self.title, self.entries, self.later = title, list(entries), later
 
 
-def context_menu(parent, entries, owner=None):
+def context_menu(parent, entries, owner=None, into=None):
     """The QMenu of ENTRIES, in their order: a button (a QPushButton or QToolButton: an entry with its text, enabled
     state and tooltip - the reason it is disabled -, chosen: clicked; a button with a menu: that menu's entries; a
     hidden button is left out), a QAction or a QMenu (as they are), a MenuGroup (a submenu of its entries, left out
-    when it has none), (text, enabled, why, callback) (a TEXT entry, WHY its tooltip while disabled), None (a
+    when it has none), (text, enabled, why, callback[, tip]) (a TEXT entry, WHY its tooltip while disabled, TIP while
+    enabled), None (a
     separator; never two, never first or last). OWNER: the menu's parent (a submenu's: the menu it is in, so it goes
     with it); PARENT decides which buttons are shown.
     Its own actions and submenus are made here (QAction(text, menu), QMenu(title, menu)) and then added: no method
-    runs on what addAction/addMenu hand back, which Shiboken could give as a stale wrapper of another type."""
-    menu = QMenu(owner if owner is not None else parent)
+    runs on what addAction/addMenu hand back, which Shiboken could give as a stale wrapper of another type.
+    PARENT.menu_subject() (optional): what the entries act on now (the question selected); an entry chosen when it is
+    no longer what it was as the menu opened (the list changed under the open menu) does nothing but
+    PARENT.menu_subject_changed() - a menu opened for one question never answers another. INTO: a menu made before
+    that gets the entries (a MenuGroup's fill)."""
+    menu = into if into is not None else QMenu(owner if owner is not None else parent)
     menu.setToolTipsVisible(True)
     pending = False
+    subject_of = getattr(parent, "menu_subject", None)
+    subject = subject_of() if callable(subject_of) else None
+
+    def guarded(callback):
+        if not callable(subject_of):
+            return callback
+
+        def run(*_):
+            if subject_of() != subject:
+                changed = getattr(parent, "menu_subject_changed", None)
+                if callable(changed):
+                    changed()
+                return
+            callback()
+        return run
 
     def submenu(title, enabled, actions):
         sub = QMenu(title, menu)
         sub.setToolTipsVisible(True)
         sub.setEnabled(enabled)
         for action in actions:
-            sub.addAction(action)
+            if callable(subject_of) and not action.isSeparator() and action.menu() is None:
+                # (its own action in place of the button's: the subject is checked before the button's runs)
+                proxy = QAction(action.text(), sub)
+                proxy.setEnabled(action.isEnabled())
+                tip = action.toolTip()  # (the button's own, escaped where it was set: copied, never made here)
+                proxy.setToolTip(tip)
+                proxy.triggered.connect(guarded(lambda _=False, a=action: a.trigger()))
+                sub.addAction(proxy)
+            else:
+                sub.addAction(action)
         menu.addMenu(sub)
 
     def own_action(text, enabled, tip, triggered, icon=None):
@@ -3126,7 +3664,7 @@ def context_menu(parent, entries, owner=None):
         if tip:
             action.setToolTip(tip)
         if triggered is not None:
-            action.triggered.connect(triggered)
+            action.triggered.connect(guarded(triggered))
         menu.addAction(action)
 
     for entry in entries:
@@ -3147,6 +3685,8 @@ def context_menu(parent, entries, owner=None):
                 pending = False
             sub.setTitle(entry.title)  # (a menu made here, never one handed back by addMenu)
             menu.addMenu(sub)
+            if entry.later is not None:
+                entry.later(lambda fresh, sub=sub: refill(parent, sub, fresh))
             continue
         if pending:
             separator = QAction(menu)
@@ -3161,8 +3701,9 @@ def context_menu(parent, entries, owner=None):
         elif isinstance(entry, QAction):
             menu.addAction(entry)
         elif isinstance(entry, tuple):
-            text, enabled, why, callback = (tuple(entry) + (None, None, None))[:4]
-            own_action(str(text), bool(enabled), safe_tooltip(why) if why and not enabled else "",
+            text, enabled, why, callback, tip = (tuple(entry) + (None, None, None, None))[:5]
+            own_action(str(text), bool(enabled), safe_tooltip(why) if why and not enabled else
+                       safe_tooltip(tip) if tip and enabled else "",
                        None if callback is None else (lambda _=False, f=callback: f()))
         elif isinstance(entry, QAbstractButton) and entry.menu() is not None and not entry.menu().isEmpty():
             submenu(button_text(entry), entry.isEnabled(), entry.menu().actions())
@@ -3171,6 +3712,18 @@ def context_menu(parent, entries, owner=None):
             own_action(button_text(entry), entry.isEnabled(), entry.toolTip(), lambda _=False, b=entry: b.click(),
                        icon=None if entry.icon().isNull() else entry.icon())
     return menu
+
+
+def refill(parent, menu, entries):
+    """MENU (a MenuGroup's submenu, still open or not) with ENTRIES in place of its own; nothing once it is gone."""
+    from shiboken6 import isValid
+    if not isValid(menu):
+        return
+    for action in menu.actions():
+        menu.removeAction(action)
+        if action.parent() is menu:
+            action.deleteLater()
+    context_menu(parent, entries, into=menu)
 
 
 def menu_entries(menu):
@@ -3555,6 +4108,7 @@ class _Row:
         self.values, self.color, self.tip, self.icon, self.sort, self.index = values, color, tip, icon, sort, index
 
 
+ROW_FLAGS = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
 LAYOUT_SIGNATURE = ("QList<QPersistentModelIndex>", "QAbstractItemModel::LayoutChangeHint")  # (a layout signal's hint)
 
 
@@ -3595,7 +4149,7 @@ class RowModel(QAbstractTableModel):
         return True
 
     def flags(self, index):
-        return Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+        return ROW_FLAGS  # (a constant: the enum's "|" costs microseconds, and Qt asks for every row it sorts or selects)
 
     def text(self, row, column):
         value = row.values[column] if column < len(row.values) else None
@@ -3655,7 +4209,7 @@ class RowModel(QAbstractTableModel):
 
         def key(row):
             value = self.sort_value(row, column)
-            return (0, value, "") if isinstance(value, (int, float)) else (1, 0, str(value))
+            return (0, value, "") if isinstance(value, (int, float)) else (1, 0, text_order(value))
         return sorted(rows, key=key, reverse=order == Qt.SortOrder.DescendingOrder)
 
     def sort(self, column, order=Qt.SortOrder.AscendingOrder):
@@ -3676,7 +4230,8 @@ class RowModel(QAbstractTableModel):
         new = []
         for index in old:
             position = where.get(id(before[index.row()])) if 0 <= index.row() < len(before) else None
-            new.append(self.index(position, index.column()) if position is not None else QModelIndex())
+            # (createIndex: index() asks the Python rowCount and columnCount for every one of a selection's cells)
+            new.append(self.createIndex(position, index.column()) if position is not None else QModelIndex())
         self.changePersistentIndexList(old, new)
 
     def remove_where(self, gone):
@@ -3765,20 +4320,49 @@ class ModelTable(QTableView):
             super().setSortingEnabled(enabled)
 
 
+_collators = {}
+
+
+def collator():
+    """A QCollator of the language the app is shown in (ICU on Linux, the system's on macOS), letter case ignored:
+    the order of a table's text column when the human sorts it - Polish ą after a and ł after l (not after z, as
+    their code points), Finnish å ä ö after z, German ä beside a. One per language, made once."""
+    code = i18n.language()
+    if code not in _collators:
+        from PySide6.QtCore import QCollator, QLocale
+        made = QCollator(QLocale({"en": "en_US", "de": "de_DE", "pl": "pl_PL", "fi": "fi_FI"}.get(code, "en_US")))
+        made.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        _collators[code] = made
+    return _collators[code]
+
+
+def text_order(text):
+    """The key TEXT sorts by in a table: the language's alphabet (collator)."""
+    return collator().sortKey(str(text))
+
+
 class SortItem(QTableWidgetItem):
-    """A cell that sorts by its SORT_ROLE value (numbers as numbers, times as times)."""
+    """A cell that sorts by its SORT_ROLE value (numbers as numbers, times as times, texts in the language's alphabet:
+    collator)."""
 
     def __lt__(self, other):
         # Never super().__lt__(): PySide6 6.12 dispatches that back into this override - endless recursion while a
         # sorted table re-sorts (the user's log 2026-11-22, the Approvals page every second). Without comparable
         # sort values the texts are compared, as QTableWidgetItem's own operator< does.
         mine, theirs = self.data(SORT_ROLE), other.data(SORT_ROLE)
+        if (mine is None) != (theirs is None) and isinstance(mine if theirs is None else theirs, (int, float)):
+            # A number before a cell without a sort value ("?", "-"), as a ModelTable sorts (RowModel.ordered):
+            # by their texts the language's alphabet put "?" before the digits - the unknown first, and a sorted
+            # column's rows moved under a page that sets its cells row by row.
+            return theirs is None
+        if isinstance(mine, str) and isinstance(theirs, str):
+            return collator().compare(mine, theirs) < 0
         if mine is not None and theirs is not None:
             try:
                 return bool(mine < theirs)
             except TypeError:
                 pass
-        return self.text() < other.text()
+        return collator().compare(self.text(), other.text()) < 0
 
 
 def table(headers, multi=False, stretch=None, numeric=(), sortable=True, compact=(), many=False, view=None):
@@ -3853,6 +4437,10 @@ def fill(widget, rows, colors=None, tooltips=None, icons=None, sort=None, keys=N
 def _set_row(widget, r, index, row, color=None, tip=None, icon=None, sort=None):
     """The cells of the visual row R from ROW; INDEX: its index in widget.row_keys."""
     numeric = getattr(widget, "numeric", set())
+    stretch = getattr(widget, "stretch", None)
+    # (once for the row: the colour of the theme is looked up and made into a QColor per cell it was asked for, ~15 % of
+    # filling a table of 450 rows)
+    foreground = QColor(theme.color(color)) if color else None
     for c, value in enumerate(row):
         raw = value
         if c in numeric and isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -3864,10 +4452,10 @@ def _set_row(widget, r, index, row, color=None, tip=None, icon=None, sort=None):
                      (sort[c] if sort and c < len(sort) and sort[c] is not None else text.lower()))
         if c in numeric:
             item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        if len(text) > CELL_LIMIT or c == getattr(widget, "stretch", None) or tip:
+        if len(text) > CELL_LIMIT or c == stretch or tip:
             item.setToolTip(safe_tooltip(tip if tip and c == 0 else text))
-        if color:
-            item.setForeground(QColor(theme.color(color)))
+        if foreground is not None:
+            item.setForeground(foreground)
         if c == 0 and icon:
             item.setIcon(theme.dot(icon))
         if c == 0:
@@ -4298,6 +4886,15 @@ def name_views(root):
             view.setAccessibleName(heading.replace("&", ""))
 
 
+def keep_room(widget):
+    """WIDGET keeps its room while hidden (a line shown only sometimes): what is below it never moves when it comes
+    and goes. Returns it."""
+    policy = widget.sizePolicy()
+    policy.setRetainSizeWhenHidden(True)
+    widget.setSizePolicy(policy)
+    return widget
+
+
 def flow(*widgets):
     holder = QWidget()
     layout = FlowLayout(holder)
@@ -4632,6 +5229,14 @@ class ArrowTabBar(QTabBar):
     def minimumTabSizeHint(self, index):  # noqa: N802
         return self.tabSizeHint(index)  # (never shrunk further: the row scrolls instead)
 
+    whole = False  # (whole_tabs: every tab shown - the bar is at least as wide as its tabs need)
+
+    def minimumSizeHint(self):  # noqa: N802
+        hint = super().minimumSizeHint()
+        if self.whole and self.count():
+            hint.setWidth(max(hint.width(), sum(self.tabSizeHint(i).width() for i in range(self.count()))))
+        return hint
+
     def tabLayoutChange(self):  # noqa: N802
         super().tabLayoutChange()
         self.arrows.place()
@@ -4692,6 +5297,57 @@ def arrow_tabs(tabs):
     tabs.setTabBar(bar)
     tabs.installEventFilter(bar)
     return bar
+
+
+def whole_tabs(tabs):
+    """TABS (a QTabWidget with an ArrowTabBar) never scrolls its few tabs: its least width is what their titles need
+    in the language and font shown (a splitter or a row gives it that room, the page scrolls sideways before its tabs
+    do). For a row of a few short tabs only: a long row scrolls with its arrows."""
+    bar = tabs.tabBar()
+    if isinstance(bar, ArrowTabBar):
+        bar.whole = True
+        bar.updateGeometry()
+        tabs.updateGeometry()
+    return tabs
+
+
+def mnemonic(text):
+    """The letter after the single & of TEXT (its Alt key: "&File" - F), lower case; None without one ("&&" is an &)."""
+    match = re.search(r"(?<!&)&([^&\s])", str(text).replace("&&", "\0\0"))
+    return match.group(1).casefold() if match else None
+
+
+def unique_mnemonics(actions):
+    """The Alt letters of ACTIONS (a menu bar's menus, a menu's entries) one each, in every language: an entry whose
+    letter an earlier one has takes the first free letter of its text - a word's first letter before others (Finnish
+    "&Asetukset" beside "&Asenna" and "&Siirry" becomes "As&etukset", Polish "&Przejdź" beside "&Plik" "P&rzejdź"), never a
+    second entry with the same Alt key; a letter another entry has as its own is not taken from it. Returns
+    [(old text, new text)] of the entries changed."""
+    actions, firsts = list(actions), {}
+    for action in actions:
+        letter = mnemonic(action.text())
+        if letter is not None:
+            firsts.setdefault(letter, action)
+    taken, changed = set(firsts), []
+    for action in actions:
+        text = action.text()
+        letter = mnemonic(text)
+        if letter is None or firsts.get(letter) is action:
+            continue
+        plain = text.replace("&&", "\0").replace("&", "").replace("\0", "&")
+        starts = [i for i, c in enumerate(plain) if c.isalnum() and (i == 0 or not plain[i - 1].isalnum())]
+        others = [i for i, c in enumerate(plain) if c.isalnum() and i not in starts]
+        free = next((i for i in starts + others if plain[i].casefold() not in taken), None)
+        escaped = plain.replace("&", "&&")
+        if free is None:
+            new = escaped  # (no letter left: no Alt key rather than a second one)
+        else:
+            at = free + plain[:free].count("&")  # (each & before it was doubled)
+            new = escaped[:at] + "&" + escaped[at:]
+            taken.add(plain[free].casefold())
+        action.setText(new)
+        changed.append((text, new))
+    return changed
 
 
 class InsetCloseTabBar(ArrowTabBar):

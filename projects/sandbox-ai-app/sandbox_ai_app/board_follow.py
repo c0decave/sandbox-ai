@@ -8,6 +8,10 @@ board - one with nothing of its own (no project file, no change) built from the 
 (BoardPage.seed_start) -, the Board page shown and the Agent part selected. A session of another host: that host
 chosen on the Board (beside Apply) and its folder opened there, as Open project folder… does for a host.
 
+A session that runs (or is paused): its ACTIVE board then - what it runs with now, read from its host
+(board_active, the user 2026-11-28) -, with the banner that says so; the saved board stays one click away.
+PART (kind, name): that part selected on it (a part's row on the Sessions page).
+
 follow(window, previous): the same, quietly, for the session that was active on the page left - the current terminal
 tab's on Terminals, the selected row's on Sessions.
 
@@ -70,9 +74,18 @@ def follow(window, previous):
     return show(window, instance, quiet=True)
 
 
-def select_part(board, kind="agent"):
-    """The part of KIND on the board shown, alone selected and in view; False when there is none."""
+ACTIVE_STATES = ("running", "paused")  # a session whose board is its active one
+
+
+def select_part(board, kind="agent", name=None):
+    """The part of KIND (with NAME, for a kind of one part per value: a service, a folder, a server) on the board
+    shown, alone selected and in view; False when there is none."""
     node = board.board.first(kind)
+    if name is not None:
+        for candidate in board.board.of_kind(kind):
+            if name in [str(value).rstrip("/") for value in candidate.props.values() if isinstance(value, str)]:
+                node = candidate
+                break
     item = board.items.get(node.id) if node is not None else None
     if item is None:
         return False
@@ -102,7 +115,7 @@ def select_when_read(board):
     QTimer.singleShot(SELECT_WAIT, board, over)
 
 
-def show(window, instance, quiet=False):
+def show(window, instance, quiet=False, part=None):
     """See the module's text. True when the Board shows (or is reading) the session's project. QUIET: no question,
     no notice, the page as it is (the caller shows it)."""
     title = tr("Show on the Board")
@@ -126,7 +139,7 @@ def show(window, instance, quiet=False):
         from .ui import instance_entry
         window.open_tab(instance_entry(instance))  # its tab: the project's board is the one shown (tab_changed)
         start = window.sai.session_start(instance.ident) if instance.kind == "session" else None
-        if start is not None:  # a board with nothing of its own: what the session was started with
+        if start is not None and getattr(board, "active", None) is None:  # (nothing of its own: its start's options)
             board.seed_start(folder, *start)
         selected = select_part(board)
     else:
@@ -142,6 +155,8 @@ def show(window, instance, quiet=False):
                 return False
             select_when_read(board)
         selected = select_part(board)
+    if getattr(instance, "state", None) in ACTIVE_STATES and hasattr(board, "show_active"):
+        board.show_active(instance, part)  # (read in the background; the banner says it is read)
     if not quiet:
         window.follow_held = True  # (the page change below is this very command: nothing else to follow)
         try:

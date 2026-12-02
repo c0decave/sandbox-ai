@@ -418,11 +418,11 @@ def test_the_charts_gauges_and_sparklines(tmp_path):
     result = json.loads(run.stdout)
     assert result["host"]["names"] == ["cpu", "memory", "io", "network", "processes", "all-cpu", "all-mem"]
     assert result["host"]["network"] == ["received", "sent"]
-    assert result["host"]["memory"][:3] == ["used", "low (warning)", "total"]
+    assert result["host"]["memory"][:3] == ["used", "low-memory warning", "total"]
     assert ["Memory: 12.0 of 32.0 GiB used, 20.0 GiB free", "gauge level-ok"] in result["host"]["gauges"]
     assert ["Swap: 1.0 of 4.0 GiB", "gauge level-ok"] in result["host"]["gauges"]
     assert result["sparks"] == ["cell-spark cpu", "cell-spark memory"], "web's 15 minutes (the others have none)"
-    assert result["run"]["memory"] == ["Memory", "slowed down from (92 %)", "limit (processes ended)"]
+    assert result["run"]["memory"] == ["Memory", "slowed down (from 92 % of the limit)", "limit (processes ended)"]
     assert result["run"]["io"] == ["read", "written"]
     assert result["run"]["processes"] == 2, "the samples without a value are a gap"
     assert ["Memory: 7.6 of 8.0 GiB (95 %)", "gauge level-bad"] in result["run"]["gauges"]

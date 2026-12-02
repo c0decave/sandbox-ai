@@ -110,6 +110,8 @@ STATIC_FILES = {"index.html": "text/html; charset=utf-8", "app.js": "text/javasc
                 "i18n.js": "text/javascript; charset=utf-8",
                 "app.css": "text/css; charset=utf-8", "themes.json": "application/json",
                 "help.json": "application/json", "icon.svg": "image/svg+xml"}
+# The texts of the languages added to English and German (web/lang/pl.js ...: i18n.js loads one when it is chosen).
+LANGUAGE_FILES = {"pl.js": "text/javascript; charset=utf-8", "fi.js": "text/javascript; charset=utf-8"}
 # The fonts of the help and the reading fonts (web/fonts, the same families as the desktop app's, fonts.json says
 # where from); served from here only, never from another host.
 FONT_FILES = {name: ("font/woff2" if name.endswith(".woff2") else "text/plain; charset=utf-8")
@@ -517,7 +519,84 @@ def with_beyond_the_trio(args):
     return bool(values) and (bool(set(values) - trio) or bool(args[:1]) and args[0] in AGENTS and args[0] not in trio)
 
 
+# The release `sandbox-ai browser start` and `service add` ship in (browser_live.py, service_live.py).
+LIVE_COMPONENTS_SINCE = (0, 2, 26)  # (the release browser start and service add came with)
+ADDRESS_BY_NAME_SINCE = (0, 2, 29)  # (the release address_by_name came with)
+# The release a resume offers what the last run released for the run with (keep --last-run, resume --again ...,
+# again_at_resume) - set by the lead at the merge
+AGAIN_AT_RESUME_SINCE = (0, 2, 33)  # (the release again_at_resume and resume --again came with)
+# The release mcp attach|start --restart and mode --restart take the same answer (--again, --again-only, --no-again) in,
+# and keep NAME --last-run lists what the restart of a running session offers - set by the lead at the merge
+RESTART_AGAIN_SINCE = (0, 2, 55)
+WHY_SINCE = (0, 2, 34)  # (the release sandbox-ai why came with: main.py's "why" is in Release 0.2.34)
+# A question's domain, and a name it only claims, released from it (approvals allow ID --domain) - set by the lead at
+# the merge
+RELEASE_FROM_QUESTION_SINCE = (0, 2, 47)
+# The release session parts lists what runs for a start (its "components": proxy, VPN, browser, Cairn, services, ...)
+# - set by the lead at the merge
+RUNNING_PARTS_SINCE = (0, 2, 49)
+# The release Tor Browser as the sandbox's browser ships in (--browser torbrowser, browser start NAME torbrowser) -
+# set by the lead at the merge
+TORBROWSER_SINCE = (0, 2, 50)
+# The release the decisions per kind of question ship in (--decide, approvals allow|deny --all-of-kind, approvals kinds,
+# the default "decide") - set by the lead at the merge
+DECIDE_KINDS_SINCE = (0, 2, 54)
+# The release the DNS blocklists (sandbox-ai dns-lists) ship in - set by the lead at the merge
+DNS_LISTS_SINCE = (0, 2, 54)
 NEWER = (
+    (DECIDE_KINDS_SINCE, "the decisions per kind of question (approvals allow|deny --all-of-kind, approvals kinds, "
+                         "--decide, the default decide)",
+     lambda a: (a[:1] == ["approvals"] and ("--all-of-kind" in a or a[1:2] == ["kinds"]))
+     or (a[:1] == ["defaults"] and a[1:3] in (["set", "decide"], ["unset", "decide"]))),
+    (DNS_LISTS_SINCE, "the DNS blocklists (sandbox-ai dns-lists, --dns-lists)",
+     lambda a: a[:1] == ["dns-lists"] or any(x == "--dns-lists" or x.startswith("--dns-lists=") for x in a)),
+    (TORBROWSER_SINCE, "Tor Browser as the sandbox's browser (--browser torbrowser, sandbox-ai browser start NAME "
+                       "torbrowser, sandbox-ai build torbrowser)",
+     lambda a: "torbrowser" in a and (a[:1] in (["browser"], ["build"]) or any(
+         x in ("--browser", "-bw") for x in a) or "--browser=torbrowser" in a)),
+    (RUNNING_PARTS_SINCE, "what runs for a start (sandbox-ai session parts)", lambda a: a[:2] == ["session", "parts"]),
+    (RELEASE_FROM_QUESTION_SINCE, "a question's domain released from it (approvals allow --domain)",
+     lambda a: a[:2] == ["approvals", "allow"] and "--domain" in a),
+    (WHY_SINCE, "why a start ended (sandbox-ai why)", lambda a: a[:1] == ["why"]),
+    (AGAIN_AT_RESUME_SINCE, "what a session's last run released for the run, offered again at its resume (keep "
+                            "--last-run, resume --again, --again-only, --no-again, the default again_at_resume)",
+     lambda a: (a[:1] == ["keep"] and "--last-run" in a)
+     or (a[:1] == ["resume"] and any(x in ("--again", "--no-again") or x.startswith("--again-only") for x in a))
+     or (a[:1] == ["defaults"] and a[1:3] in (["set", "again_at_resume"], ["unset", "again_at_resume"]))),
+    (RESTART_AGAIN_SINCE, "what a restart releases again for the run (mcp attach, mcp start and mode --restart with "
+                          "--again, --again-only, --no-again)",
+     lambda a: a[:1] in (["mcp"], ["mode"]) and any(x in ("--again", "--no-again") or x.startswith("--again-only")
+                                                    for x in a)),
+    (ADDRESS_BY_NAME_SINCE, "an address released because its name is (approvals allow --name, the default "
+                            "address_by_name)",
+     lambda a: (a[:1] == ["approvals"] and a[1:2] == ["allow"] and "--name" in a)
+     or (a[:1] == ["defaults"] and a[1:3] in (["set", "address_by_name"], ["unset", "address_by_name"]))),
+    (LIVE_COMPONENTS_SINCE, "the sandbox's own browser and a service for a running start (sandbox-ai browser "
+                              "start, service add)", lambda a: a[:1] in (["browser"], ["service"])),
+    ((0, 2, 25), "an MCP server kept to the targets you released (mcp allow, --network targets, --allow-host, "
+                 "--allow-given)",
+     lambda a: a[:1] == ["mcp"] and (a[1:2] == ["allow"] or (a[1:2] and a[1] in ("add", "set") and (
+         any(x in ("--allow-host", "--allow-given", "--no-allow-given") or x.startswith("--allow-host=") for x in a)
+         or any(x in ("--network", "-n") and a[i + 1:i + 2] == ["targets"] for i, x in enumerate(a))
+         or "--network=targets" in a)))),
+    ((0, 2, 24), "the default privacy_writes (which writes the privacy check asks about) and net resume-writes",
+     lambda a: (a[:1] == ["defaults"] and a[1:3] in (["set", "privacy_writes"], ["unset", "privacy_writes"]))
+     or a[:2] == ["net", "resume-writes"]),
+    # (0.2.21: the release this ships in is not known yet; the first after 0.2.20)
+    ((0, 2, 21), "the default privacy_rules (the folder of your own privacy rules) and privacy-check --text",
+     lambda a: (a[:1] == ["defaults"] and a[1:3] in (["set", "privacy_rules"], ["unset", "privacy_rules"]))
+     or (a[:1] == ["privacy-check"] and any(x in ("--text", "-t") or x.startswith("--text=") for x in a))),
+    # (0.2.18: the release this ships in is not known yet; the first after 0.2.16)
+    ((0, 2, 18), "what a run got, saved into its project file at its stop (sandbox-ai keep, stop --keep, "
+                 "--no-keep, the default keep_at_stop)",
+     lambda a: a[:1] == ["keep"] or (a[:1] in (["stop"], ["team"]) and any(x in ("--keep", "--no-keep") for x in a))
+     or (a[:1] == ["defaults"] and a[1:3] in (["set", "keep_at_stop"], ["unset", "keep_at_stop"]))),
+    ((0, 2, 8), "agents added while a session runs (sandbox-ai agents)", lambda a: a[:1] == ["agents"]),
+    ((0, 2, 8), "a team made of a running start and its members added or removed while it runs (team from-session, "
+                "add-member, remove-member)",
+     lambda a: a[:1] == ["team"] and a[1:2] and a[1] in ("from-session", "add-member", "remove-member")),
+    ((0, 2, 5), "a start's own logs (logs NAME --supervisor, --launcher, --mcp-calls)",
+     lambda a: a[:1] == ["logs"] and any(x in ("--supervisor", "--launcher", "--mcp-calls", "--list") for x in a)),
     # (0.2.2: the release the agent intro came with)
     ((0, 2, 2), "the default agent_intro (whether a start tells its agent what its sandbox has)",
      lambda a: a[:1] == ["defaults"] and a[1:3] in (["set", "agent_intro"], ["unset", "agent_intro"])),
@@ -599,6 +678,8 @@ NEWER = (
 
 
 UPDATE_MODES = ("off", "notify", "download", "auto")  # updates.py MODES
+OUTDATED_MODES = ("off", "notify", "ask", "auto")  # outdated.py MODES
+OUTDATED_KEYS = {"mcp": "mcp_update_mode", "toolchain": "toolchain_update_mode"}  # outdated.py KEYS
 UPDATE_WINDOW = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9](-([01][0-9]|2[0-3]):[0-5][0-9])?")
 
 
@@ -805,10 +886,18 @@ STARTS_HOST_SECONDS = 20  # the same for the starts of every host (GET /api/star
 
 
 CANARY_RUN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,80}")
+DNS_LIST_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+DNS_NAME = re.compile(r"(?=.{3,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z][a-z0-9-]{0,62}")
 REVIEW_RUN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")  # workspace_review.RUN_ID
 SAFEGUARDS_TAIL = 500  # safeguard records a page asks a host for at most (the newest)
-# What `approvals remembered` lists for a project: a host name (or *.wildcard), IP:PORT, [IPv6]:PORT; never "-...".
-REMEMBERED_ENTRY = re.compile(r"(?:\*\.)?[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}(?::[0-9]{1,5})?|\[[0-9A-Fa-f:.]{2,45}\]:[0-9]{1,5}")
+# What `approvals remembered` lists for a project: a host name (or *.wildcard), IP:PORT, [IPv6]:PORT, an MCP server's
+# request allowed always (mcp:SERVER:METHOD[@HOST], runtime.MCP_REQUEST_ENTRY), a privacy warning allowed always
+# (privacy:RULE@HOST, runtime.PRIVACY_ENTRY); never "-...".
+REMEMBERED_ENTRY = re.compile(r"(?:\*\.)?[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}(?::[0-9]{1,5})?|\[[0-9A-Fa-f:.]{2,45}\]:[0-9]{1,5}"
+                              r"|mcp:[A-Za-z0-9][A-Za-z0-9_.-]{0,63}:(?:elicitation/create|sampling/createMessage|"
+                              r"roots/list|files/upload)(?:@[a-z0-9.-]{1,253})?"
+                              r"|privacy:[A-Za-z0-9][A-Za-z0-9_.:/+-]{0,119}@[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?"
+                              r"|domain:[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?")  # (kept from a question)
 VPN_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 VPN_LOCATION = re.compile(r"[a-z]{2}(?:-[a-z0-9-]{1,20})?")
 VPN_LOGIN_SERVER = re.compile(r"https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/?")
@@ -864,6 +953,20 @@ def checkpoint_id(value):
 
 
 SESSION_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}")  # the launcher's SESSION_NAME (--session, --as)
+
+
+START_LOG_LINES = 5000  # the newest lines of a start's log the web interface's Logs card asks for
+
+
+def printable_lines(text):
+    """TEXT of several lines, each printable (its line breaks kept)."""
+    return "\n".join(printable(line) for line in str(text).split("\n"))
+
+
+# The security modes, laxest first (modes.NAMES; a test keeps both the same), and a saved option a restart with
+# another mode leaves out, by name (sandbox-ai mode --drop-option NAME[=VALUE]).
+MODE_NAMES = ("lax", "low", "medium", "high", "paranoid")
+MODE_DROP = re.compile(r"[a-z0-9][a-z0-9-]{0,60}(=[ -~]{1,500})?")
 
 
 def start_name(value):
@@ -1013,7 +1116,35 @@ PUBLISH_URL = re.compile(r"https://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252})/?")  # pu
 MCP_ENTRY = re.compile(r"(?:[a-z0-9][a-z0-9-]{0,31}:)?[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")  # duckduckgo, hub:binwalk
 # An MCP server's network in the agents' words (mcp.NETWORK_WORDS), and back to what every sandbox-ai takes.
 MCP_NETWORK_WORDS = {"none": "offline", "full": "egress-all"}
+# A target of `mcp allow` (its form; sandbox-ai checks the rest): IP:PORT, [IPV6]:PORT, NAME:PORT or a network.
+MCP_TARGET = re.compile(r"[0-9.]{7,15}:[0-9]{1,5}|\[[0-9A-Fa-f:.]{2,45}\]:[0-9]{1,5}|[A-Za-z0-9.-]{1,253}:[0-9]{1,5}|"
+                        r"[0-9.]{7,15}/[0-9]{1,2}|[0-9A-Fa-f:.]{2,45}/[0-9]{1,3}")
 MCP_NETWORK_ALIASES = {word: stored for stored, word in MCP_NETWORK_WORDS.items()}
+
+
+def mcp_targets_of(item):
+    """{"targets": {"from": [...]}} of a catalog entry as `mcp catalog --json` printed it (sandbox-ai 0.2.25: a
+    server whose target is yours, and the variables that name it - the add form proposes what is typed there), each
+    spec checked for its form; {} for another entry or an older host."""
+    targets = item.get("targets") if isinstance(item.get("targets"), dict) else None
+    if targets is None:
+        return {}
+    specs = []
+    for spec in targets.get("from") if isinstance(targets.get("from"), list) else []:
+        if isinstance(spec, dict) and spec.get("form") in ("url", "host-port", "host") and \
+                isinstance(spec.get("variable"), str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", spec["variable"]):
+            kept = {"variable": spec["variable"], "form": spec["form"]}
+            if spec["form"] == "host" and isinstance(spec.get("port"), int) and 0 < spec["port"] < 65536:
+                kept["port"] = spec["port"]
+                for key in ("port_variable",):
+                    if isinstance(spec.get(key), str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", spec[key]):
+                        kept[key] = spec[key]
+                by = spec.get("port_by")
+                if isinstance(by, dict) and isinstance(by.get("variable"), str) and isinstance(by.get("ports"), dict):
+                    kept["port_by"] = {"variable": by["variable"][:64], "ports": {
+                        str(k)[:40]: v for k, v in by["ports"].items() if isinstance(v, int) and 0 < v < 65536}}
+            specs.append(kept)
+    return {"targets": {"from": specs[:8]}}
 
 
 def mcp_network_words(text):
@@ -1187,6 +1318,16 @@ NEEDS_CONFIRM = {
     "board-import": "importing a bundle from elsewhere writes its parts here (MCP and LLM servers, kits, presets, "
                     "rulesets, image recipes; replaced ones when chosen) and keeps its board",
     "start-stop": "stopping a start ends what runs in it (and its HOME, unless it is kept)",
+    "agents-add": "another agent in a running start: a companion in its sandbox gets its login and opens its "
+                  "provider's hosts for the run; a helper gets a sandbox of its own on the same workspace",
+    "browser-start": "a browser beside a running start: a container of its own on the agent's network (its firewall "
+                     "and proxy); where the agent drives it (control agent or both), the agent gets a browser",
+    "service-add": "a service beside a running start: a container of its own on the agent's network, which the agent "
+                   "reaches by its name",
+    "team-from-session": "the running start leads a team: its task board is attached to it now and kept for its "
+                         "later starts",
+    "team-member-add": "a new member gets a sandbox of its own on the team's workspace, its login and the board",
+    "team-member-remove": "removing a member stops it; its tasks not done yet are closed on the board",
     "kits-attach": "skills, subagents, commands or a plugin given to a running start reach its agent at once "
                    "(read-only; a plugin's code runs as the agent; kept: also its later starts)",
     "kits-detach": "taking a skill, subagent, command or plugin out of a running start takes it from its agent (and "
@@ -1206,6 +1347,11 @@ NEEDS_CONFIRM = {
                  "wildcards, Git logins included)",
     "net-untaint": "untaint takes back the rules for tainted runs: the sandbox is treated as if no untrusted content "
                    "had entered it",
+    "net-resume-writes": "the run's writes are checked again at once, before the pause that repeated refusals set has "
+                         "ended",
+    "mode-laxer": "a laxer security mode widens what the running sandbox may reach and do, at once",
+    "mode-restart": "the restart ends what runs in the sandbox (the agent continues its conversation) and starts it "
+                    "again with that security mode kept in its options",
     "workspace-writable": "a writable workspace lets the agent change the directory on that host",
     "workspace-force": "a forced removal leaves what a process there still holds usable, also for writing, until it "
                        "is closed; a copy the agent took stays usable until the sandbox restarts",
@@ -1293,6 +1439,17 @@ NEEDS_CONFIRM = {
                        "reports go too",
     "schedule-timer": "the timer runs sandbox-ai schedule tick every minute as that host's user (a systemd user "
                       "timer or a LaunchAgent): off, no schedule starts by itself",
+    # what runs and has an update (sandbox-ai outdated, mcp restart, mcp_update_mode / toolchain_update_mode)
+    "mcp-allow": "the MCP server reaches that target now, until it stops (keep: at every start too); never a "
+                 "cloud's metadata service, and refused while a start it serves runs in the modes high or paranoid",
+    "mcp-instance-restart": "restarting an MCP server's running instances ends their open connections now (a tool call "
+                            "under way fails); the starts they serve reach the new image with their next connection",
+    "outdated-update": "what runs there and has an update is taken now: MCP servers get the newer image their catalog "
+                       "pins, toolchains the newest version of their line (each signature checked again); images are "
+                       "only named",
+    "outdated-mode": "the update mode of what runs decides what that host does by itself: off says nothing, notify "
+                     "tells, ask asks, auto takes a signed update in the update window when nothing uses it (never in "
+                     "the modes high and paranoid)",
     "update-mode": "the update mode decides what that host's sandbox-ai does by itself: off checks nothing, notify "
                    "announces a newer signed release, download also fetches and checks it, auto also installs it in "
                    "its window while nothing runs (a timer as that host's user)",
@@ -1304,6 +1461,8 @@ NEEDS_CONFIRM = {
                          "is replaced (a file it added is removed)",
     "mcp-pin-repin": "re-pinning makes the list the server gave last the one its later lists are compared with: "
                      "what changed in it is no longer asked about",
+    "dns-lists-allow": "an exception lets a name through whatever a DNS blocklist you ticked says: in every run of the "
+                       "project, or of every project",
     "mcp-pin-forget": "forgetting the pin lets the server's next list be pinned without a question (trust on first "
                       "use again)",
 }
@@ -1319,15 +1478,37 @@ DEFAULT_KEYS = ("ask_timeout", "budget", "canaries", "checkpoint_count", "checkp
                 "checkpoint_exclude", "checkpoint_gb", "checkpoint_mounts", "checkpoint_start", "connection_bodies",
                 "desktop_notifications", "file_reads", "keep_days", "llm_traffic", "llm_traffic_limit", "log_days",
                 "loop_guard", "mode", "monitor_interval", "name_style", "preset_dirs", "safeguard_mute", "subnet",
+                "dns_lists",
                 "subnet6", "telemetry", "hide_secrets",
                 # the storage check and its automatic rules (storage.py checks each value)
                 "storage_check", "storage_threshold_gb", "storage_growth_gb", "storage_caches_days",
                 "storage_compact_days", "storage_pack_days", "storage_logs_days", "package_min_age_days",
+                # one decision per kind of question (--decide): an allow is asked first
+                "decide",
                 "fix_questions",
+                # what a stop does with what the run got that its project file lacks (keep.py)
+                "keep_at_stop",
+                # what a resume does with what the last run released for the run (keep.py)
+                "again_at_resume",
                 # whether a start tells its agent what its sandbox has (/sandbox/session/INTRO.md; intro.py)
-                "agent_intro")
+                "agent_intro",
+                # the update modes of what runs (outdated.py; /outdated-mode sets them, asked first)
+                "mcp_update_mode", "toolchain_update_mode",
+                # the folder of your own privacy rules (privacy.py; that host checks it, a removal is asked first)
+                "privacy_rules",
+                # which writes the privacy check's warnings are asked about (every, publish: asked first)
+                "privacy_writes",
+                # an address released because its name is (verified, ask; back to verified: asked first)
+                "address_by_name")
 # (and the update mode's, changed by /update-mode: it makes the timer too)
 FIX_QUESTIONS = ("all", "each")  # fixes.QUESTIONS: fix_questions' values
+PRIVACY_WRITES = ("every", "publish")  # agent_sandbox.PRIVACY_WRITES: privacy_writes' values, the default first
+ADDRESS_BY_NAME = ("verified", "ask")  # agent_sandbox.ADDRESS_BY_NAME: address_by_name's values, the default first
+KEEP_AT_STOP = ("ask", "save", "off")  # agent_sandbox.KEEP_AT_STOP: keep_at_stop's values, the default first
+AGAIN_AT_RESUME = ("ask", "yes", "off")  # agent_sandbox.AGAIN_AT_RESUME: again_at_resume's values, the default first
+KEEP_KINDS = ("host", "wildcard", "address", "network", "dns", "host-port", "device", "workspace", "mount", "mcp",
+              "helper", "companion", "kit", "plugin", "toolchain", "limit", "mode", "browser",
+              "service")  # keep.KINDS
 FILE_READS = ("folders", "files", "off")  # runtime.FILE_READS: file_reads' values
 CONNECTION_BODIES = ("text", "all")  # runtime.CONNECTION_BODIES
 LLM_TRAFFIC_MODES = ("off", "llm", "all")  # runtime.LLM_TRAFFIC_MODES: llm_traffic's values
@@ -1386,6 +1567,40 @@ def one_line(value, what, limit=1024):
     if not (isinstance(value, str) and value.strip() and len(value) <= limit and value.isprintable()):
         raise Refused(400, f"{what}: one line of at most {limit} characters")
     return value.strip()
+
+
+def keep_ids(value, limit=200):
+    """The ids of the items to save (sandbox-ai keep NAME --json lists them: KIND:VALUE), each passed as --only=ID."""
+    if not isinstance(value, list) or len(value) > limit:
+        raise Refused(400, f"keep is a list of at most {limit} item ids")
+    for item in value:
+        if not (isinstance(item, str) and 0 < len(item) <= 600 and item.isprintable() and
+                item.partition(":")[0] in KEEP_KINDS and item.partition(":")[2]):
+            raise Refused(400, "keep: an item id is KIND:VALUE, as sandbox-ai keep NAME --json lists it")
+    return list(dict.fromkeys(value))
+
+
+def again_words(body, restart=True):
+    """The answer of BODY["again"] to what a restart or resume offers again - {"again": true | false | [ids]}: the page
+    asked with the start's list (GET .../again: of a stopped session what its last run released for the run, of a
+    running one what its restart would offer) - as the words of resume, mode and mcp attach|start: --again (every
+    item offered: it widens what the sandbox reaches, asked first: net-allow), --no-again (none, forgotten) or
+    --again-only=ID ... (exactly these). None given: no words (the host's again_at_resume decides, and without a terminal
+    nothing is released again, said in a line). RESTART false: an answer to the question of a restart goes with one."""
+    again = body.get("again")
+    if again is None:
+        return []
+    if not restart:
+        raise Refused(400, "again answers the question of a restart: it goes with restart")
+    if again is True:
+        confirmed(body, "net-allow")
+        return ["--again"]
+    if again is False:
+        return ["--no-again"]
+    ids = keep_ids(again)
+    if ids:
+        confirmed(body, "net-allow")
+    return [f"--again-only={i}" for i in ids] if ids else ["--no-again"]
 
 
 def net_items(body, key, limit=32):
@@ -1585,12 +1800,23 @@ class Api:
             ("POST", H + r"/uninstall", self.uninstall_host, ("host-uninstall",)),
             ("GET", H + r"/starts", self.starts, ()),
             ("POST", H + r"/starts/(?P<name>[^/]+)/(?P<action>pause|resume|stop|delete)", self.start_action,
-             ("start-stop", "start-delete", "start-restart", "workspace-writable", "mcp-attach")),
+             ("start-stop", "start-delete", "start-restart", "workspace-writable", "mcp-attach", "net-keep",
+              "net-allow")),
+            ("GET", H + r"/starts/(?P<name>[^/]+)/keep", self.keep_list, ()),
+            # what a stopped session's last run released for the run: its Resume offers it again (asked)
+            ("GET", H + r"/starts/(?P<name>[^/]+)/again", self.again_list, ()),
             ("POST", H + r"/starts/(?P<name>[^/]+)/rename", self.rename, ()),
             # a session as one self-sufficient file (sandbox-ai board export), and such a file taken in (board import)
             ("POST", H + r"/starts/(?P<name>[^/]+)/export", self.export_bundle, ()),
             ("POST", H + r"/board-import", self.import_bundle, ("board-import",)),
             ("GET", H + r"/starts/(?P<name>[^/]+)/history", self.history, ()),
+            ("GET", H + r"/starts/(?P<name>[^/]+)/why", self.why, ()),  # sandbox-ai why NAME
+            # its own logs, read only (sandbox-ai logs NAME --supervisor|--launcher|--mcp-calls --json, logs NAME,
+            # approvals history NAME); .../since/END: only what was written after END (the card's Follow)
+            ("GET", H + r"/starts/(?P<name>[^/]+)/logs/(?P<log>supervisor|launcher|mcp-calls|summary|approvals)",
+             self.start_log, ()),
+            ("GET", H + r"/starts/(?P<name>[^/]+)/logs/(?P<log>supervisor|launcher|mcp-calls)/since/"
+                        r"(?P<since>[0-9]{1,15})", self.start_log, ()),
             # a start's agent memory and session files, read only, and its folder as one archive (sandbox-ai session
             # memory|files|export); a file is named as the listing names it (one path segment, encoded)
             ("GET", H + r"/starts/(?P<name>[^/]+)/memory/(?P<source>auto|home|store)", self.session_memory, ()),
@@ -1639,6 +1865,21 @@ class Api:
             ("POST", H + r"/starts/(?P<name>[^/]+)/kits-live", self.kits_live_attach, ("kits-attach",)),
             ("POST", H + r"/starts/(?P<name>[^/]+)/kits-live/remove", self.kits_live_detach, ("kits-detach",)),
             ("POST", H + r"/starts/(?P<name>[^/]+)/agent-restart", self.agent_restart, ("agent-restart",)),
+            # more agents for a running start (sandbox-ai agents), a team made of it and its members (team from-session,
+            # add-member, remove-member): docs/AGENTS_LIVE_API.md
+            ("GET", H + r"/starts/(?P<name>[^/]+)/agents", self.agents_list, ()),
+            # what runs for a running start: its agent's container, proxy, VPN, browser, Cairn, services ... (session parts)
+            ("GET", H + r"/starts/(?P<name>[^/]+)/parts", self.parts_list, ()),
+            ("POST", H + r"/starts/(?P<name>[^/]+)/agents", self.agents_add, ("agents-add",)),
+            ("POST", H + r"/starts/(?P<name>[^/]+)/agents/remove", self.agents_remove, ()),
+            # the sandbox's own browser for the running start now (sandbox-ai browser start: browser_live.py)
+            ("POST", H + r"/starts/(?P<name>[^/]+)/browser", self.browser_start, ("browser-start",)),
+            # a service beside the running start now, and out again (sandbox-ai service add|remove: service_live.py)
+            ("POST", H + r"/starts/(?P<name>[^/]+)/services", self.service_add, ("service-add",)),
+            ("POST", H + r"/starts/(?P<name>[^/]+)/services/remove", self.service_remove, ()),
+            ("POST", H + r"/starts/(?P<name>[^/]+)/team", self.team_from_session, ("team-from-session",)),
+            ("POST", H + r"/teams/(?P<team>[^/]+)/members", self.team_add_member, ("team-member-add",)),
+            ("POST", H + r"/teams/(?P<team>[^/]+)/members/remove", self.team_remove_member, ("team-member-remove",)),
             # out of a start that does not run (stopped, paused): its later starts go without it (mcp detach)
             ("POST", H + r"/starts/(?P<name>[^/]+)/mcp/remove", self.mcp_detach, ("mcp-detach",)),
             ("GET", H + r"/plugins-status", self.plugins_status, ()),
@@ -1669,6 +1910,11 @@ class Api:
             ("GET", H + r"/blocked/(?P<name>[^/]+)", self.blocked, ()),
             ("POST", H + r"/net/(?P<name>[^/]+)", self.net_change, ("net-allow", "net-keep", "shared-wildcard")),
             ("POST", H + r"/net/(?P<name>[^/]+)/untaint", self.net_untaint, ("net-untaint",)),
+            # the pause of a running start's writes (repeated privacy refusals) lifted: sandbox-ai net resume-writes
+            ("POST", H + r"/net/(?P<name>[^/]+)/resume-writes", self.net_resume_writes, ("net-resume-writes",)),
+            # a running start's security mode: shown; changed while it runs or with a restart (sandbox-ai mode there)
+            ("GET", H + r"/mode/(?P<name>[^/]+)", self.mode_show, ()),
+            ("POST", H + r"/mode/(?P<name>[^/]+)", self.mode_change, ("mode-laxer", "mode-restart")),
             ("GET", H + r"/workspaces/(?P<name>[^/]+)", self.workspaces, ()),
             ("POST", H + r"/workspaces/(?P<name>[^/]+)", self.workspace_add, ("workspace-writable",)),
             ("POST", H + r"/workspaces/(?P<name>[^/]+)/remove", self.workspace_remove, ("workspace-force",)),
@@ -1713,6 +1959,16 @@ class Api:
             ("GET", H + r"/spend/(?P<name>[^/]+)", self.spend_run, ()),
             ("POST", H + r"/spend/(?P<name>[^/]+)/raise", self.spend_raise, ("spend-raise",)),
             ("GET", H + r"/safeguards", self.safeguards, ()),
+            # the DNS blocklists you tick (sandbox-ai dns-lists): the catalog with what is ticked, how old each copy is,
+            # ticking, loading (slow: it downloads), your exceptions, and what a run asked for that they refused
+            ("GET", H + r"/dns-lists", self.dns_lists, ()),
+            ("POST", H + r"/dns-lists/enable", self.dns_lists_enable, ()),
+            ("POST", H + r"/dns-lists/disable", self.dns_lists_disable, ()),
+            ("POST", H + r"/dns-lists/sync", self.dns_lists_sync, ()),
+            ("POST", H + r"/dns-lists/mute", self.dns_lists_mute, ()),
+            ("POST", H + r"/dns-lists/allow", self.dns_lists_allow, ("dns-lists-allow",)),
+            ("POST", H + r"/dns-lists/forget", self.dns_lists_forget, ()),
+            ("GET", H + r"/dns-lists/hits/(?P<run>[^/]+)", self.dns_lists_hits, ()),
             # what runs changed in files the host runs or trusts (sandbox-ai workspace review): kept or restored per
             # file; the MCP tool definitions pinned per project (sandbox-ai mcp tools): shown, re-pinned, forgotten
             ("GET", H + r"/workspace-review", self.workspace_reviews, ()),
@@ -1748,6 +2004,10 @@ class Api:
             ("POST", H + r"/mcp-copy", self.mcp_copy, ("mcp-copy",)),
             ("POST", H + r"/mcp/(?P<name>[^/]+)/start", self.mcp_start, ("mcp-attach", "mcp-restart")),
             ("POST", H + r"/mcp/(?P<name>[^/]+)/stop", self.mcp_stop, ("mcp-stop",)),
+            # its running instances restarted in place (sandbox-ai mcp restart NAME [--older]): after an update
+            ("POST", H + r"/mcp/(?P<name>[^/]+)/restart", self.mcp_restart, ("mcp-instance-restart",)),
+            # a target released for a running server (sandbox-ai mcp allow NAME ... [--keep]), asked first
+            ("POST", H + r"/mcp/(?P<name>[^/]+)/allow", self.mcp_allow, ("mcp-allow",)),
             # the newer image a server's catalog pins (sandbox-ai mcp update [NAME...]): one server, or all of yours
             ("POST", H + r"/mcp-update", self.mcp_update, ("mcp-update",)),
             # each server started as a start would, asked for its tools, stopped again (sandbox-ai mcp check): changes
@@ -1838,6 +2098,11 @@ class Api:
             # the update mode (sandbox-ai update mode): shown, and changed asked first
             ("GET", H + r"/update-mode", self.update_mode, ()),
             ("POST", H + r"/update-mode", self.update_mode_set, ("update-mode",)),
+            # what runs and has an update (sandbox-ai outdated): shown (no network), read again ("refresh"), taken
+            # (asked first); the modes mcp_update_mode and toolchain_update_mode (asked first)
+            ("GET", H + r"/outdated", self.outdated, ()),
+            ("POST", H + r"/outdated", self.outdated_post, ("outdated-update",)),
+            ("POST", H + r"/outdated-mode", self.outdated_mode, ("outdated-mode",)),
             ("GET", H + r"/images", self.images, ()),
             ("GET", H + r"/demo-device", self.demo_status, ()),
             ("POST", H + r"/demo-device/start", self.demo_start, ()),
@@ -1847,7 +2112,8 @@ class Api:
             ("GET", H + r"/team-choices", self.team_choices, ()),
             ("GET", H + r"/teams/(?P<name>[^/]+)", self.team_show, ()),
             ("POST", H + r"/teams/(?P<name>[^/]+)/post", self.team_post, ()),
-            ("POST", H + r"/teams/(?P<name>[^/]+)/stop", self.team_stop, ("team-stop",)),
+            ("POST", H + r"/teams/(?P<name>[^/]+)/stop", self.team_stop, ("team-stop", "net-keep")),
+            ("GET", H + r"/teams/(?P<name>[^/]+)/keep", self.team_keep_list, ()),
             ("DELETE", H + r"/teams/(?P<name>[^/]+)", self.team_delete, ("team-delete",)),
             # the images' extensions and variants (sandbox-ai images; a build runs in a terminal: kind=build)
             ("GET", H + r"/images-history", self.image_history, ()),
@@ -2309,6 +2575,17 @@ class Api:
                            "age": round(max(ages), 3) if ages else None}
         return found
 
+    def keep_list(self, params, body):
+        """sandbox-ai keep NAME --json: what the running start got during its run that its project file lacks, each
+        item ticked or not (the Stop question's list; "setting": the host's keep_at_stop)."""
+        return self.json_of(params["host"], ["keep", start_name(params["name"]), "--json"], 90, ok=(0,))
+
+    def again_list(self, params, body):
+        """sandbox-ai keep NAME --last-run --json: what the stopped session's last run released for the run, which its
+        Resume offers again (each item offered or not, with why; "setting": the host's again_at_resume)."""
+        return self.json_of(params["host"], ["keep", start_name(params["name"]), "--last-run", "--json"], 60,
+                            ok=(0,))
+
     def start_action(self, params, body):
         """pause, resume, stop or delete a start; stop (it ends what runs, and a HOME that is not kept with it) and
         delete (its kept HOME goes) need {"confirm": true}: the page asks first, naming the host and the start."""
@@ -2318,9 +2595,21 @@ class Api:
             return self.done(params["host"], ["delete", name, "--yes"])
         if action == "stop":
             confirmed(body, "start-stop")
+            # {"keep": [ids]}: the page asked with the list (GET .../keep): the ticked items are saved into the
+            # project file first (refused: nothing stopped), and the stop saves nothing more (--no-keep); without
+            # "keep" the host's keep_at_stop decides (an older host: as before).
+            decided = []
+            if body.get("keep") is not None:
+                ids = keep_ids(body["keep"])
+                if ids:
+                    confirmed(body, "net-keep")
+                    self.done(params["host"], ["keep", name, "--yes", *(f"--only={i}" for i in ids)], 90)
+                decided = ["--no-keep"]
             if body.get("wait") is not None:  # stop --wait SECONDS: how long to wait for it to end
                 wait = whole(body["wait"], "wait", 1, 600)
-                return self.done(params["host"], ["stop", name, f"--wait={wait}"], timeout=wait + 60)
+                return self.done(params["host"], ["stop", name, f"--wait={wait}", *decided], timeout=wait + 60)
+            if decided:
+                return self.done(params["host"], ["stop", name, *decided], timeout=180)
         if action == "resume":
             options = self.resume_options(body, name)
             if options:
@@ -2369,6 +2658,7 @@ class Api:
         if flag(body, "restart"):
             confirmed(body, "start-restart", name)
             options.append("--restart")
+        options += again_words(body)
         if widens:
             confirmed(body, "workspace-writable", ", ".join(widens))
         if servers:
@@ -2497,6 +2787,37 @@ class Api:
             raise Refused(502, "sandbox-ai list --history: not a list")
         return [entry for entry in found if isinstance(entry, dict)]
 
+    def why(self, params, body):
+        """sandbox-ai why NAME: {"output"} - when and by what it ended, its last lines, what to do."""
+        args = ["why", start_name(params["name"])]
+        status, out, err = self.run(params["host"], args, 60)
+        if status != 0:
+            raise self.failed(params["host"], args, status, out, err)
+        return {"output": out}
+
+    def start_log(self, params, body):
+        """A start's own log, read only: {"log", "path", "size", "end", "skipped_bytes", "restarted", "limit", "lines"}
+        of sandbox-ai logs NAME --LOG --json --lines N [--since END] on its host (bounded there, secrets masked), or
+        {"output"} of the summary (sandbox-ai logs NAME) and the approvals history (approvals history NAME); every
+        line printable."""
+        name, which = start_name(params["name"]), params["log"]
+        if which in ("summary", "approvals"):
+            args = ["logs", name] if which == "summary" else ["approvals", "history", name]
+            status, out, err = self.run(params["host"], args, 180)
+            if status != 0:
+                raise self.failed(params["host"], args, status, out, err)
+            return {"output": printable_lines(out.strip()[-200_000:])}
+        args = ["logs", *([] if which == "launcher" else [name]), f"--{which}", "--json", "--lines",
+                str(START_LOG_LINES), *(["--since", params["since"]] if params.get("since") is not None else [])]
+        found = self.json_of(params["host"], args, 60, ok=(0,))
+        if not isinstance(found, dict) or not isinstance(found.get("lines"), list):
+            raise Refused(502, "sandbox-ai logs: not a log")
+        keep = ("log", "path", "size", "start", "end", "skipped_bytes", "restarted", "limit")
+        shown = {key: found.get(key) for key in keep if isinstance(found.get(key), (int, str, bool))}
+        shown["path"] = printable(str(found.get("path") or ""))
+        shown["lines"] = [printable(line) for line in found["lines"][-START_LOG_LINES:] if isinstance(line, str)]
+        return shown
+
     def session_memory(self, params, body):
         """sandbox-ai session memory NAME --from SOURCE --json [--file F]: the agent's memory of a start - its files,
         or one file with its text (F: a name of that list)."""
@@ -2520,7 +2841,8 @@ class Api:
         files whose name (with a /: path) matches PATTERN - *, ?, [abc], ** for any folders, a part of the name without
         a wildcard - and with TEXT those that hold it, each with its line; bounded there, a login or key never looked
         into (session_inspect.search). Read only."""
-        pattern, text, case = body.get("pattern", ""), body.get("text"), body.get("case", False)
+        pattern, text, case = body.get("pattern"), body.get("text"), body.get("case", False)
+        pattern = "" if pattern is None else pattern  # (null says nothing: every name)
         for what, value in (("pattern", pattern), ("text", text)):
             if value is not None and (not isinstance(value, str) or len(value) > 500 or not value.isprintable()):
                 raise Refused(400, f"{what}: one line of printable text, at most 500 characters")
@@ -2695,7 +3017,9 @@ class Api:
         if not isinstance(restart, bool):
             raise Refused(400, "restart is true or false")
         confirmed(body, "mcp-restart" if restart else "mcp-attach", f"{name} to {start}")
-        return self.json_of(params["host"], ["mcp", "attach", name, start, "--json", *(["--restart"] if restart else [])],
+        # ("again": the answer to what the restart releases again for the run, as Resume's)
+        return self.json_of(params["host"], ["mcp", "attach", name, start, "--json",
+                                             *(["--restart"] if restart else []), *again_words(body, restart)],
                             timeout=300)
 
     @staticmethod
@@ -2794,6 +3118,156 @@ class Api:
         start = start_name(params["name"])
         confirmed(body, "agent-restart", start)
         return self.json_of(params["host"], ["kits", "restart-agent", start, "--json"], timeout=120)
+
+    # -- more agents while a start runs: their JSON as sandbox-ai gives it ({"ok": false, "error", "code", "restart"}
+    # when it refuses: the page says it, and offers the restart it names only on the human's word) --
+
+    def agents_json(self, host, args, timeout=600):
+        status, out, err = self.run(host, args, timeout)
+        try:
+            found = json.loads(out)
+        except (ValueError, RecursionError):
+            found = None
+        if isinstance(found, dict):
+            return found
+        raise self.failed(host, args, status, out, err)
+
+    @staticmethod
+    def agent_of(body, key="agent"):
+        agent = body.get(key)
+        if agent not in AGENTS:
+            raise Refused(400, f"{key} is one of {', '.join(AGENTS)}")
+        return agent
+
+    def agents_list(self, params, body):
+        """sandbox-ai agents list START --json: its agents, its team, what it can take."""
+        return self.agents_json(params["host"], ["agents", "list", "--json", "--", start_name(params["name"])], 120)
+
+    def parts_list(self, params, body):
+        """sandbox-ai session parts START --json: what runs for it now, part by part (read only)."""
+        return self.agents_json(params["host"], ["session", "parts", "--json", "--", start_name(params["name"])], 120)
+
+    def agents_add(self, params, body):
+        """sandbox-ai agents add START AGENT [--helper] [--dry-run] [--restart] --json: {"agent", "helper",
+        "dry_run", "restart"}. Its dry run is a read; the add (and a restart) is asked first: agents-add."""
+        start, agent = start_name(params["name"]), self.agent_of(body)
+        flags = {key: body.get(key, False) for key in ("helper", "dry_run", "restart", "provider", "yes")}
+        if not all(isinstance(value, bool) for value in flags.values()):
+            raise Refused(400, "helper, dry_run, restart, provider and yes are true or false")
+        # A helper in a run with --llm: another model of its server (model), or its own provider (provider) - the
+        # human's choice, asked on the page first (yes answers what sandbox-ai would ask).
+        model = body.get("model")
+        if model is not None and not (isinstance(model, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}",
+                                                                              model)):
+            raise Refused(400, "model is a model name of the run's LLM server")
+        if (model or flags["provider"] or flags["yes"]) and not flags["helper"]:
+            raise Refused(400, "model, provider and yes are for a helper")
+        if not flags["dry_run"]:
+            confirmed(body, "agents-add", f"{agent} to {start}" + (" (restarted with it)" if flags["restart"] else "")
+                      + (" (with its own provider)" if flags["provider"] else ""))
+        words = [f"--{key.replace('_', '-')}" for key, value in flags.items() if value]
+        words += ["--model", model] if model else []
+        return self.agents_json(params["host"], ["agents", "add", *words, "--json", "--", start, agent], 900)
+
+    def browser_start(self, params, body):
+        """sandbox-ai browser start START [KIND] [--control C] --json: {"kind": chromium|firefox|torbrowser, "control":
+        human|agent|both} (each optional: the start's own, else Chromium for you). Its JSON as sandbox-ai gives it -
+        {"ok": false, "error", "code", "restart", "build"} when it refuses; the page says it and names the command
+        that helps. The desktop app shows the browser (the web interface has no display of it). Asked first:
+        browser-start."""
+        start = start_name(params["name"])
+        kind, control = body.get("kind"), body.get("control")
+        if kind not in (None, "", "chromium", "firefox", "torbrowser"):
+            raise Refused(400, "kind is chromium, firefox or torbrowser")
+        if control not in (None, "", "human", "agent", "both"):
+            raise Refused(400, "control is human, agent or both")
+        confirmed(body, "browser-start", f"{kind or 'its own (else chromium)'} for {start}"
+                  + (f", driven by {control}" if control else ""))
+        return self.agents_json(params["host"], ["browser", "start", *([f"--control={control}"] if control else []),
+                                                 "--json", "--", start, *([kind] if kind else [])], 600)
+
+    def service_add(self, params, body):
+        """sandbox-ai service add START SPEC --json: {"spec": NAME[:KEY=VALUE,...]} as --service takes it (sandbox-ai
+        checks it as a start does). Its JSON as sandbox-ai gives it ({"ok": false, "error", "code", "restart"})."""
+        spec = body.get("spec")
+        if not (isinstance(spec, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,23}(?::[!-~]{1,3900})?", spec)):
+            raise Refused(400, "spec is NAME[:KEY=VALUE,...] as --service takes it")
+        confirmed(body, "service-add", f"{spec.split(':', 1)[0]} to {start_name(params['name'])}")
+        return self.agents_json(params["host"], ["service", "add", "--json", "--", start_name(params["name"]), spec],
+                                900)
+
+    def service_remove(self, params, body):
+        """sandbox-ai service remove START NAME --json: a service added while it runs, ended."""
+        name = body.get("name")
+        if not (isinstance(name, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,23}", name)):
+            raise Refused(400, "name is a service's name")
+        return self.agents_json(params["host"], ["service", "remove", "--json", "--", start_name(params["name"]),
+                                                 name], 300)
+
+    def agents_remove(self, params, body):
+        """sandbox-ai agents remove START AGENT [--helper] --json: an agent added while it runs, ended."""
+        start, agent = start_name(params["name"]), self.agent_of(body)
+        helper = body.get("helper", False)
+        if not isinstance(helper, bool):
+            raise Refused(400, "helper is true or false")
+        return self.agents_json(params["host"], ["agents", "remove", *(["--helper"] if helper else []), "--json",
+                                                 "--", start, agent], 120)
+
+    @staticmethod
+    def team_of(value):
+        if not (isinstance(value, str) and TEAM_NAME.fullmatch(value)):
+            raise Refused(400, "a team's name: 1-20 of a-z, 0-9, '_' and '-'")
+        return value
+
+    def team_from_session(self, params, body):
+        """sandbox-ai team from-session START [--name TEAM] --json: the running start leads a new team (asked first:
+        team-from-session)."""
+        start = start_name(params["name"])
+        name = self.team_of(body["name"]) if body.get("name") not in (None, "") else None
+        confirmed(body, "team-from-session", start)
+        return self.agents_json(params["host"], ["team", "from-session", *(["--name", name] if name else []),
+                                                 "--json", "--", start], 900)
+
+    def team_add_member(self, params, body):
+        """sandbox-ai team add-member TEAM AGENT [--role TEXT] [--model|--llm|--mode VALUE] [--vpn PROFILE]
+        [--dry-run] --no-login-question --json: {"agent", "role", "model", "llm", "mode", "vpn", "dry_run"}. Its dry
+        run is a read; the add is asked first: team-member-add."""
+        team, agent = self.team_of(params["team"]), self.agent_of(body)
+        words = []
+        role = body.get("role")
+        if role not in (None, ""):
+            if not isinstance(role, str) or not role.isprintable() or len(role) > 1000:
+                raise Refused(400, "role is one line of text (at most 1000 characters)")
+            words += ["--role", role.strip()]
+        for key in ("model", "llm", "mode"):
+            value = body.get(key)
+            if value in (None, ""):
+                continue
+            if not (isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+,=-]{0,199}", value)):
+                raise Refused(400, f"{key}: letters, digits and . _ : / @ + , = -")
+            words += [f"--{key}", value]
+        vpn = body.get("vpn")
+        if vpn not in (None, ""):
+            words += ["--vpn", vpn_name(vpn)]
+        dry_run = body.get("dry_run", False)
+        if not isinstance(dry_run, bool):
+            raise Refused(400, "dry_run is true or false")
+        if not dry_run:
+            confirmed(body, "team-member-add", f"{agent} to team {team}")
+        return self.agents_json(params["host"], ["team", "add-member", *words, *(["--dry-run"] if dry_run else []),
+                                                 "--no-login-question", "--json", "--", team, agent], 900)
+
+    def team_remove_member(self, params, body):
+        """sandbox-ai team remove-member TEAM MEMBER [--delete-home] --json (asked first: team-member-remove)."""
+        team, member = self.team_of(params["team"]), body.get("member")
+        if member not in AGENTS:
+            member = start_name(member) if isinstance(member, str) else self.agent_of(body, "member")
+        delete_home = body.get("delete_home", False)
+        if not isinstance(delete_home, bool):
+            raise Refused(400, "delete_home is true or false")
+        confirmed(body, "team-member-remove", f"{member} from team {team}")
+        return self.agents_json(params["host"], ["team", "remove-member", *(["--delete-home"] if delete_home else []),
+                                                 "--json", "--", team, member], 300)
 
     def plugins_status(self, params, body):
         """sandbox-ai plugins --status: what the kits declare and what is installed, as it says it."""
@@ -2900,11 +3374,76 @@ class Api:
             confirmed(body, "net-keep", f"{' '.join(a for a in args[3:] if a != '--keep')} for {args[2]}")
         return self.done(params["host"], args, 60)
 
+    def net_resume_writes(self, params, body):
+        """sandbox-ai net resume-writes NAME: the pause of the run's writes lifted (asked first)."""
+        name = start_name(params["name"])
+        confirmed(body, "net-resume-writes", name)
+        return self.done(params["host"], ["net", "resume-writes", name], 60)
+
     def net_untaint(self, params, body):
         """sandbox-ai net untaint NAME: the run's taint taken back (asked first)."""
         name = start_name(params["name"])
         confirmed(body, "net-untaint", name)
         return self.done(params["host"], ["net", "untaint", name], 60)
+
+    # a running start's security mode (sandbox-ai mode NAME [MODE] on its host; sandbox/mode_cmd.py says what its
+    # JSON holds). Stricter is applied at once; a laxer mode - found by the command's own dry run, a read - and a
+    # restart need {"confirm": true}: the page asks first, naming what opens and what a restart ends.
+    def mode_json(self, host, args, timeout):
+        """The object `sandbox-ai mode ... --json` printed on HOST (a change it refused is one too: "refused" says
+        why); a failure with its words otherwise - a sandbox-ai without the command: update it."""
+        status, out, err = self.run(host, args, timeout)
+        try:
+            found = json.loads(out)
+        except (ValueError, RecursionError):
+            found = None
+        if isinstance(found, dict) and not isinstance(found.get("error"), str):
+            return found
+        if "unknown command" in (err or "") and "mode" in (err or ""):
+            raise Refused(502, f"the sandbox-ai on {host} cannot change a running sandbox's security mode yet "
+                               "(sandbox-ai mode): update it on the Hosts page, or restart the session there with "
+                               "--mode", code="command-failed",
+                          params={"host": host, "command": "sandbox-ai mode", "status": status})
+        raise self.failed(host, args, status, out, err)
+
+    def mode_show(self, params, body):
+        """sandbox-ai mode NAME --json: the mode now, the one of its start, what it can change to."""
+        return self.mode_json(params["host"], ["mode", start_name(params["name"]), "--json"], 60)
+
+    def mode_change(self, params, body):
+        """sandbox-ai mode NAME MODE: {"mode", "dry_run": only say what would change, "restart": keep it in the
+        start's options and start again, "drop": saved options the restart leaves out (those the new mode refuses)}.
+        Without "dry_run" and "confirm" the change is planned first (the command's own dry run): one that is laxer or
+        opens something needs {"confirm": true}, and so does a restart."""
+        name, mode = start_name(params["name"]), body.get("mode")
+        if mode not in MODE_NAMES:
+            raise Refused(400, f"mode is one of {', '.join(MODE_NAMES)}")
+        restart, dry = body.get("restart", False), body.get("dry_run", False)
+        if not isinstance(restart, bool) or not isinstance(dry, bool):
+            raise Refused(400, "restart and dry_run are true or false")
+        drops = body.get("drop", [])
+        if not (isinstance(drops, list) and len(drops) <= 32
+                and all(isinstance(d, str) and MODE_DROP.fullmatch(d) for d in drops)) or (drops and not restart):
+            raise Refused(400, "drop: start options by name (allow-host, mount=/a:/b:rw), with restart")
+        host = params["host"]
+        if not restart:
+            again_words(body, False)  # (an answer to a restart's question, with no restart: refused)
+        if dry:
+            return self.mode_json(host, ["mode", name, mode, "--dry-run", "--json"], 150)
+        if restart:
+            confirmed(body, "mode-restart", f"{name} with the security mode {mode}")
+        elif body.get("confirm") is not True:  # (confirmed: the human said yes to it, laxer or not - no plan needed)
+            plan = self.mode_json(host, ["mode", name, mode, "--dry-run", "--json"], 150)
+            if plan.get("refused"):
+                return plan  # (below a floor, nothing to plan with: said, nothing done)
+            if plan.get("confirm"):
+                opens = "; ".join(str(item.get("text")) for item in plan.get("opens") or [] if isinstance(item, dict))
+                confirmed(body, "mode-laxer", f"{name}: {mode} instead of {printable(str(plan.get('was')))}"
+                          + (f", which opens: {printable(opens)[:600]}" if opens else ""))
+        args = ["mode", name, mode, "--yes",
+                *(["--restart", *[f"--drop-option={d}" for d in drops], *again_words(body)] if restart else []),
+                "--json"]
+        return self.mode_json(host, args, 660 if restart else 150)
 
     # what a running sandbox is given while it runs: host directories (sandbox-ai workspace), devices (sandbox-ai
     # devices) and its resource limits (sandbox-ai limits); each with that command's checks on its host. What widens
@@ -3291,6 +3830,75 @@ class Api:
             if isinstance(record, dict):
                 records.append(record)
         return records
+
+    # the DNS blocklists (sandbox-ai dns-lists on that host)
+    def dns_lists(self, params, body):
+        """{"catalog": the categories with their lists and ticks, "status": the ticked lists' copies, "exceptions":
+        yours}: dns-lists catalog, status and list --all, all --json."""
+        host = params["host"]
+        return {"catalog": self.json_of(host, ["dns-lists", "catalog", "--json"], 60, ok=(0,)),
+                "status": self.json_of(host, ["dns-lists", "status", "--json"], 60, ok=(0,)),
+                "exceptions": self.json_of(host, ["dns-lists", "list", "--all", "--json"], 60, ok=(0,))}
+
+    def dns_list_ids(self, body, key="ids", needed=True):
+        ids = body.get(key)
+        if not isinstance(ids, list) or (needed and not ids) or len(ids) > 200 or \
+                not all(isinstance(i, str) and DNS_LIST_ID.fullmatch(i) for i in ids):
+            raise Refused(400, f"{key} is a list of list ids (sandbox-ai dns-lists catalog)")
+        return ids
+
+    def dns_lists_enable(self, params, body):
+        """dns-lists enable: ids, or {"recommended": true}; a second variant of an exclusive group replaces the first."""
+        if body.get("recommended") is True:
+            args = ["--recommended"]
+        else:
+            args = self.dns_list_ids(body)
+        return self.json_of(params["host"], ["dns-lists", "enable", *args, "--json"], 60, ok=(0,))
+
+    def dns_lists_disable(self, params, body):
+        args = ["--all"] if body.get("all") is True else self.dns_list_ids(body)
+        return self.json_of(params["host"], ["dns-lists", "disable", *args, "--json"], 60, ok=(0,))
+
+    def dns_lists_sync(self, params, body):
+        """dns-lists sync [ids]: downloads the lists on that host (minutes for the big ones); a list that failed is in
+        "failed" - the answer is the result either way."""
+        ids = self.dns_list_ids(body, needed=False) if "ids" in body else []
+        return self.json_of(params["host"], ["dns-lists", "sync", *ids, "--json"], 1800, ok=(0, 1))
+
+    def dns_lists_mute(self, params, body):
+        ids = self.dns_list_ids(body)
+        verb = "unmute" if body.get("muted") is False else "mute"
+        return self.done(params["host"], ["dns-lists", verb, *ids], 60)
+
+    def dns_name(self, body):
+        names = body.get("names")
+        if not isinstance(names, list) or not names or len(names) > 50 or \
+                not all(isinstance(n, str) and DNS_NAME.fullmatch(n.strip().lower()) for n in names):
+            raise Refused(400, "names is a list of domain names")
+        where = ["--everywhere"] if body.get("everywhere") is True else []
+        project = body.get("project")
+        if project is not None and not where:
+            if not isinstance(project, str) or not project.startswith("/") or len(project) > 4096 or "\0" in project:
+                raise Refused(400, "project is the absolute path of the project's folder")
+            where = ["--project", project]
+        return [n.strip().lower() for n in names], where
+
+    def dns_lists_allow(self, params, body):
+        """dns-lists allow NAME... [--project DIR | --everywhere]: your exception, which passes whatever a list says."""
+        names, where = self.dns_name(body)
+        confirmed(body, "dns-lists-allow", f"{', '.join(names)} passes whatever a DNS blocklist says")
+        return self.done(params["host"], ["dns-lists", "allow", *names, *where], 60)
+
+    def dns_lists_forget(self, params, body):
+        names, where = self.dns_name(body)
+        return self.done(params["host"], ["dns-lists", "forget", *names, *where], 60)
+
+    def dns_lists_hits(self, params, body):
+        """dns-lists hits RUN --json: the names the run asked for that a ticked list refused, and their summary."""
+        run = params["run"]
+        if not CANARY_RUN.fullmatch(run):
+            raise Refused(400, "a run is 1-81 letters, digits, '_', '.' or '-'")
+        return self.json_of(params["host"], ["dns-lists", "hits", run, "--json"], 60, ok=(0,))
 
     def monitor(self, params, body):
         """What runs on the host now, as its collectors recorded it (sandbox-ai top --json --no-measure: nothing is
@@ -3698,8 +4306,32 @@ class Api:
         if not APPROVAL_ID.fullmatch(ident):
             raise Refused(400, "no such question")
         decision, scope, no_open = body.get("decision"), body.get("scope"), body.get("no_open", False)
+        # "all_of_kind": this answer for every question of its kind in the run (approvals allow|deny ID --all-of-kind)
+        all_of_kind = body.get("all_of_kind", False)
+        if not isinstance(all_of_kind, bool) or all_of_kind and scope not in (None, "run"):
+            raise Refused(400, "all_of_kind is true or false, and holds for the run (scope run)")
+        name = body.get("name", False)  # a connection question's NAME, not only its address (approvals allow --name)
+        # Its DOMAIN and every name below it (approvals allow --domain DOMAIN): asked first on the page (net-allow);
+        # below a shared service its risk too (shared-wildcard), then sent with --yes.
+        domain = body.get("domain")
         if decision not in ("allow", "deny"):
             raise Refused(400, "decision is allow or deny")
+        if not isinstance(name, bool) or name and decision != "allow":
+            raise Refused(400, "name is true or false, and only for an allow")
+        if all_of_kind and (name or body.get("domain") is not None or body.get("no_open")):
+            raise Refused(400, "all_of_kind answers a whole kind: no name, domain or no_open with it")
+        if domain is not None and (not isinstance(domain, str) or not NET_HOST.fullmatch(domain) or "." not in domain
+                                   or len(domain) > 253 or decision != "allow" or name or no_open):
+            raise Refused(400, "domain is a domain name such as example.com, only for an allow, without name")
+        extra = []
+        if domain is not None:
+            domain = domain.lower()
+            confirmed(body, "net-allow", f"{domain} and every name below it for the question's sandbox")
+            risk = shared_risk("*." + domain)
+            if risk:
+                confirmed(body, "shared-wildcard", risk[0], code="shared-wildcard",
+                          params={"wildcards": "*." + domain, "suffix": risk[1]})
+            extra = ["--domain", domain, *(["--yes"] if risk else [])]
         if scope not in (None, "once", "run", "always"):
             raise Refused(400, "scope is once, run or always")
         if not isinstance(no_open, bool) or no_open and decision != "allow":
@@ -3709,7 +4341,8 @@ class Api:
         # An "always" waits up to approvals.VERIFY_WAIT for the sandbox before it is remembered; the call (over ssh,
         # perhaps, with a name to resolve) must outlast that clearly, or the "always" is lost.
         result = self.done(params["host"], ["approvals", decision, ident, *(["--scope", scope] if scope else []),
-                                            *(["--no-open"] if no_open else [])],
+                                            *(["--no-open"] if no_open else []), *(["--name"] if name else []),
+                                            *(["--all-of-kind"] if all_of_kind else []), *extra],
                            module("approvals").VERIFY_WAIT + 60)
         if callback:
             note = self.relay_callback(params["host"], ident, callback)
@@ -3778,7 +4411,7 @@ class Api:
         project = no_dots(host_path(body.get("project"), "project"), "project")
         entry = body.get("entry")
         if not (isinstance(entry, str) and REMEMBERED_ENTRY.fullmatch(entry)):
-            raise Refused(400, "entry is a host name or IP:PORT, as remembered lists it")
+            raise Refused(400, "entry is a host name, IP:PORT or mcp:SERVER:METHOD[@HOST], as remembered lists it")
         confirmed(body, "approval-forget", f"{entry} for {project}")
         return self.done(params["host"], ["approvals", "forget", project, entry], 30)
 
@@ -3991,6 +4624,14 @@ class Api:
             raise Refused(400, f"connection_bodies is {' or '.join(CONNECTION_BODIES)}")
         if key == "fix_questions" and value is not None and value not in FIX_QUESTIONS:
             raise Refused(400, f"fix_questions is {' or '.join(FIX_QUESTIONS)}")
+        if key == "privacy_writes" and value is not None and value not in PRIVACY_WRITES:
+            raise Refused(400, f"privacy_writes is {' or '.join(PRIVACY_WRITES)}")
+        if key == "address_by_name" and value is not None and value not in ADDRESS_BY_NAME:
+            raise Refused(400, f"address_by_name is {' or '.join(ADDRESS_BY_NAME)}")
+        if key == "keep_at_stop" and value is not None and value not in KEEP_AT_STOP:
+            raise Refused(400, f"keep_at_stop is {', '.join(KEEP_AT_STOP)}")
+        if key == "again_at_resume" and value is not None and value not in AGAIN_AT_RESUME:
+            raise Refused(400, f"again_at_resume is {', '.join(AGAIN_AT_RESUME)}")
         if key == "ask_timeout" and value is not None and not (
                 isinstance(value, int) and not isinstance(value, bool) and 5 <= value <= 3600):
             raise Refused(400, "ask_timeout is a number of seconds from 5 to 3600")
@@ -4014,6 +4655,11 @@ class Api:
             why = module("storage").check_value(key, value)
             if why:
                 raise Refused(400, why)
+        if key in OUTDATED_KEYS.values() and value is not None:
+            if value not in OUTDATED_MODES:
+                raise Refused(400, f"{key} is {', '.join(OUTDATED_MODES)}")
+            if value == "auto":  # (it takes updates by itself: asked as /outdated-mode asks it)
+                confirmed(body, "outdated-mode", f"{key} auto")
         if key == "safeguard_mute" and value is not None and not (
                 isinstance(value, list) and all(isinstance(item, str) for item in value)):
             raise Refused(400, "safeguard_mute is a list of kinds (sandbox-ai safeguards kinds)")
@@ -4096,6 +4742,50 @@ class Api:
             return (f"{shown}: the package guard " + ("no longer asks about young package versions at all"
                     if after == 0 else f"asks only about package versions younger than {after} days")
                     + f" (now: {now_} days)")
+        if key == "decide":
+            # One decision per kind of question (--decide): an "allow" that was not there lowers it - every young
+            # package, every new package or every push with warnings then passes without a question.
+            kinds = ("young-packages", "new-packages", "pushes")
+            if value is not None and (not isinstance(value, dict) or any(k not in kinds for k in value) or
+                                      any(v not in ("ask", "allow", "deny") for v in value.values())):
+                raise Refused(400, "decide is an object of young-packages, new-packages and pushes, each ask, allow "
+                                   "or deny")
+            was = before if isinstance(before, dict) else {}
+            opened = [k for k in kinds if (value or {}).get(k) == "allow" and was.get(k) != "allow"]
+            if not opened:
+                return None
+            return ("decide allow: " + ", ".join(opened) + " pass without a question in every start (each recorded)")
+        if key == "address_by_name":
+            # verified (the default) after ask: an address of a released name passes once proven, no more asked about
+            if value in (None, "verified") and before == "ask":
+                return ("address_by_name verified: an address nobody released passes for a released name once the "
+                        "name is proven there, without a question")
+            return None
+        if key == "privacy_writes":
+            # publish: warnings in the agents' other writes are only logged, no more asked about
+            if value == "publish" and before != "publish":
+                return ("privacy_writes publish: privacy warnings in writes that are no publishing endpoint's are only "
+                        "logged, no longer asked about")
+            return None
+        if key == "dns_lists":
+            # false: no DNS blocklist in a start without --dns-lists, whatever is ticked; a list of ids: those instead
+            if value is not None and not (value is False or (isinstance(value, list) and len(value) <= 200 and all(
+                    isinstance(item, str) and DNS_LIST_ID.fullmatch(item) for item in value))):
+                raise Refused(400, "dns_lists is false (none) or a list of list ids (sandbox-ai dns-lists catalog)")
+            if value is False and before is not False:
+                return "dns_lists false: a start without --dns-lists enforces no DNS blocklist, whatever you ticked"
+            if isinstance(value, list) and before is not False and (
+                    not isinstance(before, list) or set(before) - set(value)):
+                return "dns_lists: a start without --dns-lists enforces only those lists, not the ones you ticked"
+            return None
+        if key == "privacy_rules":
+            # Your own privacy rules gone, or another folder in their place: the privacy check may find less.
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise Refused(400, "privacy_rules is the absolute path of a folder with your own privacy rules")
+            if isinstance(before, str) and before and value != before:
+                return (f"privacy_rules {value}: the privacy check uses those rules instead of {before}" if value else
+                        f"no privacy_rules: the privacy check no longer uses your own rules in {before}")
+            return None
         if key == "log_days":
             # Without log_days the logs older than 30 days go (sandbox-ai gc and its daily pass: statedirs.LOG_DAYS);
             # 0: never. Removed sooner, or at all where they never were, lowers it.
@@ -4132,6 +4822,19 @@ class Api:
                 "the launchers show nothing on that host's desktop while its app is closed, not even a canary's "
                 "alarm" if after == "none" else "only a canary's alarm is shown on that host's desktop while its "
                 "app is closed, no question or safeguard"))
+        if key == "again_at_resume":
+            # yes: what the last run released for the run is released again at every resume without a question
+            if value == "yes" and before != "yes":
+                return ("again_at_resume yes: at every resume on that host, what the session's last run released for "
+                        "the run (hosts, addresses, ports) is released again without a question")
+            return None
+        if key == "keep_at_stop":
+            # save: what a run got is written into its project file at every stop without a question (later starts of
+            # that project get it); ask and off write nothing unasked
+            if value == "save" and before != "save":
+                return ("keep_at_stop save: at every stop on that host, what the run got (hosts allowed, folders, "
+                        "devices, MCP servers ...) is saved into its project file without a question")
+            return None
         if key in ("file_reads", "connection_bodies", "ask_timeout", "fix_questions"):
             # what the logs keep of reads and downloads, how what a start lacks is asked about (asked either way):
             return None  # no protection either way (all checked above)
@@ -4231,9 +4934,10 @@ class Api:
             start = start_name(body["for"])
             confirmed(body, "mcp-restart" if restart else "mcp-attach", f"{name} to {start}")
             return self.json_of(params["host"], [*args, f"--for={start}", "--json", *(["--restart"] if restart else []),
-                                                 name], 300)
+                                                 *again_words(body, restart), name], 300)
         if restart:
             raise Refused(400, "restart goes with for (a start)")
+        again_words(body, False)  # (an answer to a restart's question, without a start to restart: refused)
         return self.done(params["host"], [*args, name], 300)
 
     def mcp_copy(self, params, body):
@@ -4316,6 +5020,33 @@ class Api:
         confirmed(body, "mcp-stop", name)
         return self.done(params["host"], ["mcp", "stop", name], 120)
 
+    def mcp_allow(self, params, body):
+        """sandbox-ai mcp allow NAME --allow-tcp|--allow-host|--allow-private VALUE [--keep] --json, asked first: the
+        target {"kind": tcp|host|network, "value", "keep"} reached by the running server now (keep: at every start);
+        {"server", "released", "instances", "kept", "message"}."""
+        name = self.mcp_server(params["name"])
+        options = {"tcp": "--allow-tcp", "host": "--allow-host", "network": "--allow-private"}
+        kind, value = body.get("kind"), body.get("value")
+        if kind not in options:
+            raise Refused(400, "kind is tcp (IP:PORT), host (NAME:PORT) or network (CIDR)")
+        if not (isinstance(value, str) and MCP_TARGET.fullmatch(value.strip())):
+            raise Refused(400, "the target is IP:PORT, [IPV6]:PORT, NAME:PORT or a network such as 192.168.1.0/24")
+        if not isinstance(body.get("keep", False), bool):
+            raise Refused(400, "keep is true or false")
+        confirmed(body, "mcp-allow", f"{name}: {value.strip()}")
+        return self.json_of(params["host"], ["mcp", "allow", name, f"{options[kind]}={value.strip()}", "--json",
+                                             *(["--keep"] if body.get("keep") else [])], 120, ok=(0,))
+
+    def mcp_restart(self, params, body):
+        """sandbox-ai mcp restart NAME [--older] --json, asked first: each running instance stopped and started again
+        as it was started; {"restarted": [...], "not_restarted": [{"instance", "why"}]}."""
+        name = self.mcp_server(params["name"])
+        if not isinstance(body.get("older", False), bool):
+            raise Refused(400, "older is true or false")
+        confirmed(body, "mcp-instance-restart", name)
+        return self.json_of(params["host"], ["mcp", "restart", name, "--json", *(["--older"] if body.get("older")
+                                                                                 else [])], 900, ok=(0, 1))
+
     def mcp_catalog(self, params, body):
         """sandbox-ai mcp catalog --json [--catalog FILE_OR_URL]...: [{"entry", "prefix", "name", "network", "title",
         "published", "signature", "catalog", "env": [{name, description, secret, required}]}] - the variables each
@@ -4357,7 +5088,7 @@ class Api:
                             "signature": item.get("signature") if item.get("signature") in ("good", "bad") else "none",
                             "catalog": printable(item["catalog"])[:300] if isinstance(item.get("catalog"), str)
                             else catalog_name(item["prefix"], body.get("catalogs") or []),
-                            "env": variables[:64]})
+                            "env": variables[:64], **mcp_targets_of(item)})
         problems = printed.get("problems") if isinstance(printed.get("problems"), list) else []
         return {"entries": entries, "problems": [printable(str(line))[:600] for line in problems][:20],
                 "output": ""}
@@ -4416,8 +5147,8 @@ class Api:
             # Either words: sent as every sandbox-ai takes them (none, full), the host may be an older one.
             network = MCP_NETWORK_ALIASES.get(body["network"], body["network"]) if isinstance(body["network"], str) \
                 else body["network"]
-            if network not in ("none", "full", "allowlist", "lan"):
-                raise Refused(400, "network is offline, egress-all, allowlist or lan")
+            if network not in ("none", "full", "allowlist", "lan", "targets"):
+                raise Refused(400, "network is offline, egress-all, allowlist, lan or targets")
             if network == "lan":
                 confirmed(body, "mcp-lan", entry)
             args.append(f"--network={network}")
@@ -4439,6 +5170,8 @@ class Api:
         if flag(body, "unsigned"):
             confirmed(body, "mcp-unsigned", entry)
             args.append("--unsigned")
+        if flag(body, "allow_given"):  # (the target named by a variable given: released with it)
+            args.append("--allow-given")
         if writable:
             confirmed(body, "mcp-writable-mount", ", ".join(writable))
         build = flag(body, "build")
@@ -4478,7 +5211,10 @@ class Api:
         if isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit) and isinstance(sha256, str) and \
                 re.fullmatch(r"[0-9a-f]{64}", sha256):
             confirmed(body, "mcp-build", f"{entry} at the commit {commit} (source archive SHA-256 {sha256})")
-            return ["--build", f"--commit={commit}", f"--source-sha256={sha256}", "--yes"]
+            # (an entry with license terms, CodeQL's: built only once they are accepted - {"accept_terms": true} is
+            # that yes, kept once for the user on that host; without it `mcp add` refuses and says so)
+            return ["--build", f"--commit={commit}", f"--source-sha256={sha256}", "--yes",
+                    *(["--accept-terms"] if flag(body, "accept_terms") else [])]
         status, out, err = self.run(host, [*args, "--build-plan", entry], 900)
         if status != 0:
             raise self.failed(host, args, status, out, err)
@@ -4491,10 +5227,21 @@ class Api:
             raise Refused(502, f"sandbox-ai mcp add --build-plan on {host}: not a build plan")
         facts = {key: printable(str(plan.get(key) or ""))[:300] for key in
                  ("entry", "repository", "commit", "path", "archive_sha256", "catalog_label", "signature")}
+        terms, licence = plan.get("terms"), ""
+        if isinstance(terms, dict) and isinstance(terms.get("url"), str) and terms["url"].startswith("https://"):
+            # license terms to accept first: their words go with the question (the page shows them, "accept_terms")
+            # (params are one-line texts of 300 characters: the summary is in the message)
+            said = {key: printable(" ".join(str(terms.get(key) or "").split())) for key in
+                    ("name", "url", "file", "summary", "kept_in")}
+            facts.update({f"terms_{key}": said[key][:300] for key in ("name", "url", "file", "kept_in")},
+                         terms_accepted="yes" if terms.get("accepted") is True else "no")
+            licence = ("" if terms.get("accepted") is True else
+                       f" License terms - {said['name']} ({said['url']}): {said['summary'][:1500]} Accepting them "
+                       f"(send {{\"accept_terms\": true}}) is kept once for your user in {said['kept_in']}.")
         raise Refused(400, f"{facts['entry']} on {host}: built from {facts['repository']} at the commit "
                            f"{facts['commit']} ({facts['path']}, source archive SHA-256 {facts['archive_sha256']}) and "
                            f"added unsigned: {NEEDS_CONFIRM['mcp-build']}: send {{\"confirm_build\": true}} with its "
-                           "commit and source_sha256", confirm="mcp-build", code="mcp-build-asked",
+                           "commit and source_sha256." + licence, confirm="mcp-build", code="mcp-build-asked",
                       params={"host": host, **facts})
 
     # logins and identities: the token is always a secret of that host, named, never a value here
@@ -5114,6 +5861,37 @@ class Api:
         timer, how a copy that does not update itself is updated."""
         return self.json_of(params["host"], ["update", "mode", "--json"], 60, ok=(0,))
 
+    def outdated(self, params, body):
+        """sandbox-ai outdated --json: what runs there and has an update, as the catalogs were read last (no
+        network); {"items", "count", "read", "modes", "window", "security_mode", ...}."""
+        return self.json_of(params["host"], ["outdated", "--json"], 180, ok=(0,))
+
+    def outdated_post(self, params, body):
+        """{"refresh": true}: the catalogs read again there (outdated --refresh --json; changes nothing); {"update":
+        true} (asked first: outdated-update; "restart": also restart the updated servers' running instances): taken
+        now (outdated --update --yes --json)."""
+        for key in ("refresh", "update", "restart"):
+            if not isinstance(body.get(key, False), bool):
+                raise Refused(400, f"{key} is true or false")
+        if body.get("refresh") == body.get("update", False):
+            raise Refused(400, "refresh or update: one of them")
+        if body.get("refresh"):
+            return self.json_of(params["host"], ["outdated", "--refresh", "--json"], 600, ok=(0,))
+        confirmed(body, "outdated-update", "what runs and has an update")
+        return self.json_of(params["host"], ["outdated", "--update", "--yes", "--json",
+                                             *(["--restart"] if body.get("restart") else [])], 3600, ok=(0, 1))
+
+    def outdated_mode(self, params, body):
+        """defaults set mcp_update_mode|toolchain_update_mode MODE, asked first (outdated-mode): "category" (mcp,
+        toolchain) and "mode" (off, notify, ask, auto)."""
+        category, mode = body.get("category"), body.get("mode")
+        if category not in OUTDATED_KEYS:
+            raise Refused(400, f"category is one of {', '.join(OUTDATED_KEYS)}")
+        if mode not in OUTDATED_MODES:
+            raise Refused(400, f"mode is one of {', '.join(OUTDATED_MODES)}")
+        confirmed(body, "outdated-mode", f"{OUTDATED_KEYS[category]} {mode}")
+        return self.done(params["host"], ["defaults", "set", OUTDATED_KEYS[category], mode], 60)
+
     def update_mode_set(self, params, body):
         """update mode MODE [--at WINDOW] --json, asked first (update-mode): what that host does by itself."""
         mode, at = body.get("mode"), body.get("at")
@@ -5197,9 +5975,33 @@ class Api:
         return self.done(params["host"], ["team", "post", "--", name, agent, task.strip()], 60)
 
     def team_stop(self, params, body):
+        """sandbox-ai team stop NAME (asked first: team-stop). {"keep": {member's start: [ids]}}: the page asked with
+        the members' lists (GET .../keep): those items are saved first, each member's (refused: nothing stopped), and
+        the stop saves nothing more (--no-keep); without "keep" the host's keep_at_stop decides."""
         name = self.team_name(params["name"])
         confirmed(body, "team-stop", name)
-        return self.done(params["host"], ["team", "stop", name], 300)
+        if body.get("keep") is None:
+            return self.done(params["host"], ["team", "stop", name], 300)
+        chosen = body["keep"]
+        if not isinstance(chosen, dict) or len(chosen) > 20:
+            raise Refused(400, "keep is {member's start: [item ids]} of the team's members")
+        plan = []
+        for start, ids in chosen.items():
+            start = start_name(start)
+            if not start.startswith(f"{name}-"):
+                raise Refused(400, f"keep: {start} is no member of team {name}")
+            plan.append((start, keep_ids(ids)))
+        if any(ids for _, ids in plan):
+            confirmed(body, "net-keep")
+        for start, ids in plan:
+            if ids:
+                self.done(params["host"], ["keep", start, "--yes", *(f"--only={i}" for i in ids)], 90)
+        return self.done(params["host"], ["team", "stop", "--no-keep", name], 300)
+
+    def team_keep_list(self, params, body):
+        """sandbox-ai keep NAME --team --json: what each running member of the team got during its run that the
+        project file lacks (the team's Stop question)."""
+        return self.json_of(params["host"], ["keep", self.team_name(params["name"]), "--team", "--json"], 150, ok=(0,))
 
     def team_delete(self, params, body):
         name = self.team_name(params["name"])
@@ -6170,6 +6972,8 @@ class Service:
             if path.startswith("/static/") else None
         if name in STATIC_FILES:
             file, kind = STATIC / name, STATIC_FILES[name]
+        elif name and name.startswith("lang/") and name[len("lang/"):] in LANGUAGE_FILES:
+            file, kind = STATIC / name, LANGUAGE_FILES[name[len("lang/"):]]
         elif name and name.startswith("fonts/") and name[len("fonts/"):] in FONT_FILES:
             file, kind = STATIC / name, FONT_FILES[name[len("fonts/"):]]
         elif name and name.startswith("vendor/") and name[len("vendor/"):] in VENDOR_FILES:

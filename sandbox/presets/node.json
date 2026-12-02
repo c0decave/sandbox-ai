@@ -3,11 +3,11 @@
   "version": 1,
   "id": "node",
   "title": "Node.js",
-  "description": "Node.js and TypeScript projects: Node with npm and TypeScript mounted in; npm's registry and GitHub open, everything else closed.",
+  "description": "Node.js and TypeScript projects: Node with npm and TypeScript mounted in; npm's registry and GitHub open, everything else closed. Pushes and what the agent publishes through an API are checked against your privacy rules.",
   "translations": {
     "de": {
       "title": "Node.js",
-      "description": "Node.js- und TypeScript-Projekte: Node mit npm und TypeScript eingehängt; die Registry von npm und GitHub offen, alles andere zu."
+      "description": "Node.js- und TypeScript-Projekte: Node mit npm und TypeScript eingehängt; die Registry von npm und GitHub offen, alles andere zu. Pushes und was der Agent über eine API veröffentlicht, werden mit Ihren Datenschutzregeln geprüft."
     }
   },
   "category": "development",

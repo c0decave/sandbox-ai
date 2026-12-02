@@ -341,6 +341,19 @@ def split_argv(argv):
     return kept, agent_args
 
 
+def drop_option(options, option):
+    """OPTIONS (long forms, without "--" and agent arguments) without OPTION and its value ("--x v" or "--x=v")."""
+    kept, skip = [], False
+    for value in options:
+        if skip:
+            skip = False
+        elif value == option:
+            skip = True
+        elif not value.startswith(option + "="):
+            kept.append(value)
+    return kept
+
+
 def alive(name, data):
     """The supervisor PID still runs this session's launcher (not a reused PID). A start in the foreground (a
     task) is its own launcher: the recorded PID of that start time, running agent_sandbox.py."""
@@ -751,6 +764,55 @@ def supervisor_log_limits(environ=None):
     return SUPERVISOR_LOG_LIMIT, SUPERVISOR_LOG_KEEP
 
 
+def trimmed_text(tail, size):
+    """(bytes, removed): the end of a log of SIZE bytes, TAIL (from a whole line on), after a first line that says how
+    much older output was removed; REMOVED the bytes that go."""
+    start = tail.find(b"\n") + 1  # from the next whole line
+    kept = tail[start:] if 0 < start < len(tail) else tail
+    removed = size - len(kept)
+    head = (f"[sandbox-ai: {removed} bytes of older output removed at "
+            f"{time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime())} UTC]\n").encode()
+    return head + kept, removed
+
+
+SUPERVISOR_LOG_CHECK = 60  # seconds between two looks of the running supervisor at its own log
+
+
+def trim_held_log(path, keep=SUPERVISOR_LOG_KEEP, limit=SUPERVISOR_LOG_LIMIT):
+    """trim_log for a log its writer holds open for appending (a running supervisor's stdout): over LIMIT bytes it is
+    emptied in place and its newest lines, about KEEP bytes, written back after the line that says what was removed;
+    what the writer wrote between the read and the emptying is lost (a diagnostic log). The bytes removed."""
+    if limit is None:
+        return 0
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return 0
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size <= limit:
+            return 0
+        text, removed = trimmed_text(os.pread(fd, keep, info.st_size - keep), info.st_size)
+        os.ftruncate(fd, 0)
+        os.write(fd, text)  # (appending: whatever the writer added meanwhile comes before it)
+        return removed
+    except OSError:
+        return 0
+    finally:
+        os.close(fd)
+
+
+def watch_supervisor_log(path, stop, every=None):
+    """The log PATH of the running supervisor (the launcher's own stdout and stderr, which sessions.launch opened for
+    appending: SANDBOX_AI_SUPERVISOR_LOG) kept within the limits of supervisor_log_limits every EVERY seconds
+    (SUPERVISOR_LOG_CHECK) until STOP is set: it was trimmed at a start and resume only, and a start that runs for
+    months with a chatty agent or relay grew it without end (review r3 of 0.2.54)."""
+    while not stop.wait(SUPERVISOR_LOG_CHECK if every is None else every):
+        limit, keep = supervisor_log_limits()
+        with contextlib.suppress(Exception):
+            trim_held_log(path, keep, limit)
+
+
 def trim_log(path, keep=SUPERVISOR_LOG_KEEP, limit=SUPERVISOR_LOG_LIMIT):
     """The log PATH (nobody writes it now) over LIMIT bytes keeps its newest lines, about KEEP bytes, after a first line
     that says how much older output was removed; replaced in one step. The bytes removed (0: left as it was; LIMIT None:
@@ -769,15 +831,11 @@ def trim_log(path, keep=SUPERVISOR_LOG_KEEP, limit=SUPERVISOR_LOG_LIMIT):
         tail = os.pread(fd, keep, info.st_size - keep)
     finally:
         os.close(fd)
-    start = tail.find(b"\n") + 1  # from the next whole line
-    kept = tail[start:] if 0 < start < len(tail) else tail
-    removed = info.st_size - len(kept)
-    head = (f"[sandbox-ai: {removed} bytes of older output removed at "
-            f"{time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime())} UTC]\n").encode()
+    text, removed = trimmed_text(tail, info.st_size)
     fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as stream:
-            stream.write(head + kept)
+            stream.write(text)
         os.chmod(temporary, stat.S_IMODE(info.st_mode))
         os.replace(temporary, path)
     except OSError:
@@ -950,11 +1008,13 @@ def in_directory(path):
         os.chdir(previous)
 
 
-def effective(data):
+def effective(data, last_config=None):
     """(launcher arguments, project document) of a session as the launcher will see them at its next
-    start: saved options plus the trusted project configuration, resolved from the session's directory."""
+    start: saved options plus the trusted project configuration, resolved from the session's directory.
+    LAST_CONFIG: the session's key when it starts with the project file as its last start read it (resume
+    --last-config)."""
     l = launcher()
-    argv = [data["agent"], *run_options(data)]
+    argv = [data["agent"], *run_options(data), *(["--start-id", last_config, "--last-config"] if last_config else [])]
     try:
         with in_directory(data["cwd"]):
             a = l.parse_args(argv)
@@ -1035,6 +1095,21 @@ def ended_how(status):
     return f"status {status}"
 
 
+START_ERROR = "start-error.txt"  # in a session's folder: the message that ended its last start, whole
+
+
+def start_error(directory):
+    """The message that ended the last start of the session in DIRECTORY (START_ERROR, written by its supervisor
+    before it said it), printable, without a traceback; None when there is none."""
+    try:
+        text = (Path(directory) / START_ERROR).read_text(errors="replace")[:20000]
+    except OSError:
+        return None
+    l = launcher()
+    text = "\n".join(l.without_traceback(l.printable(text).strip().splitlines())).strip()
+    return text or None
+
+
 def failed_start(directory, status, follow=None, said=False):
     """What a start that failed says: its supervisor's status and its lines of this start (from FOLLOW, the size of
     supervisor.log before it; without FOLLOW the end of the whole log). SAID: its "agent-sandbox:" lines were said
@@ -1045,11 +1120,29 @@ def failed_start(directory, status, follow=None, said=False):
             text = log.read().decode(errors="replace")
     except OSError:
         text = ""
+    cause = start_error(directory) if status != 0 else None
+    lines = launcher().without_traceback(text.splitlines())  # (the whole traceback is in launcher.log)
+    if lines != text.splitlines():
+        LOG.info("session", f"{Path(directory).name}: its start's output held a traceback: {LOG.tail(text[-3000:])}")
+    if cause:
+        # The cause first, whole; what else its start said that was not said yet follows apart, each line whole
+        # (a warning of the secret store, a note of the Git logins) - never in pieces between the cause's lines.
+        known = {line.strip() for line in cause.splitlines()} | {f"agent-sandbox: {line.strip()}"
+                                                                  for line in cause.splitlines()}
+        lines = [line for line in lines if line.strip() and line.strip() not in known]
     if said:
-        text = "\n".join(line for line in text.splitlines()
-                         if not line.startswith("agent-sandbox: ") or len(line) - len("agent-sandbox: ") > RELAYED)
-    text = launcher().printable(text[-3000:]).strip()
+        lines = [line for line in lines
+                 if not line.startswith("agent-sandbox: ") or len(line) - len("agent-sandbox: ") > RELAYED]
+    text = launcher().printable("\n".join(lines)[-3000:]).strip()
     head = f"Session failed to start ({ended_how(status)})"
+    if cause:
+        # Podman's own words (and its programs') belong to the cause, right after it; the launcher's other notes
+        # ("agent-sandbox: ...", "sandbox-ai: ...") follow apart.
+        notes = [line for line in text.splitlines() if line.startswith(("agent-sandbox: ", "sandbox-ai: "))]
+        words = [line for line in text.splitlines() if line not in notes]
+        cause = cause.replace("its reason is above", "its words below")
+        return f"{head}: {cause}" + ("\nPodman said:\n" + "\n".join(words) if words else "") + (
+            "\nIts start also said:\n" + "\n".join(notes) if notes else "")
     if status == 0:
         # Not a failure of the start: the sandbox ran and ended well before its terminal was there - its agent ended
         # at once (and its shell window with it). The guard's record says the agent's own status, where it has one.
@@ -1094,6 +1187,7 @@ def wait_ready(directory, process, timeout=READY_TIMEOUT, ready=None, follow=Non
         bar = None
     position, pending, quiet_since = follow or 0, b"", begun
     last_step, logged_after = [None], [QUIET_SECONDS]  # for launcher.log's "still starting": 15, 30, 60 s ...
+    waiting_for = [None]  # the last step its supervisor said ("looking up 23 allowed host names…")
 
     def relay():
         nonlocal position, pending, quiet_since
@@ -1108,9 +1202,13 @@ def wait_ready(directory, process, timeout=READY_TIMEOUT, ready=None, follow=Non
         *lines, pending = pending.split(b"\n")
         for raw in lines:
             text = raw.decode(errors="replace").rstrip("\r")
+            if text.startswith("agent-sandbox: ") and (directory / START_ERROR).exists():
+                continue  # the start failed: its message is said whole, as one block (failed_start)
             if text.startswith("agent-sandbox: "):
                 said = progress_module().shown(text[len("agent-sandbox: "):], RELAYED)
                 last_step[0] = said
+                if said.endswith("…"):  # a step (progress.Progress.step): what the start waits for now
+                    waiting_for[0] = said
                 with LOG.relayed():  # (the supervisor logged it itself)
                     if bar is not None:
                         bar.line(said)
@@ -1128,7 +1226,10 @@ def wait_ready(directory, process, timeout=READY_TIMEOUT, ready=None, follow=Non
                 bar.tick()
             elif clock() - quiet_since >= QUIET_SECONDS:
                 with LOG.relayed():  # (launcher.log gets it below, with what the start waits for)
-                    told.say(f"still starting ({progress_module().seconds(clock() - begun)})…")
+                    # What it waits for: the step its supervisor said last ("looking up 23 allowed host names").
+                    waits = (waiting_for[0] or "").rstrip("…").strip()
+                    told.say(f"still starting ({progress_module().seconds(clock() - begun)})"
+                             + (f": {waits}…" if waits else "…"))
                 quiet_since = clock()
         if clock() - begun >= logged_after[0]:
             logged_after[0] *= 2
@@ -1181,9 +1282,11 @@ def clear_stale_pod(name, data):
               file=sys.stderr)
 
 
-def launch(name, data, agent_args, a=None, event="rebirth"):
+def launch(name, data, agent_args, a=None, event="rebirth", extra=(), last_config=False):
     """Start the session's supervisor. A: the merged launcher arguments if the caller has them. EVENT: what the
-    history notes (start, rebirth)."""
+    history notes (start, rebirth). EXTRA: launcher options of this run alone (released again at a resume: never
+    saved into the session's options). LAST_CONFIG (resume --last-config): this run starts with the project file as
+    its last start read it (agent_sandbox.last_project_config), never saved."""
     directory = session_dir(name)
     if without_retired_telemetry(data.get("options") or []) != list(data.get("options") or []):
         launcher().note_telemetry_retired()  # (saved before 0.1.95: said here once; its supervisor never gets it)
@@ -1209,12 +1312,14 @@ def launch(name, data, agent_args, a=None, event="rebirth"):
         data.pop("app_tab", None)
     # Without agent arguments the project configuration's agent_args apply.
     # Without a kept HOME the launcher makes a fresh one and discards it at the end.
-    cmd = [sys.executable, "-I", str(launcher().launcher_script()), data["agent"], *run_options(data),
+    cmd = [sys.executable, "-I", str(launcher().launcher_script()), data["agent"], *run_options(data), *extra,
+           *(["--last-config"] if last_config else []),
            *(["--state-dir", str(directory / "home")] if keeps_home(data) else []),
            "--tmux-socket-dir", str(directory / "tmux"),
            "--pod-name", data["pod"], "--start-id", name, *(["--", *agent_args] if agent_args else [])]
     (directory / "paused").unlink(missing_ok=True)
     (directory / "exit.json").unlink(missing_ok=True)
+    (directory / START_ERROR).unlink(missing_ok=True)  # what ended its last start (failed_start)
     # The sandbox can write tmux/ and HOME: start from a fresh socket directory (a stale socket would
     # look ready at once; a directory in its place would block the start) and a private HOME again.
     shutil.rmtree(directory / "tmux", ignore_errors=True)
@@ -1229,8 +1334,12 @@ def launch(name, data, agent_args, a=None, event="rebirth"):
     with open(directory / "supervisor.log", "ab") as log:
         follow = log.tell()  # what the supervisor says from here on is said in this terminal too (wait_ready)
         # Own session: closing the terminal no longer ends the sandbox.
+        # The message that ends a failed start is written whole to START_ERROR too (agent_sandbox.note_start_error):
+        # said as one block, its cause first (failed_start).
         process = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                                   start_new_session=True, cwd=data["cwd"])
+                                   start_new_session=True, cwd=data["cwd"],
+                                   env={**os.environ, "SANDBOX_AI_START_ERROR": str(directory / START_ERROR),
+                                        "SANDBOX_AI_SUPERVISOR_LOG": str(directory / "supervisor.log")})
     LOG.info("session", f"{display(name, data)}: {event}: its supervisor runs as PID {process.pid} (run {run}, pod "
                         f"{data['pod']}); its output: {directory / 'supervisor.log'}")
     LOG.debug("session", f"the supervisor's command: {LOG.command_line(cmd)}")
@@ -1238,7 +1347,8 @@ def launch(name, data, agent_args, a=None, event="rebirth"):
                 pid_ns=liveness().pid_namespace())  # only a process in this PID namespace judges it by its PID
     save(name, data)
     shown = display(name, data)
-    starts().record(shown, event, name, run, agent=data["agent"], workspace=data.get("workspace"))
+    starts().record(shown, event, name, run, agent=data["agent"], workspace=data.get("workspace"),
+                    released_again=list(extra) or None)  # (released again for this run at a resume: keep.py)
     begun = time.monotonic()
     try:
         given = READY_TIMEOUT + services_wait(a)
@@ -1456,11 +1566,12 @@ def check_start_folder(name, data):
                      f"remove the start: sandbox-ai delete {shown} --yes")
 
 
-def check_servers(name, data):
+def check_servers(name, data, last_config=False):
     """The MCP servers the session's saved options name (--mcp) are defined here, as its next start will look for
-    them (its project file included): else a ValueError that names the missing ones and how to resume without them
-    - before anything starts, instead of a supervisor that fails with "Unknown MCP server" in its log."""
-    a, document = effective(data)
+    them (its project file included - as its last start read it with LAST_CONFIG): else a ValueError that names the
+    missing ones and how to resume without them - before anything starts, instead of a supervisor that fails with
+    "Unknown MCP server" in its log."""
+    a, document = effective(data, name) if last_config else effective(data)
     if a is None or not a.mcp:
         return  # the launcher reports what cannot be read
     l = launcher()
@@ -1530,7 +1641,14 @@ def start_locked(a, argv, key=None):
         document = getattr(a, "project_document", None) or {}
         return launch(name, data, restart_args(data, document.get("agent_args", []), bool(a.binary)), a)
     options, agent_args = split_argv(argv)
-    keep = a.session is not None or bool(getattr(a, "keep_home", False))
+    # A HOME folder of yours (--state-dir, the command line's or the project file's): it is the session's HOME, kept
+    # in its options as an absolute path (its resumes use it, whatever the project file says by then), and the
+    # session keeps none of its own beside it (a HOME of its own would be given last, and win).
+    home = getattr(a, "state_dir", None)
+    if home:
+        home = str(Path(os.path.normpath(Path(home).expanduser().absolute())))
+        options = [*drop_option(options, "--state-dir"), "--state-dir", home]
+    keep = not home and (a.session is not None or bool(getattr(a, "keep_home", False)))
     for path in (directory, *([directory / "home"] if keep else []), directory / "tmux"):
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
         path.chmod(0o700)
@@ -2041,6 +2159,7 @@ REBIRTH_FIXED = ("--session", "--name", "--project-name", "--name-style", "--kee
                  "--start-id", "--tmux-socket-dir", "--pod-name", "--mcp-socket-dir", "--helper-of",
                  "--mcp-approvals-dir", "--workspace-name", "--workspaces-as-given", "--tmux", "--no-tmux",
                  "--dry-run", "--probe", "--version", "--help", "--backend", "--podman-url", "--config", "--no-config",
+                 "--last-config",
                  "--workspace", "--mount", "--mcp")
 # ... of which --drop-option may take back these (a mount or an MCP server added earlier).
 DROPPABLE = ("--mount", "--mcp")
@@ -2208,22 +2327,30 @@ def fix_first(name, data, terminal=None, read=None, run_command=None):
                          **({"run_command": run_command} if run_command else {}))
 
 
-def check_start(name, data):
+def check_start(name, data, lookup=False, last_config=False):
     """The checks of a new start for the session's options as they are now: the launcher with --dry-run, as the
     supervisor will start (its project file and whether it is trusted, the administrator's policy, the security
-    mode, private locations, devices, the network). Nothing is started or written; ValueError with what the
-    launcher said when it would refuse."""
+    mode, private locations, devices, the network). LOOKUP (a restart, before the running session is stopped): the
+    names the start cannot work without are looked up too, as the start looks them up (agent_sandbox
+    check_required_lookup). Nothing is started or written; ValueError with what the launcher said when it would
+    refuse."""
     directory = session_dir(name)
     cmd = [sys.executable, "-I", str(launcher().launcher_script()), data["agent"], *run_options(data),
+           *(["--last-config"] if last_config else []),
            *(["--state-dir", str(directory / "home")] if keeps_home(data) else []),
            "--tmux-socket-dir", str(directory / "tmux"), "--start-id", name, "--dry-run"]
+    env = {**os.environ, launcher().DRY_RUN_LOOKUP: "1"} if lookup else None
     try:
         result = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, cwd=data["cwd"],
-                                timeout=READY_TIMEOUT)
+                                timeout=READY_TIMEOUT, env=env)
     except subprocess.TimeoutExpired:
         raise ValueError("the checks of the start took too long; nothing was changed") from None
     if result.returncode != 0:
-        said = [line for line in result.stderr.splitlines() if line.strip()][-6:]
+        said = [line for line in launcher().without_traceback(result.stderr.splitlines()) if line.strip()]
+        # The refusal is the launcher's last message (its first line "agent-sandbox: ...", its lines below indented):
+        # whole, never its last six lines only.
+        first = max((index for index, line in enumerate(said) if line.startswith("agent-sandbox: ")), default=0)
+        said = said[first:][-12:]
         raise ValueError("a start with these options would be refused, so nothing was changed:\n  "
                          + "\n  ".join(launcher().printable(line) for line in said or ["(no reason given)"]))
 
@@ -2261,7 +2388,7 @@ def space_problem_for_restart(name, data):
                          "sandbox-ai gc --check shows what can go - then restart it")
 
 
-def check_restart(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=()):
+def check_restart(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=(), last_config=False):
     """Before the running session NAME is stopped to start it again (resume --restart, mcp attach --restart), the
     checks of that new start: its MCP servers defined (check_servers), the launcher's own checks of its options
     (check_start: an image that is not there, a server's folder, the policy), room on the file systems it writes
@@ -2276,8 +2403,9 @@ def check_restart(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=()
         if options or dropped:
             changed["options"] = changed_options({**changed, "name": display(name, data)}, list(options),
                                                  list(dropped))[0]
-        check_servers(name, changed)
-        check_start(name, changed)
+        once = {"last_config": True} if last_config else {}  # (--last-config: this start only)
+        check_servers(name, changed, **once)
+        check_start(name, changed, lookup=True, **once)  # and the names it cannot work without, looked up now
         space_problem_for_restart(name, data)
     except ValueError as exc:
         LOG.info("session", f"{display(name, data)}: not restarted, its new start would fail", exc)
@@ -2293,18 +2421,23 @@ def restart_failed(name, why, exc):
     full = "no space left on device" in text.lower()
     # Kept with the session (its list entry, its next attach): it was stopped on purpose, and why it did not come back.
     record_stop(name, data, f"a restart {why}, whose new start failed: {text.splitlines()[-1][:300] if text else '?'}")
-    return ValueError(f"{shown} was stopped {why}, and that start failed: {text}" + (
-        " (a file system it writes is full: sandbox-ai gc --check shows what can go)" if full else "")
-        + f". It is stopped, its HOME and conversation kept: continue it with sandbox-ai resume {shown} once that is "
-          "fixed")
+    # The first line says what the human must know first: it is stopped, kept, and how to continue (with the options
+    # it had: a failed start keeps them, resume_locked); then why.
+    return ValueError(f"{shown} is stopped, its HOME and conversation kept: it was stopped {why}, and that start "
+                      f"failed. Start it again as it was with: sandbox-ai resume {shown} (once the cause below is "
+                      "fixed)\n" + (f"Why: {text}" if text else "Why: its start said nothing")
+                      + (" (a file system it writes is full: sandbox-ai gc --check shows what can go)" if full else ""))
 
 
-def resume(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=()):
+def resume(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=(), again=None, last_config=False):
     """Thaw or restart the session NAME; with WORKSPACES, MOUNTS or MCP servers a stopped session starts with them
     added, with OPTIONS (launcher options) and DROPPED (--drop-option) its saved options changed (changed_options);
-    kept for its later starts."""
+    kept for its later starts. AGAIN: what its last run released for the run, released again for this run (True,
+    False, a list of ids, None: your again_at_resume - keep.again_at_resume). LAST_CONFIG: this start with the project
+    file as its last start read it (a file changed since - by its agent? - is not read; launch)."""
     with session_lock(name):
-        result, restarted = resume_locked(name, workspaces, mounts, mcp, options, dropped)
+        result, restarted = resume_locked(name, workspaces, mounts, mcp, options, dropped, again,
+                                          **({"last_config": True} if last_config else {}))
     return attach_if_terminal(name) if restarted and not result else result
 
 
@@ -2318,13 +2451,17 @@ def add_mcp(name, servers):
         return list(data["options"])
 
 
-def resume_locked(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=()):
+def resume_locked(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=(), again=None, last_config=False):
     data = load(name)
     state = status(name, data)
     shown = launcher().printable(display(name, data))
     if (workspaces or mounts or mcp or options or dropped) and state in ("paused", "running"):
         raise ValueError(f"{shown} is {state}: a workspace, mount, MCP server or other option is added at a start; "
                          "add --restart (the agent continues its conversation)")
+    once = {"last_config": True} if last_config else {}  # (--last-config: this start only, never saved)
+    if last_config and state in ("paused", "running"):
+        raise ValueError(f"{shown} is {state}: it runs with the project file its start read; --last-config is for its "
+                         "next start - add --restart to start it again with it now")
     if state == "paused":
         thaw(name, data)
         activity_event(name, "resume")
@@ -2352,19 +2489,23 @@ def resume_locked(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=()
     if options or dropped:
         data["options"], changes = changed_options({**data, "name": display(name, data)}, options, dropped)
         try:
-            check_start(name, data)  # the checks of a new start, before anything is saved or started
+            check_start(name, data, **once)  # the checks of a new start, before anything is saved or started
         except ValueError:
             data["options"] = before
             raise
     try:
-        check_servers(name, data)
+        check_servers(name, data, **once)
     except ValueError:
         data["options"] = before
         raise
     review_home(name, data)
     fix_first(name, data)
-    print(f"agent-sandbox: restarting stopped session {shown}; the agent continues its last conversation",
-          file=sys.stderr)
+    if data.get("ready") is False and isinstance(data.get("agent"), str):  # (its agent never ran here: agents swap)
+        print(f"agent-sandbox: starting stopped session {shown} with {data['agent']} for the first time",
+              file=sys.stderr)
+    else:
+        print(f"agent-sandbox: restarting stopped session {shown}; the agent continues its last conversation",
+              file=sys.stderr)
     for path in workspaces:
         print(f"agent-sandbox: added: {launcher().printable(str(Path(os.path.expanduser(path)).absolute()))} at "
               f"/workspaces/{launcher().printable(Path(os.path.expanduser(path)).absolute().name)} (a repeated name "
@@ -2375,15 +2516,186 @@ def resume_locked(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=()
     for line in changes:
         print(f"agent-sandbox: {line}" + ("" if line.startswith("kept:") else ", kept for its later starts"),
               file=sys.stderr)
-    a, document = effective(data)
+    a, document = effective(data, name) if last_config else effective(data)
     args = restart_args(data, (document or {}).get("agent_args", []), bool(a and a.binary))
+    # What its last run released for the run (not saved at the stop): offered again for this run alone, never
+    # silently (keep.again_at_resume) - start options of this run, never saved into its options.
+    extra = keep_module().again_at_resume(
+        name, data, launcher().printable(display(name, data)), choice=again,
+        mode=getattr(a, "mode", None) if a is not None else None,
+        out=lambda line: print(f"agent-sandbox: {line}", file=sys.stderr))
     try:
-        return launch(name, data, args, a), True
+        return launch(name, data, args, a, extra=extra, **once), True
     except BaseException:
         if data["options"] != before:  # refused or failed: the session keeps the options it had
             data["options"] = before
             save(name, data)
         raise
+
+
+# --- the session's agent swapped (sandbox-ai agents swap NAME AGENT) ---------------------------------------------------
+#
+# The user 2026-11-29: "(haupt-) agenten austauschen, macht dann sicher neustart des projektes notwendig, aber wenn man
+# mal claude durch codex ersetzen will". Everything of the session but its agent stays - its name, workspaces, mounts,
+# network rules, MCP servers, services, approvals, its other saved options - and it starts again with AGENT. The HOME is
+# the agent's own: the one it had is parked in the session's folder (SWAPPED_HOMES/OLD: the HOME, its manifest and
+# review, what of the saved options and agent arguments was that agent's), the new agent gets the HOME it had when it
+# was this session's agent before, or a fresh one (its login copied in by the start, as at any start). Swapping back
+# brings the old agent's HOME and conversation back.
+SWAPPED_HOMES = "homes"
+SWAPPED_STATE = "swapped.json"  # in SWAPPED_HOMES/AGENT: {"agent_args", "ready", "options"} of that agent
+HOME_FILES = ("home-manifest.json", "home-review.json")  # home_review.MANIFEST, REVIEW: the HOME's own records
+# The saved options that are an agent's own, not the session's (they mean nothing to another agent or are refused
+# for it): parked with its HOME and given back when it is the session's agent again.
+OWN_OPTION_DESTS = ("model", "effort", "show_thinking", "binary", "image_variant", "import_codex_auth")
+
+
+def swap_split(data, agent):
+    """(options, own): the saved options of DATA for a start with AGENT instead of its agent - the old agent's own
+    (OWN_OPTION_DESTS, its --AGENT-enable, an --image that does not hold AGENT) taken out into OWN, AGENT itself out
+    of --with."""
+    l = launcher()
+    old = data["agent"]
+    actions = l.option_actions()
+    kept, own = [], []
+    held = {f"{old}_enable"}
+    for action, option, value, tokens in option_groups(l.canonical_options(list(data["options"])), actions):
+        dest = getattr(action, "dest", None)
+        if dest in OWN_OPTION_DESTS or dest in held:
+            own += tokens
+            continue
+        if dest == "image" and value is not None and agent not in (l.team_image_agents(value) or []):
+            own += tokens  # (its own image, or one without AGENT: the start picks AGENT's)
+            continue
+        if dest == "companions" and value is not None:
+            names = [n.strip() for n in value.split(",") if n.strip() and n.strip() != agent]
+            if names:
+                kept += [option, ",".join(names)]
+            continue
+        if dest == "llm_for" and value is not None and value.partition("=")[0] == agent:
+            continue  # (where AGENT's model runs beside the lead: as the lead it uses the run's own --llm)
+        kept += tokens
+    return kept, own
+
+
+def swap_plan(name, agent):
+    """What `agents swap NAME AGENT` would do: {"name", "from", "to", "state", "options", "own" (the old agent's own
+    options, parked), "back" (AGENT's HOME is parked here: it comes back), "agent_args", "ready"}; ValueError for one
+    that cannot be swapped."""
+    data = load(name)
+    shown = launcher().printable(display(name, data))
+    title = launcher().AGENT_TITLES.get(agent, agent)
+    if agent not in launcher().AUTH_TARGETS:
+        raise ValueError(f"no agent {launcher().printable(agent)}; one of {', '.join(sorted(launcher().AUTH_TARGETS))}")
+    if agent == data["agent"]:
+        raise ValueError(f"{title} is the agent of {shown} already")
+    if not keeps_home(data):
+        raise ValueError(f"{shown} keeps no HOME (--no-keep): nothing of it is kept to start {title} with; start "
+                         "anew with it")
+    state = status(name, data)
+    if foreground(data):
+        raise ValueError(f"{shown} runs in its own terminal (not as a session): end it there, then swap its agent")
+    options, own = swap_split(data, agent)
+    parked = session_dir(name) / SWAPPED_HOMES / agent
+    saved = {}
+    with contextlib.suppress(OSError, ValueError, RecursionError):
+        saved = json.loads((parked / SWAPPED_STATE).read_text())
+    saved = saved if isinstance(saved, dict) else {}
+    back = (parked / "home").is_dir() and not (parked / "home").is_symlink()
+    given = [str(word) for word in saved.get("options") or [] if isinstance(word, str)] if back else []
+    args = [str(word) for word in saved.get("agent_args") or [] if isinstance(word, str)] if back else []
+    return {"name": display(name, data), "id": name, "from": data["agent"], "to": agent, "state": state,
+            "options": [*options, *given], "own": own, "back": back, "agent_args": args,
+            "ready": bool(saved.get("ready")) if back else False}
+
+
+def swap_text(plan):
+    """What a swap does, said before it is done (the question, the dry run)."""
+    l = launcher()
+    old, new = (l.AGENT_TITLES.get(plan[key], plan[key]) for key in ("from", "to"))
+    restart = "it is stopped and started again" if plan["state"] in ("running", "paused", "orphaned") else \
+        "it starts"
+    home = (f"{new} gets back the HOME and conversation it had in this session" if plan["back"] else
+            f"{new} gets a HOME of its own (its login copied in, as at any start)")
+    own = f"; {old}'s own options ({l.printable(' '.join(plan['own']))}) are kept for it" if plan["own"] else ""
+    return (f"{l.printable(plan['name'])}: {new} takes {old}'s place - {restart} with {new}, everything else of it "
+            f"kept (workspaces, mounts, network rules, MCP servers, services, approvals, its name); {home}; {old}'s "
+            f"HOME is kept beside it (swapping back brings it back: sandbox-ai agents swap "
+            f"{l.printable(plan['name'])} {plan['from']}){own}")
+
+
+def park_home(name, data, agent):
+    """The session's HOME (and its manifest and review) moved to SWAPPED_HOMES/AGENT, with AGENT's own state (its
+    agent arguments, whether its conversation began, OWN options: set by the caller)."""
+    directory = session_dir(name)
+    parked = directory / SWAPPED_HOMES / agent
+    (directory / SWAPPED_HOMES).mkdir(mode=0o700, exist_ok=True)
+    if parked.exists() or parked.is_symlink():
+        shutil.rmtree(parked) if parked.is_dir() and not parked.is_symlink() else parked.unlink()
+    parked.mkdir(mode=0o700)
+    if (directory / "home").is_dir() and not (directory / "home").is_symlink():
+        os.replace(directory / "home", parked / "home")
+    for file in HOME_FILES:
+        if (directory / file).is_file():
+            os.replace(directory / file, parked / file)
+    return parked
+
+
+def unpark_home(name, agent):
+    """AGENT's parked HOME (park_home) back as the session's; a fresh one where none is parked."""
+    directory = session_dir(name)
+    parked = directory / SWAPPED_HOMES / agent
+    if (parked / "home").is_dir() and not (parked / "home").is_symlink():
+        os.replace(parked / "home", directory / "home")
+        for file in HOME_FILES:
+            if (parked / file).is_file():
+                os.replace(parked / file, directory / file)
+        shutil.rmtree(parked, ignore_errors=True)
+    (directory / "home").mkdir(mode=0o700, exist_ok=True)
+
+
+def swap(name, agent, out=None):
+    """`sandbox-ai agents swap NAME AGENT` (asked first by the caller): the session's agent replaced by AGENT (the
+    comment above). Its new start is checked before anything is stopped or moved (a refusal leaves it as it was);
+    a running one is stopped, the HOMEs swapped, and it starts with AGENT. The result of its start (resume)."""
+    say = out or (lambda line: print(f"agent-sandbox: {line}", file=sys.stderr))
+    plan = swap_plan(name, agent)
+    data = load(name)
+    shown = launcher().printable(display(name, data))
+    changed = {**data, "agent": agent, "options": plan["options"], "agent_args": plan["agent_args"]}
+    try:
+        check_servers(name, changed)
+        check_start(name, changed, lookup=True)
+        space_problem_for_restart(name, data)
+    except ValueError as exc:
+        LOG.info("session", f"{display(name, data)}: its agent not swapped to {agent}: its new start would fail", exc)
+        raise ValueError(f"{shown} keeps {data['agent']} (nothing was changed): {exc}") from None
+    if plan["state"] in ("running", "paused", "orphaned"):
+        say(f"{shown}: stopping it to start it again with {agent}")
+        starts().keep_module().remember_running(display(name, data))
+        stop(name, by=f"sandbox-ai agents swap {display(name, data)} {agent} (its agent replaced)")
+    with session_lock(name):
+        data = load(name)
+        old = data["agent"]
+        unpack_home(name, data)  # (packed by gc --pack: whole again before it is parked)
+        parked = park_home(name, data, old)
+        state = {"agent_args": list(data.get("agent_args") or []), "ready": data.get("ready") is not False,
+                 "options": plan["own"]}
+        (parked / SWAPPED_STATE).write_text(json.dumps(state, indent=2) + "\n")
+        unpark_home(name, agent)
+        data.update(agent=agent, options=plan["options"], agent_args=plan["agent_args"], ready=plan["ready"])
+        save(name, data)
+    activity_event(name, "agent-swap", note=f"{old} -> {agent}")
+    LOG.info("session", f"{display(name, data)}: its agent swapped: {old} -> {agent} (its HOME parked in "
+                        f"{parked}, {agent}'s {'back' if plan['back'] else 'new'})")
+    say(f"{shown}: {old} is parked with its HOME; {agent} starts" + (" with the HOME and conversation it had" if
+                                                                       plan["back"] else " with a HOME of its own"))
+    try:
+        return resume(name)
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"{shown} now has {agent} as its agent, but its start failed: {launcher().printable(str(exc))}"
+                         f"\nStart it again: sandbox-ai resume {shown}; or swap back: sandbox-ai agents swap {shown} "
+                         f"{old}") from None
 
 
 def homepack():
@@ -2956,11 +3268,13 @@ def plan_json(name, maps=()):
             "problems": [str(p) for p in problems]}
 
 
-def transfer_plan(name, maps=()):
+def transfer_plan(name, maps=(), send_rules=None):
     """(agent, options, agent arguments, problems) a copy of session NAME starts with on another host: its saved
     options with what its trusted project file added (the copy passes --no-config: the other host's file of that
     folder, if any, is not read - exactly this configuration starts), host paths moved by MAPS, and the agent's own
-    options of its first start (not a task or prompt: that is not run again). PROBLEMS: what cannot go along."""
+    options of its first start (not a task or prompt: that is not run again). PROBLEMS: what cannot go along.
+    SEND_RULES(rules): the path the project's own ruleset was kept at on the other host (receive_rules: sent over
+    SSH), given there as --rules; without it (an export), that ruleset is a problem."""
     data = load(name)
     l = launcher()
     argv = [data["agent"], *run_options(data)]
@@ -2978,13 +3292,44 @@ def transfer_plan(name, maps=()):
         problems.append(f"the project defines its own MCP servers ({names}) in its .sandbox-ai.json: trust that "
                         "file on the other host and start the project there, or register the servers there "
                         "(sandbox-ai mcp add)")
-    if isinstance(document, dict) and document.get("rules"):
+    sent = []
+    if isinstance(document, dict) and document.get("rules") and send_rules is not None and not problems:
+        # (sent only to a copy that can go: nothing is sent for one that is refused anyway)
+        try:
+            sent = ["--rules", send_rules(document["rules"])]
+        except ValueError as exc:
+            problems.append(f"the project's own ruleset (.sandbox-ai.json \"rules\") could not be copied there: {exc}")
+    elif isinstance(document, dict) and document.get("rules"):
         problems.append("the project's own ruleset (.sandbox-ai.json \"rules\") holds only on this machine: give it "
                         "there as a file (--rules FILE)")
     options, agent_args = split_argv(argv)
     options = [value for value in l.canonical_options(options) if value not in ("--no-config",)]
-    return data["agent"], map_options(options, parse_maps(maps)), leading_options(data["agent"],
+    # A HOME folder of yours (--state-dir) is this machine's and is not copied (as no session's HOME is): the copy
+    # keeps a HOME of its own there.
+    options = drop_option(options, "--state-dir")
+    return data["agent"], map_options(options, parse_maps(maps)) + sent, leading_options(data["agent"],
                                                                                   data.get("agent_args") or []), problems
+
+
+def receive_rules(host, rules, run, out=print):
+    """The path on HOST of the ruleset RULES, sent over SSH (`sandbox-ai rules receive --json` there, the ruleset on
+    standard input; RUN: hosts.run's form): kept there as a file of that user's, for --rules (user report 2026-11-29:
+    the project's ruleset held only on this machine). ValueError with the reason (an older sandbox-ai there)."""
+    text = json.dumps(rules, indent=2, sort_keys=True) + "\n"
+    status, stdout, stderr = run(host, ["rules", "receive", "--json"], input=text, timeout=60)
+    try:
+        path = json.loads(stdout).get("path") if status == 0 else None
+    except (ValueError, RecursionError, AttributeError):
+        path = None
+    if not isinstance(path, str) or not path.startswith("/"):
+        said = (stderr or stdout or "").strip()
+        if "invalid choice: 'receive'" in said:
+            raise ValueError(f"the sandbox-ai on {launcher().printable(host)} is too old for it (sandbox-ai rules "
+                             f"receive, 0.2.53): update it (sandbox-ai hosts update {launcher().printable(host)})")
+        raise ValueError(launcher().printable(said[-300:]) or f"exit status {status}")
+    out(f"sandbox-ai session copy: the project's ruleset was copied to {launcher().printable(host)} "
+        f"({launcher().printable(path)}): the copy gets it as --rules")
+    return path
 
 
 ABSENT = ()  # remote_session: the host said it has no session of that name
@@ -3054,7 +3399,8 @@ def copy_to_host(name, host, new_name=None, maps=(), move=False, start=True, run
     there = printable(host)
     if not re.fullmatch(launcher().SESSION_NAME, str(target)):
         raise ValueError(f"not a session name: {printable(target)}")
-    agent, options, agent_args, problems = transfer_plan(name, maps)
+    agent, options, agent_args, problems = transfer_plan(name, maps, lambda rules: receive_rules(host, rules, run,
+                                                                                              out))
     if problems:
         for problem in problems:
             out(f"sandbox-ai session copy: {problem}")
@@ -3162,6 +3508,17 @@ def session_inspect():
     return loaded
 
 
+def session_parts():
+    """session_parts.py (what a running start's sandbox has now, part by part), loaded once."""
+    loaded = sys.modules.get("sandbox_ai_session_parts")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_session_parts", HERE / "session_parts.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_session_parts", loaded)
+    return loaded
+
+
 def session_state():
     """session_state.py (a session's state exported, imported, duplicated, copied or moved), loaded once."""
     loaded = sys.modules.get("sandbox_ai_session_state")
@@ -3194,6 +3551,8 @@ def cli(argv):
         sub.add_argument("name")
         if command == "delete":
             sub.add_argument("-y", "--yes", action="store_true", help="Confirm removal of the session's HOME")
+        if command == "resume":
+            add_again_options(sub)
     for command, text in [("copy", "A session with its state to another host (sandbox-ai hosts), continued there"),
                           ("move", "As copy, then stop the session here (its HOME stays until it is deleted)")]:
         sub = commands.add_parser(command, help=text, description=(
@@ -3226,6 +3585,7 @@ def cli(argv):
     plan.add_argument("--map", action="append", default=[], metavar="LOCAL=REMOTE", help="a folder of this machine that lies elsewhere there: LOCAL=REMOTE (repeatable)")
     plan.add_argument("--json", action="store_true", help="(the only output there is)")
     session_inspect().add_parsers(commands)  # memory, files, export: read only (session_inspect.py)
+    session_parts().add_parser(commands)  # parts: what a running start's sandbox has now (session_parts.py)
     session_state().add_parsers(commands)  # import, duplicate (session_state.py)
     a = p.parse_args(argv)
     here = sys.modules.get(__name__) or SimpleNamespace(**globals())  # (loaded by path in tests: not registered)
@@ -3237,6 +3597,8 @@ def cli(argv):
         return session_state().run_duplicate(here, a)
     if a.command in ("memory", "files"):
         return session_inspect().run(a)
+    if a.command == "parts":
+        return session_parts().run(a)
     if a.command == "list":
         return list_sessions(trunc=not a.no_trunc)
     if a.command == "plan":
@@ -3261,7 +3623,40 @@ def cli(argv):
     key = resolve(a.name)
     if a.command == "delete":
         return delete(key, a.yes)
-    return {"attach": attach, "pause": pause, "resume": resume, "stop": stop}[a.command](key)
+    if a.command == "stop":  # what it got during its run, into its project file: asked or as your keep_at_stop says
+        keep_module().at_stop(key)
+    if a.command == "resume":
+        return resume(key, again=again_choice(a))
+    return {"attach": attach, "pause": pause, "stop": stop}[a.command](key)
+
+
+def add_again_options(sub):
+    """--again, --again-only ID, --no-again of a resume (sandbox-ai resume, session resume)."""
+    sub.add_argument("--again", action="store_true",
+                     help="release again for this run what its last run released for the run and the stop did not "
+                          "save (hosts, names, addresses, ports), without the question")
+    sub.add_argument("--again-only", action="append", default=[], metavar="ID",
+                     help="release again only this item (its id from sandbox-ai keep NAME --last-run; repeatable); "
+                          "the others are forgotten")
+    sub.add_argument("--no-again", action="store_true",
+                     help="release none of them again, and forget them")
+
+
+def again_choice(a):
+    """What --again, --again-only and --no-again say (keep.again_at_resume's CHOICE)."""
+    given = [flag for flag, on in (("--again", a.again), ("--again-only", bool(a.again_only)),
+                                   ("--no-again", a.no_again)) if on]
+    if len(given) > 1:
+        raise ValueError(f"{' and '.join(given)}: one of them")
+    return True if a.again else list(a.again_only) if a.again_only else False if a.no_again else None
+
+
+def keep_module():
+    """keep.py, loaded by path (what a start got during its run, saved into its project file at its stop)."""
+    spec = importlib.util.spec_from_file_location("sandbox_keep_for_sessions", HERE / "keep.py")
+    loaded = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(loaded)
+    return loaded
 
 
 if __name__ == "__main__":

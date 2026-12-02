@@ -1006,3 +1006,40 @@ def test_add_says_at_once_that_commit_cannot_work_with_a_git_folder_elsewhere(ho
     assert status == 1 and "outside the workspace" in capsys.readouterr().err
     assert S.main(["add", "nightly", "--every", "1d", "--prompt", "x", "--workdir", str(linked), "--", "claude"],
                   out=lambda *_: None) == 0
+
+
+def test_a_runs_output_log_is_bound_while_the_run_goes_on(home, monkeypatch):
+    """output.log is the stdout and stderr of the whole run, which may last up to its time limit: it had no limit (review
+    r3 of 0.2.54). The run is looked at every OUTPUT_LOG_CHECK seconds; past OUTPUT_LOG_LIMIT its text is copied to
+    output.log.1 and the file emptied in place (the agent's launcher writes on, appending); the summary's tail of the
+    output still reads the end of the run, also where it lies in the older part."""
+    save(home)
+    monkeypatch.setattr(S, "OUTPUT_LOG_LIMIT", 4096)
+    monkeypatch.setattr(S, "OUTPUT_LOG_CHECK", 0.01)
+    written = []
+
+    class Chatty(FakeProcess):
+        fd = None
+        calls = 0
+
+        def wait(self, timeout=None):
+            Chatty.calls += 1
+            if Chatty.calls <= 3:
+                os.write(self.fd, b"progress line\n" * 600)
+                written.append(os.fstat(self.fd).st_size)
+                raise subprocess.TimeoutExpired("sandbox-ai", timeout)
+            os.write(self.fd, b"the very last line\n")
+            return 0
+
+    def popen(argv, stdout=None, **kwargs):
+        process = Chatty(0)
+        process.fd = os.dup(stdout)
+        return process
+
+    entry = S.run_once("nightly", "due", clock=lambda: utc(2026, 11, 17, 2), popen=popen,
+                       run=lambda argv, **kw: SimpleNamespace(returncode=1, stdout="", stderr="none"))
+    directory = S.state_dir("nightly") / "runs" / entry["run"]
+    assert (directory / "output.log.1").is_file()
+    assert (directory / "output.log").stat().st_size < 4096 + 8400, "cut while the run went on"
+    assert max(written) > 4096, "the test did write past the limit"
+    assert "the very last line" in (S.state_dir("nightly") / entry["summary"]).read_text()

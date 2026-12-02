@@ -346,7 +346,7 @@ def test_a_host_that_does_not_say_its_servers_is_not_asked_without_end(on_lab, l
 
 RADARE2_ENTRY = {"name": "radare2", "mounts": [{"target": "/work", "required": True,
                                                 "description": "The folder with the binaries"}],
-                 "_signature": {"state": "good"}}
+                 "_signature": {"state": "good"}, "digest": "sha256:" + "ab" * 32}  # (published: an image)
 
 
 @pytest.fixture

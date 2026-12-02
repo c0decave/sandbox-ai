@@ -18,7 +18,7 @@ import types
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMenu,
-    QMessageBox, QPushButton, QRadioButton, QTabWidget, QVBoxLayout, QWidget,
+    QPushButton, QRadioButton, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from . import applog
@@ -254,6 +254,7 @@ class LoginsBox(CredentialTab):
 
 class GitLoginsBox(LoginsBox):
     command = "git-logins"
+    given_changed = None  # what follows a login given to a running sandbox (the page: Given to sandboxes read again)
     title = N_("Git logins (sandbox-ai git-logins)")
     headers = (N_("Git server"), N_("User"), N_("Secret"), N_("State"))
     compact = (3,)
@@ -273,10 +274,9 @@ class GitLoginsBox(LoginsBox):
         if not hasattr(self, "give_button"):
             self.give_button = QPushButton(tr("Give to a running sandbox…"))
             self.give_button.setToolTip(safe_tooltip(tr(
-                "A sandbox started before this login was added gets it now (sandbox-ai git-logins give RUN URL "
-                "--secret NAME): its connection proxy logs in with it, no token enters the sandbox; every sandbox "
-                "started later has it anyway. With no login chosen: a login whose token is in a variable, a secret "
-                "or a file, not stored here")))
+                "Gives the login to a sandbox that already runs (sandbox-ai git-logins give RUN URL --secret NAME): "
+                "its connection proxy logs in with it, the token never enters the sandbox. Sandboxes started later "
+                "get it anyway. No login chosen: one whose token is in a variable, a secret or a file")))
             self.give_button.clicked.connect(lambda _=False: self.give())
             # (Not in the row, which must fit a small window: on the list's right click, and from the Give dialog.)
             self.give_far_button = QPushButton(tr("Give to a sandbox on another host…"), self)
@@ -390,7 +390,8 @@ class GitLoginsBox(LoginsBox):
         if not ask_first(self, "net-allow", tr("Give the login"), where_given(host, question), tr("Give")):
             return
         self.message.setText(tr("Giving the login…"))
-        give_login(self, self.sai, host, run, entry, keep, called, self.message, self.give_button)
+        give_login(self, self.sai, host, run, entry, keep, called, self.message, self.give_button,
+                   then=self.given_changed)
 
     def add(self):
         seen = self.seen()
@@ -434,9 +435,9 @@ class PublishLoginsBox(LoginsBox):
             self.kinds_button.setToolTip(tr("sandbox-ai publish-logins kinds: what each kind opens, sets and asks "
                                             "about"))
             self.kinds_button.clicked.connect(lambda _=False: self.run("kinds", what="kinds"))
-            # There, greyed out with the reason: a publish login cannot be given to a sandbox that runs.
+            # Only with a restart (the Credentials page asks which session, then the one restart question).
             self.give_button = QPushButton(tr("Give to a running sandbox…"))
-            widgets.set_enabled(self.give_button, False, why=tr(NOT_WHILE_RUNNING["publish"]))
+            self.give_button.setToolTip(safe_tooltip(tr(NOT_WHILE_RUNNING["publish"])))
         return [self.kinds_button, self.give_button]
 
     def edit(self):
@@ -791,6 +792,7 @@ class CredentialsPage(QWidget):
 
         # Git and publish logins
         self.git = GitLoginsBox(sai, self.refresh)
+        self.git.given_changed = lambda: self.given.refresh()
         self.add_tab("git", self.git)
         self.publish = PublishLoginsBox(sai, self.refresh)
         self.add_tab("publish", self.publish)
@@ -806,10 +808,53 @@ class CredentialsPage(QWidget):
         self.vpn = VpnBox(sai)
         self.vpn.on_change = self.show_overview
         self.add_tab("vpn", self.vpn)
+        self.restart_gives()
         # what the sandboxes that run on the chosen host were given during their run, each taken back with Revoke…
         self.given = GivenBox(sai)
         self.given.counted = self.show_given_count
         self.add_tab("given", self.given)
+
+    def restart_gives(self):
+        """Give to a running sandbox… of the kinds a running sandbox gets only with a restart (a publish login, an
+        identity, a VPN or Tor profile): which running session of the chosen host, then the one restart question."""
+        values = {"publish": lambda: (self.publish.chosen() or {}).get("kind"),
+                  "identities": lambda: selected(self.identities.list) if self.identities is not None else None,
+                  "vpn": lambda: self.vpn.chosen()}
+        for kind, box in (("publish", self.publish), ("identities", self.identities), ("vpn", self.vpn)):
+            if box is None:
+                continue
+            if kind == "publish":
+                box.more_buttons()  # (made with the box's row already: the same button)
+            button = getattr(box, "give_button", None)
+            if button is not None:
+                button.clicked.connect(lambda _=False, k=kind, b=box: self.give_by_restart(b, k, values[k]()))
+
+    def give_by_restart(self, box, kind, value):
+        """VALUE (the selected publish login's kind, identity, profile) for a running session of the chosen host: only
+        with a restart - the session chosen, then the one restart question (restart_question.restart_option)."""
+        from .credential_tab import RESTART_OPTION
+        message = getattr(box, "message", None) or self.message
+        if not value:
+            message.setText(tr("Choose one in the list first."))
+            return
+        host = self.host()
+
+        def found(result, error):
+            sessions = [run for run in running_on(host, result, error) if getattr(run, "kind", "") == "session"]
+            if not sessions:
+                message.setText(where_given(host, tr("No session runs there now: a running session is restarted with "
+                                                     "it (a sandbox without a kept start keeps nothing to restart).")))
+                return
+            name = sessions[0].name if len(sessions) == 1 else widgets.choose(
+                self, tr("Give to a running sandbox"), where_given(host, tr("Which running session gets {value}?",
+                                                                            value=printable(value))),
+                [(run.name, printable(run.name)) for run in sessions])
+            if not name:
+                return
+            from .restart_question import restart_option
+            restart_option(self, self.sai, host, name, RESTART_OPTION[kind], value,
+                           title=tr("Give to a running sandbox"))
+        background(give_targets(self.sai, host), owner=self, source=box.give_button, timeout=90, done=found)
 
     def fill_cloud_menu(self):
         """The providers' sign-in pages (sandbox-ai's PROVIDERS), a section per agent, and the browser itself."""
@@ -850,6 +895,10 @@ class CredentialsPage(QWidget):
             return
         run, keep, called = dialog.run(), dialog.keep.isChecked(), dialog.run_label()
         host, variable = dialog.key_host(), dialog.variable.text().strip()
+        if dialog.as_variable():
+            give_variable(self, self.sai, where, run, secret, variable, keep, called, self.message,
+                          self.give_key_button, then=self.given.refresh)
+            return
         if dialog.as_git_login():
             user = dialog.user.text().strip() or "x-access-token"
             entry = {"url": f"https://{host}", "user": user, "secret": secret}
@@ -863,21 +912,11 @@ class CredentialsPage(QWidget):
             if not ask_first(self, "net-allow", tr("Give the login"), where_given(where, question), tr("Give")):
                 return
             self.message.setText(tr("Giving the login…"))
-            give_login(self, self.sai, where, run, entry, keep, called, self.message, self.give_key_button)
+            give_login(self, self.sai, where, run, entry, keep, called, self.message, self.give_key_button,
+                       then=self.given.refresh)
             return
-        question = tr("Give the secret {secret} to {run} as the API key {name} for {host}, until it ends? Its proxy "
-                      "puts the key in on the wire for HTTPS requests to {host}; the agent sends the placeholder "
-                      "and never sees the key. {host} is allowed too.", secret=printable(secret), run=called,
-                      name=printable(variable), host=printable(host))
-        if keep:
-            question += "\n\n" + tr("It is also kept for the later starts of its project: written into its trusted "
-                                     ".sandbox-ai.json.")
-        if not ask_first(self, "net-allow", tr("Give the key"), where_given(where, question), tr("Give")):
-            return
-        self.message.setText(tr("Giving the key…"))
-        background(self.sai.host_run, where, "secrets", "give", run, secret, "--api-key", host, "--as", variable,
-                   *(["--keep"] if keep else []), owner=self, work=True, source=self.give_key_button, timeout=150,
-                   done=lambda result, error_: self.secret_given(called, run, host, variable, result, error_, where))
+        give_api_key(self, self.sai, where, run, secret, host, variable, keep, called, self.message,
+                     self.give_key_button, then=self.given.refresh)
 
     def give_secret_far(self):
         """This machine's secret for a sandbox on another host: sent there first (asked first), then given there as
@@ -963,18 +1002,6 @@ class CredentialsPage(QWidget):
         """Give to a running sandbox… of the logins of the sessions: session NAME's login for another sandbox of
         AGENT that runs on HOST."""
         give_agent_login(self, self.sai, host, agent, name, message, source)
-
-    def secret_given(self, called, run, host, variable, result, error, where=LOCAL):
-        status, out, err = given_outcome(result, error)
-        if status != 0:
-            self.message.setText(self.sai.too_old_text(where, result, GIVE_KEY) or
-                                 where_given(where, not_given_text(called, out, err)))
-            return
-        self.message.setText(where_given(where, with_notes(tr(
-            "{run} has the key {name} now, for HTTPS requests to {host} only: in the sandbox, export "
-            "{name}={placeholder} and send that. To check: sandbox-ai net show {id}", run=called,
-            name=printable(variable), host=printable(host), placeholder=f"sandbox-ai-api-key-placeholder-{variable}",
-            id=printable(str(run))), out)))
 
     def git_hosts(self):
         """The hosts a secret given to is most likely meant as a Git login: the well-known forges and the servers
@@ -1430,7 +1457,9 @@ class CredentialsPage(QWidget):
                 continue
             count = sum(r[0] == key for r in rows)
             warn_ = any(r[0] == key and r[4] != "ok" for r in rows)
-            self.tabs.setTabText(index, f"{tr(self.TAB_TITLES[key])} ({count})")
+            title = f"{tr(self.TAB_TITLES[key])} ({count})"
+            if self.tabs.tabText(index) != title:  # (set again unchanged, the tab bar measured every title again)
+                self.tabs.setTabText(index, title)
             self.tabs.setTabIcon(index, theme.dot("warn") if warn_ else theme.dot("ok") if count else theme.dot("muted"))
 
     def open_row(self, row):
@@ -1471,7 +1500,7 @@ class CredentialsPage(QWidget):
         """`sandbox-ai login AGENT [--logout]` in a terminal tab on the host chosen (ssh -tt for another host)."""
         agent, host = selected(self.logins), self.host()
         if agent not in self.sai.agents:
-            QMessageBox.information(self, tr("Logins"), tr("Select an agent first."))
+            widgets.inform(self, tr("Logins"), tr("Select an agent first."))
             return
         where = "" if host == LOCAL else f" ({host})"
         if logout:
@@ -1489,11 +1518,15 @@ class CredentialsPage(QWidget):
     def set_secret(self):
         name, value, host = self.name.text().strip(), self.value.text(), self.secret_host_of()
         if not self.sai.valid_secret(name):
-            QMessageBox.warning(self, tr("Secret"), tr("A name is letters, digits and _ (up to 64), not starting "
-                                                       "with a digit."))
+            widgets.warn(self, tr("Secret"), tr("A name is letters, digits and _ (up to 64), not starting "
+                                                "with a digit."))
             return
         if not value:
-            QMessageBox.warning(self, tr("Secret"), tr("Enter the value first."))
+            widgets.warn(self, tr("Secret"), tr("Enter the value first."))
+            return
+        if not self.sai.valid_secret(name, value):  # (what `secrets set` takes: said here, not "invalid name or value")
+            widgets.warn(self, tr("Secret"), tr("The value must be one line of 1-8192 characters, without control "
+                                                "characters (a tab, for one)."))
             return
         # A secret of that name: its value is replaced, for everything that names it - asked first (not known: too).
         listed = self.remote_secrets.get(host)  # None: not read (yet), or the read failed
@@ -1507,9 +1540,11 @@ class CredentialsPage(QWidget):
             # Cancel keeps what was typed (it is still the human's to send or clear).
             self.message.setText(tr("Not kept: the secret {name} stays as it is.", name=printable(name)))
             return
-        self.value.clear()  # after the yes: the value goes on standard input of the command, and nowhere else
         # (Handed over as its own arguments, not referred to by a closure: the line below would empty it first.)
         def keep(name=name, value=value, host=host):
+            # Cleared when it is sent, not before the primary password was asked for: a password declined, wrong or too
+            # short left the human to type the secret again.
+            self.value.clear()  # the value goes on standard input of the command, and nowhere else
             if host == "local":
                 background(self.sai.set_secret, name, value, owner=self, work=True, source=self.secret_buttons,
                            timeout=90, done=self.secret_kept)
@@ -1541,7 +1576,7 @@ class CredentialsPage(QWidget):
             return
         name, host = self.name.text().strip() or selected(self.secrets), self.secret_host_of()
         if not name or not self.sai.valid_secret(name):
-            QMessageBox.information(self, tr("Secret"), tr("Select a secret first."))
+            widgets.inform(self, tr("Secret"), tr("Select a secret first."))
             return
         text = tr("Remove the secret {name}? Every start, VPN profile and Git login that names it goes without "
                   "it.", name=printable(name))
@@ -1686,6 +1721,83 @@ def send_then(parent, sai, secret, message, source, then):
     background(sai.remote_hosts, owner=parent, source=source, timeout=60, done=hosts_read)
 
 
+def say(message, text, failed=False):
+    """TEXT into MESSAGE, a label's setText; a message that tells a refusal from a success (the Board's notice: green
+    or a warning) gets FAILED too."""
+    setter = getattr(message, "say", None)
+    if setter is not None:
+        setter(text, failed)
+    else:
+        message.setText(text)
+
+
+def give_api_key(parent, sai, where, run, secret, host, variable, keep, called, message, source, then=None):
+    """The secret SECRET as the API key VARIABLE for HOST of RUN on WHERE (Give to a running sandbox…, the Board's Add
+    now of --api-key): asked first (net-allow), then `sandbox-ai secrets give RUN SECRET --api-key HOST --as VARIABLE`
+    there; its outcome in MESSAGE. THEN: what follows a give that worked (the Given to sandboxes tab read again). True
+    when it was sent."""
+    question = tr("Give the secret {secret} to {run} as the API key {name} for {host}, until it ends? Its proxy "
+                  "puts the key in on the wire for HTTPS requests to {host}; the agent sends the placeholder "
+                  "and never sees the key. {host} is allowed too.", secret=printable(secret), run=called,
+                  name=printable(variable), host=printable(host))
+    if keep:
+        question += "\n\n" + tr("It is also kept for the later starts of its project: written into its trusted "
+                                 ".sandbox-ai.json.")
+    if not ask_first(parent, "net-allow", tr("Give the key"), where_given(where, question), tr("Give")):
+        return False
+    message.setText(tr("Giving the key…"))
+
+    def given(result, error):
+        status, out, err = given_outcome(result, error)
+        if status != 0:
+            say(message, sai.too_old_text(where, result, GIVE_KEY) or where_given(where, not_given_text(
+                called, out, err)), True)
+            return
+        say(message, where_given(where, with_notes(tr(
+            "{run} has the key {name} now, for HTTPS requests to {host} only: in the sandbox, export "
+            "{name}={placeholder} and send that. To check: sandbox-ai net show {id}", run=called,
+            name=printable(variable), host=printable(host), placeholder=f"sandbox-ai-api-key-placeholder-{variable}",
+            id=printable(str(run))), out)))
+        if then is not None:
+            then()
+    background(sai.host_run, where, "secrets", "give", run, secret, "--api-key", host, "--as", variable,
+               *(["--keep"] if keep else []), owner=parent, work=True, source=source, timeout=150, done=given)
+    return True
+
+
+def give_variable(parent, sai, where, run, secret, variable, keep, called, message, source, then=None):
+    """The secret SECRET's real value as the variable VARIABLE for RUN's new shells on WHERE (secrets give --env):
+    asked first (net-allow) with the limit said, then `sandbox-ai secrets give RUN SECRET --env --as VARIABLE` there
+    (the value never passes the app); its outcome in MESSAGE. THEN: what follows a give that worked. True when it was
+    sent."""
+    question = tr("Give the real value of the secret {secret} to {run} as the variable {name}, until it ends? It enters "
+                  "the sandbox as with --secret-env at a start: the agent can read it. New shells get it (every bash "
+                  "-c, a login shell); the running agent's own environment cannot change. Its logs redact the value.",
+                  secret=printable(secret), run=called, name=printable(variable))
+    if keep:
+        question += "\n\n" + tr("It is also kept for the later starts of its project: written into its trusted "
+                                 ".sandbox-ai.json.")
+    if not ask_first(parent, "net-allow", tr("Give the variable"), where_given(where, question), tr("Give")):
+        return False
+    message.setText(tr("Giving the variable…"))
+
+    def given(result, error):
+        status, out, err = given_outcome(result, error)
+        if status != 0:
+            say(message, sai.too_old_text(where, result, GIVE_KEY) or where_given(where, not_given_text(
+                called, out, err)), True)
+            return
+        say(message, where_given(where, tr(
+            "{run} has the variable {name} for new shells now (the value is not shown); the running agent's own "
+            "environment cannot change. To take it back from new shells: sandbox-ai secrets revoke {id} {name}",
+            run=called, name=printable(variable), id=printable(str(run)))))
+        if then is not None:
+            then()
+    background(sai.host_run, where, "secrets", "give", run, secret, "--env", "--as", variable,
+               *(["--keep"] if keep else []), owner=parent, work=True, source=source, timeout=150, done=given)
+    return True
+
+
 def give_login_question(target, secret, called, keep):
     """What is asked before a Git login is given to the running sandbox CALLED: what it does, and where the token
     is (with the run's connection proxy - never in the sandbox)."""
@@ -1699,11 +1811,11 @@ def give_login_question(target, secret, called, keep):
     return question
 
 
-def give_login(parent, sai, host, run, entry, keep, called, message, source, in_sandbox=False):
+def give_login(parent, sai, host, run, entry, keep, called, message, source, in_sandbox=False, then=None):
     """`sandbox-ai git-logins give` for ENTRY to RUN on HOST, in the background; its outcome in MESSAGE. A run whose
     connection proxy cannot log in (no proxy, a server it does not inspect, started by an older sandbox-ai) refuses
     it: the only other way puts the token into the sandbox, where the agent can read it - asked about by itself
-    (said plainly), and given so only after that yes (--in-sandbox)."""
+    (said plainly), and given so only after that yes (--in-sandbox). THEN: what follows a give that worked."""
     args = ("git-logins", "give", *give_login_args(run, entry, keep, in_sandbox=in_sandbox))
 
     def done(result, error):
@@ -1712,17 +1824,19 @@ def give_login(parent, sai, host, run, entry, keep, called, message, source, in_
             why = printable_text((err.strip().splitlines() or [""])[-1])
             if ask_first(parent, "net-allow", tr("Give the login"), where_given(host, tr(
                     "{run} cannot be given the Git login for {url} through its connection proxy.\n\nThe only other "
-                    "way puts the token into the sandbox's session directory for its Git: the agent can read it "
+                    "way puts the token into the sandbox's session folder for its Git: the agent can read it "
                     "there. Give it so?\n\n{why}", run=called, url=printable(git_login_url(entry)), why=why)),
                     tr("Give into the sandbox")):
                 message.setText(tr("Giving the login…"))
-                give_login(parent, sai, host, run, entry, keep, called, message, source, in_sandbox=True)
+                give_login(parent, sai, host, run, entry, keep, called, message, source, in_sandbox=True, then=then)
             else:
-                message.setText(where_given(host, tr("Not given to {run}: its proxy cannot log in there, and the "
-                                                      "token was not put into the sandbox.", run=called)))
+                say(message, where_given(host, tr("Not given to {run}: its proxy cannot log in there, and the "
+                                                   "token was not put into the sandbox.", run=called)), True)
             return
-        message.setText(sai.too_old_text(host, result, GIVE_LOGIN) or
-                        where_given(host, login_given_text(called, run, entry, result, error, in_sandbox)))
+        say(message, sai.too_old_text(host, result, GIVE_LOGIN) or
+            where_given(host, login_given_text(called, run, entry, result, error, in_sandbox)), status != 0)
+        if status == 0 and then is not None:
+            then()
     background(sai.host_run, host, *args, owner=parent, work=True, source=source, timeout=150, done=done)
 
 
@@ -1733,11 +1847,15 @@ def with_notes(text, out):
     return "\n".join([text, *notes])
 
 
+NOT_GIVEN_LINES = 6  # lines of a failed give's reason that are shown (its last ones)
+
+
 def not_given_text(called, out, err):
-    """What a give that failed says: which run did not get it, and the command's reason (its last line)."""
-    lines = (err or out or "").strip().splitlines()
+    """What a give that failed says: which run did not get it, and the command's reason - every line of it (the
+    last NOT_GIVEN_LINES): a reason often says why on one line and what gives it on the next."""
+    lines = [line.strip() for line in (err or out or "").splitlines() if line.strip()][-NOT_GIVEN_LINES:]
     return tr("Not given to {run}: {error}", run=called,
-              error=printable(lines[-1]) if lines else tr("the command said nothing"))
+              error="\n".join(printable(line) for line in lines) if lines else tr("the command said nothing"))
 
 
 def login_given_text(called, run, entry, result, error, in_sandbox=False):
@@ -1865,7 +1983,7 @@ class OtherLoginDialog(QDialog):
         row.addWidget(self.ref, 1)
         form.addRow(tr("Git server"), self.url)
         form.addRow(tr("User"), self.user)
-        form.addRow(tr("Token in"), row)
+        form.addRow(tr("Where its token is"), row)
         self.problem = plain_label("", role="notice-error")
         self.problem.hide()
         form.addRow(self.problem)
@@ -1931,6 +2049,12 @@ class GiveDialog(QDialog):
             self.git_hosts = {h.lower() for h in git_hosts}
             self.as_key = QRadioButton(tr("As an API key (the agent sends a placeholder)"))
             self.as_login = QRadioButton(tr("As a Git login (for git push)"))
+            # Its real value as a variable for the sandbox's new shells (secrets give --env, as --secret-env).
+            self.as_env = QRadioButton(tr("As a variable with its real value, for new shells (--secret-env)"))
+            self.as_env.setToolTip(safe_tooltip(tr(
+                "The value enters the sandbox as with --secret-env at a start: the agent can read it. New shells get "
+                "it (every bash -c, a login shell); the running agent's own environment cannot change. Its logs "
+                "redact the value.")))
             self.as_key.setChecked(True)
             self.kinds = QWidget()
             kinds = QVBoxLayout(self.kinds)
@@ -1940,6 +2064,7 @@ class GiveDialog(QDialog):
             kinds.addWidget(self.git_note)
             kinds.addWidget(self.as_login)
             kinds.addWidget(self.as_key)
+            kinds.addWidget(self.as_env)
             form.addRow(self.kinds)
             self.user = QLineEdit("x-access-token")
             self.user.setToolTip(tr("The user Git logs in as (GitHub: x-access-token, GitLab: oauth2 or your user "
@@ -1952,6 +2077,7 @@ class GiveDialog(QDialog):
             layout.addStretch(1)  # (the room kept for the Git server's choice, while it is not shown: below the form)
             self.host.textChanged.connect(lambda _text: self.show_kind())
             self.as_login.toggled.connect(lambda _on: self.show_kind())
+            self.as_env.toggled.connect(lambda _on: self.show_kind())
             self.show_kind()
         self.reserved = False
         layout.addWidget(self.keep)
@@ -1985,10 +2111,14 @@ class GiveDialog(QDialog):
         self.ensurePolished()  # (its style sheet's padding: sizes before it are smaller - the window still grew)
         rows = (self.kinds, self.user, self.variable)
         shown = [self.form.isRowVisible(widget) for widget in rows]
+        inner = (self.git_note, self.as_login)  # (the Git server's note and choice inside the kinds' row)
+        inner_shown = [widget.isVisibleTo(self) for widget in inner]
         for widget in rows:
             widget.ensurePolished()
         for widget in rows:
             self.form.setRowVisible(widget, True)
+        for widget in inner:
+            widget.setVisible(True)
         self.layout().activate()
         self.resize(self.layout().totalSizeHint())  # (laid out once: the note's width, then its lines at that width)
         self.layout().activate()
@@ -1999,6 +2129,8 @@ class GiveDialog(QDialog):
         height = self.layout().totalHeightForWidth(hint.width()) if self.layout().hasHeightForWidth() else -1
         for widget, visible in zip(rows, shown):
             self.form.setRowVisible(widget, visible)
+        for widget, visible in zip(inner, inner_shown):
+            widget.setVisible(visible)
         size = QSize(hint.width(), max(hint.height(), height))
         self.setMinimumSize(size)
         self.resize(size.expandedTo(self.size()))
@@ -2015,7 +2147,11 @@ class GiveDialog(QDialog):
         return self.host is not None and self.host.text().strip().lower().rstrip(".") in self.git_hosts
 
     def as_git_login(self):
-        return self.git_server() and self.as_login.isChecked()
+        return self.git_server() and self.as_login.isChecked() and not self.as_variable()
+
+    def as_variable(self):
+        """The secret's real value as a variable for new shells (secrets give --env)."""
+        return self.host is not None and self.as_env.isChecked()
 
     def key_host(self):
         """The host the secret is given for: the one typed - as an API key for a forge whose API has a host of its own,
@@ -2032,17 +2168,24 @@ class GiveDialog(QDialog):
         self.as_key.setText(tr("As an API key for {host} (the agent sends a placeholder)", host=printable(api))
                             if git and api != typed else
                             tr("As an API key (the agent sends a placeholder)"))
-        if git and not self.offered:
+        if git and not self.offered and not self.as_env.isChecked():
             self.offered = True
             self.as_login.setChecked(True)
-        self.form.setRowVisible(self.kinds, git)
-        self.form.setRowVisible(self.user, git and self.as_login.isChecked())
-        self.form.setRowVisible(self.variable, not (git and self.as_login.isChecked()))
+        variable = self.as_env.isChecked()
+        self.form.setRowVisible(self.kinds, True)  # (a key, a variable; a Git login for a Git server's host)
+        self.git_note.setVisible(git)
+        self.as_login.setVisible(git)
+        self.form.setRowVisible(self.host, not variable)
+        self.form.setRowVisible(self.user, git and self.as_login.isChecked() and not variable)
+        self.form.setRowVisible(self.variable, variable or not (git and self.as_login.isChecked()))
 
     def problem(self):
         """Why the host or variable typed cannot be taken (None: they can)."""
         if self.host is None:
             return None
+        if self.as_variable():
+            return None if API_VARIABLE.fullmatch(self.variable.text().strip()) else \
+                tr("The variable: letters, digits and _, not starting with a digit.")
         if not API_HOST.fullmatch(self.host.text().strip().lower().rstrip(".")):
             return tr("Name the server as a host name, such as api.example.com (no address, no https://).")
         if self.as_git_login():
@@ -2197,7 +2340,8 @@ def give_agent_login(parent, sai, host, agent, from_session, message, source):
                 "No other sandbox of {agent} runs now: a login is given to a sandbox that runs (a stopped one takes "
                 "the stored login at its next start).", agent=printable(agent))))
             return
-        what = tr("the stored login") if from_session is None else tr("of session {name}", name=printable(from_session))
+        what = tr("the stored login") if from_session is None else tr("the login of session {name}",
+                                                                      name=printable(from_session))
         dialog = LoginGiveDialog(parent, runs, agent, what, host=host)
         if widgets.exec_dropped(dialog) != QDialog.DialogCode.Accepted:
             return
@@ -2262,10 +2406,11 @@ def give_agent_login(parent, sai, host, agent, from_session, message, source):
     background(give_targets(sai, host), owner=parent, source=source, timeout=90, done=targets)
 
 
-def given_rows(run, name, shown):
-    """The rows of GivenBox for the running sandbox RUN (NAME: its start's name) from its `net show --json` SHOWN:
-    {"run", "name", "kind" ("git"|"key"), "what", "detail", "where", "revoke": the options `net revoke` takes it back
-    with}."""
+def given_rows(run, name, shown, variables=()):
+    """The rows of GivenBox for the running sandbox RUN (NAME: its start's name) from its `net show --json` SHOWN and
+    the VARIABLES of its `secrets list --run RUN --json` (the secrets given as variables, secrets give --env):
+    {"run", "name", "kind" ("git"|"key"|"var"), "what", "detail", "where", "revoke": the options `net revoke` takes it
+    back with ("var": none - `secrets revoke RUN NAME` does, its "variable" the NAME)}."""
     rows = []
     for entry in shown.get("git") or []:
         if isinstance(entry, dict) and isinstance(entry.get("url"), str):
@@ -2280,6 +2425,12 @@ def given_rows(run, name, shown):
                          "detail": entry["name"] + (f" ({entry['secret']})" if entry.get("secret") and
                                                     entry["secret"] != entry["name"] else ""),
                          "where": tr("with its proxy"), "revoke": ["--api-key", entry["name"]]})
+    for entry in variables:  # (one revoked is gone from new shells already: not listed)
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str) and not entry.get("revoked"):
+            secret = str(entry.get("secret") or "")
+            rows.append({"run": run, "name": name, "kind": "var", "what": entry["name"], "detail": secret,
+                         "where": tr("for new shells (the agent can read it)"), "revoke": [],
+                         "variable": entry["name"]})
     return rows
 
 
@@ -2293,7 +2444,7 @@ class GivenBox(CredentialTab):
         self.add_about(tr("What each sandbox that runs was given while it runs (Give to a running sandbox…, sandbox-ai "
                           "git-logins give, secrets give): until it ends, or until you take it back here."))
         self.list = self.set_list(multi_select(table(
-            [tr("Sandbox"), tr("Kind"), tr("For"), tr("As"), tr("Token")], stretch=2, compact=(1, 4))))
+            [tr("Sandbox"), tr("Kind"), tr("target|For"), tr("As"), tr("Token")], stretch=2, compact=(1, 4))))
         self.revoke_button, self.refresh_button = QPushButton(tr("Revoke…")), QPushButton(tr("Refresh"))
         self.revoke_button.setToolTip(safe_tooltip(tr(
             "Take the selected login or key back from its sandbox, at once (sandbox-ai git-logins revoke, secrets "
@@ -2323,7 +2474,14 @@ class GivenBox(CredentialTab):
                     shown = json.loads(out) if status == 0 else {}
                 except (ValueError, RecursionError):
                     shown = {}
-                rows += given_rows(run.run, run.name, shown if isinstance(shown, dict) else {})
+                # (the variables given while it runs: `secrets list --run` - an older sandbox-ai lists none)
+                status, out, _err = self.sai.host_run(host, "secrets", "list", "--run", run.run, "--json", timeout=60)
+                try:
+                    listed = json.loads(out).get("variables") if status == 0 else []
+                except (ValueError, RecursionError, AttributeError):
+                    listed = []
+                rows += given_rows(run.run, run.name, shown if isinstance(shown, dict) else {},
+                                   listed if isinstance(listed, list) else [])
             return rows
         background(read, owner=self, timeout=300, source=self.refresh_button,
                    done=lambda result, error: self.shown(host, token, result, error))
@@ -2335,11 +2493,11 @@ class GivenBox(CredentialTab):
             self.message.setText(printable_text(error))
             result = []
         self.rows = list(result or [])
-        kinds = {"git": tr("Git login"), "key": tr("API key")}
+        kinds = {"git": tr("Git login"), "key": tr("API key"), "var": tr("Variable")}
         fill(self.list, [[run_label(types.SimpleNamespace(run=r["run"], name=r["name"])), kinds[r["kind"]],
                           r["what"], r["detail"], r["where"]] for r in self.rows],
-             ["warn" if "sandbox" in r["where"] and r["kind"] == "git" and r["where"] != tr("with its proxy") else "ok"
-              for r in self.rows], keys=[self.key(r) for r in self.rows])
+             ["warn" if (r["kind"] == "var" or "sandbox" in r["where"] and r["kind"] == "git") and
+              r["where"] != tr("with its proxy") else "ok" for r in self.rows], keys=[self.key(r) for r in self.rows])
         if self.wanted is not None:  # (opened for one sandbox: its rows selected)
             for index, row in enumerate(self.rows):
                 if self.wanted in (row["run"], row["name"]):
@@ -2366,21 +2524,34 @@ class GivenBox(CredentialTab):
             return
         names = [f"{run_label(types.SimpleNamespace(run=r['run'], name=r['name']))}: "
                  + (tr("Git login for {url}", url=printable(r["what"])) if r["kind"] == "git" else
+                    tr("Variable {name} (the secret {secret})", name=printable(r["what"]),
+                       secret=printable(r["detail"])) if r["kind"] == "var" else
                     tr("API key {name} for {host}", name=printable(r["detail"]), host=printable(r["what"])))
                  for r in chosen]
-        if not ask_first(self, "net-revoke", tr("Revoke?"), where_given(host, several(tr(
-                "Take these back from their sandboxes, at once? What a sandbox does with one right now fails; a host "
-                "a key opened stays allowed."), names)), tr("Revoke")):
+        question = tr("Take these back from their sandboxes, at once? What a sandbox does with one right now fails; a "
+                      "host a key opened stays allowed.")
+        if any(r["kind"] == "var" for r in chosen):
+            question += " " + tr("A variable goes from the new shells only: a shell that has it keeps it until it "
+                                 "ends, and the logs go on redacting its value.")
+        if not ask_first(self, "net-revoke", tr("Revoke?"), where_given(host, several(question, names)), tr("Revoke")):
             return
-        by_run = {}
+        by_run, variables = {}, []
         for row in chosen:
-            by_run.setdefault(row["run"], []).extend(row["revoke"])
+            if row["kind"] == "var":
+                variables.append((row["run"], row["variable"]))
+            else:
+                by_run.setdefault(row["run"], []).extend(row["revoke"])
+        # one `net revoke` per sandbox for its logins and keys, one `secrets revoke` per variable: (words, run)
+        steps = [(("net", "revoke", run, *options), run) for run, options in by_run.items()] + \
+                [(("secrets", "revoke", run, variable), run) for run, variable in variables]
+        runs = list(dict.fromkeys(run for _words, run in steps))
         self.message.setText(tr("Working…"))
 
         def done(outcomes):
-            failures = report_each(self, tr("Revoke"), outcomes, printable)
+            failures = report_each(self, tr("Revoke"), outcomes, lambda step: printable(step[1]))
+            failed = {step[1] for step in failures}
             self.message.setText(tr("Taken back from {count} of {total} sandboxes.",
-                                    count=len(by_run) - len(failures), total=len(by_run)))
+                                    count=len(runs) - len(failed), total=len(runs)))
             self.refresh()
-        run_each(lambda run: self.sai.host_run(host, "net", "revoke", run, *by_run[run], timeout=90), list(by_run),
-                 owner=self, source=self.revoke_button, timeout=120 * len(by_run), done=done)
+        run_each(lambda step: self.sai.host_run(host, *step[0], timeout=90), steps, owner=self,
+                 source=self.revoke_button, timeout=120 * len(steps), done=done)

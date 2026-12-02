@@ -275,7 +275,7 @@ def test_a_start_builds_the_template_first_on_the_boards_host(page, wait, qapp, 
 
 
 def test_a_start_whose_service_images_are_there_reads_nothing_more(page, wait, qapp):
-    page.add_node("service", **{**B.default_service("db"), "image": "redis"})
+    page.add_node("service", **{**B.default_service("db"), "image": "nginx"})
     assert page.board_needs().get("--service") is None, "only sandbox-ai's own templates are made for a start"
 
 
@@ -371,7 +371,7 @@ def test_a_service_keeps_its_devices_and_a_template_shows_what_it_brings(page, w
     page.inspect(node)
     labels = " ".join(w.text() for w in page.inspector_holder.findChildren(QtWidgets.QLabel))
     assert "Android Software Development Kit License Agreement" in labels
-    assert "You are asked to accept that license before it is built" in labels
+    assert "You are asked to accept that licence before it is built" in labels
     assert "Its service starts with what its Containerfile brings" in labels
 
 
@@ -392,8 +392,8 @@ def test_a_license_is_a_question_of_its_own_whose_default_is_no(home, monkeypatc
     monkeypatch.setattr(widgets, "AUTO_ANSWER", False)
     assert widgets.accept_license(None, "The toolchain android-sdk", TERMS) is False
     title, text, _ = widgets.SHOWN[-1]
-    assert title == "License" and "Android Software Development Kit License Agreement" in text
-    assert "https://developer.android.com/studio/terms" in text and "Do you accept that license?" in text
+    assert title == "Licence" and "Android Software Development Kit License Agreement" in text
+    assert "https://developer.android.com/studio/terms" in text and "Do you accept that licence?" in text
     assert "sandbox-ai ships nothing of it" in text
     monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
     assert widgets.accept_license(None, "The toolchain android-sdk", TERMS) is True
@@ -422,7 +422,7 @@ def test_a_start_builds_the_emulators_image_only_after_the_license_was_accepted(
     steps = json.loads(tabs[0][0][-1])
     assert steps[0][1] == ["ssh", "-tt", "lab", "sandbox-ai", "images", "build-image", "android-emulator", "--builtin",
                            "android-emulator", "--accept-android-sdk-license"], steps
-    asked = [text for title, text, _ in widgets.SHOWN if title == "License"]
+    asked = [text for title, text, _ in widgets.SHOWN if title == "Licence"]
     assert len(asked) == 1 and "The service image android-emulator" in asked[0]
     assert "Android Software Development Kit License Agreement" in asked[0]
 
@@ -438,5 +438,5 @@ def test_a_license_that_is_not_accepted_builds_nothing(page, wait, qapp, monkeyp
     assert page.check_prerequisites(then=lambda: None)
     assert wait(lambda: said, 30), widgets.SHOWN
     assert tabs == [] and real is widgets.choose
-    assert any("its license was not accepted" in text for text in said[-1]), said
+    assert any("its licence was not accepted" in text for text in said[-1]), said
 

@@ -315,7 +315,9 @@ class NodeGuide(QDialog):
     def question_page(self, question):
         page = QWidget()
         layout = QVBoxLayout(page)
-        layout.addWidget(plain_label(tr(question.label) + (" *" if question.needed else ""), role="section"))
+        if question.form != "flag":  # (a check box names its choice itself - not twice, one above the other:
+            # "zweimal nebeneinander", user 2026-11-24)
+            layout.addWidget(plain_label(tr(question.label) + (" *" if question.needed else ""), role="section"))
         layout.addWidget(plain_label(tr(question.help)))
         current = guide.answer_of(self.node, question)
         if question.form == "flag":
@@ -621,7 +623,7 @@ def fill_server_models(widget, name, values, current):
             widget.addItem(current, current)
         widget.setCurrentIndex(max(0, widget.findData(current)))
         widget.setEnabled(True)
-        widget.setToolTip(safe_tooltip(tr("The model of the model server {name} (--llm {name}:MODEL); the agent's "
+        widget.setToolTip(safe_tooltip(tr("The model of the LLM server {name} (--llm {name}:MODEL); the agent's "
                                           "own models are not used with a server", name=printable(name))))
     finally:
         widget.blockSignals(False)

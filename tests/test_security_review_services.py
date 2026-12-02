@@ -451,6 +451,8 @@ def test_the_agents_display_is_never_started_with_a_shared_selection(tmp_path, m
     rt.start_gui({"display": ":99", "screen": "1280x800x24", "vnc": True})
     assert "-nosel" in started[1] and started[1][len(rt.DROP_ALL)] == "x11vnc"
     started.clear()
+    monkeypatch.setattr(rt, "hold_display_name", lambda display, guards=None: None)  # (review 2026-11-28's guard)
+    monkeypatch.setattr(rt, "prove_display", lambda display, **kw: True)
     rt.start_gui({"display": ":99", "screen": "1280x800x24", "vnc": True, "private": True, "selection": True})
     assert "-nosel" not in started[1] and "-nolisten" in started[0] and "local" in started[0]  # the browser's own
 

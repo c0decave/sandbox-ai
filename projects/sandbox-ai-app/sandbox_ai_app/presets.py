@@ -21,6 +21,7 @@ from pathlib import Path
 import re
 
 from . import applog
+from . import l10n
 from . import backend
 from . import board as B
 from . import bridges as BR
@@ -31,7 +32,7 @@ CATEGORIES = (("simple", N_("Simple")), ("development", N_("Development")), ("re
               ("llm", N_("Local & remote LLM")), ("privacy", N_("Privacy & VPN")), ("teams", N_("Teams & policy")),
               ("sandbox-ai", N_("sandbox-ai's presets (sandbox-ai presets)")))
 MINE = N_("My presets")
-DIFFICULTIES = {"easy": N_("easy"), "medium": N_("medium"), "advanced": N_("advanced")}
+DIFFICULTIES = {"easy": N_("easy"), "medium": N_("difficulty|medium"), "advanced": N_("advanced")}
 BROWSER_SERVERS = ("browser", "playwright", "chrome", "chromium", "puppeteer")
 FORMAT = "sandbox-ai-app preset"
 LIMIT = 256 << 10  # bytes of a preset file
@@ -40,11 +41,11 @@ ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 # Options a preset may not carry: they copy a login in (a preset is meant to be passed on), or select what
 # only a start decides.
 # (--workspace and --workspace-name only with a folder to fill in at the use; the launcher's own words to a start of
-# its own - --start-id, --helper-of, --vpn-lent-by, --workspaces-as-given - never: from_document knows every option the
-# launcher takes, also those its --help leaves out.)
+# its own - --start-id, --helper-of, --vpn-lent-by, --team-member, --workspaces-as-given - never: from_document knows
+# every option the launcher takes, also those its --help leaves out.)
 REFUSED = ("--copy-auth", "--auth-file", "--auth-from-session", "--import-codex-auth", "--git-credentials", "--workspace",
            "--workspace-name", "--config", "--no-config", "--session", "--dry-run", "--tmux-socket-dir", "--pod-name",
-           "--mcp-socket-dir", "--mcp-approvals-dir", "--start-id", "--helper-of", "--vpn-lent-by",
+           "--mcp-socket-dir", "--mcp-approvals-dir", "--start-id", "--helper-of", "--vpn-lent-by", "--team-member",
            "--workspaces-as-given",
            # (what a start lacks is fixed unasked only where the human said so: never by a preset passed on)
            "--fix", "--fix-only", "--fix-plan")
@@ -595,8 +596,10 @@ def where_text(preset, target="local"):
     text = tr("sandbox-ai's preset on {hosts}.", hosts=", ".join(
         place_label(*place) for place in preset.places or ((preset.host, preset.origin, ""),)))
     if target not in from_hosts(preset):
-        text += " " + tr("Not on {host}: the board takes its definition along; secrets come from {host}'s own "
-                         "store.", host=host_label(target))
+        text += " " + (tr("Not on this computer: the board takes its definition along; secrets come from this "
+                          "computer's own store.") if target == "local" else
+                       tr("Not on {host}: the board takes its definition along; secrets come from {host}'s own "
+                          "store.", host=host_label(target)))
     return text
 
 
@@ -722,6 +725,7 @@ def build(sai, preset, directory=None, agent=None, values=None, grid=20, backend
     for name in preset.mcp:
         if not any(n.props.get("name") == name for n in board.of_kind("mcp")):
             board.add("mcp", name=name)
+    B.adopt_links(board)  # (a link of the preset's options to a server it adds only now: on that server's part)
     for name, entry in preset.mcp_entries:
         for node in board.of_kind("mcp"):
             if node.props.get("name") == name:
@@ -807,12 +811,14 @@ def score(sai, preset, policy=None):
 
 def matches(preset, text, catalogue=None):
     """True if every word of TEXT is in the preset's title (also in English), description, category (CATALOGUE's
-    label for it: sandbox-ai's own category), notes or options."""
-    words = str(text or "").lower().split()
+    label for it: sandbox-ai's own category), notes or options - folded (l10n.fold: case, and a letter's marks,
+    "zrodlo" finds "źródło")."""
+    words = l10n.fold(str(text or "")).split()
     category = catalogue.category_label(preset) if catalogue is not None else \
         tr(dict(CATEGORIES).get(preset.category, preset.category))
     haystack = " ".join([preset.text(preset.title), preset.title, preset.text(preset.description), category,
-                         preset.group, preset.id, *[preset.text(n) for n in preset.notes], *preset.options]).lower()
+                         preset.group, preset.id, *[preset.text(n) for n in preset.notes], *preset.options])
+    haystack = l10n.fold(haystack)
     return all(word in haystack for word in words)
 
 
@@ -906,7 +912,8 @@ def from_document(sai, document):
     # A workspace only as a folder to fill in at the use, as a saved board names it.
     refused = [o for o in REFUSED if values.get(o) and not (o in ("--workspace", "--workspace-name") and all(
         to_fill_in(o, v) for v in (values[o] if isinstance(values[o], list) else [values[o]])))]
-    _check(not refused, N_("A preset may not carry {options}: it copies a login in or belongs to one start."),
+    _check(not refused, N_("A preset may not carry {options}: it copies a login into the sandbox or belongs to one "
+                           "start."),
            options=", ".join(refused))
     for name in lists["mcp"]:
         _check(re.fullmatch(r"[A-Za-z0-9_-]{1,32}", name) or B.PLACEHOLDER.fullmatch(name),
@@ -1144,7 +1151,7 @@ def from_sandbox_ai(sai, document, host="local"):
                              {"names": "image"} if name in images else {})}
                          for name, spec in values.items()],
         "notes": [str(note)[:1000] for note in (document.get("notes") or []) + (document.get("needs") or [])]
-                 + ([tr("From the preset directory {path}", path=str(folder)[:900])]
+                 + ([tr("From the preset folder {path}", path=str(folder)[:900])]
                     if origin == "extra" and isinstance(folder, str) else []) + passed_on + rules_note}
     checked = from_document(sai, converted)  # the task is checked with the arguments, then kept apart
     if origin != "yours":
@@ -1402,7 +1409,7 @@ def private_sources(sai, preset):
         if B.PLACEHOLDER.fullmatch(source.strip()):
             continue
         if name == "--copy" and credential is not None and credential(value):
-            found.append(tr("--copy {source} copies a login in", source=source))
+            found.append(tr("--copy {source} copies a login into the sandbox", source=source))
         elif private is not None and private(name, source):
             found.append(f"{name} {source}")
     for server, definition in preset.servers:
@@ -1410,7 +1417,7 @@ def private_sources(sai, preset):
             host = mount.get("host") if isinstance(mount, dict) else None
             if isinstance(host, str) and private is not None and not B.PLACEHOLDER.fullmatch(host.strip()) \
                     and private("--mount", host):
-                found.append(tr("the MCP server {name}'s folder {host}", name=server, host=host))
+                found.append(tr("the MCP server {name}'s folder {path}", name=server, path=host))
     return found
 
 
@@ -1432,7 +1439,7 @@ def not_passed_on(sai, options):
     return list(dict.fromkeys(found))
 
 
-PER_SERVER_OPTIONS = ("--mcp-limits", "--mcp-mount", "--mcp-env")  # NAME:... of one MCP server of the start
+PER_SERVER_OPTIONS = ("--mcp-limits", "--mcp-mount", "--mcp-env", "--mcp-service")  # NAME:... of one server
 
 
 def networked_servers(sai, preset):
@@ -1471,7 +1478,7 @@ def networked_servers(sai, preset):
 
 def without_servers(preset, names):
     """PRESET without its own MCP servers NAMES: their definitions, --mcp NAME and the per-server options of them
-    (--mcp-limits, --mcp-mount, --mcp-env NAME:...), and the placeholders nothing else uses any more."""
+    (--mcp-limits, --mcp-mount, --mcp-env, --mcp-service NAME:...), and the placeholders nothing else uses any more."""
     names = set(names)
     if not names:
         return preset
@@ -1511,7 +1518,7 @@ def import_file(sai, path):
     except (ValueError, UnicodeDecodeError, RecursionError):
         raise ValueError(tr("Not a JSON file.")) from None
     _check(not _hidden_characters(document), N_("The preset's texts hold control, direction or zero-width characters: "
-                                                "it would show as something else than it is."))
+                                                "it would show as something other than it is."))
     preset = from_document(sai, document)
     # No --telemetry on (always off); its --mode a floor, as sandbox-ai takes a preset's mode: it raises a laxer mode,
     # never lowers the one your defaults chose.

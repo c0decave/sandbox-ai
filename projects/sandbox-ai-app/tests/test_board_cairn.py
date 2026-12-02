@@ -65,7 +65,7 @@ def test_the_guide_asks_for_the_workers_the_models_and_the_project():
     assert [v for v, _ in asked["--cairn-board"].choices] == ["", "session"]
     set_language("de")
     assert tr(asked["--cairn-workers"].label) == "Worker" and tr(asked["--cairn-goal"].label) == "Ziel"
-    assert tr(B.KINDS["cairn"].help).startswith("Cairns Brett")
+    assert tr(B.KINDS["cairn"].help).startswith("Cairn, ein Board")
 
 
 def test_its_options_have_labels_in_both_languages():

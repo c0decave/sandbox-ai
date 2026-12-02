@@ -90,7 +90,7 @@ def test_schedules_added_listed_paused_with_history_and_removed(qapp, env, monke
         box.history()
         assert wait_until(qapp, lambda: getattr(box, "history_dialog", None) is not None, 60)
         dialog = box.history_dialog
-        assert dialog.list.rowCount() == 1 and dialog.list.item(0, 5).text() == "2 file(s), 0 commit(s)"
+        assert dialog.list.rowCount() == 1 and dialog.list.item(0, 5).text() == "files: 2, commits: 0"
         assert dialog.list.menu_entries() == [dialog.report_button]
         dialog.report()
         assert wait_until(qapp, lambda: any("all well" in str(text) for _title, text, _ in widgets.SHOWN), 60)

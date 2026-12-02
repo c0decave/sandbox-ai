@@ -1,0 +1,1107 @@
+{
+ "$comment": "Provenance of the files vendored into this built-in kit (sandbox-ai). Each file is the upstream file at the pinned commit (or, where `commit` is given, at that fix commit), unchanged: its git blob id matches `git ls-tree -r COMMIT` upstream. The review: docs/skills-review.md.",
+ "name": "bughunter",
+ "agents": [
+  "claude",
+  "codex",
+  "opencode",
+  "opencode2",
+  "hermes",
+  "dsh",
+  "qwen",
+  "goose",
+  "openhands",
+  "nanobot",
+  "letta",
+  "pi"
+ ],
+ "default": "off",
+ "upstream": {
+  "repository": "https://github.com/elementalsouls/Claude-BugHunter",
+  "commit": "64410edb7f445e1837665e2fd713d47958a51094",
+  "committed": "2026-11-16T23:40:07Z",
+  "version": "2.1.0",
+  "license": "MIT (code, LICENSE); CC BY 4.0 (documentation and skill content, LICENSE-CONTENT)",
+  "exceptions": [
+   {
+    "commit": "18670ab9dc9c171e2b198a2b7d3dadbc5e1d4af5",
+    "committed": "2026-11-29T23:46:25Z",
+    "advisory": "GHSA-7r2g-4cwq-g66g",
+    "why": "skills told agents to `pip install graphql-cop`, a quarantined PyPI name of a third party",
+    "files": [
+     "skills/hunt-graphql/SKILL.md",
+     "skills/offensive-osint/references/identity-fabric.md",
+     "skills/web2-recon/SKILL.md"
+    ]
+   },
+   {
+    "commit": "396cf485af6d26986b349d891a9190e87f4147b2",
+    "committed": "2026-11-29T23:44:58Z",
+    "advisory": "GHSA-4wf7-g5hc-fwv5, GHSA-vf2h-gj32-wqpj",
+    "why": "the OSINT dashboard did not check the Host header: DNS rebinding could read secrets it scans",
+    "files": [
+     "skills/offensive-osint/scripts/dashboard.py"
+    ]
+   }
+  ]
+ },
+ "skills": {
+  "apk-redteam-pipeline": "skills/apk-redteam-pipeline",
+  "bb-local-toolkit": "skills/bb-local-toolkit",
+  "bb-methodology": "skills/bb-methodology",
+  "bug-bounty": "skills/bug-bounty",
+  "bugcrowd-reporting": "skills/bugcrowd-reporting",
+  "cloud-iam-deep": "skills/cloud-iam-deep",
+  "enterprise-vpn-attack": "skills/enterprise-vpn-attack",
+  "evidence-hygiene": "skills/evidence-hygiene",
+  "hunt-api-misconfig": "skills/hunt-api-misconfig",
+  "hunt-aspnet": "skills/hunt-aspnet",
+  "hunt-ato": "skills/hunt-ato",
+  "hunt-auth-bypass": "skills/hunt-auth-bypass",
+  "hunt-brute-force": "skills/hunt-brute-force",
+  "hunt-business-logic": "skills/hunt-business-logic",
+  "hunt-cache-poison": "skills/hunt-cache-poison",
+  "hunt-captcha-bypass": "skills/hunt-captcha-bypass",
+  "hunt-cicd": "skills/hunt-cicd",
+  "hunt-clickjacking": "skills/hunt-clickjacking",
+  "hunt-cloud-misconfig": "skills/hunt-cloud-misconfig",
+  "hunt-cors": "skills/hunt-cors",
+  "hunt-csrf": "skills/hunt-csrf",
+  "hunt-deserialization": "skills/hunt-deserialization",
+  "hunt-dispatch": "skills/hunt-dispatch",
+  "hunt-dom": "skills/hunt-dom",
+  "hunt-exceptional-conditions": "skills/hunt-exceptional-conditions",
+  "hunt-file-upload": "skills/hunt-file-upload",
+  "hunt-fintech-graphql": "skills/hunt-fintech-graphql",
+  "hunt-forgot-password": "skills/hunt-forgot-password",
+  "hunt-graphql": "skills/hunt-graphql",
+  "hunt-grpc": "skills/hunt-grpc",
+  "hunt-host-header": "skills/hunt-host-header",
+  "hunt-html-injection": "skills/hunt-html-injection",
+  "hunt-http-smuggling": "skills/hunt-http-smuggling",
+  "hunt-idor": "skills/hunt-idor",
+  "hunt-jwt-crypto": "skills/hunt-jwt-crypto",
+  "hunt-k8s": "skills/hunt-k8s",
+  "hunt-laravel": "skills/hunt-laravel",
+  "hunt-ldap": "skills/hunt-ldap",
+  "hunt-lfi": "skills/hunt-lfi",
+  "hunt-llm-ai": "skills/hunt-llm-ai",
+  "hunt-mfa-bypass": "skills/hunt-mfa-bypass",
+  "hunt-misc": "skills/hunt-misc",
+  "hunt-nextjs": "skills/hunt-nextjs",
+  "hunt-nodejs": "skills/hunt-nodejs",
+  "hunt-nosqli": "skills/hunt-nosqli",
+  "hunt-ntlm-info": "skills/hunt-ntlm-info",
+  "hunt-oauth": "skills/hunt-oauth",
+  "hunt-open-redirect": "skills/hunt-open-redirect",
+  "hunt-race-condition": "skills/hunt-race-condition",
+  "hunt-rag-vector": "skills/hunt-rag-vector",
+  "hunt-rce": "skills/hunt-rce",
+  "hunt-saml": "skills/hunt-saml",
+  "hunt-session": "skills/hunt-session",
+  "hunt-shadow-api": "skills/hunt-shadow-api",
+  "hunt-sharepoint": "skills/hunt-sharepoint",
+  "hunt-source-leak": "skills/hunt-source-leak",
+  "hunt-spa-api": "skills/hunt-spa-api",
+  "hunt-springboot": "skills/hunt-springboot",
+  "hunt-sqli": "skills/hunt-sqli",
+  "hunt-ssrf": "skills/hunt-ssrf",
+  "hunt-ssti": "skills/hunt-ssti",
+  "hunt-subdomain": "skills/hunt-subdomain",
+  "hunt-tls-network": "skills/hunt-tls-network",
+  "hunt-websocket": "skills/hunt-websocket",
+  "hunt-xss": "skills/hunt-xss",
+  "hunt-xxe": "skills/hunt-xxe",
+  "ios-redteam-pipeline": "skills/ios-redteam-pipeline",
+  "m365-entra-attack": "skills/m365-entra-attack",
+  "meme-coin-audit": "skills/meme-coin-audit",
+  "mid-engagement-ir-detection": "skills/mid-engagement-ir-detection",
+  "offensive-osint": "skills/offensive-osint",
+  "okta-attack": "skills/okta-attack",
+  "osint-methodology": "skills/osint-methodology",
+  "recon-scope-triage": "skills/recon-scope-triage",
+  "redteam-mindset": "skills/redteam-mindset",
+  "redteam-report-template": "skills/redteam-report-template",
+  "report-writing": "skills/report-writing",
+  "security-arsenal": "skills/security-arsenal",
+  "supply-chain-attack-recon": "skills/supply-chain-attack-recon",
+  "triage-validation": "skills/triage-validation",
+  "vmware-vcenter-attack": "skills/vmware-vcenter-attack",
+  "web2-recon": "skills/web2-recon",
+  "web3-audit": "skills/web3-audit"
+ },
+ "commands": {
+  "agents": [
+   "claude",
+   "opencode",
+   "opencode2"
+  ],
+  "folders": {
+   "claude": "claude/commands",
+   "opencode": "opencode/commands",
+   "opencode2": "opencode2/commands"
+  }
+ },
+ "left_out": [
+  ".claude-plugin/",
+  "engine/",
+  "cbh/",
+  "scripts/",
+  "mcp/",
+  "eval/",
+  "tests/",
+  "research/",
+  "assets/",
+  "docs/",
+  ".github/",
+  ".githooks/",
+  "README.md CHANGELOG.md CONTRIBUTING.md ENGAGEMENTS.md INSTALL.md SECURITY.md USAGE.md pyproject.toml .gitignore .gitattributes",
+  "commands/ for Codex"
+ ],
+ "left_out_reasons": {
+  ".claude-plugin/": "plugin manifest and marketplace entry: sandbox-ai ships the skills and commands as plain files",
+  "engine/": "the autonomous hunt engine (runs agents with bypassPermissions); GHSA-pmmw-qpcm-xcgj was in it",
+  "cbh/": "the cbh command line tool (PyPI package, scope import, MCP setup)",
+  "scripts/": "install.sh, install-community-skills.sh and setup_harness_mcp.py install from the internet and rewrite agent settings; hunt.sh/.ps1 start the engine",
+  "mcp/": "not in the pinned commit (the HackerOne MCP server came after it)",
+  "eval/": "evaluation harness",
+  "tests/": "upstream tests",
+  "research/": "research data and pipeline",
+  "assets/": "pictures of the repository's front page",
+  "docs/": "documentation of the repository (except credits.md, kept as UPSTREAM-credits.md); the skills are complete without it",
+  ".github/": "CI workflows",
+  ".githooks/": "a git hook of the upstream repository",
+  "README.md CHANGELOG.md CONTRIBUTING.md ENGAGEMENTS.md INSTALL.md SECURITY.md USAGE.md pyproject.toml .gitignore .gitattributes": "repository documentation and packaging",
+  "commands/ for Codex": "Codex's prompts use $NAME for named arguments: recon.md's shell variables ($TARGET, $DOMAIN ...) would be asked for as arguments; the commands are vendored for Claude Code, OpenCode and OpenCode 2 only"
+ },
+ "files": {
+  "claude/commands/autopilot.md": {
+   "upstream": "commands/autopilot.md",
+   "sha256": "6d8feb7212faea8610f7b2d24f7a7312346afdcfcee95fe1481972e39ebf0541",
+   "blob": "4efca067fd06467b86ae202e608f9397f8402d75",
+   "mode": "100644"
+  },
+  "opencode/commands/autopilot.md": {
+   "upstream": "commands/autopilot.md",
+   "sha256": "6d8feb7212faea8610f7b2d24f7a7312346afdcfcee95fe1481972e39ebf0541",
+   "blob": "4efca067fd06467b86ae202e608f9397f8402d75",
+   "mode": "100644"
+  },
+  "opencode2/commands/autopilot.md": {
+   "upstream": "commands/autopilot.md",
+   "sha256": "6d8feb7212faea8610f7b2d24f7a7312346afdcfcee95fe1481972e39ebf0541",
+   "blob": "4efca067fd06467b86ae202e608f9397f8402d75",
+   "mode": "100644"
+  },
+  "claude/commands/chain.md": {
+   "upstream": "commands/chain.md",
+   "sha256": "6aa77846410ed19944540ebd8a826db49bcbe557e76f14d3f1bb1d663ada1505",
+   "blob": "ffb51c44b4b3e78e50ac1d0685dfa6219e527905",
+   "mode": "100644"
+  },
+  "opencode/commands/chain.md": {
+   "upstream": "commands/chain.md",
+   "sha256": "6aa77846410ed19944540ebd8a826db49bcbe557e76f14d3f1bb1d663ada1505",
+   "blob": "ffb51c44b4b3e78e50ac1d0685dfa6219e527905",
+   "mode": "100644"
+  },
+  "opencode2/commands/chain.md": {
+   "upstream": "commands/chain.md",
+   "sha256": "6aa77846410ed19944540ebd8a826db49bcbe557e76f14d3f1bb1d663ada1505",
+   "blob": "ffb51c44b4b3e78e50ac1d0685dfa6219e527905",
+   "mode": "100644"
+  },
+  "claude/commands/hunt.md": {
+   "upstream": "commands/hunt.md",
+   "sha256": "178620f715055b7278e30c3aaa27b3d483ed04cc59809aa1b0476d314c3d22c9",
+   "blob": "280ecf95ad92692998f191eb1dcf53d6c62f798e",
+   "mode": "100644"
+  },
+  "opencode/commands/hunt.md": {
+   "upstream": "commands/hunt.md",
+   "sha256": "178620f715055b7278e30c3aaa27b3d483ed04cc59809aa1b0476d314c3d22c9",
+   "blob": "280ecf95ad92692998f191eb1dcf53d6c62f798e",
+   "mode": "100644"
+  },
+  "opencode2/commands/hunt.md": {
+   "upstream": "commands/hunt.md",
+   "sha256": "178620f715055b7278e30c3aaa27b3d483ed04cc59809aa1b0476d314c3d22c9",
+   "blob": "280ecf95ad92692998f191eb1dcf53d6c62f798e",
+   "mode": "100644"
+  },
+  "claude/commands/intel.md": {
+   "upstream": "commands/intel.md",
+   "sha256": "ebf1d63943ff4592869a205c93bbdc045672dadae86943e212da9fa21953c652",
+   "blob": "8dd492a6565e4664bd6c9ba0944298a29217b223",
+   "mode": "100644"
+  },
+  "opencode/commands/intel.md": {
+   "upstream": "commands/intel.md",
+   "sha256": "ebf1d63943ff4592869a205c93bbdc045672dadae86943e212da9fa21953c652",
+   "blob": "8dd492a6565e4664bd6c9ba0944298a29217b223",
+   "mode": "100644"
+  },
+  "opencode2/commands/intel.md": {
+   "upstream": "commands/intel.md",
+   "sha256": "ebf1d63943ff4592869a205c93bbdc045672dadae86943e212da9fa21953c652",
+   "blob": "8dd492a6565e4664bd6c9ba0944298a29217b223",
+   "mode": "100644"
+  },
+  "claude/commands/memory-gc.md": {
+   "upstream": "commands/memory-gc.md",
+   "sha256": "f59f63e4fb51abc387863aec400319d0ab7241e3e70a41a09321d30d2bf6b851",
+   "blob": "0bc034703914f5da079da9782421204115d660e8",
+   "mode": "100644"
+  },
+  "opencode/commands/memory-gc.md": {
+   "upstream": "commands/memory-gc.md",
+   "sha256": "f59f63e4fb51abc387863aec400319d0ab7241e3e70a41a09321d30d2bf6b851",
+   "blob": "0bc034703914f5da079da9782421204115d660e8",
+   "mode": "100644"
+  },
+  "opencode2/commands/memory-gc.md": {
+   "upstream": "commands/memory-gc.md",
+   "sha256": "f59f63e4fb51abc387863aec400319d0ab7241e3e70a41a09321d30d2bf6b851",
+   "blob": "0bc034703914f5da079da9782421204115d660e8",
+   "mode": "100644"
+  },
+  "claude/commands/pickup.md": {
+   "upstream": "commands/pickup.md",
+   "sha256": "524c1a28a9690164e46922b5db795684aafb9dfb0af6d356cd2250e76a3d0d32",
+   "blob": "e4b1f96dc5555e55b708019e78b4eda2a4ab3566",
+   "mode": "100644"
+  },
+  "opencode/commands/pickup.md": {
+   "upstream": "commands/pickup.md",
+   "sha256": "524c1a28a9690164e46922b5db795684aafb9dfb0af6d356cd2250e76a3d0d32",
+   "blob": "e4b1f96dc5555e55b708019e78b4eda2a4ab3566",
+   "mode": "100644"
+  },
+  "opencode2/commands/pickup.md": {
+   "upstream": "commands/pickup.md",
+   "sha256": "524c1a28a9690164e46922b5db795684aafb9dfb0af6d356cd2250e76a3d0d32",
+   "blob": "e4b1f96dc5555e55b708019e78b4eda2a4ab3566",
+   "mode": "100644"
+  },
+  "claude/commands/recon.md": {
+   "upstream": "commands/recon.md",
+   "sha256": "c4cae083ce4d8eef0585420a60e3f251ee760315e3da13be4f2e02525dc16965",
+   "blob": "bfe904741ad21e129596411d8bab9ead2cd8f3e6",
+   "mode": "100644"
+  },
+  "opencode/commands/recon.md": {
+   "upstream": "commands/recon.md",
+   "sha256": "c4cae083ce4d8eef0585420a60e3f251ee760315e3da13be4f2e02525dc16965",
+   "blob": "bfe904741ad21e129596411d8bab9ead2cd8f3e6",
+   "mode": "100644"
+  },
+  "opencode2/commands/recon.md": {
+   "upstream": "commands/recon.md",
+   "sha256": "c4cae083ce4d8eef0585420a60e3f251ee760315e3da13be4f2e02525dc16965",
+   "blob": "bfe904741ad21e129596411d8bab9ead2cd8f3e6",
+   "mode": "100644"
+  },
+  "claude/commands/remember.md": {
+   "upstream": "commands/remember.md",
+   "sha256": "86e95a5566441a56decd029b4e31d307d13fc0c90a03d0ee04ecea85edda9a1b",
+   "blob": "a7a188362b476265817d535886cfa8945d679285",
+   "mode": "100644"
+  },
+  "opencode/commands/remember.md": {
+   "upstream": "commands/remember.md",
+   "sha256": "86e95a5566441a56decd029b4e31d307d13fc0c90a03d0ee04ecea85edda9a1b",
+   "blob": "a7a188362b476265817d535886cfa8945d679285",
+   "mode": "100644"
+  },
+  "opencode2/commands/remember.md": {
+   "upstream": "commands/remember.md",
+   "sha256": "86e95a5566441a56decd029b4e31d307d13fc0c90a03d0ee04ecea85edda9a1b",
+   "blob": "a7a188362b476265817d535886cfa8945d679285",
+   "mode": "100644"
+  },
+  "claude/commands/report.md": {
+   "upstream": "commands/report.md",
+   "sha256": "9425bcea095beec176b58d8047bb16fdc4cb2968f0a457bf9e06ff46b9365898",
+   "blob": "99b1744341d97d10f7c5a6b3ca505722af5f70a9",
+   "mode": "100644"
+  },
+  "opencode/commands/report.md": {
+   "upstream": "commands/report.md",
+   "sha256": "9425bcea095beec176b58d8047bb16fdc4cb2968f0a457bf9e06ff46b9365898",
+   "blob": "99b1744341d97d10f7c5a6b3ca505722af5f70a9",
+   "mode": "100644"
+  },
+  "opencode2/commands/report.md": {
+   "upstream": "commands/report.md",
+   "sha256": "9425bcea095beec176b58d8047bb16fdc4cb2968f0a457bf9e06ff46b9365898",
+   "blob": "99b1744341d97d10f7c5a6b3ca505722af5f70a9",
+   "mode": "100644"
+  },
+  "claude/commands/scope.md": {
+   "upstream": "commands/scope.md",
+   "sha256": "cb9201ec01422a2be47a4ab26b742b21869c90e57badb4ae5c383f9b3f82c997",
+   "blob": "163d53c02c820c1dd34593479b49341d94f2b1d7",
+   "mode": "100644"
+  },
+  "opencode/commands/scope.md": {
+   "upstream": "commands/scope.md",
+   "sha256": "cb9201ec01422a2be47a4ab26b742b21869c90e57badb4ae5c383f9b3f82c997",
+   "blob": "163d53c02c820c1dd34593479b49341d94f2b1d7",
+   "mode": "100644"
+  },
+  "opencode2/commands/scope.md": {
+   "upstream": "commands/scope.md",
+   "sha256": "cb9201ec01422a2be47a4ab26b742b21869c90e57badb4ae5c383f9b3f82c997",
+   "blob": "163d53c02c820c1dd34593479b49341d94f2b1d7",
+   "mode": "100644"
+  },
+  "claude/commands/surface.md": {
+   "upstream": "commands/surface.md",
+   "sha256": "2cfc5ed6de7017a95d5c8a3d2a879d7b17c902f597f758d687b1c3d7b4dccca7",
+   "blob": "95f24eaac2bc4484e1b4decaa6b4dce80e039d54",
+   "mode": "100644"
+  },
+  "opencode/commands/surface.md": {
+   "upstream": "commands/surface.md",
+   "sha256": "2cfc5ed6de7017a95d5c8a3d2a879d7b17c902f597f758d687b1c3d7b4dccca7",
+   "blob": "95f24eaac2bc4484e1b4decaa6b4dce80e039d54",
+   "mode": "100644"
+  },
+  "opencode2/commands/surface.md": {
+   "upstream": "commands/surface.md",
+   "sha256": "2cfc5ed6de7017a95d5c8a3d2a879d7b17c902f597f758d687b1c3d7b4dccca7",
+   "blob": "95f24eaac2bc4484e1b4decaa6b4dce80e039d54",
+   "mode": "100644"
+  },
+  "claude/commands/token-scan.md": {
+   "upstream": "commands/token-scan.md",
+   "sha256": "4a5f39d39f1848b18c2cb64ada184cb5f3463e144685ac7dfe8fb5427e941854",
+   "blob": "e03e9f82f5d4016b56ad550503afd2e89ba188ed",
+   "mode": "100644"
+  },
+  "opencode/commands/token-scan.md": {
+   "upstream": "commands/token-scan.md",
+   "sha256": "4a5f39d39f1848b18c2cb64ada184cb5f3463e144685ac7dfe8fb5427e941854",
+   "blob": "e03e9f82f5d4016b56ad550503afd2e89ba188ed",
+   "mode": "100644"
+  },
+  "opencode2/commands/token-scan.md": {
+   "upstream": "commands/token-scan.md",
+   "sha256": "4a5f39d39f1848b18c2cb64ada184cb5f3463e144685ac7dfe8fb5427e941854",
+   "blob": "e03e9f82f5d4016b56ad550503afd2e89ba188ed",
+   "mode": "100644"
+  },
+  "claude/commands/triage.md": {
+   "upstream": "commands/triage.md",
+   "sha256": "56374baf137980c4df34c2d0daf9ddb291deb0148b4843ce209ca6b3cb175414",
+   "blob": "ad85ffb75095a6ee22fad14c21efc1e6653341c6",
+   "mode": "100644"
+  },
+  "opencode/commands/triage.md": {
+   "upstream": "commands/triage.md",
+   "sha256": "56374baf137980c4df34c2d0daf9ddb291deb0148b4843ce209ca6b3cb175414",
+   "blob": "ad85ffb75095a6ee22fad14c21efc1e6653341c6",
+   "mode": "100644"
+  },
+  "opencode2/commands/triage.md": {
+   "upstream": "commands/triage.md",
+   "sha256": "56374baf137980c4df34c2d0daf9ddb291deb0148b4843ce209ca6b3cb175414",
+   "blob": "ad85ffb75095a6ee22fad14c21efc1e6653341c6",
+   "mode": "100644"
+  },
+  "claude/commands/validate.md": {
+   "upstream": "commands/validate.md",
+   "sha256": "e32c35d328cecf68852ce2c04f7c6a8bfcc8d6c532f0280f95c8de5f7ecf73c7",
+   "blob": "facf874d357e40432d1fc15715ab20319d122bf2",
+   "mode": "100644"
+  },
+  "opencode/commands/validate.md": {
+   "upstream": "commands/validate.md",
+   "sha256": "e32c35d328cecf68852ce2c04f7c6a8bfcc8d6c532f0280f95c8de5f7ecf73c7",
+   "blob": "facf874d357e40432d1fc15715ab20319d122bf2",
+   "mode": "100644"
+  },
+  "opencode2/commands/validate.md": {
+   "upstream": "commands/validate.md",
+   "sha256": "e32c35d328cecf68852ce2c04f7c6a8bfcc8d6c532f0280f95c8de5f7ecf73c7",
+   "blob": "facf874d357e40432d1fc15715ab20319d122bf2",
+   "mode": "100644"
+  },
+  "claude/commands/web3-audit.md": {
+   "upstream": "commands/web3-audit.md",
+   "sha256": "e78a72621625a1dd4eb39eac27dae826c0731c32038ca4b6679ba8cc4608ff1d",
+   "blob": "a73d0c8b04d878427ba3ee71e18f89a31d0e9609",
+   "mode": "100644"
+  },
+  "opencode/commands/web3-audit.md": {
+   "upstream": "commands/web3-audit.md",
+   "sha256": "e78a72621625a1dd4eb39eac27dae826c0731c32038ca4b6679ba8cc4608ff1d",
+   "blob": "a73d0c8b04d878427ba3ee71e18f89a31d0e9609",
+   "mode": "100644"
+  },
+  "opencode2/commands/web3-audit.md": {
+   "upstream": "commands/web3-audit.md",
+   "sha256": "e78a72621625a1dd4eb39eac27dae826c0731c32038ca4b6679ba8cc4608ff1d",
+   "blob": "a73d0c8b04d878427ba3ee71e18f89a31d0e9609",
+   "mode": "100644"
+  },
+  "skills/apk-redteam-pipeline/SKILL.md": {
+   "upstream": "skills/apk-redteam-pipeline/SKILL.md",
+   "sha256": "402c191f641f4ba06cdc05201ee9df49d329b259e547b038a25ce3bbeafc862b",
+   "blob": "6ea9dc7651e772e3b6ceb628401e95d901862654",
+   "mode": "100644"
+  },
+  "skills/bb-local-toolkit/SKILL.md": {
+   "upstream": "skills/bb-local-toolkit/SKILL.md",
+   "sha256": "aca24c6f20b0646d2eb09fb3a9fb047a874783b56bbf1052c27a358c450e796f",
+   "blob": "a6b0554ad0f41f0b68d5b0d1d0fa17a7a7436823",
+   "mode": "100644"
+  },
+  "skills/bb-methodology/SKILL.md": {
+   "upstream": "skills/bb-methodology/SKILL.md",
+   "sha256": "687af8873d8300652b7563320f45f7337138b5359eb77318f2031a0cbcce138c",
+   "blob": "9006bb32990ef4e1f59595f23f9a9b5c962f57a6",
+   "mode": "100644"
+  },
+  "skills/bug-bounty/SKILL.md": {
+   "upstream": "skills/bug-bounty/SKILL.md",
+   "sha256": "af193e75fe9204a3536ea5bda9cb1942cc5858240b94e70ab892b685cf1e5b44",
+   "blob": "1a56ed2bc4872bc940b7e415785b8ae51bf76625",
+   "mode": "100644"
+  },
+  "skills/bugcrowd-reporting/SKILL.md": {
+   "upstream": "skills/bugcrowd-reporting/SKILL.md",
+   "sha256": "4db20c5b8a67d97849207627c3f01919c74574121fec5be4edf205ed78e165a3",
+   "blob": "daa93e11f19e82fa8628256f17a3a8f323e8080f",
+   "mode": "100644"
+  },
+  "skills/cloud-iam-deep/SKILL.md": {
+   "upstream": "skills/cloud-iam-deep/SKILL.md",
+   "sha256": "d495d06f40392ac410fadd40e35b0a3acbe921aba99a0a9946ed5b26abc64ea9",
+   "blob": "19aba18c86d8bff11010037fac84006926eeaa21",
+   "mode": "100644"
+  },
+  "skills/enterprise-vpn-attack/SKILL.md": {
+   "upstream": "skills/enterprise-vpn-attack/SKILL.md",
+   "sha256": "3efcc1022cf260a396dc3eba60808a6035ff5756fa2628a4dbfbe939eec5ead5",
+   "blob": "b860662355d3afc5169284e2ca2c8fc4f01896f4",
+   "mode": "100644"
+  },
+  "skills/evidence-hygiene/SKILL.md": {
+   "upstream": "skills/evidence-hygiene/SKILL.md",
+   "sha256": "1200f715875c0d773e4d2e00691b92f06deb676e8ca7dafac0b8be19c168380c",
+   "blob": "159952c88f49996053f7833f86280f00a65007dd",
+   "mode": "100644"
+  },
+  "skills/hunt-api-misconfig/SKILL.md": {
+   "upstream": "skills/hunt-api-misconfig/SKILL.md",
+   "sha256": "d27a00337ac1c708ddd7540e8425d6131c61af27cc964f4de3bf845372b6a8cd",
+   "blob": "ca6d677caca6cb4c3723dd55c691ee0cc22c0109",
+   "mode": "100644"
+  },
+  "skills/hunt-aspnet/SKILL.md": {
+   "upstream": "skills/hunt-aspnet/SKILL.md",
+   "sha256": "1606594f88ee4e178ab61ece133e83c53db64733da838aa7bc016c9daa5f9755",
+   "blob": "e31a1ff06d7cc68218f7864b429a2250de3da95a",
+   "mode": "100644"
+  },
+  "skills/hunt-ato/SKILL.md": {
+   "upstream": "skills/hunt-ato/SKILL.md",
+   "sha256": "f2afcab5682c117c77259b1ead3eb746aeefaa70c07c019b581b79ede09c7596",
+   "blob": "a1ffc0b90ca17fa198bdd29ac4ed66368d7020f6",
+   "mode": "100644"
+  },
+  "skills/hunt-auth-bypass/SKILL.md": {
+   "upstream": "skills/hunt-auth-bypass/SKILL.md",
+   "sha256": "bfd90637ddc4299c41c5fc4edc628c0fcc13e06ac9b0e3b0245e4d4fbf17e1cf",
+   "blob": "3a03d38cb63e21950f72af6d56baddad7e70955f",
+   "mode": "100644"
+  },
+  "skills/hunt-brute-force/SKILL.md": {
+   "upstream": "skills/hunt-brute-force/SKILL.md",
+   "sha256": "cca90153a3154dc7b188addb2ec3da804cea91f0d619fb9e17e289dcd3c4b1ce",
+   "blob": "9b182738de4100f8a92c77e936e01484f653beea",
+   "mode": "100644"
+  },
+  "skills/hunt-business-logic/SKILL.md": {
+   "upstream": "skills/hunt-business-logic/SKILL.md",
+   "sha256": "c498fee1e663deeebed2332ba9248cadee782b7f65e2b61089623b02fca1ce89",
+   "blob": "205d79b073f2b764f9fc52837ed54a119c2c3adc",
+   "mode": "100644"
+  },
+  "skills/hunt-cache-poison/SKILL.md": {
+   "upstream": "skills/hunt-cache-poison/SKILL.md",
+   "sha256": "a64dea2f7b69bcfbc6d03c21ca8fa0ddf78bc481ecc6531c9f6064737879f25d",
+   "blob": "374659c80c9532db47e14f4cebfdc2361c587beb",
+   "mode": "100644"
+  },
+  "skills/hunt-captcha-bypass/SKILL.md": {
+   "upstream": "skills/hunt-captcha-bypass/SKILL.md",
+   "sha256": "41faee06c8c8db7f2f509d7f5d169b82b7bb32588064aa192f7369c88a2c0bde",
+   "blob": "034e7745916c992927bf12d2048019f2acf7dfce",
+   "mode": "100644"
+  },
+  "skills/hunt-cicd/SKILL.md": {
+   "upstream": "skills/hunt-cicd/SKILL.md",
+   "sha256": "4645e37a7695a36610ae3e86d8fc3f57b45fb8a56832aac7006cece481931bc2",
+   "blob": "b4279e4fe1e7999f26a3e9d0d089e5daea2402a8",
+   "mode": "100644"
+  },
+  "skills/hunt-clickjacking/SKILL.md": {
+   "upstream": "skills/hunt-clickjacking/SKILL.md",
+   "sha256": "4d47fdcec28fcce2e01ec9c3097cd7d1d2eda21d212ad13a2ceff770370cd939",
+   "blob": "2b7d6d7226ae4b3228740e437ee3c7803c2e4107",
+   "mode": "100644"
+  },
+  "skills/hunt-cloud-misconfig/SKILL.md": {
+   "upstream": "skills/hunt-cloud-misconfig/SKILL.md",
+   "sha256": "dff86dce91a6b5fa95b404cd025a16a5f5d94a1c992bfc275122530cb3b1b54e",
+   "blob": "9c9b67bc94e66f551169c8c7e24f4a1e626af8df",
+   "mode": "100644"
+  },
+  "skills/hunt-cors/SKILL.md": {
+   "upstream": "skills/hunt-cors/SKILL.md",
+   "sha256": "00e0e9e866db6729eaf67361d3194be684b2712ea6f74b9701042beff4677f57",
+   "blob": "3e8c5d2ca812f60dbd083b17f80f79d8428f51bd",
+   "mode": "100644"
+  },
+  "skills/hunt-csrf/SKILL.md": {
+   "upstream": "skills/hunt-csrf/SKILL.md",
+   "sha256": "d311dce06a0715587abb25f7a28d946111b55d8439697d75e047f8a5a3cd3e79",
+   "blob": "cf98d143f91db164350644b59be24e8583fe76cc",
+   "mode": "100644"
+  },
+  "skills/hunt-deserialization/SKILL.md": {
+   "upstream": "skills/hunt-deserialization/SKILL.md",
+   "sha256": "4c30e08e46bc5721b12a7d92e237060c0ea440581f3295bc0912b28230ff168b",
+   "blob": "a95121045ac6100d98927379e075f2a142d55595",
+   "mode": "100644"
+  },
+  "skills/hunt-dispatch/SKILL.md": {
+   "upstream": "skills/hunt-dispatch/SKILL.md",
+   "sha256": "b582c50d9f36d78d97a5d7eda3d70134e8c03ebfa968afd7119eb4ea476ae5c1",
+   "blob": "af35450ca038523214469276bf71b83ccc2b7fed",
+   "mode": "100644"
+  },
+  "skills/hunt-dom/SKILL.md": {
+   "upstream": "skills/hunt-dom/SKILL.md",
+   "sha256": "c3f6bdc38bdfc1304d0b2d5ecd3456f6e4a391941d0dad1346d875600cdc9f49",
+   "blob": "9c4360478495dfa266be6388b9abec8bb787cf51",
+   "mode": "100644"
+  },
+  "skills/hunt-exceptional-conditions/SKILL.md": {
+   "upstream": "skills/hunt-exceptional-conditions/SKILL.md",
+   "sha256": "dceb38f2a35b862989cf737068835e08da7b847a11989a7cf2998fb78e70bfd9",
+   "blob": "bc9ca4f5697b749f7a227106e54150feae5b987b",
+   "mode": "100644"
+  },
+  "skills/hunt-file-upload/SKILL.md": {
+   "upstream": "skills/hunt-file-upload/SKILL.md",
+   "sha256": "2ce6b6bd65376b22d9145997c4639edcc8b8033f646957e3e2c4b915e42eb52c",
+   "blob": "a4aefa6aa2600e1482db2708bc3f6f0a62761ada",
+   "mode": "100644"
+  },
+  "skills/hunt-fintech-graphql/SKILL.md": {
+   "upstream": "skills/hunt-fintech-graphql/SKILL.md",
+   "sha256": "9e3bb181f1cd9f772a9c8595c3e00b98c46c1401011add3338de9b6a0667e24c",
+   "blob": "23a1cbc634317f24a19bbf4c517757b593eaaadc",
+   "mode": "100644"
+  },
+  "skills/hunt-forgot-password/SKILL.md": {
+   "upstream": "skills/hunt-forgot-password/SKILL.md",
+   "sha256": "b484286559f091f3dc8cab21a43e47f4d7fbe00382f5bade799fb40c7101fb1e",
+   "blob": "928da0550a1d76d59bbfaaf3078112f409f4e60c",
+   "mode": "100644"
+  },
+  "skills/hunt-graphql/SKILL.md": {
+   "upstream": "skills/hunt-graphql/SKILL.md",
+   "sha256": "1f3eeea53589f727eb7f9a6cebec61ed965651642c46cfcd30b5af11dcee79c5",
+   "blob": "e27284377867eaa503983e7d168fae7d770cc240",
+   "mode": "100644",
+   "commit": "18670ab9dc9c171e2b198a2b7d3dadbc5e1d4af5"
+  },
+  "skills/hunt-grpc/SKILL.md": {
+   "upstream": "skills/hunt-grpc/SKILL.md",
+   "sha256": "e14cb7a2824064bf8292a271c5fb0a2e7866d3b4caa2562a0a4da30135bf032c",
+   "blob": "0e97eb48b89ec7cb8dbde78b9267766910224696",
+   "mode": "100644"
+  },
+  "skills/hunt-host-header/SKILL.md": {
+   "upstream": "skills/hunt-host-header/SKILL.md",
+   "sha256": "ef6054768ad32a55d094884acaaa02b4bbe7d2efd811f64076bf38ff6defb8d1",
+   "blob": "42b1ee0d6c804c66f81f9af504c0c093a5a996b9",
+   "mode": "100644"
+  },
+  "skills/hunt-html-injection/SKILL.md": {
+   "upstream": "skills/hunt-html-injection/SKILL.md",
+   "sha256": "5fe67c0256124d39821d1d63eb45b8a6c0ca20ca2018c5aba7ead72b343ea51e",
+   "blob": "7b751fd6e9d18d17068a147835ddc92e23d971b6",
+   "mode": "100644"
+  },
+  "skills/hunt-http-smuggling/SKILL.md": {
+   "upstream": "skills/hunt-http-smuggling/SKILL.md",
+   "sha256": "9ebd33dbdd534d08df689a4b7fd8a8dcef770d6d0358c0cf22252d2a8cf2da45",
+   "blob": "33651b1dd2a705d02d4fb11627450adbcc78b070",
+   "mode": "100644"
+  },
+  "skills/hunt-idor/SKILL.md": {
+   "upstream": "skills/hunt-idor/SKILL.md",
+   "sha256": "c264f8d251a21c88b127bfa831acd819e7363ec1b138bcecbf226dc98b74ed3e",
+   "blob": "46b0b8dd12e79937ac741717f2893155a4a1936f",
+   "mode": "100644"
+  },
+  "skills/hunt-jwt-crypto/SKILL.md": {
+   "upstream": "skills/hunt-jwt-crypto/SKILL.md",
+   "sha256": "8ecbc4b840be4e814e600bd0d6b22aac179d5085a6ac8dc38aba238972deee51",
+   "blob": "4d2f4bc483c346c56f48e420fde3101eec62ad79",
+   "mode": "100644"
+  },
+  "skills/hunt-k8s/SKILL.md": {
+   "upstream": "skills/hunt-k8s/SKILL.md",
+   "sha256": "4598198a99ed4443603282d8ce2c1dabb382573ac23ac64aab029edbe921148f",
+   "blob": "0b9506c2ad476cd6d58cb00656c21af1b9e159cc",
+   "mode": "100644"
+  },
+  "skills/hunt-laravel/SKILL.md": {
+   "upstream": "skills/hunt-laravel/SKILL.md",
+   "sha256": "176725dc473a60e33d2d3b7614f634ee58544b6e5e96ec3b47cf1334a824bf3e",
+   "blob": "b03e479aab474846299bfa636930db2b4e730f78",
+   "mode": "100644"
+  },
+  "skills/hunt-ldap/SKILL.md": {
+   "upstream": "skills/hunt-ldap/SKILL.md",
+   "sha256": "ae7a9fbd3a12ced888f36efc83b3b5cc16a219825a664a84b60c429bc4487a93",
+   "blob": "2969ca1986eacdb8012b11f403739ae5eb772d3a",
+   "mode": "100644"
+  },
+  "skills/hunt-lfi/SKILL.md": {
+   "upstream": "skills/hunt-lfi/SKILL.md",
+   "sha256": "ccc93c6c750c37d941af16556ec3fa6d29ee5e71fa9ccf96aa29ab9f8be1251c",
+   "blob": "9203a98b96b0a68dfcdd68924699cf617749e0c9",
+   "mode": "100644"
+  },
+  "skills/hunt-llm-ai/SKILL.md": {
+   "upstream": "skills/hunt-llm-ai/SKILL.md",
+   "sha256": "44968fc1b2ff3210e481aafbdf7f160d9a1fcbcce995df1edf0329cbff9b7658",
+   "blob": "27ec152c2b059f8b80d61b8889415e7fa375ebf7",
+   "mode": "100644"
+  },
+  "skills/hunt-mfa-bypass/SKILL.md": {
+   "upstream": "skills/hunt-mfa-bypass/SKILL.md",
+   "sha256": "453126b12df075d941f5a39552d4b17b623aaa692fe3d87442dae104384aafed",
+   "blob": "584f3dc7df0a80814dc89a1d1e8122571cdaef74",
+   "mode": "100644"
+  },
+  "skills/hunt-misc/SKILL.md": {
+   "upstream": "skills/hunt-misc/SKILL.md",
+   "sha256": "1da165c46da0cb8c2ef9d4e110cb6b876081619b7d96acad43ff96850d2a029e",
+   "blob": "ce48e1c21aa806f64d6a2b065161f9d42daa6e56",
+   "mode": "100644"
+  },
+  "skills/hunt-nextjs/SKILL.md": {
+   "upstream": "skills/hunt-nextjs/SKILL.md",
+   "sha256": "b2090dbf732788d6eefa0556c99fb2ad3dc0b86b13f3cd7b8a88c55285bd8179",
+   "blob": "64dc6144bf460ba2a4f2faf6190e85c50bd86e29",
+   "mode": "100644"
+  },
+  "skills/hunt-nodejs/SKILL.md": {
+   "upstream": "skills/hunt-nodejs/SKILL.md",
+   "sha256": "5a10ab815e5c5949e59d0f997c358a8a4f3c6e2ca6b3145942ab701f8c98608c",
+   "blob": "b02d182419ae1d4be13ac33b4f691ccf3fc23e93",
+   "mode": "100644"
+  },
+  "skills/hunt-nosqli/SKILL.md": {
+   "upstream": "skills/hunt-nosqli/SKILL.md",
+   "sha256": "6df5885eb5095adcaab95f54b88a919a0d7300e81d244b284a10a3d76a2c578f",
+   "blob": "b2f0235d661e3d30495aab61282db60628617ec9",
+   "mode": "100644"
+  },
+  "skills/hunt-ntlm-info/SKILL.md": {
+   "upstream": "skills/hunt-ntlm-info/SKILL.md",
+   "sha256": "2ebe0e8acfc301a4986ac508cc5e032727e01f0246dff1df8b2073dcae2ea86f",
+   "blob": "1af3199b06007ca9c3f36c1fd4a420640c7f0081",
+   "mode": "100644"
+  },
+  "skills/hunt-oauth/SKILL.md": {
+   "upstream": "skills/hunt-oauth/SKILL.md",
+   "sha256": "05ef8cb632293ab8e0ae0399a7e5b08587e2645e778eb51377573cb4023de685",
+   "blob": "38280741d0c14d5b75278abda695931d511dffca",
+   "mode": "100644"
+  },
+  "skills/hunt-open-redirect/SKILL.md": {
+   "upstream": "skills/hunt-open-redirect/SKILL.md",
+   "sha256": "eda49dc99c2775bf034a5f7d3b4b187061bc8a38d76e92ca3a598592fe1ad5ad",
+   "blob": "d0c3ab671d7843f7155032d372f80ecc4cf5cf1b",
+   "mode": "100644"
+  },
+  "skills/hunt-race-condition/SKILL.md": {
+   "upstream": "skills/hunt-race-condition/SKILL.md",
+   "sha256": "783248a920928a4aaa981c268be436af91a7d6251a29730d729a4f678f83c768",
+   "blob": "73afeb35b7c44810c0ba2b565c1f95eebe5eca94",
+   "mode": "100644"
+  },
+  "skills/hunt-rag-vector/SKILL.md": {
+   "upstream": "skills/hunt-rag-vector/SKILL.md",
+   "sha256": "979b5530e0b7f99820a45d09e270ab02a0b373c5edad44981a5d7c9d1ec4ff07",
+   "blob": "b9dea66efca5a95c948c55e44ea55cbb0c95970c",
+   "mode": "100644"
+  },
+  "skills/hunt-rce/SKILL.md": {
+   "upstream": "skills/hunt-rce/SKILL.md",
+   "sha256": "86246654cdbafbadf622e3d3a387f587512412df6e83f13a16db443223601140",
+   "blob": "0413fbf9bf349a4d607e31d97a928403f36c1364",
+   "mode": "100644"
+  },
+  "skills/hunt-saml/SKILL.md": {
+   "upstream": "skills/hunt-saml/SKILL.md",
+   "sha256": "37070e08eb1d451408420c76a35cec184b4e9387a404dd512a8a0b7557641f32",
+   "blob": "698fb8580ec0e618ce980eb1d1fd21b8b4040219",
+   "mode": "100644"
+  },
+  "skills/hunt-session/SKILL.md": {
+   "upstream": "skills/hunt-session/SKILL.md",
+   "sha256": "d7e1a5c418d8f86180d9e242c9e5e2fd186efe61b3633c68f914160586968ecc",
+   "blob": "468187799aee99c38dd205c30a849933c9fbb1d7",
+   "mode": "100644"
+  },
+  "skills/hunt-shadow-api/SKILL.md": {
+   "upstream": "skills/hunt-shadow-api/SKILL.md",
+   "sha256": "05567a1fe7b58e95d28e0b5c5a2ca74372d4a1e7e1710ec872c51f30214bdcbc",
+   "blob": "1038df5de5ac7515889361fb13f5d7dfdbcdc8d6",
+   "mode": "100644"
+  },
+  "skills/hunt-sharepoint/SKILL.md": {
+   "upstream": "skills/hunt-sharepoint/SKILL.md",
+   "sha256": "6c9a1741da8b328176c42c5673dc54e7dd2ae61dc414dbb40eb7ebad7b253a98",
+   "blob": "eda26a0efc05a11e1e2d43ef0289c93aaaaa45b0",
+   "mode": "100644"
+  },
+  "skills/hunt-source-leak/SKILL.md": {
+   "upstream": "skills/hunt-source-leak/SKILL.md",
+   "sha256": "ab5146c6af333082fec036b3085838cd5beaa4d45dbd3b6e15791e0a85ea0e03",
+   "blob": "f6760a8acc67f21333b258ffd57eefad9684b40c",
+   "mode": "100644"
+  },
+  "skills/hunt-spa-api/SKILL.md": {
+   "upstream": "skills/hunt-spa-api/SKILL.md",
+   "sha256": "6b37e5dde646cb603738915b39768e88685b8dd1aa53a4b7c5e04dfa491713f4",
+   "blob": "f4c91ac745256e68d470b17774f897745a05d371",
+   "mode": "100644"
+  },
+  "skills/hunt-springboot/SKILL.md": {
+   "upstream": "skills/hunt-springboot/SKILL.md",
+   "sha256": "4602c5718f7a452f064b934d7f227b060e3767e9b6039f36aa10460291b61eeb",
+   "blob": "cb9cb091fd738ba2dff3251803b48a09c1482fc3",
+   "mode": "100644"
+  },
+  "skills/hunt-sqli/SKILL.md": {
+   "upstream": "skills/hunt-sqli/SKILL.md",
+   "sha256": "fc5627c37b1028172413285c322c76d1105ebffbbb5af4e0ca0eaa81811fd7c0",
+   "blob": "df6afc21a8e1a5716dd6bad70a097dd29c7127b3",
+   "mode": "100644"
+  },
+  "skills/hunt-ssrf/SKILL.md": {
+   "upstream": "skills/hunt-ssrf/SKILL.md",
+   "sha256": "e9723e4a78a3a2113efd88b0d49df02f9dded113569964d5b1b6aa2f592df058",
+   "blob": "92ce6693895d54f7079aa064eda65740c6ff0775",
+   "mode": "100644"
+  },
+  "skills/hunt-ssti/SKILL.md": {
+   "upstream": "skills/hunt-ssti/SKILL.md",
+   "sha256": "edab65afe43abcd2d0d19f7dde29c91f54fbd8720f66e9161a58a4552f1092af",
+   "blob": "306a063d3aacac411c3c257035a9259f4bf28c23",
+   "mode": "100644"
+  },
+  "skills/hunt-subdomain/SKILL.md": {
+   "upstream": "skills/hunt-subdomain/SKILL.md",
+   "sha256": "aac68521ad4a90fa5a21777f2c1c3ac05a1dfc080e066e88b0ce42571f174ca3",
+   "blob": "8901e0a19193a73c24256eb203c6a11147fc117c",
+   "mode": "100644"
+  },
+  "skills/hunt-tls-network/SKILL.md": {
+   "upstream": "skills/hunt-tls-network/SKILL.md",
+   "sha256": "0c27faca993c6e83dcaad9a38cc8d95055c5599c7d6e19e642587cf4627f11f0",
+   "blob": "ddcda56e649e30a2428ca28764e2f6e58ed84925",
+   "mode": "100644"
+  },
+  "skills/hunt-websocket/SKILL.md": {
+   "upstream": "skills/hunt-websocket/SKILL.md",
+   "sha256": "11f68926ffab55ecf91f1027280cb6e16864432b62ba079973e11bca0d3dffc1",
+   "blob": "abb989c49c7e851d24eff791ec957b5a6d6a7364",
+   "mode": "100644"
+  },
+  "skills/hunt-xss/SKILL.md": {
+   "upstream": "skills/hunt-xss/SKILL.md",
+   "sha256": "fad790ac05164299eff8f2206160d23b79d2508ac930721e3d8835d746443714",
+   "blob": "5c392338060d21363138675ca1cc2f69cd1f0754",
+   "mode": "100644"
+  },
+  "skills/hunt-xxe/SKILL.md": {
+   "upstream": "skills/hunt-xxe/SKILL.md",
+   "sha256": "a74b466dfb2220787cd61c65860fa50c914b77c30151f04e63284a565c269069",
+   "blob": "09d145985622fa90991672a155526a8de3561886",
+   "mode": "100644"
+  },
+  "skills/ios-redteam-pipeline/SKILL.md": {
+   "upstream": "skills/ios-redteam-pipeline/SKILL.md",
+   "sha256": "714000c0b2891922fbbd6126a3110defe4fd9e1c405b5ebe0fe1685ecea169fe",
+   "blob": "25926497ae70dfc2e277fd1509ed2bd889fbd3ed",
+   "mode": "100644"
+  },
+  "skills/m365-entra-attack/SKILL.md": {
+   "upstream": "skills/m365-entra-attack/SKILL.md",
+   "sha256": "8b76a543adc6972925639cda19699f7c5b0c2f1d5d03411aaf81115df6d759ce",
+   "blob": "40f05bf093c0c7b0702f7051a53f0f860c6849c9",
+   "mode": "100644"
+  },
+  "skills/meme-coin-audit/SKILL.md": {
+   "upstream": "skills/meme-coin-audit/SKILL.md",
+   "sha256": "e73eeb86751ac4578456e2058373cd02e812adcbbaec745c6733c78c2e147055",
+   "blob": "152c022a98af505c65c7c8df5cf356947bb963dc",
+   "mode": "100644"
+  },
+  "skills/mid-engagement-ir-detection/SKILL.md": {
+   "upstream": "skills/mid-engagement-ir-detection/SKILL.md",
+   "sha256": "50179c536601c05b98979e19c9b84132f85930820f77bc600991889f0db9b9f4",
+   "blob": "07c0115c2602e8199459ddb9ef62cac69dc773b0",
+   "mode": "100644"
+  },
+  "skills/offensive-osint/README.md": {
+   "upstream": "skills/offensive-osint/README.md",
+   "sha256": "467d1d3e6b762b22e67e7b72a24654c9a47603c70f563abe3377f6b49ecce5ed",
+   "blob": "5a1fc4d86546547e3f623d3ab9d49f84ecc737df",
+   "mode": "100644"
+  },
+  "skills/offensive-osint/SKILL.md": {
+   "upstream": "skills/offensive-osint/SKILL.md",
+   "sha256": "2e0c2e55b604b3d51f79d135d9878c45dee0ca810abde53964ad8337d0a92a5b",
+   "blob": "fa80010abb5965bbb8b3bdf7484ac863495d375b",
+   "mode": "100644"
+  },
+  "skills/offensive-osint/references/breach-and-credentials.md": {
+   "upstream": "skills/offensive-osint/references/breach-and-credentials.md",
+   "sha256": "bd848970020303eb1fe9f0f8bfc183b10c72bed91c5335623f32fa147e37a644",
+   "blob": "0aa8b8e90452a1f01c5f5491135920a9e02c0a07",
+   "mode": "100644"
+  },
+  "skills/offensive-osint/references/dork-corpus.md": {
+   "upstream": "skills/offensive-osint/references/dork-corpus.md",
+   "sha256": "27a0ea33aae4a41f52414dc9fb416bc4ce9b9060ef9ce83ecd28c2e31358ff5a",
+   "blob": "427c177be27323e4ae9dbc8c171e5c56b86a6523",
+   "mode": "100644"
+  },
+  "skills/offensive-osint/references/helpers-and-automation.md": {
+   "upstream": "skills/offensive-osint/references/helpers-and-automation.md",
+   "sha256": "18222d4f89ec8226f49bab3e2acdc178ca867730183030a63c8c943a1f0e8da3",
+   "blob": "5f839b92bedb1888353f7519049bb3cd357df9f5",
+   "mode": "100644"
+  },
+  "skills/offensive-osint/references/identity-fabric.md": {
+   "upstream": "skills/offensive-osint/references/identity-fabric.md",
+   "sha256": "8838e8b24e339447f8e36f29bce2eb146b8addda173ff30a908cb2d46a401a59",
+   "blob": "1253933e144b3035cbce607758301ee13203d7a7",
+   "mode": "100644",
+   "commit": "18670ab9dc9c171e2b198a2b7d3dadbc5e1d4af5"
+  },
+  "skills/offensive-osint/references/people-osint.md": {
+   "upstream": "skills/offensive-osint/references/people-osint.md",
+   "sha256": "8224826d039efafb46404c139c7e9ab8f0d7ca2d9a3a84260c728067ce87dfb8",
+   "blob": "1c3d46c3098ede6157c12447d8bc731ef1851d6c",
+   "mode": "100644"
+  },
+  "skills/offensive-osint/references/probes-and-wordlists.md": {
+   "upstream": "skills/offensive-osint/references/probes-and-wordlists.md",
+   "sha256": "0c8e3f606fc9cb5f98ac1359be8d7ca43d003e92df740c10980a1addb72b9dff",
+   "blob": "7f1072db97a87edfe66219a120b2ddadf9f4c0c0",
+   "mode": "100644"
+  },
+  "skills/offensive-osint/references/recon-stack.md": {
+   "upstream": "skills/offensive-osint/references/recon-stack.md",
+   "sha256": "02c4a55a4608a81e300e0b1d9e07c8c5efcd2f0ed3de0ce68287df9b954c9824",
+   "blob": "29dfefcedcbb77899ce5953a264be4900e1bbe86",
+   "mode": "100644"
+  },
+  "skills/offensive-osint/references/recon-techniques.md": {
+   "upstream": "skills/offensive-osint/references/recon-techniques.md",
+   "sha256": "f0c26ac632a3d77c7958041370b68908c2b038dcb7500c84eb96a4045f1171e2",
+   "blob": "f9e101ca18f105f64afda3369945878af315f4df",
+   "mode": "100644"
+  },
+  "skills/offensive-osint/references/saas-public-surfaces.md": {
+   "upstream": "skills/offensive-osint/references/saas-public-surfaces.md",
+   "sha256": "8dd69304c0024f57923035b9e5b3c17f2c6e9d8aa07b534667b09c0c4f3ec916",
+   "blob": "35ea64153d2bdb689c38276ffb545385b451f7a5",
+   "mode": "100644"
+  },
+  "skills/offensive-osint/references/secret-patterns.md": {
+   "upstream": "skills/offensive-osint/references/secret-patterns.md",
+   "sha256": "e3dd03875a4c1f94a4e0877fdff1142c14ba17d95743f990ae5cb920e2b043d4",
+   "blob": "e1816017bc35bf07bce047ed1e828ca9b5522324",
+   "mode": "100644"
+  },
+  "skills/offensive-osint/references/secret-validators.md": {
+   "upstream": "skills/offensive-osint/references/secret-validators.md",
+   "sha256": "cc5ca501bdcaf7563bc107e53e54b6fca1d17be34c5cd9cb8ab79cf6c02c3f98",
+   "blob": "94eab9c38125b2afe05bed602ec41a36c12995cd",
+   "mode": "100644"
+  },
+  "skills/offensive-osint/references/sector-notes.md": {
+   "upstream": "skills/offensive-osint/references/sector-notes.md",
+   "sha256": "2610b772afd853d042bd01c3f8f4e70b3fb04ac48b75263ae46726ab08ac992f",
+   "blob": "42c280bc2901228ee471b1bb6c96c322d19f4897",
+   "mode": "100644"
+  },
+  "skills/offensive-osint/references/severity-matrix.md": {
+   "upstream": "skills/offensive-osint/references/severity-matrix.md",
+   "sha256": "9674805dd38d80191adb06811321304f04d4748cfee72327908985acfe56ea65",
+   "blob": "5896ede4ecafe82080a187fae00db3f43eca4baf",
+   "mode": "100644"
+  },
+  "skills/offensive-osint/references/specialized-osint.md": {
+   "upstream": "skills/offensive-osint/references/specialized-osint.md",
+   "sha256": "e42f9fbf55090951a759e5bdf6b2d2007f0fe236ff543d96bd36edc4b64013f4",
+   "blob": "8b7a37efb36bd5d11ec6181a60de10ce4d1a9812",
+   "mode": "100644"
+  },
+  "skills/offensive-osint/references/tooling-install.md": {
+   "upstream": "skills/offensive-osint/references/tooling-install.md",
+   "sha256": "55832c19d864329443ad99c5ff44066a358ab65a776503623ed4462bb7d8af18",
+   "blob": "5d6ab6e6b3efbe1653f0abfb9c2ab87aee27e534",
+   "mode": "100644"
+  },
+  "skills/offensive-osint/scripts/assets/FONT-LICENSE.txt": {
+   "upstream": "skills/offensive-osint/scripts/assets/FONT-LICENSE.txt",
+   "sha256": "f79142caf52f977164a13ec09ec82ffd993d8a3851c0afb15ac468c386ad9eff",
+   "blob": "cffc602e8c43a51e281e276c1f135971c5aa82b1",
+   "mode": "100644"
+  },
+  "skills/offensive-osint/scripts/assets/archivo-black.woff2": {
+   "upstream": "skills/offensive-osint/scripts/assets/archivo-black.woff2",
+   "sha256": "a69dfe4ff8ea7fd225bc3c1fe703866e9ec308024bbac1b27cd76cc63f5e3e54",
+   "blob": "85cf1745ce2eec0f34648881d448de91d490abbb",
+   "mode": "100644"
+  },
+  "skills/offensive-osint/scripts/dashboard.py": {
+   "upstream": "skills/offensive-osint/scripts/dashboard.py",
+   "sha256": "7b0f7fd947f5a60988dc19d63b1bc45b61fc4f47178a91be09fc0bb3cdb5eb73",
+   "blob": "3a47fd9c5f4709acb23a381d4694286cc6a87712",
+   "mode": "100644",
+   "commit": "396cf485af6d26986b349d891a9190e87f4147b2"
+  },
+  "skills/offensive-osint/scripts/h1_reference.py": {
+   "upstream": "skills/offensive-osint/scripts/h1_reference.py",
+   "sha256": "47016d16e9d4c53d3b6d71a085a53378eb46966d2d6d3198dd4ca5cc4ced82b4",
+   "blob": "bc811bed3e70b28ef799e0ea42e7c3fc8d2b61a5",
+   "mode": "100644"
+  },
+  "skills/offensive-osint/scripts/secret_scan.py": {
+   "upstream": "skills/offensive-osint/scripts/secret_scan.py",
+   "sha256": "a919c77b06c581edf8f3c9530dd80b78b15df79d8ae6431f0188537d7462c5c7",
+   "blob": "a9371f2102cde0d53c1f49ae22e53f026ba2f7ac",
+   "mode": "100644"
+  },
+  "skills/okta-attack/SKILL.md": {
+   "upstream": "skills/okta-attack/SKILL.md",
+   "sha256": "f52a55aca18604292d588fe5144bf1c5fed31e3c084c07cf9c15d90be3d3e589",
+   "blob": "dac368d62c0290fea24ea0aa5e1c11520e969fef",
+   "mode": "100644"
+  },
+  "skills/osint-methodology/README.md": {
+   "upstream": "skills/osint-methodology/README.md",
+   "sha256": "b2d5e48b65339f4cc2a38a715a3a8b4298d67c8000efc695a553171693239cfe",
+   "blob": "560fc414478f651fb187f9367ff6721de97d20a4",
+   "mode": "100644"
+  },
+  "skills/osint-methodology/SKILL.md": {
+   "upstream": "skills/osint-methodology/SKILL.md",
+   "sha256": "05f857a9b014fc24dee9aacc3d4abcc5ca24ed66708fc652e933091d79b204a9",
+   "blob": "d82010bf88178cc32bd1e2bfa76816bea979e283",
+   "mode": "100644"
+  },
+  "skills/recon-scope-triage/SKILL.md": {
+   "upstream": "skills/recon-scope-triage/SKILL.md",
+   "sha256": "83bd4e07fb5797e60d309ed694e5a5aaf94052ff49261252b3f2aec952dbaa2e",
+   "blob": "324a69a34a74102277298cec7519d31bcdccd7ba",
+   "mode": "100644"
+  },
+  "skills/redteam-mindset/SKILL.md": {
+   "upstream": "skills/redteam-mindset/SKILL.md",
+   "sha256": "bbf42293aedfa03b65cb87d27ec16b811f7acf3d251191db0911e49a2f78dd45",
+   "blob": "e7c666320f82051d4a76b2f983978c85a6e2a7af",
+   "mode": "100644"
+  },
+  "skills/redteam-report-template/SKILL.md": {
+   "upstream": "skills/redteam-report-template/SKILL.md",
+   "sha256": "ebd19b28a6fb970afec9e5ca5e40de33c1f5a3fa314faf8b0c354f15d00883a0",
+   "blob": "7116a08a363d27a847c42332695d46b064b3195b",
+   "mode": "100644"
+  },
+  "skills/report-writing/SKILL.md": {
+   "upstream": "skills/report-writing/SKILL.md",
+   "sha256": "c464af95a0eee58ac68d804b4a5db796f77af35bf7acdb031667824655ed3813",
+   "blob": "56f67855e539a85f26a77a69698519de46ff9cdb",
+   "mode": "100644"
+  },
+  "skills/security-arsenal/SKILL.md": {
+   "upstream": "skills/security-arsenal/SKILL.md",
+   "sha256": "c33ecb1a5653501f532b714424aadb1cf8edc5759250b55a58a574b73cb9a0f0",
+   "blob": "805e05e60a4b145f09ef6429800c270198fe4c02",
+   "mode": "100644"
+  },
+  "skills/supply-chain-attack-recon/SKILL.md": {
+   "upstream": "skills/supply-chain-attack-recon/SKILL.md",
+   "sha256": "4a63831cf5f775710682c38b7571ae806cd2ca8cd1cae2665359a180f2d8a73d",
+   "blob": "d3cda33c9ce32bee7b63d3baaa56690ffe10fc59",
+   "mode": "100644"
+  },
+  "skills/triage-validation/SKILL.md": {
+   "upstream": "skills/triage-validation/SKILL.md",
+   "sha256": "7dd455768e31aedefbce6d416952cb0fbb276a584889f21c8c8d0407e8745741",
+   "blob": "3ef9287c1e7f0037772ba6282933d605efca5a32",
+   "mode": "100644"
+  },
+  "skills/vmware-vcenter-attack/SKILL.md": {
+   "upstream": "skills/vmware-vcenter-attack/SKILL.md",
+   "sha256": "20a51bb02ad3ccf88fb565b367bd52059d2bc3837d2069432657b0aef1228042",
+   "blob": "1f354ca12360870a9754356d76bbac2437765d87",
+   "mode": "100644"
+  },
+  "skills/web2-recon/SKILL.md": {
+   "upstream": "skills/web2-recon/SKILL.md",
+   "sha256": "6c910e126594cdbee4ad720aa96236305e2f5b0db1386afbf36a197b27f742a9",
+   "blob": "942917c4b08c22a51710bb0be9eb868e1403bf96",
+   "mode": "100644",
+   "commit": "18670ab9dc9c171e2b198a2b7d3dadbc5e1d4af5"
+  },
+  "skills/web3-audit/SKILL.md": {
+   "upstream": "skills/web3-audit/SKILL.md",
+   "sha256": "6f29b97b4fc944b8a8b258f73890ab17d5672d85ceedae2a955a825c98c8a06b",
+   "blob": "aafc5f968b3484fa93645e3f18cd0dc864d93d61",
+   "mode": "100644"
+  },
+  "LICENSE": {
+   "upstream": "LICENSE",
+   "sha256": "177adb7c8613539a985a98b4c6d51ba09a2d3f435eb396d25cc45f4e0bf8cb45",
+   "blob": "a05729079e1aaa9728b266d7d4827b714e2f982c",
+   "mode": "100644"
+  },
+  "LICENSE-CONTENT": {
+   "upstream": "LICENSE-CONTENT",
+   "sha256": "9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411",
+   "blob": "da6ab6cc8f333d7e89a99812866df8f24374d47c",
+   "mode": "100644"
+  },
+  "UPSTREAM-NOTICE": {
+   "upstream": "NOTICE",
+   "sha256": "547ed8bfa070693c2014bd66329dba258e0010add743fc5830e3b473b70e4eee",
+   "blob": "7cc7d15968c8c01cde3879c224788fd9d939831b",
+   "mode": "100644"
+  },
+  "UPSTREAM-credits.md": {
+   "upstream": "docs/credits.md",
+   "sha256": "ef276b8b74fce062ea92f8de445d4945888f07650033b191da8fcc6027bfc686",
+   "blob": "21921752521e00ff0a25a52c6f109cbde7aeb37e",
+   "mode": "100644"
+  }
+ }
+}

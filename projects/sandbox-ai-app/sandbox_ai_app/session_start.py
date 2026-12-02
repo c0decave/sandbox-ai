@@ -25,7 +25,7 @@ from __future__ import annotations
 import inspect
 import time
 
-from . import applog, terminal_text
+from . import applog, stop_keep, terminal_text
 from .files import printable, printable_text
 from .i18n import tr
 from .widgets import ask_first, background, choose, warn
@@ -266,16 +266,23 @@ class SessionStart:
             self.session_notice(tr("Not started: a session named {name} is there already.", name=printable(session)),
                                 role="notice-warn")
 
-    def session_stop_and_start(self, host, agent, session, seen, go_on, other):
-        """Stop the session SESSION on HOST (asked first: start-stop), then start: under its name when it is this
-        agent's (the launcher continues it with the options it was created with), else under OTHER."""
+    def session_stop_and_start(self, host, agent, session, seen, go_on, other, found=None):
+        """Stop the session SESSION on HOST (asked first: start-stop, with what it got during its run that its
+        project file lacks - FOUND, stop_keep.read_lists, read first in the background), then start: under its name
+        when it is this agent's (the launcher continues it with the options it was created with), else under OTHER."""
         name = session if seen["agent"] == agent else other
-        if not ask_first(self, "start-stop", tr("Stop"), on_host(host, tr(
-                "Stop {name}? Its agent ends; what it did not save is lost (a session's HOME is kept).",
-                name=printable(session))), tr("Stop")):
+        if found is None:
+            stop_keep.with_lists(self, self.sai, [(host, session)], lambda lists: self.session_stop_and_start(
+                host, agent, session, seen, go_on, other, lists), runner=background)
+            return
+        answer = ask_first(self, "start-stop", tr("Stop"), on_host(host, tr(
+            "Stop {name}? Its agent ends; what it did not save is lost (a session's HOME is kept).",
+            name=printable(session))), tr("Stop"), keep=found)
+        if not answer:
             return
 
         def stopped(_result, error):
+            stop_keep.said(self)
             if error is not None:
                 warn(self, tr("Not stopped"), on_host(host, printable_text(error)))
                 return
@@ -286,7 +293,11 @@ class SessionStart:
                 self.take_session_name(name)
             go_on(name)
         self.session_notice(on_host(host, tr("Stopping {name}…", name=printable(session))))
-        background(lambda: self.sai.session_stop(host, session), owner=self, work=True, timeout=180, done=stopped,
+
+        def stopping():  # (its thread) what to save first, then the stop
+            stop_keep.save_first(self.sai, answer, found, (host, session))
+            return self.sai.session_stop(host, session)
+        background(stopping, owner=self, work=True, timeout=300, done=stopped,
                    what=f"stopping the session {session} on {host}")
 
     # -- the name --
@@ -329,7 +340,11 @@ class SessionStart:
                 parameters = {}
             if "ended" in parameters or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values()):
                 extra["ended"] = ended
-        return self.terminal(argv, title, embedded=embedded, cwd=cwd, **extra)
+        opened = self.terminal(argv, title, embedded=embedded, cwd=cwd, **extra)
+        continued = getattr(self, "start_continued", None)
+        if callable(continued) and opened is not False:  # (a start promised to go on: it did - prerequisites)
+            continued(title)
+        return opened
 
     def start_watch(self, host, agent, session, embedded, go_on):
         """ENDED for a start's terminal (a StartTab): when the start ends with an error, why is said (start_ended)."""
@@ -504,15 +519,22 @@ class TeamStart:
                                 role="notice-warn")
         return answer
 
-    def team_stop_and_start(self, host, name, same, other, go_on, rename):
-        """Stop team NAME on HOST (asked first: team-stop, as the Teams page's Stop…), then start: under its name when
+    def team_stop_and_start(self, host, name, same, other, go_on, rename, found=None, answered=()):
+        """Stop team NAME on HOST (asked first: team-stop, as the Teams page's Stop…, with what its members got during
+        their run - FOUND, stop_keep.read_team_lists, read first in the background), then start: under its name when
         it has the same members (team start continues them with the options they were made with), else as OTHER."""
-        if not ask_first(self, "team-stop", tr("Stop"), on_host(host, tr(
-                "Stop team {name}? Every member's agent ends; what they did not save is lost (their HOMEs are "
-                "kept).", name=printable(name))), tr("Stop")):
+        if found is None:
+            stop_keep.with_team_lists(self, self.sai, host, [name], lambda lists, known: self.team_stop_and_start(
+                host, name, same, other, go_on, rename, lists, known), runner=background)
+            return
+        answer = ask_first(self, "team-stop", tr("Stop"), on_host(host, tr(
+            "Stop team {name}? Every member's agent ends; what they did not save is lost (their HOMEs are "
+            "kept).", name=printable(name))), tr("Stop"), keep=found)
+        if not answer:
             return
 
         def stopped(result, error):
+            stop_keep.said(self)
             status, _out, err = result if error is None and isinstance(result, tuple) else (1, "", str(error))
             if status != 0:
                 warn(self, tr("Not stopped"), on_host(host, printable_text(err) or f"exit status {status}"))
@@ -521,5 +543,10 @@ class TeamStart:
                 rename(other)
             go_on()
         self.session_notice(on_host(host, tr("Stopping team {name}…", name=printable(name))))
-        background(lambda: self.sai.team_stop(host, name), owner=self, work=True, timeout=360, done=stopped,
+
+        def stopping():  # (its thread) what the members got, saved first
+            for key in found:
+                stop_keep.save_first(self.sai, answer, found, key)
+            return self.sai.team_stop(host, name, **({"no_keep": True} if name in answered else {}))
+        background(stopping, owner=self, work=True, timeout=480, done=stopped,
                    what=f"stopping the team {name} on {host}")

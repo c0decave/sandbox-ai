@@ -59,7 +59,6 @@ the next prune comes (the mark taking.json). sandbox-ai gc also forgets a start'
 Standard library only (Python 3.9).
 """
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import datetime
 import errno
@@ -77,12 +76,30 @@ import sys
 import threading
 import time
 
+
+def _lazy_regex():
+    """LazyRegex (lazyre.py: a pattern compiled at its first use, not at import), the one copy of this process."""
+    import sys
+    loaded = sys.modules.get("sandbox_ai_lazyre")
+    if loaded is None:
+        import importlib.util
+        import os
+        spec = importlib.util.spec_from_file_location(
+            "sandbox_ai_lazyre", os.path.join(os.path.dirname(os.path.realpath(__file__)), "lazyre.py"))
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_lazyre", loaded)
+    return loaded.LazyRegex
+
+
+LazyRegex = _lazy_regex()
+
 HERE = Path(__file__).resolve().parent
 SCHEMA = "sandbox-ai-checkpoint"
 VERSION = 1
 ID = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")
-HASH = re.compile(r"[0-9a-f]{64}")
-RUN_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+HASH = LazyRegex(r"[0-9a-f]{64}")
+RUN_KEY = LazyRegex(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 KINDS = ("start", "manual", "periodic", "restore")
 # Build output and downloaded dependencies: neither checkpointed nor touched by a restore (checkpoint_exclude).
 DEFAULT_EXCLUDE = ("node_modules", ".venv", "target", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
@@ -647,6 +664,7 @@ class Walk:
     def run(self):
         if self.store is None:
             return self.walk()
+        from concurrent.futures import ThreadPoolExecutor  # (here: 3 ms of every start that only plans its checkpoints)
         with ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix="sandbox-ai-checkpoint-read") as pool:
             self.pool = pool
             try:
@@ -1649,6 +1667,7 @@ def apply_root(store, target_root, current_root, chosen):
                 by_folder.setdefault(parent, []).append((rel, entry[2], entry[3], entry[5]))
     for parent, files in by_folder.items():  # small files in place (a thread each costs more than it saves)
         restorer.written += restorer.write_files(parent, files)
+    from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix="sandbox-ai-restore") as pool:
         jobs = [pool.submit(restorer.write_files, parent, files) for parent, files in large]
         failed = None

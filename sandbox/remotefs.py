@@ -64,6 +64,24 @@ import subprocess
 import sys
 import time
 
+
+def _lazy_regex():
+    """LazyRegex (lazyre.py: a pattern compiled at its first use, not at import), the one copy of this process."""
+    import sys
+    loaded = sys.modules.get("sandbox_ai_lazyre")
+    if loaded is None:
+        import importlib.util
+        import os
+        spec = importlib.util.spec_from_file_location(
+            "sandbox_ai_lazyre", os.path.join(os.path.dirname(os.path.realpath(__file__)), "lazyre.py"))
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_lazyre", loaded)
+    return loaded.LazyRegex
+
+
+LazyRegex = _lazy_regex()
+
 HERE = Path(__file__).resolve().parent
 SCHEMES = ("sshfs", "nfs", "smb")
 PREFIXES = tuple(f"{scheme}://" for scheme in SCHEMES)
@@ -72,7 +90,7 @@ SPEC = re.compile(r"(?P<scheme>[A-Za-z][A-Za-z0-9+.-]*)://(?:(?P<user>[^@/\s]*)@
                   r"(?P<host>\[[0-9A-Fa-f:.]+\]|[^:/@\s\[\]]*)(?::(?P<port>[^/]*))?(?P<path>/.*)?", re.S)
 USER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}")
 HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,252}")
-LABEL = re.compile(r"[^A-Za-z0-9_.-]")
+LABEL = LazyRegex(r"[^A-Za-z0-9_.-]")
 MOUNT_SECONDS = 60          # sshfs gets this long to connect and mount without a prompt
 PROMPT_SECONDS = 300        # and this long when it may ask in a terminal
 UNMOUNT_SECONDS = 20
@@ -123,7 +141,7 @@ def split_mount(value):
 QUERY = {"nfs": {"mount": ("fuse", "sudo"), "vers": ("3", "4", "4.0", "4.1", "4.2"), "hard": ("1",)},
          "smb": {"mount": ("sudo",), "vers": ("2.0", "2.1", "3.0", "3.02", "3.1.1"), "secret": None}}
 SECRET = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
-DOMAIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+DOMAIN = LazyRegex(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 # The kernel's NFS client mounts soft: a server that is gone makes a call fail after timeo (deciseconds) x retrans
 # instead of hanging every process that touches the folder - the launcher's unmount, a supervisor, the app - until it
 # is back ("hard", NFS's default; intr is ignored since Linux 2.6.25). ?hard=1 asks for a hard mount (a database on

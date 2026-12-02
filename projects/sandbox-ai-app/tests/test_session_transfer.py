@@ -208,7 +208,7 @@ def test_the_dialog_offers_the_hosts_the_folders_and_runs_copy_with_the_changed_
 
 def test_a_failed_dry_run_and_the_problems_are_shown(ui, sai, monkeypatch):
     dialog, succeeded = dialog_of(ui, sai, monkeypatch, problems=["the project defines its own MCP servers (x)"])
-    assert "Cannot go along: the project defines its own MCP servers (x)" in dialog.status.text()
+    assert "Cannot be taken along: the project defines its own MCP servers (x)" in dialog.status.text()
     sai.answer = (1, "sandbox-ai session copy: web cannot start on ct1 as it is:\n  workspace /srv/w does not "
                      "exist\n  (folders of this machine that lie elsewhere there: --map LOCAL=REMOTE)\n", "")
     dialog.go_button.click()

@@ -287,7 +287,7 @@ def test_add_workspace_and_add_device_ok_with_nothing_typed(window):  # noqa: F8
 
 
 def test_preset_directories_said_what_sandbox_ai_wrote_unescaped(window, monkeypatch):  # noqa: F811
-    """Settings › sandbox-ai › Preset directories: what `sandbox-ai presets dirs add|remove` wrote (on this machine or a
+    """Settings › sandbox-ai › Preset folders: what `sandbox-ai presets dirs add|remove` wrote (on this machine or a
     host, whose sandbox-ai may be older) was put into the message as it came - control characters (a folder named
     with an escape sequence) and all, and without a bound. It goes through printable_text, as every message does."""
     from sandbox_ai_app import settings
@@ -295,7 +295,7 @@ def test_preset_directories_said_what_sandbox_ai_wrote_unescaped(window, monkeyp
     dirs = settings.PresetDirs(window.sai)
     dirs.done((1, "", "x" * 5000 + "\nsandbox-ai presets: /srv/evil\x1b[31mred: not a directory\n"), None)
     title, text, _ = widgets.SHOWN[-1]
-    assert title == "Preset directories" and "\x1b" not in text and "\\x1b[31m" in text and len(text) <= 1500, \
+    assert title == "Preset folders" and "\x1b" not in text and "\\x1b[31m" in text and len(text) <= 1500, \
         (title, text[:200], len(text))
     dirs.deleteLater()
 

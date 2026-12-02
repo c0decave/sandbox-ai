@@ -1,0 +1,52 @@
+{
+  "format": "sandbox-ai preset",
+  "version": 1,
+  "id": "tor-browser",
+  "title": "Everything through Tor, with Tor Browser",
+  "description": "The Tor preset, and Tor Browser beside the agent for you: the Tor Project's own build, on a SocksPort of the Tor container that only it reaches. What passes it is not inspected (TLS inspection would break what makes Tor Browser users look alike), the privacy check of uploads does not see it, and the agent cannot drive it; the kill switch still stops it.",
+  "translations": {
+    "de": {
+      "title": "Alles über Tor, mit dem Tor Browser",
+      "description": "Das Tor-Preset und daneben der Tor Browser für Sie: der eigene Build des Tor Project, an einem SocksPort des Tor-Containers, den nur er erreicht. Was er sendet, wird nicht untersucht (eine TLS-Untersuchung würde zerstören, was Tor-Browser-Nutzer gleich aussehen lässt), die Datenschutzprüfung von Uploads sieht es nicht, und der Agent kann ihn nicht steuern; der Notaus hält ihn trotzdem an."
+    }
+  },
+  "category": "privacy",
+  "agents": [
+    "claude",
+    "codex",
+    "opencode"
+  ],
+  "options": [
+    "--vpn",
+    "{tor}",
+    "--vpn-check",
+    "stop",
+    "--dns",
+    "--browser",
+    "torbrowser",
+    "--browser-tor-security",
+    "{security}"
+  ],
+  "values": {
+    "tor": {
+      "label": "Tor profile (sandbox-ai vpn list)",
+      "kind": "vpn",
+      "default": "anon",
+      "vpn_type": "tor",
+      "hint": "anon is made for you when it is not there (sandbox-ai vpn add anon --tor, after sandbox-ai build tor and sandbox-ai build torbrowser; asked once: the name may stand for a VPN of yours)"
+    },
+    "security": {
+      "label": "Tor Browser's security level: standard, safer or safest",
+      "kind": "text",
+      "default": "safer",
+      "hint": "safer: no JavaScript JIT, JavaScript only on HTTPS sites; safest: no JavaScript at all"
+    }
+  },
+  "notes": [
+    "Make it once: sandbox-ai build tor (the Tor container), sandbox-ai build torbrowser (Tor Browser: the Tor Project's build for Linux, x86_64 or aarch64, at the version pinned in sandbox-ai, installed only when its SHA-256 and its signature by the Tor Browser Developers' key match; it needs archive.torproject.org while it builds), sandbox-ai vpn add anon --tor.",
+    "Tor Browser is yours: the app's Browser button shows it (Linux), the agent can neither reach nor drive it. It starts no tor of its own: it goes to Tor's SocksPort 127.0.0.1:9150, which the firewall opens to its container alone; nothing else of that container leaves.",
+    "What passes Tor Browser is not inspected and not logged one by one (the connection log says once: Tor Browser, not inspected); the privacy check of uploads does not see it, and approvals and canaries do not apply to it. sandbox-ai net cut stops it as it stops the agent.",
+    "Its profile is fresh at every start (--browser-profile session keeps one, with a warning: a site can link the runs); New identity in the app's Browser tab starts it again on new circuits with an empty profile.",
+    "The agent's own traffic goes through Tor as with the preset tor: checked before the agent starts and during the run, TCP over IPv4 only, .onion names resolve. Podman only (Tor and the browser run in containers of the pod)."
+  ]
+}

@@ -3,11 +3,11 @@
   "version": 1,
   "id": "python",
   "title": "Python",
-  "description": "Python projects: a current Python with pip and uv mounted in; PyPI and GitHub open, everything else closed.",
+  "description": "Python projects: a current Python with pip and uv mounted in; PyPI and GitHub open, everything else closed. Pushes and what the agent publishes through an API are checked against your privacy rules.",
   "translations": {
     "de": {
       "title": "Python",
-      "description": "Python-Projekte: ein aktuelles Python mit pip und uv eingehängt; PyPI und GitHub offen, alles andere zu."
+      "description": "Python-Projekte: ein aktuelles Python mit pip und uv eingehängt; PyPI und GitHub offen, alles andere zu. Pushes und was der Agent über eine API veröffentlicht, werden mit Ihren Datenschutzregeln geprüft."
     }
   },
   "category": "development",
@@ -20,12 +20,23 @@
     "--toolchain",
     "python",
     "--allow-pypi",
-    "--allow-github"
+    "--allow-github",
+    "--mcp",
+    "{lsp}"
   ],
+  "values": {
+    "lsp": {
+      "label": "MCP server lsp-python for code navigation (its name; empty: none)",
+      "kind": "text",
+      "optional": true,
+      "hint": "once: sandbox-ai mcp add mcp:lsp-python (the project is the start's workspace, read-only)"
+    }
+  },
   "notes": [
     "Python (3.14, with pip and uv) comes with the preset (--toolchain python): from sandbox-ai's signed toolchains, mounted read-only at /opt/toolchains (nothing to install in the sandbox); it comes before the image's own python3. Not in the store yet, the start offers to add it (sandbox-ai toolchain add python: a download, its signature and SHA-256 checked) - on a terminal it asks, with --fix it does, the app asks in its window. Its registries are the ones this preset opens.",
     "The interpreter is marked externally managed: install into a virtual environment (uv venv, python3 -m venv .venv). uv fetches another Python version it is asked for from GitHub (python-build-standalone) into the sandbox's HOME.",
     "Data and machine learning (Hugging Face, more memory, a GPU): the preset data-ml.",
-    "Pushes: a login during the run (sandbox-ai net allow --git-token-env ...) or the push proxy."
+    "Pushes: a login during the run (sandbox-ai net allow --git-token-env ...) or the push proxy.",
+    "Code navigation for the agent (optional): the value lsp names the MCP server lsp-python of sandbox-ai's signed catalog - pyright as a language server over the start's workspace, read-only and without network: definition, references, hover, diagnostics and symbols of a file or by name, positions as a line and a symbol's name (easy for small models). Add it once: sandbox-ai mcp add mcp:lsp-python; then start with --preset-value lsp=lsp-python."
   ]
 }

@@ -111,7 +111,8 @@ def test_the_inspector_offers_always_allow_everything_and_explains_it(qapp, tmp_
 
 def test_the_sandboxes_page_marks_a_start_that_asks_nothing(qapp):
     from sandbox_ai_app import ui
-    stub = SimpleNamespace(stale=lambda i: None, is_asking=lambda i: False, mine=lambda i: False, remote_seen={})
+    stub = SimpleNamespace(stale=lambda i: None, is_asking=lambda i: False, mine=lambda i: False, remote_seen={},
+                           ended_time=lambda i: "")
     start = backend.Instance("run", "run:web", "web", run="web", project="/w", agent="claude", backend="podman",
                              started="", state="running", proxy=True, record={"ask": "allow"})
     row = ui.SandboxesPage.start_row(stub, start)

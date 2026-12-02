@@ -13,6 +13,7 @@ start (tests/live_fakes.py: only Podman stood in for)."""
 import copy
 import importlib.util
 import json
+import subprocess
 from pathlib import Path
 import sys
 
@@ -166,9 +167,15 @@ def test_the_snapshot_is_what_the_catalog_checkouts_list(tmp_path):
                                                         "sources": {"hub": "axross-mcp-hub abc"}})
     assert made["servers"] == {"hub:old": ["y"], "mcp:one": ["a", "b"]}
     assert made["sources"] == {"mcp": "sandbox-ai-mcp", "hub": "axross-mcp-hub abc"}
+    sources = json.loads((ROOT / "sandbox/mcp_catalog_tools.json").read_text()).get("sources") or {}
     for prefix, repository in script.CATALOGS:
         checkout = ROOT / "projects" / repository
-        if (checkout / "catalog.json").is_file():  # a development checkout: the snapshot is up to date with it
+        made_at = str(sources.get(prefix) or "").rpartition(" ")[2]
+        head = subprocess.run(["git", "-C", str(checkout), "rev-parse", "HEAD"], capture_output=True, text=True,
+                              check=False).stdout.strip() if (checkout / ".git").exists() else ""
+        # (a development checkout at the commit the snapshot was made from: the snapshot lists only its entries - one
+        # behind or ahead of it, its catalog is another; the source of truth is the catalog's GitHub main)
+        if (checkout / "catalog.json").is_file() and made_at and head.startswith(made_at):
             ids = {entry["id"] for entry in json.loads((checkout / "catalog.json").read_text())["entries"]}
             assert {k for k in mb.catalog_tools() if k.startswith(prefix + ":")} <= ids
 

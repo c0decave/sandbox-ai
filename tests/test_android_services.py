@@ -122,7 +122,7 @@ def test_the_templates_say_what_their_service_starts_with(capsys):
     rows = {row["template"]: row for row in sv.templates(found={})}
     emulator, adb = rows["android-emulator"], rows["adb"]
     spec = sv.parse_spec("android-emulator:" + emulator["spec"])
-    assert spec["ports"] == [5555, 5554, 5550] and spec["ready"] == 5550 and spec["ready_timeout"] == 600
+    assert spec["ports"] == [5555, 5554, 5550, 5039] and spec["ready"] == 5550 and spec["ready_timeout"] == 600
     assert spec["devices"] == ["/dev/kvm"] and spec["data"] == ["/avd"] and spec["memory"] == "6g"
     assert spec["read_only"] is True and spec["user"] is None
     assert emulator["terms"]["id"] == "android-sdk-license" and emulator["terms"]["option"] == FLAG
@@ -140,7 +140,7 @@ def test_the_templates_say_what_their_service_starts_with(capsys):
 def test_what_you_give_replaces_the_templates_keys_one_by_one():
     assert sv.with_template("web:image=showcase-web,port=8080", "showcase-web") == "web:image=showcase-web,port=8080"
     merged = sv.parse_spec(sv.with_template("emu:image=android-emulator,memory=8g", "android-emulator"))
-    assert merged["memory"] == "8g" and merged["ports"] == [5555, 5554, 5550] and merged["devices"] == ["/dev/kvm"]
+    assert merged["memory"] == "8g" and merged["ports"] == [5555, 5554, 5550, 5039] and merged["devices"] == ["/dev/kvm"]
     own = sv.parse_spec(sv.with_template("android-emulator:port=6000,device=/dev/kvm", "android-emulator"))
     assert own["ports"] == [6000] and own["ready"] is None and own["ready_timeout"] == 60  # its ready= named its port
     assert own["devices"] == ["/dev/kvm"] and own["data"] == ["/avd"]
@@ -195,7 +195,7 @@ def test_the_emulator_gets_kvm_and_the_agent_does_not(dev, config):
     built("android-emulator", "android-emulator")
     a = start("--service", "android-emulator")
     service = sv.check(a, s)[0]
-    assert service["ports"] == [5555, 5554, 5550] and service["memory"] == "6g" and service["user"] == "0:0"
+    assert service["ports"] == [5555, 5554, 5550, 5039] and service["memory"] == "6g" and service["user"] == "0:0"
     assert service["device_entries"] == [{"value": "/dev/kvm", "path": str(dev / "kvm"), "kind": "node"}]
     argv, _ = sv.create_command(a, "pod", service, config / "session", s, limits={"memory", "cpus", "pids"})
     at = argv.index("--device")

@@ -14,19 +14,20 @@ import os
 import re
 
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLineEdit, QMessageBox,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLineEdit,
     QPushButton, QToolButton, QVBoxLayout, QWidget,
 )
 
 from .files import printable, printable_text
 from . import widgets
+from .widgets import safe_tooltip
 from .credential_tab import NOT_WHILE_RUNNING, CredentialTab
 from .i18n import N_, tr
 from .host_choice import on_host
 from .name_fields import NameField, publish
 from .widgets import (
     ask_first, background, delete_key, disclosure, explanation, fill, multi_select, one_only, outcome, plain_label,
-    report_each, run_each, selected, selected_keys, several, show_text, table, shown_as_text,
+    report_each, run_each, selected, selected_keys, several, show_text, table,
 )
 
 LOCAL = "local"
@@ -88,7 +89,7 @@ def add_args(name, kind, fields):
     if kind in ("wireguard", "openvpn"):
         file = os.path.expanduser(fields.get("file") or "")
         if not file.startswith("/") or "\0" in file or "\n" in file:
-            raise ValueError(tr("The configuration is a file with its absolute path."))
+            raise ValueError(tr("Give the configuration as the absolute path of a file."))
         args.append(f"--{kind}={file}")
     else:
         args.append(f"--{kind}")
@@ -97,7 +98,7 @@ def add_args(name, kind, fields):
         if not SECRET.fullmatch(secret):
             raise ValueError(tr("A secret's name is letters, digits and '_', not starting with a digit."))
         if kind not in SECRET_OPTIONS:
-            raise ValueError(tr("A WireGuard configuration holds its own key: no secret."))
+            raise ValueError(tr("A WireGuard configuration holds its own key: leave Secret empty."))
         args.append(f"{SECRET_OPTIONS[kind]}={secret}")
     for key, option, pattern in (("location", "--location", LOCATION), ("exit_node", "--exit-node", EXIT_NODE),
                                  ("login_server", "--login-server", LOGIN_SERVER), ("hostname", "--hostname", HOSTNAME),
@@ -114,7 +115,7 @@ def add_args(name, kind, fields):
             raise ValueError(tr("Bridges come from a file or from a secret, not both."))
         path = os.path.expanduser(fields["bridges"])
         if not path.startswith("/") or "\0" in path or "\n" in path:
-            raise ValueError(tr("The bridge lines are a file with its absolute path (mode 0600)."))
+            raise ValueError(tr("Give the bridge lines as the absolute path of a file (mode 0600)."))
         args.append(f"--bridges={path}")
     for network in words(fields.get("tailnet_allow")):
         try:
@@ -209,15 +210,16 @@ class VpnDialog(QDialog):
         self.exit_country.setPlaceholderText(COUNTRY_EXAMPLE)
         self.exit_country.setToolTip(tr("Tor exits only in these countries (two-letter codes)"))
         self.socks = QCheckBox(tr("A SOCKS port 127.0.0.1:9050 in the sandbox (Tor Browser, Playwright)"))
-        self.socks.setToolTip(tr("What goes through it passes the connection proxy by"))
+        self.socks.setToolTip(tr("What goes through this port bypasses the connection proxy: Tor carries it, the "
+                                 "proxy neither checks nor logs it"))
         self.rows = {"file": (tr("Configuration"), file_row), "secret": (tr("Secret"), self.secret),
                      "value": (tr("Its value"), widgets.secret_value(self.value)), "split": ("", self.split),
                      "location": (tr("Location"), self.location), "ipv6": (tr("IPv6"), self.ipv6),
                      "exit_node": (tr("Exit node"), self.exit_node), "login_server": (tr("Login server"), self.login_server),
                      "hostname": (tr("Node name"), self.hostname), "ephemeral": ("", self.ephemeral),
                      "tailnet_allow": (tr("Tailnet the agent may reach"), self.tailnet_allow),
-                     "bridges": (tr("Bridges file"), bridges_row), "bridge_secret": (tr("Or a secret with bridges"),
-                                                                                       self.bridge_secret),
+                     "bridges": (tr("Bridges file"), bridges_row),
+                     "bridge_secret": (tr("Bridges secret (instead of the file)"), self.bridge_secret),
                      "exit_country": (tr("Exit countries"), self.exit_country), "socks": ("", self.socks)}
         self.form.addRow(tr("Name"), self.name)
         self.form.addRow(tr("Kind"), self.kind)
@@ -337,11 +339,11 @@ def add_profile(parent, sai, done=None, host=LOCAL, host_label=""):
         if value and not fields.get("secret"):
             raise ValueError(tr("A typed key or password needs the name of the secret to keep it as."))
     except ValueError as exc:
-        QMessageBox.warning(parent, tr("New VPN profile"), shown_as_text(printable_text(exc)))
+        widgets.warn(parent, tr("New VPN profile"), printable_text(exc))
         return
     if fields.get("socks") and not ask_first(parent, "vpn-socks", tr("New VPN profile"), on_host(host, tr(
-            "A SOCKS port at 127.0.0.1:9050 in every sandbox with {name}: what goes through it passes the connection "
-            "proxy by (no allow-list, no questions, no log of its requests). Add it?", name=name)), tr("Add")):
+            "A SOCKS port at 127.0.0.1:9050 in every sandbox with {name}: what goes through it bypasses the connection "
+            "proxy (no allow-list, no questions, no log of its requests). Add it?", name=name)), tr("Add")):
         return
     # --force: a profile of that name changes the tunnel of every start that uses it - asked first (vpn-replace).
     if fields.get("force") and not ask_first(parent, "vpn-replace", tr("New VPN profile"), on_host(host, tr(
@@ -364,22 +366,27 @@ def add_profile(parent, sai, done=None, host=LOCAL, host_label=""):
         if done:
             done(name if status == 0 else None)
 
-    def work():
-        """`sandbox-ai vpn add` first (it checks every field), then the typed key as its secret: a profile refused
-        keeps no key. Only Mullvad reads its account number while it is added: that one is kept first."""
-        first = bool(value) and kind == "mullvad"
-        if first:
+    def go(existed=None):
+        # (EXISTED: whether the secret was kept before - looked at when it was asked about replacing it)
+        def work():
+            """`sandbox-ai vpn add` first (it checks every field), then the typed key as its secret: a profile refused
+            keeps no key. Only Mullvad reads its account number while it is added: that one is kept first, and removed
+            again when the profile is refused and the secret was not there before (EXISTED False: no orphan secret)."""
+            first = bool(value) and kind == "mullvad"
+            if first:
+                kept = sai.set_secret(fields["secret"], value, host=host)
+                if kept[0] != 0:
+                    return kept, None
+            status, out, err = sai.host_run(host, *args, timeout=ADD_SECONDS)
+            if status != 0 and first and existed is False:
+                err = ((err or out).strip() + "\n" + sai.remove_orphan_secret(fields["secret"], host)).strip()
+                out = ""
+            if status != 0 or not value or first:
+                return (status, out, err), None
             kept = sai.set_secret(fields["secret"], value, host=host)
-            if kept[0] != 0:
-                return kept, None
-        status, out, err = sai.host_run(host, *args, timeout=ADD_SECONDS)
-        if status != 0 or not value or first:
-            return (status, out, err), None
-        kept = sai.set_secret(fields["secret"], value, host=host)
-        return (status, out, err), None if kept[0] == 0 else (kept[2] or kept[1]).strip() or "?"
-
-    def go():
+            return (status, out, err), None if kept[0] == 0 else (kept[2] or kept[1]).strip() or "?"
         background(work, owner=parent, work=True, timeout=ADD_SECONDS + 90, done=added)
+
     if not value:
         go()
         return
@@ -394,7 +401,7 @@ def add_profile(parent, sai, done=None, host=LOCAL, host_label=""):
                "Go on?", name=printable(secret))
         if ask_first(parent, "secret-replace", tr("New VPN profile"), on_host(host, text), tr("Replace"),
                      detail={"exists": exists}):
-            go()
+            go(exists)
     background(lambda: sai.secret_exists(secret, host), owner=parent, timeout=90, done=looked)
 
 
@@ -416,10 +423,10 @@ class VpnBox(CredentialTab):
                                        "holds its login or auth key, its exit node ... - its keys stay, and are never "
                                        "shown; a new key file is Add… with the same name"))
         self.edit_button.clicked.connect(lambda _=False: self.edit())
-        # There, greyed out with the reason: a VPN cannot be given to a sandbox that runs.
+        # Only with a restart (the Credentials page asks which session, then the one restart question).
         self.give_button = QPushButton(tr("Give to a running sandbox…"))
-        widgets.set_enabled(self.give_button, False, why=tr(NOT_WHILE_RUNNING["vpn"]))
-        self.show_button.setToolTip(tr("sandbox-ai vpn show: what the profile holds (no keys)"))
+        self.give_button.setToolTip(safe_tooltip(tr(NOT_WHILE_RUNNING["vpn"])))
+        self.show_button.setToolTip(tr("Show what the profile holds, no keys (sandbox-ai vpn show)"))
         self.add_button.clicked.connect(lambda _=False: add_profile(self, self.sai, lambda name: self.refresh(),
                                                                     host=self.host,
                                                                     host_label=self.host_label(self.host)))
@@ -591,8 +598,16 @@ class VpnBox(CredentialTab):
             if host == LOCAL:
                 return self.sai.vpn_remove(name)
             return self.sai.host_run(host, "vpn", "remove", name, timeout=REMOVE_SECONDS)
-        background(work, owner=self, work=True, timeout=REMOVE_SECONDS, source=self.remove_button,
-                   done=lambda *_: self.refresh())
+
+        def removed(result, error):
+            status, out, err = outcome(result, error)
+            # (a refusal - a profile a start uses, one that is gone - said: the list read again alone looked as if
+            # nothing had been asked)
+            self.message.setText(printable_text(out.strip()[-1500:]) if status == 0 else
+                                 tr("Not removed: {error}", error=printable_text((err or out).strip()[-1500:])
+                                    or tr("exit status {status}", status=status)))
+            self.refresh()
+        background(work, owner=self, work=True, timeout=REMOVE_SECONDS, source=self.remove_button, done=removed)
 
 
 # The settings `sandbox-ai vpn set` changes (vpn show --json "settings"), with what each field is called.

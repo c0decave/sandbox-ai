@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 from .backend import TEAM_AGENTS as AGENTS  # sandbox-ai's team.AGENTS, not every agent of the app (backend.AGENTS)
 from .files import printable, printable_text
 from .i18n import N_, tr
-from . import widgets
+from . import stop_keep, widgets
 from .widgets import (
     ask_first, background, explanation, fill, flow, multi_select, outcome, plain_label, report_each, run_each,
     safe_tooltip, selected_keys, set_enabled, several, table, warn,
@@ -40,7 +40,7 @@ TEAM_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,19}")  # team.py's TEAM_NAME
 NAME_EXAMPLE = "review"  # the same in every language
 OPTIONS_EXAMPLE = "--allow-pypi --kit egm"
 STATES = {"open": N_("open"), "working": N_("working"), "done": N_("done")}
-ROLES = {"lead": N_("leads"), "member": N_("member")}
+ROLES = {"lead": N_("lead"), "member": N_("member")}
 STATE_COLORS = {"running": "ok", "paused": "warn", "stopped": "muted", "gone": "bad"}
 LIST_SECONDS, SHOW_SECONDS, POST_SECONDS, STOP_SECONDS = 60, 60, 60, 300
 TASK_LIMIT = 20000
@@ -91,8 +91,9 @@ def vpn_check(profiles, chosen, shared_openvpn):
         elif kind == "shared":
             notes.append(tr("{profile}: each member gets a new ephemeral Tailscale node.", **values))
         elif entry.get("type") == "tailscale":
-            return notes, tr("{profile} would run in {count} members at once ({members}): a Tailscale node runs once "
-                             "at a time. Use an ephemeral profile (vpn add … --ephemeral) or one per member.", **values)
+            return notes, tr("{profile} would run in {count} members at once ({members}): a Tailscale node can run "
+                             "in only one place at a time. Use an ephemeral profile (vpn add … --ephemeral) or one "
+                             "per member.", **values)
         elif kind == "once":
             return notes, tr("{profile} would run in {count} members at once ({members}): a WireGuard key works in one "
                              "sandbox at a time - the same key twice gets the same tunnel address, and the server sends "
@@ -124,7 +125,7 @@ class StartDialog(QDialog):
         self.setWindowTitle(tr("Start a team on {host}", host=host_label))
         layout = QVBoxLayout(self)
         layout.addWidget(explanation(tr("One sandbox per agent on one workspace; the lead talks to you and hands the "
-                                        "others tasks on the team's board.")))
+                                        "others tasks on the team's task board.")))
         form = QFormLayout()
         self.name = QLineEdit()
         self.name.setPlaceholderText(NAME_EXAMPLE)
@@ -342,7 +343,7 @@ class PostDialog(QDialog):
         for agent in members:
             self.agent.addItem(agent, agent)
         self.task = QPlainTextEdit()
-        self.task.setPlaceholderText(tr("What the member should do; it reports back on the board."))
+        self.task.setPlaceholderText(tr("What the member should do; it reports back on the task board."))
         form.addRow(tr("For"), self.agent)
         form.addRow(tr("Task"), self.task)
         buttons = QDialogButtonBox()
@@ -367,7 +368,7 @@ class TeamPage(QWidget):
         layout = QVBoxLayout(self)
         layout.addWidget(explanation(tr("Teams of agents (sandbox-ai team): one sandbox per agent on a shared "
                                         "workspace, started and stopped together; the lead hands the others tasks "
-                                        "on the team's board, an MCP server of its own without network.")))
+                                        "on the team's task board, an MCP server of its own without network.")))
         from .host_choice import HostChooser
         self.hosts = HostChooser(sai, tr("The teams of this machine, or of a host (over SSH)"))
         self.hosts.changed.connect(lambda _host: self.host_changed())
@@ -380,12 +381,12 @@ class TeamPage(QWidget):
         multi_select(self.table)  # several at once (Ctrl, Shift): Stop… and Delete… take them all
         self.table.itemSelectionChanged.connect(self.selection_changed)
         left_layout.addWidget(self.table, 1)
-        right = QGroupBox(tr("Members and board"))
+        right = QGroupBox(tr("Members and task board"))
         right_layout = QVBoxLayout(right)
         self.members = table([tr("Member"), tr("Role"), tr("State")], stretch=0, compact=(1, 2))
         self.members.setAccessibleName(tr("Members"))
         self.members.setMaximumHeight(140)
-        self.board = table([tr("Task"), tr("From"), tr("For"), tr("State"), tr("What")], stretch=4,
+        self.board = table([tr("Task"), tr("task|From"), tr("For"), tr("State"), tr("What")], stretch=4,
                            compact=(1, 2, 3))
         self.board.setAccessibleName(tr("Board"))
         self.where = plain_label(role="secondary")
@@ -408,9 +409,9 @@ class TeamPage(QWidget):
                             (self.start_button, tr("sandbox-ai team start, in a terminal: every member starts there")),
                             (self.attach_button, tr("sandbox-ai attach NAME-LEAD, in a terminal")),
                             (self.post_button, tr("sandbox-ai team post: a task for a member, from you")),
-                            (self.stop_button, tr("sandbox-ai team stop: every member and the board end")),
+                            (self.stop_button, tr("sandbox-ai team stop: every member and the task board end")),
                             (self.delete_button, tr("sandbox-ai team delete: stopped, then its members' HOMEs and "
-                                                    "the board removed"))):
+                                                    "the task board removed"))):
             button.setToolTip(safe_tooltip(tip))
         self.refresh_button.clicked.connect(lambda _=False: self.refresh())
         self.start_button.clicked.connect(lambda _=False: self.start())
@@ -533,7 +534,7 @@ class TeamPage(QWidget):
         self.shown = None
         fill(self.members, [])
         fill(self.board, [])
-        self.where.setText(tr("Select a team to see its members and its board."))
+        self.where.setText(tr("Select a team to see its members and its task board."))
 
     def damaged(self, name):
         return any(t.get("name") == name and t.get("damaged") for t in self.teams)
@@ -577,7 +578,7 @@ class TeamPage(QWidget):
         text = tr("{workspace} · lead {lead}", workspace=printable(result.get("workspace") or ""),
                   lead=printable(lead or "?"))
         if board.get("error"):
-            text += " · " + tr("board: {error}", error=printable(board["error"])[:300])
+            text += " · " + tr("task board: {error}", error=printable(board["error"])[:300])
         self.where.setText(text)
         self.update_buttons()
 
@@ -668,50 +669,83 @@ class TeamPage(QWidget):
         background(lambda: self.sai.team_post(host, name, agent, task), owner=self, work=True, source=self.post_button,
                    timeout=POST_SECONDS + 15, done=lambda result, error: self.done(name, result, error, draft=key))
 
-    def several_teams(self, action):
+    def several_teams(self, action, found=None, answered=()):
         """Stop… or Delete… (ACTION "stop" or "delete") with several teams selected: one question naming them (a
-        damaged record is only deleted), then each in turn; what failed is said together."""
+        damaged record is only deleted), then each in turn; what failed is said together. A stop: what each member got
+        during its run that the project file lacks (FOUND, stop_keep.read_team_lists) read first, a list per member in
+        the one question, saved before its team stops."""
         host = self.acting_host()
         teams = [t for t in self.chosen_teams() if action == "delete" or not self.damaged(t)]
         if host is None or not teams:
             return
+        if action == "stop" and found is None:
+            stop_keep.with_team_lists(self, self.sai, host, teams, lambda lists, known: self.several_teams(
+                action, lists, known), source=[self.stop_button, self.delete_button], runner=background)
+            return
         label = self.hosts.label(host)
         if action == "stop":
-            question, title = tr("Stop every member of these {count} teams on {host} and their boards? What runs in "
-                                 "them ends now.", count=len(teams), host=label), tr("Stop…").rstrip("…")
+            question, title = tr("Stop every member of these {count} teams on {host} and their task boards? What "
+                                 "runs in them ends now.", count=len(teams), host=label), tr("Stop…").rstrip("…")
         else:
             question, title = tr("Delete these {count} teams on {host}? Their members are stopped, then their HOMEs "
-                                 "and the boards are removed for good; the workspaces stay.", count=len(teams),
+                                 "and task boards are removed for good; the workspaces stay.", count=len(teams),
                                  host=label), tr("Delete…").rstrip("…")
         accept = tr("Stop") if action == "stop" else tr("Delete")
         text = several(question, teams)
-        if not (ask_first(self, "team-stop", title, text, accept) if action == "stop" else
-                ask_first(self, "team-delete", title, text, accept)):
+        answer = ask_first(self, "team-stop", title, text, accept, keep=found) if action == "stop" else \
+            ask_first(self, "team-delete", title, text, accept)
+        if not answer:
             return
         self.status.setText(tr("Working…"))
-        call = self.sai.team_stop if action == "stop" else self.sai.team_delete
+
+        def each(name):  # (its thread) a stop: what its members got, saved first
+            if action != "stop":
+                return self.sai.team_delete(host, name)
+            for key, listing in (found or {}).items():
+                if listing.get("team") == name:
+                    stop_keep.save_first(self.sai, answer, found, key)
+            return self.sai.team_stop(host, name, **({"no_keep": True} if name in answered else {}))
 
         def done(outcomes):
             failures = report_each(self, title, outcomes)
             self.status.setText(tr("{done} of {total} done.", done=len(teams) - len(failures), total=len(teams)))
+            stop_keep.said(self)
             self.refresh()
-        run_each(lambda name: call(host, name), teams, owner=self, source=[self.stop_button, self.delete_button],
-                 timeout=(STOP_SECONDS + 30) * len(teams), done=done)
+        run_each(each, teams, owner=self, source=[self.stop_button, self.delete_button],
+                 timeout=(STOP_SECONDS + 120) * len(teams), done=done)
 
-    def stop(self):
-        if len(self.chosen_teams()) > 1:
+    def stop(self, found=None, answered=(), name=None, host=None):
+        """Stop… of one team: what each member got during its run that the project file lacks (FOUND,
+        stop_keep.read_team_lists) read first, the file named once and a list per member in the Stop question, saved
+        before the team stops."""
+        if found is None and len(self.chosen_teams()) > 1:
             self.several_teams("stop")
             return
-        name, host = self.chosen(), self.acting_host()
+        if found is None:
+            name, host = self.chosen(), self.acting_host()
         if name is None or host is None:
             return
-        if not ask_first(self, "team-stop", tr("Stop…").rstrip("…"), tr(
-                "Stop every member of team {name} on {host} and its board? What runs in them ends now.", name=name,
-                host=self.hosts.label(host)), tr("Stop")):
+        if found is None:
+            stop_keep.with_team_lists(self, self.sai, host, [name], lambda lists, known: self.stop(
+                lists, known, name, host), source=[self.stop_button, self.delete_button], runner=background)
+            return
+        answer = ask_first(self, "team-stop", tr("Stop…").rstrip("…"), tr(
+            "Stop every member of team {name} on {host} and its task board? What runs in them ends now.", name=name,
+            host=self.hosts.label(host)), tr("Stop"), keep=found)
+        if not answer:
             return
         self.status.setText(tr("Stopping {name}…", name=name))
-        background(lambda: self.sai.team_stop(host, name), owner=self, source=[self.stop_button, self.delete_button],
-                   work=True, timeout=STOP_SECONDS + 30, done=lambda result, error: self.done(name, result, error))
+
+        def stopping():  # (its thread) what the members got, saved first
+            for key in found:
+                stop_keep.save_first(self.sai, answer, found, key)
+            return self.sai.team_stop(host, name, **({"no_keep": True} if name in answered else {}))
+
+        def ended(result, error):
+            self.done(name, result, error)
+            stop_keep.said(self)
+        background(stopping, owner=self, source=[self.stop_button, self.delete_button], work=True,
+                   timeout=STOP_SECONDS + 120, done=ended)
 
     def delete(self):
         if len(self.chosen_teams()) > 1:
@@ -721,11 +755,11 @@ class TeamPage(QWidget):
         if name is None or host is None:
             return
         question = tr("The record of team {name} on {host} is damaged. Delete it with every member of its name "
-                      "({members})? They are stopped, then their HOMEs and the board are removed for good; the "
+                      "({members})? They are stopped, then their HOMEs and the task board are removed for good; the "
                       "workspace stays.", name=name, host=self.hosts.label(host),
                       members=", ".join(member_name(name, a) for a in AGENTS)) if self.damaged(name) else tr(
-            "Delete team {name} on {host}? Its members are stopped, then their HOMEs and the board are removed "
-            "for good; the workspace stays.", name=name, host=self.hosts.label(host))
+            "Delete team {name} on {host}? Its members are stopped, then their HOMEs and the task board are "
+            "removed for good; the workspace stays.", name=name, host=self.hosts.label(host))
         if not ask_first(self, "team-delete", tr("Delete…").rstrip("…"), question, tr("Delete")):
             return
         self.status.setText(tr("Deleting {name}…", name=name))

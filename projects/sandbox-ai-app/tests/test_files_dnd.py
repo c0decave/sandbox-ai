@@ -310,7 +310,7 @@ def test_out_of_a_sandboxs_folder_the_status_line_says_what_other_programs_do_no
     world.show(page.left, "sandbox")
     mime = dragged(page, page.left, ["a.txt", "run.sh", "sub"], lambda mime: None)
     assert [os.path.basename(url.toLocalFile()) for url in mime.urls()] == ["a.txt"]
-    assert "1 of the 3" in page.message.text(), page.message.text()
+    assert "other programs get: 1 of 3" in page.message.text(), page.message.text()
 
 
 # -- 6. onto the editor --

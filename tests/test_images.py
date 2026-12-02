@@ -59,7 +59,8 @@ def test_images_and_packages(capsys):
     assert found[0] == {"agent": "claude", "target": "claude", "variant": False,
                         "image": "localhost/claude-sandbox:latest", "present": True, "id": "sha256abcdef",
                         "created": "2026-11-03T10:00:00", "size": 2_100_000_000, "agent_version": "2.9.1",
-                        "extended": False, "extension_hash": None, "built_hash": None, "status": "current"}
+                        "extended": False, "extension_hash": None, "built_hash": None, "status": "current",
+                        "build_hash": None}
     assert not found[1]["present"] and found[1]["agent"] == "codex" and found[1]["status"] == "not-built"
     assert im.packages("claude", run=fake) == [("deb", "git", "1:2.47"), ("npm", "@anthropic-ai/claude-code", "2.9.1"),
                                                ("tool", "gh", "gh version 2.80"), ("pip", "ruff", "0.6.0")]

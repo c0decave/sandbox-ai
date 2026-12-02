@@ -47,6 +47,24 @@ import threading
 import time
 import zlib
 
+
+def _lazy_regex():
+    """LazyRegex (lazyre.py: a pattern compiled at its first use, not at import), the one copy of this process."""
+    import sys
+    loaded = sys.modules.get("sandbox_ai_lazyre")
+    if loaded is None:
+        import importlib.util
+        import os
+        spec = importlib.util.spec_from_file_location(
+            "sandbox_ai_lazyre", os.path.join(os.path.dirname(os.path.realpath(__file__)), "lazyre.py"))
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_lazyre", loaded)
+    return loaded.LazyRegex
+
+
+LazyRegex = _lazy_regex()
+
 HERE = Path(__file__).resolve().parent
 LOADING = threading.RLock()
 _modules = {}
@@ -58,7 +76,7 @@ PERIODS = ("day", "month")
 TOKENS = ("in", "cached", "write", "write_1h", "out", "reasoning")
 PRICE_KEYS = ("in", "out", "cached", "write", "write_1h")
 MODEL = re.compile(r"[\w.:/@+-]{1,200}", re.ASCII)
-PROVIDER = re.compile(r"[a-z0-9][a-z0-9_.:-]{0,63}")
+PROVIDER = LazyRegex(r"[a-z0-9][a-z0-9_.:-]{0,63}")
 USD_LIMIT = 1_000_000
 LINE_LIMIT = 1 << 16
 READ_LIMIT = 256 << 20       # bytes of spend logs read for one answer at most (the newest kept)

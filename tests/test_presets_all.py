@@ -53,18 +53,27 @@ LLM_PRESETS = {"local-api": "api", "ollama": "ollama", "lm-studio": "lmstudio", 
 # servers the samples at /work, smali and frida also a writable /out for what they make.
 CATALOG_FOLDERS = {"engram": ["/data"], "memory": ["/data"], "binwalk": ["/work"], "capa": ["/work"], "jadx": ["/work"], "cfr": ["/work"],
                    "radare2": ["/work"], "floss": ["/work"], "yara": ["/work"], "smali": ["/work", "/out"],
-                   "frida": ["/work", "/out"], "axross": ["/work", "/axross", "/ssh"]}
+                   "frida": ["/work", "/out"], "axross": ["/work", "/axross", "/ssh"], "ghidra": ["/work"]}
 # The entries of the two MCP catalogs (sandbox-ai-mcp: "mcp", axross-mcp-hub: "hub") a preset may name; checked against
 # the catalogs themselves where a checkout has them (test_the_mcp_servers_the_presets_name_are_in_the_catalogs).
 CATALOG_ENTRIES = {
-    "mcp": {"axross", "binwalk", "brave-search", "burp", "capa", "cfr", "duckduckgo", "engram", "frida", "gowitness",
+    "mcp": {"axross", "bandit", "codeql", "semgrep", "binwalk", "brave-search", "burp", "capa", "cfr", "duckduckgo", "engram", "frida", "gowitness",
             "jadx",
             "memory",
             "openosint", "osint-mcp", "playwright", "radare2", "searxng", "signal", "smali", "telegram",
-            "telegram-user", "web-fetch", "whatsapp", "whatweb"},
+            "telegram-user", "web-fetch", "whatsapp", "whatweb",
+            # the eighteen entries of 0.2.52 (the signed catalog has them; a checkout older than that does not)
+            "codec", "dbhub", "duckdb", "ghidra", "gitea", "github", "grafana", "imap", "kubernetes", "lsp-go",
+            "lsp-python", "maigret", "markitdown", "onion-search", "reddit", "terraform", "yt-dlp"},
     "hub": {"binwalk", "capa", "crtsh", "dnstwist", "exiftool", "ffuf", "floss", "gitleaks", "john", "mcpcap", "nmap",
             "nuclei", "radare2", "sleuthkit", "sqlmap", "tshark", "yara"},
 }
+# The entries a checkout of the catalog older than 0.2.52 does not have yet (smali and frida: the branch feat/android;
+# burp: feature/burp; bandit, codeql and semgrep: sandbox-ai-mcp feature/sast-servers; the others: the eighteen servers of
+# 0.2.52).
+NEWER_ENTRIES = {"bandit", "codeql", "semgrep", "smali", "frida", "burp", "codec", "dbhub", "duckdb", "ghidra", "gitea", "github", "grafana", "imap",
+                 "kubernetes", "lsp-go", "lsp-python", "maigret", "markitdown", "onion-search", "reddit", "terraform",
+                 "yt-dlp"}
 WG_PEER = "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg="
 # What each VPN profile registered below opens besides the tunnel: addresses allowed in the sandbox and the resolvers
 # it gets with --dns (a full WireGuard tunnel: the profile's DNS; Tor: its DNSPort and the .onion range; Tailscale:
@@ -199,7 +208,9 @@ def sample_values(preset, root, dev, agent, full):
             # A device by default (android-development: /dev/kvm) is this computer's - here always the fake one.
             values[name] = str(dev / ("kvm" if name == "kvm" else "ttyACM0"))
             continue
-        if not full and (spec.get("optional") or "default" in spec):
+        # (an LLM server's default - local-api's `api` - is a name the human registers: a start of Claude names one
+        # that speaks its API, below, as before it had one)
+        if not full and (spec.get("optional") or "default" in spec) and kind != "llm":
             continue
         if kind == "folder":
             folder = root / f"value-{name}"
@@ -208,7 +219,7 @@ def sample_values(preset, root, dev, agent, full):
         elif kind == "device":
             values[name] = str(dev / ("kvm" if name == "kvm" else "ttyACM0"))
         elif kind == "vpn":
-            values[name] = "anon" if preset["id"] == "tor" else "home"
+            values[name] = "anon" if preset["id"] == "tor" or spec.get("vpn_type") == "tor" else "home"
         elif kind == "session":
             values[name] = "coder"  # (the session a preset's bridge joins: proposed once the start runs, never here)
         elif kind == "llm":
@@ -376,8 +387,10 @@ def test_every_preset_with_every_agent(host, capsys, name, agent, full):
     vpn = values.get("tor") or values.get("vpn")
     if vpn:
         assert plan["vpn"]["profile"] == vpn
-    if name == "tor":
+    if name in ("tor", "tor-browser"):
         assert plan["vpn"]["type"] == "tor" and plan["vpn"]["transparent"] and not plan["vpn"]["ipv6"]
+    if name == "tor-browser":  # Tor Browser beside the agent, on its own SocksPort, not inspected
+        assert plan["browser"]["kind"] == "torbrowser" and plan["browser"]["tor_browser"]["inspected"] is False
 
 
 @pytest.mark.parametrize("name", sorted(LLM_PRESETS))
@@ -474,8 +487,12 @@ def test_the_android_debugging_preset():
     assert not [flag for flag, _ in options if flag in ("--service", "--device")]
     assert "adb -P 5038 devices" in preset["prompt"] and "adb -P 5038 devices" in " ".join(preset["notes"])
     assert preset["values"]["frida_device"]["kind"] == "host" and preset["values"]["frida_device"]["optional"]
-    assert preset["values"]["apks"]["kind"] == "folder" and "default" not in preset["values"]["apks"]
-    assert preset["values"]["out"]["kind"] == "folder" and "default" not in preset["values"]["out"]
+    # (2026-11-29: both have a default that needs no typing - a folder of yours below ~/sandbox-ai, made by the
+    # start that mounts it; the user had typed /work/apk, a path of the sandbox, where there was none)
+    for name in ("apks", "out"):
+        spec = preset["values"][name]
+        assert spec["kind"] == "folder" and spec["default"] == f"~/sandbox-ai/android-debugging/{name}"
+        assert spec["create"] is True
     notes = " ".join(preset["notes"])
     assert "images recipe android --from AGENT" in notes and "--image-variant android" in notes
     assert "adb start-server" in notes and "Podman only" in notes
@@ -605,6 +622,28 @@ def test_the_android_development_preset():
     assert {rule["server"] for rule in rules["untrusted"]} == {"frida", "smali", "jadx", "cfr"}
 
 
+def test_android_debugging_links_frida_to_the_emulator(host, capsys):
+    """--mcp-service (0.2.21): the emulator given, the dry run of android-debugging links the MCP server frida to the
+    emulator's adb server at android-emulator:5039 - no address typed, in an instance of the run alone; without it
+    the emulator and its link are left out together, never refused."""
+    root, dev, work = host
+    apks, out = root / "apks", root / "out"
+    apks.mkdir(exist_ok=True)
+    out.mkdir(exist_ok=True)
+    values = {"apks": str(apks), "out": str(out), "kvm": str(dev / "kvm")}
+    plan = dry_run(capsys, work, "codex", "android-debugging", values)
+    links = plan["mcp_service_links"]
+    assert [(link["server"], link["service"], link["port"], link["address"]) for link in links] == [
+        ("frida", "android-emulator", 5039, "127.0.0.1:5039")]
+    assert re.fullmatch(r"frida\.[0-9a-f]{8}", links[0]["instance"]), "the run's own instance, never shared"
+    assert plan["services"][0]["name"] == "android-emulator" and plan["devices"] == []
+    plan = dry_run(capsys, work, "codex", "android-debugging", {"apks": str(apks), "out": str(out), "kvm": ""})
+    assert plan["mcp_service_links"] == [] and plan["services"] == []
+    plan = dry_run(capsys, work, "codex", "android-debugging", values, "--mcp-env",
+                   "frida:FRIDA_ADB_SERVER=192.0.2.10:5037")
+    assert plan["mcp_service_links"] == [], "your own FRIDA_ADB_SERVER wins: no link"
+
+
 def test_the_android_development_preset_without_kvm(host, capsys, monkeypatch):
     """A host without /dev/kvm: the value's default is left out with a note (never refused), the start goes on
     without the emulator's service; with one, the service gets it and the agent's own sandbox no device;
@@ -626,7 +665,7 @@ def test_the_android_development_preset_without_kvm(host, capsys, monkeypatch):
     assert plan["devices"] == [], "nothing of it for the agent's own sandbox"
     service = plan["services"][0]
     assert service["name"] == "android-emulator" and service["devices"] == [str(dev / "kvm")]
-    assert service["reachable_at"] == ["localhost:5555", "localhost:5554", "localhost:5550"]
+    assert service["reachable_at"] == ["localhost:5555", "localhost:5554", "localhost:5550", "localhost:5039"]
     assert (service["ready"], service["ready_timeout"], service["limits"]["memory"]) == (5550, 600, "6g")
     plan = dry_run(capsys, work, "opencode", "android-development", {"kvm": ""})
     assert plan["devices"] == [] and plan["services"] == []
@@ -669,7 +708,7 @@ def test_the_mcp_servers_the_presets_name_are_in_the_catalogs():
             # A checkout of the catalog that is older than a preset here: only the servers whose branch is not
             # merged yet may be missing, and they are named (smali and frida: sandbox-ai-mcp feat/android; burp:
             # sandbox-ai-mcp feature/burp).
-            assert CATALOG_ENTRIES[prefix] - have <= {"smali", "frida", "burp"}, CATALOG_ENTRIES[prefix] - have
+            assert CATALOG_ENTRIES[prefix] - have <= NEWER_ENTRIES, CATALOG_ENTRIES[prefix] - have
     named = []
     for name, preset in PRESETS.items():
         for server in preset.get("mcp", []):
@@ -679,11 +718,80 @@ def test_the_mcp_servers_the_presets_name_are_in_the_catalogs():
         defaults = {key: str(spec["default"]) for key, spec in preset.get("values", {}).items() if "default" in spec}
         for value, _ in P.option_values(preset, defaults, "--mcp"):
             assert value in CATALOG_ENTRIES["mcp"] | CATALOG_ENTRIES["hub"], (name, value)
-        for value, _ in P.option_values(preset, {key: "/x" for key in preset.get("values", {})}, "--mcp-mount"):
+        for value, names in P.option_values(preset, {key: "/x" for key in preset.get("values", {})}, "--mcp-mount"):
             server, _, target = value.partition(":")
+            if server == "/x":
+                # the server is named by a value of the preset (--mcp {ghidra} and --mcp-mount {ghidra}:/work=...):
+                # an optional one without a default, whose hint names the catalog entry that has this folder, and the
+                # same value names it in an --mcp option
+                key = names[0]
+                spec = preset["values"][key]
+                entry = re.search(r"mcp add mcp:([a-z0-9-]+)", spec.get("hint", ""))
+                assert spec.get("optional") and "default" not in spec and entry, (name, key)
+                assert target.split("=", 1)[0] in CATALOG_FOLDERS[entry.group(1)], (name, value)
+                assert (entry.group(1), [key]) in P.option_values(preset, {key: entry.group(1)}, "--mcp"), (name, key)
+                continue
             assert server in CATALOG_FOLDERS and target.split("=", 1)[0] in CATALOG_FOLDERS[server], (name, value)
             assert any(entry.endswith(":" + server) for entry in preset.get("mcp", [])), (name, server)
     assert {"engram", "memory", "duckduckgo", "web-fetch"} <= set(named)
+
+
+@pytest.mark.parametrize("name,servers", [("data-ml", ["duckdb", "dbhub"]), ("database-services", ["dbhub", "duckdb"]),
+                                          ("docs-writer", ["markitdown"]), ("docs-from-code", ["markitdown"]),
+                                          ("research-memory", ["markitdown"]), ("forensics", ["codec"]),
+                                          ("mini-ctf", ["codec"]), ("network-analysis", ["codec"])])
+def test_the_data_and_document_presets_offer_the_new_catalog_servers(name, servers):
+    """duckdb, dbhub, markitdown and codec (sandbox-ai-mcp, 2026-11-25): offered as optional --mcp values, none by default -
+    a start never waits for a server nobody added (they are pending until their catalog is signed) - each with the
+    `mcp add` its hint names; given a name, the start takes that server. research-memory's rules hold what markitdown
+    converts for untrusted, like its web servers' results."""
+    preset = PRESETS[name]
+    options = preset["options"]
+    for server in servers:
+        spec = preset["values"][server]
+        assert spec["optional"] and "default" not in spec and spec["kind"] == "text", (name, server)
+        assert spec["hint"].startswith(f"once: sandbox-ai mcp add mcp:{server} "), (name, server)
+        assert any(options[i:i + 2] == ["--mcp", "{%s}" % server] for i in range(len(options) - 1)), (name, server)
+        assert f"mcp:{server}" not in preset.get("mcp", []), "offered, not required"
+        assert P.option_values(preset, {server: server}, "--mcp") == [(server, [server])]
+    assert P.option_values(preset, {}, "--mcp") == []
+    found = P.missing(preset, {server: server for server in servers}, preset["agents"][0], mcp_names=set())
+    assert all(any(f"MCP server {server} is not added yet" in line for line in found) for server in servers), found
+    if name == "research-memory":
+        rules = json.loads((ROOT / "sandbox" / "presets" / preset["rules"]).read_text())
+        assert {"id": "documents", "server": "markitdown", "tool": "*"} in rules["untrusted"]
+    if name == "dbhub" or "dbhub" in servers:
+        hint = preset["values"]["dbhub"]["hint"]
+        assert "DBHUB_PASSWORD@SECRET" in hint and ":" not in hint.split("postgres://", 1)[1].split("@", 1)[0]
+
+
+@pytest.mark.parametrize("name,servers", [("infrastructure", ["terraform", "kubernetes", "grafana"]),
+                                          ("research-memory", ["reddit", "imap"])])
+def test_the_ops_and_mail_presets_offer_the_new_catalog_servers(name, servers):
+    """terraform, kubernetes, grafana, reddit and imap (sandbox-ai-mcp, 2026-11-25): offered as optional --mcp values,
+    none by default - a start never waits for a server nobody added (they are pending until their catalog is signed)
+    - each with the `mcp add` its hint names, a secret always as NAME@SECRET (never a value on the command line);
+    given a name, the start takes that server. research-memory's rules hold reddit's and imap's results untrusted."""
+    preset = PRESETS[name]
+    options = preset["options"]
+    secrets = {"kubernetes": "KUBECONFIG_DATA@SECRET", "grafana": "GRAFANA_SERVICE_ACCOUNT_TOKEN@SECRET",
+               "reddit": "REDDIT_CLIENT_SECRET@SECRET", "imap": "IMAP_PASSWORD@SECRET"}
+    for server in servers:
+        spec = preset["values"][server]
+        assert spec["optional"] and "default" not in spec and spec["kind"] == "text", (name, server)
+        assert spec["hint"].startswith(f"once: sandbox-ai mcp add mcp:{server}"), (name, server)
+        if server in secrets:
+            assert secrets[server] in spec["hint"], (name, server)
+        assert any(options[i:i + 2] == ["--mcp", "{%s}" % server] for i in range(len(options) - 1)), (name, server)
+        assert f"mcp:{server}" not in preset.get("mcp", []), "offered, not required"
+        assert P.option_values(preset, {server: server}, "--mcp") == [(server, [server])]
+    assert P.option_values(preset, {}, "--mcp") == []
+    found = P.missing(preset, {server: server for server in servers}, preset["agents"][0], mcp_names=set())
+    assert all(any(f"MCP server {server} is not added yet" in line for line in found) for server in servers), found
+    if name == "research-memory":
+        rules = json.loads((ROOT / "sandbox" / "presets" / preset["rules"]).read_text())
+        assert {"id": "reddit", "server": "reddit", "tool": "*"} in rules["untrusted"]
+        assert {"id": "mail", "server": "imap", "tool": "*"} in rules["untrusted"]
 
 
 def test_every_ruleset_beside_a_preset_is_valid():
@@ -699,16 +807,21 @@ def test_every_ruleset_beside_a_preset_is_valid():
 
 @pytest.mark.parametrize("name,server", [("coding-memory", "engram"), ("research-memory", "memory")])
 def test_a_memory_preset_asks_for_its_folder_and_gives_it_to_its_server(host, capsys, name, server, tmp_path):
-    """The memory presets: the brain folder is a value of kind folder without a default (asked for, never guessed);
+    """The memory presets: the brain folder is a value of kind folder whose default is a folder of its own below
+    ~/sandbox-ai/PRESET (made empty by the start: nothing to answer on a fresh install); another one is given;
     a folder that is not there yet is fine (the start makes it, a dry run makes nothing); one inside the workspace is
     refused; `presets check` names the exact `mcp add` with the folder for a server not added yet; the agent works
     without questions (-D) on its workspace only."""
     _, _, work = host
     preset = PRESETS[name]
     folder_value = next(key for key, spec in preset["values"].items() if spec.get("kind") == "folder")
-    assert "default" not in preset["values"][folder_value] and not preset["values"][folder_value].get("optional")
-    assert any(f"--preset-value {folder_value}=" in line for line in P.missing(preset, {}, "claude"))
-    values = {key: "the question" for key in preset["values"] if key != folder_value}
+    given = preset["values"][folder_value]
+    assert given["default"] == f"~/sandbox-ai/{name}/{folder_value}" and given["create"] is True and not given.get("optional")
+    assert not any(f"--preset-value {folder_value}=" in line for line in P.missing(preset, {}, "claude"))
+    # the other required values (research-memory's question); its optional ones (MCP servers to name, such as
+    # research-memory's markitdown, yt-dlp, maigret, reddit and imap) stay empty
+    values = {key: "the question" for key, spec in preset["values"].items()
+              if key != folder_value and not spec.get("optional")}
     brain = tmp_path / "brains" / "project"
     notes = []
     assert P.missing(preset, {**values, folder_value: str(brain)}, "codex", notes=notes) == []
@@ -725,6 +838,36 @@ def test_a_memory_preset_asks_for_its_folder_and_gives_it_to_its_server(host, ca
     assert any("which the agent can write" in text for text in said), said
     found = P.missing(preset, {**values, folder_value: "/srv/brains/app"}, "codex", mcp_names=set())
     assert f"sandbox-ai mcp add mcp:{server} --mount /data=/srv/brains/app:rw" in "\n".join(found)
+
+
+GITHUB_PRESETS = sorted(name for name in PRESETS if name.startswith("coding-")) + ["code-audit", "dependency-upgrade",
+                                                                                  "pair-reviewer"]
+
+
+@pytest.mark.parametrize("name", GITHUB_PRESETS)
+def test_the_coding_and_review_presets_offer_the_catalogs_github_server(name):
+    """github (sandbox-ai-mcp, 2026-11-25: our own read-only server over GitHub's REST API): offered by the coding
+    presets, code-audit, dependency-upgrade and pair-reviewer as an optional --mcp value, none by default - a start
+    never waits for a server nobody added (pending until its catalog is signed) - with the `mcp add` its hint names,
+    the token only as a secret (GITHUB_TOKEN@SECRET, never a value on the command line); given a name, the start takes
+    that server; its 13 tools are in the catalog snapshot the tool budget counts."""
+    preset = PRESETS[name]
+    spec = preset["values"]["github"]
+    assert spec["optional"] and "default" not in spec and spec["kind"] == "text", name
+    assert spec["hint"].startswith("once: sandbox-ai mcp add mcp:github --env GITHUB_TOKEN@SECRET"), name
+    assert "--network egress-all" in spec["hint"], "Actions logs need GitHub's storage"
+    options = preset["options"]
+    assert any(options[i:i + 2] == ["--mcp", "{github}"] for i in range(len(options) - 1)), name
+    assert "mcp:github" not in preset.get("mcp", []), "offered, not required"
+    assert P.option_values(preset, {"github": "github"}, "--mcp") == [("github", ["github"])]
+    assert ("github", ["github"]) not in P.option_values(preset, {}, "--mcp")
+    assert any("sandbox-ai mcp add mcp:github" in note and "only GET requests" in note for note in preset["notes"])
+    found = P.missing(preset, {"github": "github"}, preset["agents"][0], mcp_names=set())
+    assert any("MCP server github is not added yet" in line for line in found), found
+    spec = importlib.util.spec_from_file_location("sandbox_mcp_budget_github", ROOT / "sandbox" / "mcp_budget.py")
+    mcp_budget = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mcp_budget)
+    assert len(mcp_budget.catalog_tools()["mcp:github"]) == 13
 
 
 def test_what_presets_check_says_before_a_start(host):
@@ -842,8 +985,13 @@ def test_the_full_stack_showcase_names_what_it_needs_pinned(host, capsys):
     assert services["web"]["reachable_at"] == ["localhost:8080"] and services["web"]["user"] == "101:101"
     assert all(service["read_only"] and service["unchecked"] for service in services.values())
     text = "\n".join(preset["notes"] + [spec["hint"] for spec in preset["values"].values()])
-    pulled = re.findall(r"images pull (\S+) --as postgres", text)
-    assert pulled and all(re.fullmatch(r"docker\.io/library/postgres:\d+\.\d+-bookworm", ref) for ref in pulled)
+    # (PostgreSQL is sandbox-ai's own Containerfile too: its FROM an exact release, pinned by digest when built)
+    assert "images build-image postgres --builtin postgres" in text and "images pull docker.io" not in text
+    assert "postgres" in s.load_services_module().builtin_images()
+    assert re.search(r"^FROM docker\.io/library/postgres:\d+\.\d+-bookworm$",
+                     (ROOT / "sandbox/service-images/postgres/Containerfile").read_text(), re.MULTILINE)
+    assert re.search(r"^FROM docker\.io/library/redis:\d+\.\d+\.\d+-alpine$",
+                     (ROOT / "sandbox/service-images/redis/Containerfile").read_text(), re.MULTILINE)
     assert "images build-image showcase-web --builtin showcase-web" in text
     # (2026-11-19: its default is the template's own name - the app's start builds it when it is not built yet)
     assert preset["values"]["web"]["default"] == "showcase-web"
@@ -969,7 +1117,8 @@ def test_the_axross_mcp_server_preset():
     only = P.expand(preset, {"files": "/x", "connections": "", "ssh": ""}, extras=False)
     assert not any("/axross=" in token or "/ssh=" in token for token in only), only
     spec = preset["values"]
-    assert spec["files"]["kind"] == "folder" and "default" not in spec["files"]
+    assert spec["files"]["kind"] == "folder" and spec["files"]["default"] == "~/sandbox-ai/axross-mcp-server/files"
+    assert spec["files"]["create"] is True
     assert (spec["files_mode"]["default"], spec["write"]["default"]) == ("ro", "0")
     # No defaults: left empty, the server keeps the folders it was added with (sandbox-ai mcp add axross --mount ...)
     assert spec["connections"]["optional"] and "default" not in spec["connections"]
@@ -1418,13 +1567,16 @@ def test_every_preset_works_out_of_the_box(fresh, name):
     status, out, err = runs[(name, None)]
     assert "Traceback" not in err, err[-3000:]
     required = required_values(preset)
+    assert status == 0, err[-3000:]
     if required:
-        # What only you know is asked for by its name and label, as `presets show` names it: never a bare refusal.
-        assert status == 1 and f"preset {name} needs: " in err, err[-1500:]
+        # What only you know is a fix of the plan, by its name and label - listed with everything else the start lacks
+        # and shown with the command that gives it (a start on a terminal asks for it): never a bare refusal.
+        by_id = {item["id"]: item for item in json.loads(out)["fixes"]}
         for value in required:
-            assert f"--preset-value {value}=... ({preset['values'][value]['label']}" in err, (value, err[-1500:])
-    else:
-        assert status == 0, err[-3000:]
+            item = by_id[f"value:{value}"]
+            assert item["verdict"] == "manual" and preset["values"][value]["label"] in item["missing"], item
+            assert f"--preset-value {value}=VALUE" in item["command"], item
+        assert any(item["kind"] == "image" for item in by_id.values()), list(by_id)  # (the rest of the plan too)
     defaults = {key: str(spec["default"]) for key, spec in preset.get("values", {}).items() if "default" in spec}
     servers = [entry.rpartition(":") for entry in preset.get("mcp", [])] + \
         [("", ":", value) for value, _ in P.option_values(preset, defaults, "--mcp")]
@@ -1480,7 +1632,7 @@ def test_a_preset_whose_server_is_in_both_catalogs_adds_the_one_it_names(fresh):
     item = {item["id"]: item for item in json.loads(out)["fixes"]}["mcp:binwalk"]
     folder = next(value for value in item["commands"][0] if value.startswith("/work="))
     assert item["commands"] == [["sandbox-ai", "mcp", "add", "mcp:binwalk", "--unsigned", "--mount", folder]]
-    assert folder.endswith("/values/firmware-iot/firmware:ro")
+    assert folder.endswith("/sandbox-ai/firmware-iot/firmware:ro")
     # Started without the preset, the name alone is still yours to choose.
     done = fresh[0].run("claude", "--mcp", "binwalk", "--no-tmux", "--fix-plan")
     item = {item["id"]: item for item in json.loads(done.stdout)["fixes"]}["mcp:binwalk"]
@@ -1516,3 +1668,56 @@ def test_a_language_preset_on_a_fresh_install_end_to_end(tmp_path):
         assert "toolchain:rust" not in {item["id"] for item in json.loads(again.stdout)["fixes"]}
     finally:
         TF.writable(tmp_path)
+
+
+def test_the_language_and_forge_presets_offer_their_mcp_servers_unasked_none():
+    """MCP catalog 2026-11-25 (tier 1): python and go offer the read-only language servers lsp-python and lsp-go,
+    development your Gitea's gitea - each only when its value names it (no server unless named, as android-development
+    does with jadx), with the `mcp add` the hint says; their tools are in the catalog snapshot the tool budget counts."""
+    spec = importlib.util.spec_from_file_location("sandbox_mcp_budget_presets", ROOT / "sandbox" / "mcp_budget.py")
+    mcp_budget = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mcp_budget)
+    tools = mcp_budget.catalog_tools()
+    for preset_id, key, server in (("python", "lsp", "lsp-python"), ("go", "lsp", "lsp-go"),
+                                   ("development", "gitea", "gitea")):
+        preset = PRESETS[preset_id]
+        value = preset["values"][key]
+        assert value["optional"] and "default" not in value and f"mcp add mcp:{server}" in value["hint"], preset_id
+        assert P.option_values(preset, {}, "--mcp") == [] and not preset.get("mcp"), "no server unless named"
+        assert P.option_values(preset, {key: server}, "--mcp") == [(server, [key])]
+        assert any(f"sandbox-ai mcp add mcp:{server}" in note for note in preset["notes"]), preset_id
+        assert tools.get(f"mcp:{server}"), f"mcp:{server} is not in sandbox/mcp_catalog_tools.json"
+    assert len(tools["mcp:lsp-python"]) == len(tools["mcp:lsp-go"]) == 6 and len(tools["mcp:gitea"]) == 28
+
+
+def test_the_analysis_research_and_tor_presets_offer_the_new_catalog_servers_unasked_none():
+    """MCP catalog 2026-11-25 (tier 1 and 2, security and OSINT): software-analysis and firmware-iot offer ghidra (its
+    /work the samples or firmware folder, read-only, only when named), research-memory yt-dlp and maigret (their
+    results untrusted by its ruleset), tor onion-search - each only when its value names it, with the `mcp add` the
+    hint says; their tools are in the catalog snapshot the tool budget counts."""
+    spec = importlib.util.spec_from_file_location("sandbox_mcp_budget_presets2", ROOT / "sandbox" / "mcp_budget.py")
+    mcp_budget = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mcp_budget)
+    tools = mcp_budget.catalog_tools()
+    for preset_id, key, server in (("software-analysis", "ghidra", "ghidra"), ("firmware-iot", "ghidra", "ghidra"),
+                                   ("research-memory", "video", "yt-dlp"), ("research-memory", "usernames", "maigret"),
+                                   ("tor", "onion", "onion-search")):
+        preset = PRESETS[preset_id]
+        value = preset["values"][key]
+        assert value["optional"] and "default" not in value and f"mcp add mcp:{server}" in value["hint"], preset_id
+        assert server not in [s.split(":")[-1] for s in preset.get("mcp", [])], "no server unless named"
+        assert (server, [key]) not in P.option_values(preset, {}, "--mcp")
+        assert (server, [key]) in P.option_values(preset, {key: server}, "--mcp")
+        assert any(f"sandbox-ai mcp add mcp:{server}" in note for note in preset["notes"]), preset_id
+        assert f"mcp:{server}" in tools, server
+    for preset_id, folder in (("software-analysis", "samples"), ("firmware-iot", "firmware")):
+        preset = PRESETS[preset_id]
+        assert f"{{ghidra}}:/work={{{folder}}}:ro" in preset["options"]
+        given = {folder: "/srv/x", "ghidra": "ghidra"}
+        expanded = P.expand(preset, given, extras=False)
+        assert "ghidra:/work=/srv/x:ro" in expanded and expanded[expanded.index("ghidra:/work=/srv/x:ro") - 1] == \
+            "--mcp-mount"
+        without = P.expand(preset, {folder: "/srv/x"}, extras=False)
+        assert not [o for o in without if "ghidra" in o], "nothing of ghidra unless named"
+    rules = json.loads((ROOT / "sandbox" / "presets" / "research-memory.rules.json").read_text())
+    assert {r["server"] for r in rules["untrusted"]} >= {"yt-dlp", "maigret"}

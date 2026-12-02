@@ -434,7 +434,13 @@ def test_a_full_disk_never_ends_the_file_log_it_says_so_once_and_writes_again(tm
                 break
             time.sleep(0.1)
         assert "after.txt" in (logs / "files.jsonl").read_text()
-        assert "the log files.jsonl is written again" in capsys.readouterr().err
+        said = ""
+        for _ in range(50):  # (said right after the record is written: the logger's thread may not be there yet)
+            said += capsys.readouterr().err
+            if "the log files.jsonl is written again" in said:
+                break
+            time.sleep(0.1)
+        assert "the log files.jsonl is written again" in said
     finally:
         stop.set()
         thread.join(5)

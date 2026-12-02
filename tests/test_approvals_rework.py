@@ -55,6 +55,8 @@ class Network(rt.RuntimeNetwork):
 
     def change(self, request, ssh=True):
         self.changes.append(("change", json.dumps(request, sort_keys=True)))
+        # Applied as the supervisor's own (its state): the broker asks again about what the network no longer opens.
+        super().change(request, ssh)
         return {"ok": True}
 
 

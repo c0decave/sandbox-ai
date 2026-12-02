@@ -22,6 +22,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 import uuid
 
@@ -348,6 +349,57 @@ def test_live_hide_covers_a_workspace_added_while_it_runs(request, backend, tmp_
     assert "OK visible" in readable.stdout, said(readable)
     assert (extra / ".env").read_text() == "ADDED_FIXTURE=1\n" and (extra / "sub" / "key.pem").read_text() == \
         "PEM FIXTURE\n" and (started.work / ".env").read_text() == "START_FIXTURE=1\n"
+
+
+# --- the security mode changed while it runs (sandbox-ai mode; user 2026-11-24) --------------------------------------
+
+REACH = r'''
+import urllib.request, urllib.error
+try:
+    with urllib.request.urlopen("https://example.org/", timeout=15) as response:
+        print("REACH", response.status)
+except urllib.error.HTTPError as exc:
+    print("REACH", exc.code)
+except OSError as exc:
+    print("REACH refused:", type(exc).__name__)
+'''
+
+
+def test_live_the_security_mode_changed_while_it_runs(request, backend, tmp_path, sessions):
+    """A session started in medium with --allow-host example.org reaches it. `sandbox-ai mode NAME high` is applied
+    at once, without a question: the next request to example.org is refused by the real firewall and proxy, and the
+    lists say "high (was medium)". Back to medium is laxer: refused without the confirmation, and with --yes the
+    host is reachable again - without a restart in between (the same sandbox answers all three probes)."""
+    started = session(sessions, request, backend, tmp_path, options=["--allow-host", "example.org", *SLEEP])
+    started.start()
+
+    def reach():
+        probe = started.python(REACH, timeout=120)
+        line = next((line for line in probe.stdout.splitlines() if line.startswith("REACH ")), None)
+        assert line is not None, said(probe)
+        return line
+    before = reach()
+    if before != "REACH 200":
+        pytest.skip(f"example.org is not reachable from this machine's sandboxes ({before}): nothing to take away")
+    shown = started.sai("mode", started.name, "--json")
+    assert shown.returncode == 0 and json.loads(shown.stdout)["live"] is True, said(shown)
+    stricter = started.sai("mode", started.name, "high")
+    assert stricter.returncode == 0 and "at once (done):" in stricter.stdout, said(stricter)
+    assert "closes: HTTPS to example.org" in stricter.stdout, said(stricter)
+    assert reach().startswith("REACH refused"), "example.org is still reachable under high"
+    entry = next(e for e in json.loads(started.sai("list", "--json").stdout) if e["name"] == started.name)
+    assert (entry["mode"], entry["mode_started"]) == ("high", "medium"), entry
+    assert "high (was medium at the start)" in started.sai("net", "show", started.name).stdout
+    refused = started.sai("net", "allow", started.name, "--allow-host", "example.org")
+    assert refused.returncode == 1 and "widens the security mode high" in refused.stderr, said(refused)
+    unasked = started.sai("mode", started.name, "medium")  # laxer, no terminal, no --yes
+    assert unasked.returncode == 1 and "laxer than high" in unasked.stdout, said(unasked)
+    assert reach().startswith("REACH refused"), "an unconfirmed laxer mode opened example.org"
+    laxer = started.sai("mode", started.name, "medium", "--yes")
+    assert laxer.returncode == 0 and "at once (done):" in laxer.stdout, said(laxer)
+    assert reach() == "REACH 200", "example.org did not come back after the confirmed change to medium"
+    history = started.sai("approvals", "history", started.name).stdout
+    assert "medium -> high" in " ".join(history.split()) and "high -> medium" in " ".join(history.split())
 
 
 # --- --untrusted (Landlock) with a real HOME (v0.1.99: a crowded or linked HOME) -------------------------------------
@@ -888,6 +940,195 @@ def test_live_the_android_emulator_service_boots_beside_the_sandbox(request, tmp
     print("android-emulator: built, booted beside the sandbox, reached with adb; the agent had no /dev/kvm")
 
 
+# --- frida against the emulator (frida-emulator-live): --mcp-service ----------------------------------------------
+
+FRIDA_CALLS = [{"tool": "device_status"}, {"tool": "list_devices"},
+               {"tool": "push_server", "arguments": {"device": "emulator-5554"}, "timeout": 300},
+               {"tool": "list_processes", "arguments": {"device": "emulator-5554"}, "timeout": 120}]
+
+
+def test_live_frida_reaches_the_emulator_of_its_start(request, sessions, tmp_path):
+    """--mcp-service (docs/design/mcp-service-link.md): the preset android-debugging with the emulator (kvm=/dev/kvm)
+    links the MCP server frida to the emulator's adb server (android-emulator:5039) - pasta's namespace, podman
+    unshare entering both namespaces, the forwarder's checks under rootless Podman. Through the session's relay:
+    list_devices shows emulator-5554 with no address typed, push_server puts the x86_64 frida-server on it,
+    list_processes answers; mcp list names the link; the linked instance stops with the run."""
+    if os.environ.get(ANDROID_LICENSE) != "accepted":
+        pytest.skip("the emulator's image is built from Google's downloads under their license, which is yours to "
+                    f"accept: live_check --only frida-emulator-live {FLAG}")
+    if not os.path.exists("/dev/kvm") or platform.machine().lower() not in ("x86_64", "amd64"):
+        pytest.skip("the Android emulator needs /dev/kvm on an x86_64 host")
+    env = environment(tmp_path)
+    built = sai(env, "images", "build-image", "android-emulator", "--builtin", "android-emulator", FLAG, timeout=7200)
+    assert built.returncode == 0, said(built)
+    for name in ("jadx", "cfr", "smali", "frida"):  # (the preset's servers: the signed catalog's, pulled by digest)
+        added = sai(env, "mcp", "add", f"{LG.MCP_PREFIX}:{name}", timeout=3600)
+        assert added.returncode == 0 or "already" in added.stderr + added.stdout, said(added)
+    apks, out = tmp_path / "apks", tmp_path / "out"
+    apks.mkdir()
+    out.mkdir()
+    options = ["--preset", "android-debugging", "--preset-value", f"apks={apks}", "--preset-value", f"out={out}",
+               "--preset-value", "kvm=/dev/kvm", "--mcp-env", "frida:FRIDA_WRITE=1", "--ask", "allow", *SLEEP]
+    started = session(sessions, request, "podman", tmp_path, env=env, options=options)
+    try:
+        done = subprocess.run(started.command, capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL,
+                              timeout=1800)
+        assert done.returncode == 0, said(done)
+        started.started = True
+        assert "MCP server frida reaches android-emulator:5039 of this start" in done.stderr, said(done)
+        listed = sai(env, "mcp", "list")
+        assert "linked to android-emulator:5039" in listed.stdout, said(listed)
+        result = started.python(MCP_CLIENT, "frida", json.dumps({"calls": FRIDA_CALLS, "start_timeout": 180}),
+                                timeout=1500)
+        assert result.returncode == 0, said(result)
+        found = answer(result.stdout, "MCP_LIVE_RESULT")
+        texts = [json.dumps(call["answer"]) for call in found["calls"]]
+        assert "127.0.0.1:5039" in texts[0], texts[0][:2000]
+        assert "emulator-5554" in texts[1], texts[1][:2000]
+        assert "isError\": true" not in texts[2], texts[2][:2000]
+        assert "system_server" in texts[3] or "zygote" in texts[3], texts[3][:2000]
+    finally:
+        sai(env, "images", "remove", "android-emulator", timeout=300)
+    started.close()
+    started.started = False
+    left = json.loads(sai(env, "mcp", "list", "--json").stdout or "[]")
+    linked = [i for e in left if e.get("name") == "frida" for i in e.get("instances") or [] if i.get("linked")]
+    assert linked == [], f"the linked instance outlived its run: {linked}"
+    print("frida-emulator: frida reached emulator-5554 through android-emulator:5039 alone; push_server and "
+          "list_processes answered; the linked instance stopped with the run")
+
+
+# --- MCP servers reach only the targets you released (mcp-targets-live) -------------------------------------------
+
+TARGET_URL = "https://example.com/"
+
+
+def test_live_a_targets_server_is_refused_logged_and_released_while_it_runs(request, sessions, tmp_path):
+    """docs/design/mcp-targets.md on a real machine (Podman, nft): the signed catalog's web-fetch added with --network
+    targets and nothing released - its fetch of example.com is refused by the rules in its namespace (no DNS of its
+    own, the address not released), the refusal is in its egress-refused.jsonl with the command that opens it
+    (sandbox-ai mcp show --json, sandbox-ai logs --json); `sandbox-ai mcp allow web-fetch --allow-host
+    example.com:443` while it runs opens it - the next connection's fetch answers, with the name pinned in its
+    /etc/hosts. Proves what no fake can: nft's dynamic sets filled from the packet path in a rootless namespace,
+    podman unshare nsenter running egress-watch, a release opened for a connection in that namespace."""
+    env = environment(tmp_path)
+    added = sai(env, "mcp", "add", f"{LG.MCP_PREFIX}:web-fetch", "--network", "targets", timeout=3600)
+    assert added.returncode == 0 or "already" in added.stderr + added.stdout, said(added)
+    started = session(sessions, request, "podman", tmp_path, env=env, options=["--mcp", "web-fetch", "--ask",
+                                                                                "allow", *SLEEP])
+    calls = json.dumps({"calls": [{"tool": "fetch_page", "arguments": {"url": TARGET_URL}, "timeout": 60}],
+                        "start_timeout": 120})
+    try:
+        done = subprocess.run(started.command, capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL,
+                              timeout=900)
+        assert done.returncode == 0, said(done)
+        started.started = True
+        first = started.python(MCP_CLIENT, "web-fetch", calls, timeout=600)
+        assert first.returncode == 0, said(first)
+        text = json.dumps(answer(first.stdout, "MCP_LIVE_RESULT")["calls"][0]["answer"])
+        assert "Example Domain" not in text, "nothing released: example.com is not reached"
+        deadline = time.monotonic() + 30
+        refused = []
+        while time.monotonic() < deadline and not refused:
+            shown = json.loads(sai(env, "mcp", "show", "web-fetch", "--json").stdout or "{}")
+            refused = shown.get("refused") or []
+            time.sleep(1)
+        assert refused and all(r["release"] is None or r["release"].startswith("sandbox-ai mcp allow web-fetch")
+                               for r in refused), refused
+        logged = json.loads(sai(env, "logs", "--json").stdout or "{}")
+        assert "web-fetch" in (logged.get("mcp_refused") or {}), logged.get("mcp_refused")
+        released = sai(env, "mcp", "allow", "web-fetch", "--allow-host", "example.com:443", timeout=120)
+        assert released.returncode == 0 and "reaches example.com:443 now" in released.stdout, said(released)
+        second = started.python(MCP_CLIENT, "web-fetch", calls, timeout=600)
+        assert second.returncode == 0, said(second)
+        text = json.dumps(answer(second.stdout, "MCP_LIVE_RESULT")["calls"][0]["answer"])
+        assert "Example Domain" in text, text[:2000]
+    finally:
+        started.close()
+        started.started = False
+    print("mcp-targets: web-fetch with nothing released was refused and the refusal logged with its command; "
+          "mcp allow --allow-host example.com:443 opened it for the running server")
+
+
+# --- an address released because its name is (address-by-name-live) --------------------------------------------------
+
+CDN_NAME = os.environ.get("SAI_LIVE_CDN_NAME") or "www.google.com"
+
+
+def serves(name, address, timeout=10):
+    """ADDRESS answers TLS with a certificate this host trusts for NAME (checked from the host, before the sandbox)."""
+    import socket as socket_
+    import ssl
+    try:
+        with socket_.create_connection((address, 443), timeout=timeout) as raw, \
+                ssl.create_default_context().wrap_socket(raw, server_hostname=name):
+            return True
+    except (OSError, ssl.SSLError):
+        return False
+
+
+def cdn_addresses(name):
+    """(first, second): an IPv4 address this host's resolver gives NAME, and another address that serves NAME with a
+    valid certificate but is not among that answer - next to the first (its /24), as a CDN's other front ends are;
+    SAI_LIVE_CDN_OTHER names one instead. Skipped when none is found."""
+    import ipaddress
+    import socket as socket_
+    answer = sorted({row[4][0] for row in socket_.getaddrinfo(name, 443, socket_.AF_INET, socket_.SOCK_STREAM)})
+    if not answer:
+        pytest.skip(f"{name} does not resolve here")
+    first = answer[0]
+    given = os.environ.get("SAI_LIVE_CDN_OTHER")
+    candidates = [given] if given else [str(ipaddress.ip_address(first) + step) for step in (1, -1, 2, -2, 3, -3, 4)]
+    for other in candidates:
+        if other not in answer and serves(name, other):
+            return first, other
+    pytest.skip(f"no second address of {name} next to {first} serves it (set SAI_LIVE_CDN_OTHER)")
+
+
+def test_live_a_released_name_covers_its_cdn_addresses_with_one_answer(request, backend, sessions, tmp_path):
+    """address-by-name-live (docs/design/address-by-name.md) on a real machine: a CDN name that is not released, a
+    connection to one of its addresses asks - the question offers the NAME, proven by its certificate on this
+    connection; `sandbox-ai approvals allow ID --name --scope run` answers it, the connection gets its answer. A
+    second address of that name, which nobody released nor the host's lookup pinned, then passes without a question:
+    by name, its certificate checked by the proxy, listed under net show's by_name and in the connection log. Proves
+    what no fake can: a real CDN's front ends and certificates, the firewall opening an address for a name, the
+    launcher pinning the name for the run."""
+    first, second = cdn_addresses(CDN_NAME)
+    env = environment(tmp_path)
+    started = session(sessions, request, backend, tmp_path, env=env, options=["--ask", "on", *SLEEP])
+    fetch = f"curl -sS -o /dev/null -w '%{{http_code}}' --max-time 90 --resolve {CDN_NAME}:443:{{address}} " \
+            f"https://{CDN_NAME}/"
+    try:
+        started.start(timeout=900)
+        results = {}
+        asking = threading.Thread(target=lambda: results.update(first=started.shell(fetch.format(address=first),
+                                                                                   timeout=200)))
+        asking.start()
+        deadline, question = time.monotonic() + 90, None
+        while time.monotonic() < deadline and question is None:
+            listed = json.loads(sai(env, "approvals", "list", "--json").stdout or "[]")
+            question = next((q for q in listed if q.get("kind") == "connect" and
+                             (q.get("name_offer") or {}).get("name") == CDN_NAME), None)
+            time.sleep(1)
+        assert question is not None, "no connection question offering the name"
+        assert question["name_offer"]["proof"] == "certificate"
+        allowed = sai(env, "approvals", "allow", question["id"], "--name", "--scope", "run", timeout=120)
+        assert allowed.returncode == 0 and "every other address of it passes" in allowed.stdout, said(allowed)
+        asking.join(200)
+        assert results["first"].returncode == 0 and results["first"].stdout.strip()[:1] in "23", said(results["first"])
+        before = {q["id"] for q in json.loads(sai(env, "approvals", "list", "--state", "all", "--json").stdout or "[]")}
+        again = started.shell(fetch.format(address=second), timeout=200)
+        assert again.returncode == 0 and again.stdout.strip()[:1] in "23", said(again)
+        after = {q["id"] for q in json.loads(sai(env, "approvals", "list", "--state", "all", "--json").stdout or "[]")}
+        assert after == before, "the second address of the name asked again"
+        shown = json.loads(sai(env, "net", "show", started.name, "--json").stdout or "{}")
+        assert any(entry["address"] == second and CDN_NAME in entry["names"] for entry in shown.get("by_name") or []), \
+            shown.get("by_name")
+    finally:
+        started.close()
+    print(f"address-by-name: {CDN_NAME} allowed as a name once; {second} (not pinned) then passed by name, unasked")
+
+
 # --- signed updates from the real GitHub (update-live) --------------------------------------------------------------
 
 GITHUB_RELEASES = "https://api.github.com/repos/c0decave/sandbox-ai/releases/latest"
@@ -1132,6 +1373,40 @@ def test_live_the_apps_new_bridge_between_two_real_sessions(request, backend, tm
     assert "made by the app" in inbox["text"], inbox
     revoked = sai(env, "bridge", "revoke", result["id"])
     assert revoked.returncode == 0, said(revoked)
+
+
+# --- operator mode: one window for one real session (operator-mode, 2026-11-25) ------------------------------------
+
+def test_live_the_operator_window_of_a_real_session(request, backend, tmp_path, sessions):
+    """The app's operator window of a real session, offscreen (tests/live_operator_app_driver.py): opened from
+    Sessions, its agents read (the live-agents API when this sandbox-ai has it, else the stand-in, saying so), what it
+    may reach read for real in its Network pane, an agent its image does not hold refused into this sandbox with the
+    restart offered (declined: nothing changes), and - with the API and a team image - another agent added live and
+    listed; its kill switch cuts the internet of this sandbox (net show says so) and lifts it again. Needs a Python
+    with PySide6 (SANDBOX_AI_APP_PYTHON, else this one)."""
+    python = app_python()
+    if python is None:
+        pytest.skip("needs a Python with PySide6 for the app (SANDBOX_AI_APP_PYTHON, or pip install "
+                    "PySide6-Essentials)")
+    started = session(sessions, request, backend, tmp_path, options=["--offline", *SLEEP])
+    started.start()
+    driver = subprocess.run([python, "-I", str(ROOT / "tests" / "live_operator_app_driver.py"), str(ROOT),
+                             started.name], capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL,
+                            env={**started.env, "QT_QPA_PLATFORM": "offscreen", "SANDBOX_AI_HOME": str(ROOT)})
+    result = answer(driver.stdout, "APP_RESULT") if "APP_RESULT " in driver.stdout else None
+    assert result and not result.get("problem"), said(driver)
+    assert result["opened"] and ("lead", "codex") in [tuple(a) for a in result["agents"]], result
+    assert result["source"] in ("api", "stand-in"), result
+    offered = result["offered"]
+    assert offered["agent"] and any("team image" in text for text in offered["asked"]), result
+    listed = started.sai("list", "--json")
+    entry = next(e for e in json.loads(listed.stdout) if e["name"] == started.name)
+    assert offered["agent"] not in (entry.get("companions") or []), "a declined restart added nothing"
+    assert entry["state"] == "running", "the session runs on after its window closed"
+    if result["added"] is not None:
+        agents = json.loads(started.sai("agents", "list", started.name, "--json").stdout)["agents"]
+        assert any(a["agent"] == result["added"] and a["kind"] == "companion" for a in agents), (result, agents)
+    assert result["cut"] is True and result["lifted"] is True, result
 
 
 # --- remote MCP on a real host of sandbox-ai hosts (optional) --------------------------------------------------------
@@ -2026,6 +2301,48 @@ def test_live_burp_host_mode(tmp_path):
         sai(env, "mcp", "stop", "burp", timeout=300)
 
 
+def test_live_x64dbg_endpoint(tmp_path):
+    """x64dbg with the plugin of the signed image in your Windows VM (SAI_LIVE_X64DBG_URL, its token in
+    SAI_LIVE_X64DBG_TOKEN_FILE; scripts/live_check.sh --only x64dbg-live): mcp add x64dbg writes the plugin files and
+    checks the endpoint, mcp endpoint x64dbg check names the plugin and its 80 tools, and through the server's real
+    relay (mcp_http.py --lan, the token as its Bearer token) initialize, tools/list and the read-only GetDebugState
+    answer; the token is in no log line."""
+    url, token_file = os.environ.get("SAI_LIVE_X64DBG_URL"), os.environ.get("SAI_LIVE_X64DBG_TOKEN_FILE")
+    if not url or not token_file:
+        pytest.skip("give scripts/live_check.sh --only x64dbg-live --x64dbg-url URL --x64dbg-token-file FILE")
+    token = Path(token_file).read_text().strip()
+    env = environment(tmp_path)
+    stored = sai({**env, "SAI_LIVE_X64DBG_KEY": token}, "secrets", "set", "X64DBG_TOKEN", "--from-env",
+                 "SAI_LIVE_X64DBG_KEY")
+    assert stored.returncode == 0, "the check's own secret store took no token"
+    added = sai(env, "mcp", "add", "x64dbg", "--endpoint", url, timeout=1800)
+    if added.returncode != 0 and "no digest for it yet" in added.stderr:
+        pytest.skip("the signed catalog has no image of x64dbg yet (published with the next signed catalog)")
+    assert added.returncode == 0, said(added)
+    text = " ".join((added.stdout + added.stderr).split())
+    assert "x64dbg-MCP-Server.dp64" in text and "SHA-256" in text, text
+    checked = sai(env, "mcp", "endpoint", "x64dbg", "check", "--json")
+    found = json.loads(checked.stdout)
+    if not found.get("ok"):
+        pytest.skip(f"the plugin does not answer at {url}: {found.get('error')} - start x64dbg with the plugin in "
+                    "your VM (sandbox-ai mcp endpoint x64dbg files shows the steps), then run x64dbg-live again")
+    print(f"x64dbg-live: {found['server']}, {len(found['tools'])} tools, MCP {found.get('protocol')}")
+    started = sai(env, "mcp", "start", "x64dbg", timeout=300)
+    try:
+        assert started.returncode == 0, said(started)
+        answers = burp_session(env, "x64dbg", [("GetDebugState", {})])
+        names = {tool["name"] for tool in answers[1]["result"]["tools"]}
+        assert {"GetDebugState", "ReadMemory", "ExecuteDebuggerCommand"} <= names and len(names) == 80, sorted(names)
+        result = answers[2]["result"]
+        assert not result.get("isError"), result
+        assert "isDebugging" in result["content"][0]["text"]
+    finally:
+        sai(env, "mcp", "stop", "x64dbg", timeout=300)
+        logs = "".join(path.read_text(errors="replace") for path in
+                       (Path(env["XDG_STATE_HOME"]) / "sandbox-ai").rglob("*.log"))
+        assert token not in logs, "the token reached a log line"
+
+
 def test_live_burp_container_mode(tmp_path):
     """Your Burp jar (SAI_LIVE_BURP_JAR, --burp-jar) headless in the server's container: the terms accepted, a
     Professional licence (SAI_LIVE_BURP_LICENSE_FILE) typed in the container only and activated online once, the
@@ -2060,3 +2377,445 @@ def test_live_burp_container_mode(tmp_path):
             assert licence not in logs, "the licence key reached a log line"
         print("burp-live container mode: Burp's last lines:",
               " | ".join([line for line in logs.splitlines() if "burp-mcp:" in line][-6:]))
+
+
+# --- agents and teams added while a session runs (sandbox-ai agents, team from-session; the user, 2026-11-25) -------
+
+COMPANION = r'''
+import json, os, subprocess, sys
+pane = subprocess.run(["tmux", "display-message", "-p", "-t", "=agent-claude:", "#{pane_pid}"], capture_output=True,
+                      text=True).stdout.strip()
+found = {"pane": pane}
+if pane.isdigit():
+    environ = open(f"/proc/{pane}/environ", "rb").read().split(b"\0")
+    found["proxy"] = any(item.startswith(b"HTTPS_PROXY=") for item in environ)
+    found["proxy_same"] = os.environ.get("HTTPS_PROXY", "").encode() in [i.split(b"=", 1)[1] for i in environ
+                                                                          if i.startswith(b"HTTPS_PROXY=")]
+    found["net_same"] = os.readlink(f"/proc/{pane}/ns/net") == os.readlink("/proc/self/ns/net")
+    status = dict(line.split(":", 1) for line in open(f"/proc/{pane}/status").read().splitlines() if ":" in line)
+    found["nnp"], found["seccomp"] = status["NoNewPrivs"].strip(), status["Seccomp"].strip()
+print("COMPANION " + json.dumps(found))
+'''
+
+
+def test_live_a_companion_joins_a_running_session_under_its_rules(request, backend, tmp_path, sessions):
+    """A Codex session in the team image (--with opencode: the image holds Claude Code, Codex and OpenCode); Claude
+    Code added while it runs joins in a tmux session of its own, confined as the lead (the add's own check from
+    inside), with the run's proxy and network: a host the run does not allow is refused there too."""
+    if backend != "podman":
+        pytest.skip("a companion joins a running sandbox with Podman only")
+    started = session(sessions, request, backend, tmp_path, options=["--with", "opencode", *SLEEP])
+    started.start(timeout=1800)
+    added = started.sai("agents", "add", started.name, "claude", "--json", timeout=300)
+    result = json.loads(added.stdout or "{}")
+    assert added.returncode == 0 and result.get("added") == "live", said(added)
+    checks = result["verified"]["checks"]
+    assert result["verified"]["ok"] and checks["no_new_privs"] == "1" and checks["seccomp"] == "2", result
+    assert checks["namespaces"] == "same" and checks["capabilities"] == "none", result
+    seen = answer(started.python(COMPANION).stdout, "COMPANION")
+    assert seen["pane"].isdigit() and seen["proxy"] and seen["proxy_same"] and seen["net_same"], seen
+    assert (seen["nnp"], seen["seccomp"]) == ("1", "2"), seen
+    probe = started.python(REACH, timeout=120)
+    assert "REACH refused" in probe.stdout, "example.org is not allowed for the run: " + said(probe)
+    listed = json.loads(started.sai("agents", "list", started.name, "--json").stdout)
+    assert any(row["agent"] == "claude" and row["state"] == "running" for row in listed["agents"]), listed
+    removed = started.sai("agents", "remove", started.name, "claude", "--json")
+    assert removed.returncode == 0 and json.loads(removed.stdout)["removed"] == "live", said(removed)
+    assert "agent-claude" not in started.shell("tmux ls").stdout
+
+
+BOARD = r'''
+import json, socket, sys
+path = sys.argv[1]
+def call(method, params, ident):
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(60)
+        client.connect(path)
+        stream = client.makefile("rwb")
+        for message in ({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+                        {"jsonrpc": "2.0", "id": ident, "method": method, "params": params}):
+            stream.write((json.dumps(message) + "\n").encode()); stream.flush()
+            reply = json.loads(stream.readline())
+        return reply
+reply = call("tools/call", {"name": "board", "arguments": {}}, 2)
+print("BOARD " + reply["result"]["content"][0]["text"].replace("\n", " "))
+'''
+
+
+def test_live_a_running_session_becomes_a_team_and_members_come_and_go(request, backend, tmp_path, sessions):
+    """from-session on a running Codex session: its board answers from inside the lead's sandbox; a member added
+    is on the board at once and gets a task; removed, it is stopped, refused and its task closed by sandbox-ai."""
+    if backend != "podman":
+        pytest.skip("the team's board runs with Podman")
+    started = session(sessions, request, backend, tmp_path, options=SLEEP)
+    started.start()
+    team = "t" + started.name[3:]
+    made = started.sai("team", "from-session", started.name, "--name", team, "--json", timeout=900)
+    assert made.returncode == 0 and json.loads(made.stdout)["board"] == f"team-{team}", said(made)
+    try:
+        board = answer(started.python(BOARD, f"/run/sandbox-mcp/team-{team}/server.sock").stdout, "BOARD")
+        assert board["members"] == ["codex"], board
+        joined = started.sai("team", "add-member", team, "claude", "--no-login-question", "--json", timeout=1800)
+        assert joined.returncode == 0 and json.loads(joined.stdout)["started"], said(joined)
+        board = answer(started.python(BOARD, f"/run/sandbox-mcp/team-{team}/server.sock").stdout, "BOARD")
+        assert board["members"] == ["codex", "claude"], board
+        posted = started.sai("team", "post", team, "claude", "write NOTES.md")
+        assert posted.returncode == 0, said(posted)
+        gone = started.sai("team", "remove-member", team, "claude", "--delete-home", "--json", timeout=600)
+        result = json.loads(gone.stdout or "{}")
+        assert gone.returncode == 0 and result["stopped"] and len(result["closed"]) == 1, said(gone)
+        shown = json.loads(started.sai("team", "show", team, "--json").stdout)
+        assert shown["members"] == ["codex"] and shown["board"]["tasks"][-1]["state"] == "done", shown
+    finally:
+        started.sai("team", "delete", team, "--yes", timeout=600)
+    assert started.name in started.sai("list").stdout, "the session the team was made of is kept"
+
+
+# --- derived-starts-live: a member is held as its lead (docs/reviews/multi-agent-2026-11-28/check-2-code.md) ----------
+
+HELD = "cat /work/SECRET.txt; echo; if touch /work/written-by-$$ 2>/dev/null; then echo WRITABLE; else echo READONLY; fi"
+
+
+def test_live_a_member_of_a_team_made_of_a_session_is_held_as_its_lead(request, backend, tmp_path, sessions):
+    """Finding 1, live: a session started with --workspace-ro and --hide SECRET.txt becomes a team's lead; the member
+    added (claude) gets /work read-only and SECRET.txt empty, as the lead has them. (team from-session gives members
+    the lead's --mode and VPN only: until that is fixed, this check fails.)"""
+    if backend != "podman":
+        pytest.skip("the team's board runs with Podman")
+    work = tmp_path / "w"
+    work.mkdir()
+    (work / "SECRET.txt").write_text("not for the agents\n")
+    started = session(sessions, request, backend, tmp_path, options=["--workspace-ro", "--hide", "SECRET.txt", *SLEEP],
+                      work=work)
+    started.start()
+    lead = started.shell(HELD)
+    assert "not for the agents" not in lead.stdout and "READONLY" in lead.stdout, said(lead)
+    team = "d" + started.name[3:]
+    made = started.sai("team", "from-session", started.name, "--name", team, "--json", timeout=900)
+    assert made.returncode == 0, said(made)
+    try:
+        joined = started.sai("team", "add-member", team, "claude", "--no-login-question", "--json", timeout=1800)
+        assert joined.returncode == 0 and json.loads(joined.stdout)["started"], said(joined)
+        member = started.sai("shell", f"{team}-claude", "-n", "--", "sh", "-c", HELD)
+        assert member.returncode == 0, said(member)
+        assert "not for the agents" not in member.stdout, "the member reads what --hide keeps from the lead"
+        assert "READONLY" in member.stdout, "the member writes the workspace the lead has read-only"
+    finally:
+        started.sai("team", "delete", team, "--yes", timeout=600)
+
+
+# --- releases-live: what the human released holds as answered, in a real sandbox (the user, 2026-11-27) -------------
+
+RELEASE_PROBE = r'''
+import json, socket, ssl, sys
+found = {}
+for target in sys.argv[1:]:
+    if target.startswith("name:"):
+        try:
+            found[target] = sorted({info[4][0] for info in socket.getaddrinfo(target[5:], 443, type=socket.SOCK_STREAM)})
+        except OSError as exc:
+            found[target] = []
+        continue
+    host, port = target.rsplit(":", 1)
+    host, port = host.strip("[]"), int(port)
+    try:
+        with socket.create_connection((host, port), timeout=120) as raw:
+            if port == 443:
+                context = ssl.create_default_context()
+                context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+                with context.wrap_socket(raw, server_hostname="example.org"):
+                    found[target] = "open"
+            else:
+                raw.sendall(b"HEAD / HTTP/1.0\r\nHost: example.org\r\n\r\n")
+                found[target] = "open" if raw.recv(64) else "refused"
+    except (OSError, ssl.SSLError):
+        found[target] = "refused"
+print("PROBE " + json.dumps(found))
+'''
+
+
+def host_addresses(name):
+    """(IPv4, IPv6) addresses of NAME as this machine resolves it."""
+    import socket
+    found = sorted({info[4][0] for info in socket.getaddrinfo(name, 443, type=socket.SOCK_STREAM)})
+    return [a for a in found if ":" not in a], [a for a in found if ":" in a]
+
+
+def target(address, port):
+    return f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
+
+
+def test_live_releases_hold_as_answered(request, backend, tmp_path, sessions):
+    """Each way to release, probed from INSIDE a real sandbox (the real firewall, proxy and DNS): before (refused),
+    after (open), another port and the name's other address (still refused), after taking it back (refused again),
+    and after a stop and a resume of the same session (a new run: what was allowed for the run is asked again, what
+    was kept is open). The table at the end is the matrix of docs/reviews/released-holds-2026-11-27.md on this
+    machine. Needs the internet (example.org, example.net, example.com)."""
+    try:
+        org4, org6 = host_addresses("example.org")
+        net4, _ = host_addresses("example.net")
+    except OSError as exc:
+        pytest.skip(f"example.org / example.net do not resolve on this machine ({exc})")
+    if not org4 or not net4:
+        pytest.skip("example.org or example.net has no IPv4 address here")
+    a, a80 = target(org4[0], 443), target(org4[0], 80)
+    started = session(sessions, request, backend, tmp_path, options=["--ask-timeout", "20", *SLEEP])
+    started.start()
+    run = next(e["run"] for e in json.loads(started.sai("list", "--json").stdout) if e["name"] == started.name)
+    rows = []
+
+    def probe(*targets, reply=None, scope="run"):
+        """PROBE's answer for TARGETS from inside; REPLY (allow|deny): the first new question of the run is answered
+        so while the probe waits. (result, the question's id or None)."""
+        seen = {e["id"] for e in json.loads(started.sai("approvals", "list", "--state", "all", "--json").stdout)}
+        result = {}
+        thread = threading.Thread(target=lambda: result.update(done=started.python(RELEASE_PROBE, *targets,
+                                                                                   timeout=300)), daemon=True)
+        thread.start()
+        asked = None
+        deadline = time.monotonic() + 60
+        while (thread.is_alive() or reply) and time.monotonic() < deadline:  # (a lookup is refused at once)
+            entries = [e for e in json.loads(started.sai("approvals", "list", "--state", "all", "--json").stdout)
+                       if e["run"] == run and e["id"] not in seen]
+            if entries:
+                asked = entries[-1]["id"]
+                if reply:
+                    done = started.sai("approvals", reply, asked, "--scope", scope)
+                    assert done.returncode == 0, said(done)
+                break
+            time.sleep(1)
+        thread.join(300)
+        return answer(result["done"].stdout, "PROBE"), asked
+
+    def row(release, cell, got, want):
+        rows.append((release, cell, got, want))
+
+    before, asked = probe(a)
+    row("nothing", a, before[a], "refused")
+    assert before[a] == "refused" and asked, "not refused (or not asked) before anything was released"
+    # net allow --allow-tcp: exactly that address and port, until revoked.
+    assert started.sai("net", "allow", started.name, "--allow-tcp", a).returncode == 0
+    found, _ = probe(a, a80, *([target(org6[0], 443)] if org6 else []))
+    row("net allow --allow-tcp", a, found[a], "open")
+    row("net allow --allow-tcp", a80 + " (another port)", found[a80], "refused")
+    if org6:
+        row("net allow --allow-tcp", target(org6[0], 443) + " (the name's IPv6)", found[target(org6[0], 443)],
+            "refused")
+    assert started.sai("net", "revoke", started.name, "--allow-tcp", a).returncode == 0
+    found, asked = probe(a)
+    row("net revoke --allow-tcp", a, found[a], "refused")
+    # A connection question answered once, then for the run, then denied for the run.
+    found, asked = probe(a, reply="allow", scope="once")
+    row("approval once", a, found[a], "open")
+    found, again = probe(a)
+    row("approval once", a + " (next connection)", "asked again" if again else found[a], "asked again")
+    found, asked = probe(a, reply="allow", scope="run")
+    row("approval for the run", a, found[a], "open")
+    found, again = probe(a, a80)
+    # (a question of this probe would be the one for the other port)
+    asked_a = again and a in started.sai("approvals", "show", again).stdout
+    row("approval for the run", a + " (next connection)", "open, asked" if asked_a else found[a] + ", not asked",
+        "open, not asked")
+    row("approval for the run", a80 + " (another port)", found[a80], "refused")
+    assert started.sai("approvals", "deny", asked, "--scope", "run").returncode == 0
+    found, again = probe(a)
+    row("approvals deny (run)", a, found[a] + (", asked" if again else ", not asked"), "refused, not asked")
+    # A lookup question: the name pinned, its addresses open on HTTPS.
+    found, asked = probe("name:example.net", reply="allow", scope="run")
+    found, _ = probe("name:example.net", target(net4[0], 443))
+    resolved = found["name:example.net"]
+    row("lookup approval for the run", "example.net resolves",
+        "its addresses" if set(net4) <= set(resolved) else ",".join(resolved) or "no", "its addresses")
+    row("lookup approval for the run", target(net4[0], 443), found[target(net4[0], 443)], "open")
+    # Kept vs for the run, across a stop and a resume of the same session.
+    assert started.sai("net", "allow", started.name, "--allow-host", "example.com", "--keep").returncode == 0
+    com4, _ = host_addresses("example.com")
+    stopped = started.sai("stop", started.name, "--no-keep", timeout=240)
+    assert stopped.returncode == 0, said(stopped)
+    resumed = started.sai("resume", started.name, timeout=300)
+    assert resumed.returncode == 0, said(resumed)
+    run = next(e["run"] for e in json.loads(started.sai("list", "--json").stdout) if e["name"] == started.name)
+    found, again = probe(target(com4[0], 443))
+    row("net allow --keep, after stop + resume", target(com4[0], 443), found[target(com4[0], 443)], "open")
+    found, again = probe(target(net4[0], 443))
+    row("lookup approval for the run, after stop + resume", target(net4[0], 443),
+        found[target(net4[0], 443)] + (", asked again" if again else ""), "refused, asked again")
+    width = max(len(r[0]) for r in rows)
+    print("\nreleases-live:")
+    print(f"  {'RELEASE'.ljust(width)}  {'PROBE':40}  {'GOT':24}  WANTED")
+    for release, cell, got, want in rows:
+        print(f"  {release.ljust(width)}  {cell:40}  {str(got):24}  {want}")
+    wrong = [r for r in rows if not str(r[2]).startswith(r[3])]
+    assert not wrong, f"cells that differ from what was answered: {wrong}"
+
+
+def why_of(env, name, timeout=120):
+    """`sandbox-ai why NAME --json` once its start no longer runs (at most TIMEOUT seconds)."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        found = json.loads(sai(env, "why", name, "--json").stdout or "{}")
+        if found.get("ended_by") or "without its supervisor" in str(found.get("evidence")):
+            return found
+        time.sleep(2)
+    raise AssertionError(f"{name} did not end: {found}")
+
+
+def test_live_why_a_sandbox_ended(request, backend, sessions, tmp_path):
+    """why-ended-live: what no fake proves - the causes `sandbox-ai why` names, on a real machine with rootless Podman.
+    (1) pasta of a running sandbox killed: the supervisor finds it by the sandbox's network namespace, says at once
+    that it ended, and the run's end (its agent ended from inside afterwards) is network-helper-gone; (2) its pod
+    removed from outside (podman pod rm -f): pod-gone; (3) its supervisor sent SIGHUP: its last words in the start's
+    folder (the signal, its parent, systemctl's answers) and a signal or user-session cause; (4) its supervisor killed
+    with SIGKILL: nothing written - why says no end was recorded, its supervisor ended without a word."""
+    if backend != "podman":
+        pytest.skip("pasta, a pod and conmon are Podman's")
+    import signal as signals
+    env = environment(tmp_path)
+    state = Path(env.get("XDG_STATE_HOME") or Path(env["HOME"]) / ".local/state") / "sandbox-ai" / "sessions"
+    results = {}
+    # (1) the network helper
+    one = session(sessions, request, backend, tmp_path / "1", env=env, options=SLEEP)
+    one.start(timeout=900)
+    time.sleep(8)  # (the supervisor's watch finds pasta within a few seconds)
+    data = json.loads((state / one.name / "session.json").read_text())
+    pastas = [int(p) for p in os.listdir("/proc") if p.isdigit() and Path(f"/proc/{p}/comm").exists()
+              and Path(f"/proc/{p}/comm").read_text().strip() in ("pasta", "pasta.avx2")]
+    infra_id = subprocess.run(["podman", "pod", "inspect", data["pod"], "--format", "{{.InfraContainerID}}"],
+                              capture_output=True, text=True).stdout.strip()
+    infra = int(subprocess.run(["podman", "inspect", infra_id, "--format", "{{.State.Pid}}"], capture_output=True,
+                               text=True).stdout.strip() or 0)
+    netns = os.readlink(f"/proc/{infra}/ns/net")
+    helper = next(p for p in pastas if any(os.readlink(f"/proc/{p}/fd/{fd}") == netns
+                                           for fd in os.listdir(f"/proc/{p}/fd")
+                                           if os.path.islink(f"/proc/{p}/fd/{fd}")))
+    os.kill(helper, signals.SIGTERM)
+    time.sleep(6)
+    one.shell("kill -TERM 1", timeout=60)  # its agent's end, after the network went
+    results["helper"] = why_of(env, one.name)
+    assert results["helper"]["ended_by"] == "network-helper-gone", results["helper"]
+    assert f"its network helper pasta (PID {helper})" in results["helper"]["evidence"]
+    # (2) the pod removed from outside
+    two = session(sessions, request, backend, tmp_path / "2", env=env, options=SLEEP)
+    two.start(timeout=900)
+    pod = json.loads((state / two.name / "session.json").read_text())["pod"]
+    subprocess.run(["podman", "pod", "rm", "--force", "--time", "0", pod], capture_output=True, timeout=120)
+    results["pod"] = why_of(env, two.name)
+    assert results["pod"]["ended_by"] == "pod-gone", results["pod"]
+    # (3) the supervisor signalled
+    three = session(sessions, request, backend, tmp_path / "3", env=env, options=SLEEP)
+    three.start(timeout=900)
+    supervisor = json.loads((state / three.name / "session.json").read_text())["pid"]
+    os.kill(supervisor, signals.SIGHUP)
+    results["signal"] = why_of(env, three.name)
+    assert results["signal"]["ended_by"] in ("signal", "user-session-ended"), results["signal"]
+    words = json.loads((state / three.name / "last-words.json").read_text())
+    assert words["signal"] == "SIGHUP" and words["parent"]["pid"]
+    # (4) the supervisor killed without a word
+    four = session(sessions, request, backend, tmp_path / "4", env=env, options=SLEEP)
+    four.start(timeout=900)
+    supervisor = json.loads((state / four.name / "session.json").read_text())["pid"]
+    os.kill(supervisor, signals.SIGKILL)
+    results["kill"] = why_of(env, four.name)
+    assert "no end was recorded" in results["kill"]["evidence"] and \
+        f"its supervisor (PID {supervisor}) ended without a word" in results["kill"]["evidence"], results["kill"]
+    print("why-ended: " + "; ".join(f"{key}: {value.get('ended_by')} - {value.get('evidence')}"
+                                    for key, value in results.items()))
+
+
+# --- several agents (docs/reviews/multi-agent-2026-11-28/check-1-matrix.md) ------------------------------------------
+
+def podman_names(fragment):
+    found = subprocess.run(["podman", "ps", "--format", "{{.Names}}"], capture_output=True, text=True, timeout=60)
+    return [name for name in found.stdout.split() if fragment in name]
+
+
+def test_live_several_agents(request, backend, sessions, tmp_path):
+    """several-agents-live: what no fake proves of several agents, with rootless Podman. (1) claude --hide .env
+    --helper codex: the helper's sandbox works on the same /work - its /work/.env must be the empty file the lead's
+    is (check-1 finding 1: the helper's start is given no --hide); (2) a companion added while the start runs (codex
+    into claude's team image) runs in its own tmux window and `agents list` says so; one added with a restart
+    (agents add --restart: hermes) is in the session afterwards (what the app's "restarted with it" promises);
+    (3) team from-session, then team add-member codex: the member's /work/.env is hidden as the lead's (finding 3)."""
+    if backend != "podman":
+        pytest.skip("a helper's, a companion's and a member's sandboxes are Podman's here")
+    env = environment(tmp_path)
+    work = tmp_path / "w"
+    work.mkdir()
+    (work / ".env").write_text("SECRET=hidden-from-the-agents\n")
+    results = {}
+    # (1) the helper and the lead's --hide
+    lead = session(sessions, request, backend, tmp_path / "1", agent="claude", env=env, work=work,
+                   options=["--hide", ".env", "--helper", "codex"])
+    lead.start(timeout=1200)
+    results["lead"] = lead.shell("cat /work/.env; echo end").stdout
+    helpers = podman_names("agent-mcp-helper-codex")
+    assert helpers, "the helper's sandbox runs"
+    seen = subprocess.run(["podman", "exec", helpers[0], "cat", "/work/.env"], capture_output=True, text=True,
+                          timeout=60)
+    results["helper"] = seen.stdout
+    # (2) a companion live, another with a restart
+    two = session(sessions, request, backend, tmp_path / "2", agent="claude", env=env, options=["--with", "codex"])
+    two.start(timeout=1200)
+    added = json.loads(two.sai("agents", "add", two.name, "opencode", "--json", timeout=600).stdout or "{}")
+    listed = json.loads(two.sai("agents", "list", two.name, "--json").stdout or "{}")
+    results["live"] = [(row["agent"], row["kind"], row["state"]) for row in listed.get("agents", [])]
+    restarted = json.loads(two.sai("agents", "add", two.name, "hermes", "--restart", "--json", timeout=1800).stdout
+                           or "{}")
+    listed = json.loads(two.sai("agents", "list", two.name, "--json").stdout or "{}")
+    results["restart"] = [(row["agent"], row["kind"], row["how"]) for row in listed.get("agents", [])]
+    # (3) a team made of the lead, a member added: its /work/.env
+    made = json.loads(lead.sai("team", "from-session", lead.name, "--json", timeout=600).stdout or "{}")
+    member = json.loads(lead.sai("team", "add-member", made.get("team") or lead.name, "codex", "--no-login-question",
+                                 "--json", timeout=1200).stdout or "{}")
+    members = podman_names(member.get("session") or "-codex")
+    results["member"] = subprocess.run(["podman", "exec", members[0], "cat", "/work/.env"], capture_output=True,
+                                       text=True, timeout=60).stdout if members else None
+    if made.get("team"):
+        lead.sai("team", "stop", made["team"], timeout=600)
+    print("several-agents: " + json.dumps(results))
+    assert "SECRET" not in results["lead"], results
+    assert added.get("ok") and ("opencode", "companion", "running") in results["live"], (added, results)
+    assert restarted.get("ok") and any(agent == "hermes" for agent, *_ in results["restart"]), (restarted, results)
+    assert "SECRET" not in results["helper"], f"finding 1: the helper reads the lead's hidden file: {results}"
+    assert results["member"] is not None and "SECRET" not in results["member"], f"finding 3: {results}"
+
+
+def test_live_active_board(request, backend, sessions, tmp_path):
+    """active-board-live: what runs for a session, as `sandbox-ai session parts NAME --json` reports it with rootless
+    Podman (the user, 2026-11-28: Cairn ran at 127.0.0.1:8000 in the session's browser and nothing showed it). A
+    session started with --cairn and the browser: its components name the agent's container, the proxy, Cairn (port
+    8000) and the browser - each running, each named by its option -, and nothing that runs is unnamed; a container
+    put into its pod from outside (no option names it) is listed with "expected": false; the text output says the
+    same ("Runs for it now:")."""
+    if backend != "podman":
+        pytest.skip("a pod's containers are Podman's")
+    for image in ("localhost/sandbox-ai-cairn:latest", "localhost/sandbox-ai-browser:latest"):
+        if subprocess.run(["podman", "image", "exists", image], capture_output=True, timeout=60).returncode != 0:
+            pytest.skip(f"{image} is missing: sandbox-ai build cairn, sandbox-ai build browser")
+    one = session(sessions, request, backend, tmp_path, options=["--cairn", "--browser=chromium", *SLEEP])
+    one.start(timeout=900)
+    done = one.sai("session", "parts", one.name, "--json", timeout=120)
+    assert done.returncode == 0, said(done)
+    data = json.loads(done.stdout)
+    found = {(item["kind"], item["name"]): item for item in data["components"]}
+    for key in (("cairn", "Cairn"), ("browser", "chromium")):
+        assert found[key]["state"] == "running" and found[key]["option"] and found[key]["expected"], found
+    assert found[("cairn", "Cairn")]["detail"]["port"] == "8000"
+    assert found[("agent", "codex")]["state"] == "running" and ("proxy", "proxy") in found
+    assert all(item["expected"] for item in data["components"]), data["components"]
+    pod = json.loads(one.sai("list", "--json").stdout or "[]")
+    pod = next((entry.get("pod") for entry in pod if entry.get("name") == one.name), None) or \
+        f"agent-{data['run']}"
+    stranger = f"{pod}-stranger"
+    made = subprocess.run(["podman", "run", "-d", "--rm", "--pod", pod, "--name", stranger,
+                           "localhost/sandbox-ai-browser:latest", "sleep", "600"], capture_output=True, text=True,
+                          timeout=180)
+    try:
+        assert made.returncode == 0, made.stderr
+        data = json.loads(one.sai("session", "parts", one.name, "--json", timeout=120).stdout)
+        odd = {item["name"]: item for item in data["components"]}.get(stranger)
+        assert odd is not None and odd["expected"] is False and odd["kind"] == "container", data["components"]
+        text = one.sai("session", "parts", one.name, timeout=120).stdout
+        assert "Runs for it now:" in text and f"! container {stranger}" in text, text
+    finally:
+        subprocess.run(["podman", "rm", "-f", "-t", "0", stranger], capture_output=True, timeout=120)

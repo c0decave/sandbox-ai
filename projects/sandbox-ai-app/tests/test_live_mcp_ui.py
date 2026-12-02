@@ -57,7 +57,7 @@ def ui(qapp, sai, monkeypatch):
     monkeypatch.setattr(widgets, "SHOWN", [])
     asked = []
 
-    def ask_first(parent, action, title, text, accept, detail=None, details=None):
+    def ask_first(parent, action, title, text, accept, detail=None, details=None, reject=None, keep=None):
         if backend.needs_confirm(action, detail) is None:  # as widgets.ask_first: nothing to confirm
             return True
         asked.append((action, text, accept))
@@ -174,7 +174,7 @@ def test_a_helper_on_a_host_and_the_restart_codex_needs(ui, sai, monkeypatch):
                                              "take an MCP server while it runs\n")
     page.add_mcp()
     assert [action for action, *_ in ui.asked] == ["mcp-attach"]
-    assert any("Not attached: api was started by a version" in text for _, text, _ in widgets.SHOWN)
+    assert any("The MCP server was not attached: api was started by a version" in text for _, text, _ in widgets.SHOWN)
 
 
 def test_the_buttons_say_why_not(ui, sai, monkeypatch):

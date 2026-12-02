@@ -70,7 +70,8 @@ import sys
 import threading
 import time
 
-from .i18n import N_, language, tr
+from . import l10n
+from .i18n import N_, tr
 
 LIMIT = 1 << 30  # bytes per copy
 MAX_ENTRIES = 20_000  # files and folders per copy, entries per listing
@@ -921,7 +922,7 @@ class Root:
         truncated = len(data) > limit
         return FileData(data[:limit], identity, after.st_size, truncated, info.st_mode)
 
-    def write_file(self, relative, data, expected=None, in_place=False, mode=None):
+    def write_file(self, relative, data, expected=None, in_place=False, mode=None, create_only=False):
         """Write DATA as the file RELATIVE: through a temporary file in its folder that is then renamed over it (never
         written through a link or a hard link the agent put there; a write cut short leaves the file as it was). Its
         permission bits stay (no set-user-ID, set-group-ID or sticky bit). EXPECTED (FileData.identity of what was
@@ -929,7 +930,10 @@ class Root:
         is written. Returns the identity of the file written. In a folder you may not write no temporary file can be
         made: NoTemporary; IN_PLACE (after the human said yes) writes the file itself then (_write_in_place). MODE: the
         permission bits of the file as it was read (FileData.mode), which a file no longer there is made with again
-        (without: 0666 less the umask - a private file removed meanwhile came back readable by everyone)."""
+        (without: 0666 less the umask - a private file removed meanwhile came back readable by everyone). CREATE_ONLY: a
+        new file only - one that is there (or appears before the file is placed: the folder may be an agent's) is
+        refused, Refused "already exists", and never replaced (Save as: a look at the name before, then a write that
+        replaced a file put there in between)."""
         parent, name = self._parent(relative)
         if in_place:
             try:
@@ -941,6 +945,8 @@ class Root:
                 now = os.stat(name, dir_fd=parent, follow_symlinks=False)
             except FileNotFoundError:
                 now = None
+            if create_only and now is not None:
+                raise Refused(tr("{name} already exists there.", name=printable(name)))
             if now is not None and stat.S_ISLNK(now.st_mode):
                 raise Refused(tr("{name} is a symbolic link; links are not followed.", name=printable(name)))
             if now is not None and not stat.S_ISREG(now.st_mode):
@@ -1000,7 +1006,7 @@ class Root:
                     if _identity(again) != tuple(expected):
                         raise Changed(tr("{name} changed since it was opened.", name=printable(name)))
                 try:
-                    _place(temporary, name, parent, True, (written.st_dev, written.st_ino))
+                    _place(temporary, name, parent, not create_only, (written.st_dev, written.st_ino))
                 except OSError as exc:
                     if exc.errno != errno.EBUSY:
                         raise
@@ -1189,11 +1195,22 @@ class Root:
         try:
             for child in _names(source, budget):
                 path = f"{shown}/{child}"
-                info = os.stat(child, dir_fd=source, follow_symlinks=False)
+                try:
+                    info = os.stat(child, dir_fd=source, follow_symlinks=False)
+                except FileNotFoundError:  # (removed since it was listed: skipped with a note, as copy_entry does)
+                    result.skipped.append((path, tr("removed while it was copied")))
+                    continue
                 if stat.S_ISLNK(info.st_mode):
                     result.skipped.append((path, tr("symbolic link")))
                 elif stat.S_ISDIR(info.st_mode):
-                    sub = self._open_child_dir(source, child)
+                    try:
+                        sub = self._open_child_dir(source, child)
+                    except FileNotFoundError:
+                        result.skipped.append((path, tr("removed while it was copied")))
+                        continue
+                    except Refused as exc:  # (swapped for a link or a file meanwhile)
+                        result.skipped.append((path, str(exc)))
+                        continue
                     try:
                         if _other_mount(source, sub):
                             result.skipped.append((path, tr(MOUNTED)))
@@ -1205,6 +1222,9 @@ class Root:
                 elif stat.S_ISREG(info.st_mode):
                     try:
                         fd, info = _open_regular(child, source)
+                    except FileNotFoundError:
+                        result.skipped.append((path, tr("removed while it was copied")))
+                        continue
                     except Refused as exc:  # replaced by a link or a FIFO since it was listed
                         result.skipped.append((path, str(exc)))
                         continue
@@ -1283,11 +1303,24 @@ class Root:
         try:
             for child in _names(source, budget):
                 path = f"{shown}/{child}"
-                info = os.stat(child, dir_fd=source, follow_symlinks=False)
+                try:
+                    info = os.stat(child, dir_fd=source, follow_symlinks=False)
+                except FileNotFoundError:  # (removed since it was listed: skipped with a note, as copy_entry does)
+                    result.skipped.append((path, tr("removed while it was copied")))
+                    continue
                 if stat.S_ISLNK(info.st_mode):
                     result.skipped.append((path, tr("symbolic link")))
                 elif stat.S_ISDIR(info.st_mode):
-                    sub = os.open(child, DIRECTORY, dir_fd=source)
+                    try:
+                        sub = os.open(child, DIRECTORY, dir_fd=source)
+                    except FileNotFoundError:
+                        result.skipped.append((path, tr("removed while it was copied")))
+                        continue
+                    except OSError as exc:
+                        if exc.errno not in (errno.ELOOP, errno.ENOTDIR):
+                            raise
+                        result.skipped.append((path, tr("not a regular file")))  # (swapped for a link or a file)
+                        continue
                     try:
                         if _other_mount(source, sub):
                             result.skipped.append((path, tr(MOUNTED)))
@@ -1298,6 +1331,9 @@ class Root:
                 elif stat.S_ISREG(info.st_mode):
                     try:
                         fd, info = _open_regular(child, source)
+                    except FileNotFoundError:
+                        result.skipped.append((path, tr("removed while it was copied")))
+                        continue
                     except Refused as exc:
                         result.skipped.append((path, str(exc)))
                         continue
@@ -1450,6 +1486,9 @@ class Root:
         try:
             self._chown(parent, name, name, uid, gid, recursive,
                         Budget(0, entries, cancelled, TOO_MANY_WALK, progress), result, 0)
+        except (OSError, ValueError) as exc:
+            exc.partial = result  # (what was changed until it stopped: Cancel, too many entries - said, as a delete says)
+            raise
         finally:
             os.close(parent)
         return result
@@ -1694,6 +1733,12 @@ def copy_entry(source, relative, target, target_dir="", overwrite=False, untrust
     return result
 
 
+def _named_at(exc, path):
+    """The OSError EXC of a file or folder inside a folder being copied, naming PATH (below the folder copied: "d/e/f")
+    instead of its own name alone ("Permission denied: 'f'": which f?)."""
+    return type(exc)(exc.errno, exc.strerror, path)
+
+
 def _copy_one(fd, info, target_dir, name, shown, overwrite, untrusted, budget, result, inside=False):
     budget.entry()
     _write_file(fd, target_dir, name, _mode(info, untrusted), overwrite, budget)
@@ -1767,6 +1812,8 @@ def _fill_folder(source, source_fd, target, target_parent, name, shown, overwrit
                 except Refused as exc:  # (swapped for a link or a file meanwhile - never followed: named, as a file)
                     result.skipped.append((path, str(exc)))
                     continue
+                except OSError as exc:  # (one that may not be entered: its path, not its name alone)
+                    raise _named_at(exc, path) from None
                 try:
                     if _other_mount(source_fd, sub):  # (a move keeps its source then: something was skipped)
                         result.skipped.append((path, tr(MOUNTED)))
@@ -1784,6 +1831,8 @@ def _fill_folder(source, source_fd, target, target_parent, name, shown, overwrit
                 except Refused as exc:
                     result.skipped.append((path, str(exc)))
                     continue
+                except OSError as exc:  # (one that may not be read - an agent's subordinate UID owns it: where it is)
+                    raise _named_at(exc, path) from None
                 try:
                     _copy_one(fd, info, target_fd, child, path, overwrite, untrusted, budget, result, inside)
                 finally:
@@ -2196,7 +2245,7 @@ def take_ownership(root, relative, cancelled=None, podman=None, subuid="/etc/sub
                 if time.monotonic() > deadline and not (cancelled and cancelled()) and not _closing:
                     # (its time limit, not Cancel: it said "Cancelled." to someone who had cancelled nothing)
                     raise Cancelled(tr("podman unshare took longer than {seconds} s and was stopped; what it changed "
-                                       "so far stays changed.", seconds=f"{timeout:g}")) from None
+                                       "so far stays changed.", seconds=l10n.general(timeout))) from None
                 raise Cancelled(tr("Cancelled.")) from None
     try:
         summary = json.loads(out.strip().splitlines()[-1])
@@ -2211,23 +2260,19 @@ def take_ownership(root, relative, cancelled=None, podman=None, subuid="/etc/sub
     return result
 
 
-def time_text(seconds, form="%Y-%m-%d %H:%M"):
-    """SECONDS (a file's time) as local time in FORM; a time localtime() cannot take (before or after what the system
-    can say: an agent may set it, touch -d @4611686018427387904 - one such file made its whole folder fail to list)
-    as its number of seconds."""
+def time_text(seconds, exact=False):
+    """SECONDS (a file's time) as local time, as the language writes it (l10n.date_time; EXACT: with its seconds); a
+    time localtime() cannot take (before or after what the system can say: an agent may set it, touch -d
+    @4611686018427387904 - one such file made its whole folder fail to list) as its number of seconds."""
+    text = l10n.date_time(seconds, seconds=exact)
+    if text:
+        return text
     try:
-        return time.strftime(form, time.localtime(seconds))
-    except (OverflowError, OSError, ValueError):
-        return tr("{seconds} s after 1970", seconds=f"{seconds:.0f}")
+        return tr("{seconds} s after 1970", seconds=l10n.number(int(seconds)))
+    except (TypeError, ValueError, OverflowError):
+        return str(seconds)
 
 
 def size_text(size):
-    """1.5 KiB, 1 GiB: binary units, without a needless .0 (German: 1,5 KiB - "1.5" is no decimal there)."""
-    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
-        if size < 1024 or unit == "TiB":
-            if unit == "B":
-                return f"{int(size)} B"
-            text = f"{size:.1f}".rstrip("0").rstrip(".")
-            return f"{text.replace('.', ',') if language() == 'de' else text} {unit}"
-        size /= 1024
-    return str(size)
+    """1.5 KiB, 1 GiB: binary units, without a needless .0 (German, Polish, Finnish: 1,5 KiB - l10n.size)."""
+    return l10n.size(size)

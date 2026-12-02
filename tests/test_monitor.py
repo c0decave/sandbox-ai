@@ -613,8 +613,8 @@ def test_the_idle_warning_suggests_what_fits_the_run():
         "run": (m.Assessor("claude-abc", "web", role="run"), ["stop", "web"],
                 "stop idle run web: 3.2 GiB for 30 min; it is not kept: what runs in it ends for good"),
         "mcp": (m.Assessor("mcp-fetch-1", "fetch", role="mcp", owner="fetch"), None,
-                "an MCP server waits for calls between them: if no running sandbox uses it any more, "
-                "sandbox-ai mcp stop fetch (it ends it for every sandbox that uses it)"),
+                "an MCP server waits between calls: if no running sandbox uses it any more, stop it with "
+                "sandbox-ai mcp stop fetch (that ends it for every sandbox that uses it)"),
         "helper": (m.Assessor("codex-h1", "codex-h1", role="helper", owner="web"), None,
                    "a helper waits for its session's tasks between them: it ends with web (sandbox-ai stop web)"),
     }

@@ -36,6 +36,10 @@ def everything(menu):
     return found
 
 
+def sub_of(groups, title):
+    return next(e[1] for group in groups for e in group if not isinstance(e, str) and e[0] == title)
+
+
 def test_the_right_click_is_grouped_with_lines_between_the_groups(window):  # noqa: F811
     running(window)
     page = window.sandboxes
@@ -45,16 +49,27 @@ def test_the_right_click_is_grouped_with_lines_between_the_groups(window):  # no
     try:
         groups = layout(menu)
         top = [entry if isinstance(entry, str) else entry[0] for group in groups for entry in group]
-        assert len(top) <= 19, top  # (it had 45 lines; 18 and Show on the Board, todos.txt board 8)
-        assert groups[0] == ["Show on the Board", "Attach", "Attach in the app", "Shell", "Browser"], groups[0]
+        # (it had 45 lines; 18, Show on the Board (todos.txt board 8), Security mode, Operator mode (user 2026-11-24),
+        # Agents ▸ (agents and teams while it runs, 2026-11-25), Restart (user 2026-11-30))
+        assert len(top) <= 23, top
+        assert groups[0] == ["Show on the Board", "Operator mode", "Attach", "Attach in the app", "Shell",
+                             "Browser"], groups[0]
+        # (its run: resume, restart (user 2026-11-30), pause, stop, the kill switch and - one entry, a submenu - its
+        # security mode)
         assert [e if isinstance(e, str) else e[0] for e in groups[1]] == [
-            "Resume", "Resume with…", "Pause", "Stop…", "Kill switch"], groups[1]
+            "Resume", "Resume with…", "Restart", "Pause", "Stop…", "Kill switch", "Security mode"], groups[1]
+        assert dict(e for e in groups[1] if not isinstance(e, str))["Security mode"] == [
+            "lax", "low", "medium", "high", "paranoid", "lax and restart", "low and restart", "medium and restart",
+            "high and restart", "paranoid and restart"]
         titles = [e[0] for group in groups[2:] for e in group if not isinstance(e, str)]
-        assert titles == ["Network", "Add…", "Remove…", "Look inside", "Copy, move, export", "Manage"], titles
+        assert titles == ["Network", "Add…", "Remove…", "Agents", "Look inside", "Copy, move, export", "Manage"], titles
+        assert sub_of(groups, "Agents") == ["Add agent…", "Make it a team…", "Add member…", "Remove member…",
+                                                     "Swap agent…"]
         sub = {e[0]: e[1] for group in groups for e in group if not isinstance(e, str)}
         assert sub["Network"] == ["Allow…", "Revoke…", "What it may reach…", "Connection log", "Reload rules"]
         assert sub["Look inside"] == ["Checkpoints…", "Memory…", "Session files…", "Storage…", "History…",
-                                      "Report…"]
+                                      "Why…", "Report…", "Logs", "Open in the file manager", "Notes…"]  # (submenus;
+        # 0.2.38: Why… - why it ended - beside the history and the report; 0.2.53: the session's notes)
         assert sub["Copy, move, export"][:2] == ["Copy to host…", "Move to host…"] and "Export…" in \
             sub["Copy, move, export"]
         assert sub["Manage"][:3] == ["Rename…", "Delete", "Stop all…"] and "Clean up…" in sub["Manage"]

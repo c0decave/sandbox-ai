@@ -26,7 +26,7 @@ KEPT = {"explicit": N_("explicit"), "jit": N_("JIT"), "timed": N_("until idle"),
 KEPT_HELP = {
     "explicit": N_("Loaded explicitly: it stays until it is unloaded."),
     "jit": N_("Loaded JIT (at its first request), with an idle TTL: LM Studio may unload it when another sandbox's "
-              "model is loaded: Auto-Evict; see Help > Keeping models loaded."),
+              "model is loaded: Auto-Evict; see Help › Keeping models loaded on the server."),
     "timed": N_("Ollama unloads it when it was idle for its keep_alive (Expires), or when memory runs short; each "
                 "request sets the time again."),
     "router": N_("llama.cpp's router unloads the least recently used model beyond --models-max or its memory."),
@@ -57,7 +57,7 @@ def check_context(text):
     text = str(text or "").strip()
     if not text:
         return None
-    if not text.isdigit() or context_value(int(text)) is None:
+    if not text.isdecimal() or context_value(int(text)) is None:
         raise ValueError(tr("The context is a number of tokens from {low} to {high}.", low=CONTEXT_RANGE[0],
                             high=CONTEXT_RANGE[1]))
     return int(text)
@@ -69,7 +69,7 @@ def check_ttl(text):
     text = str(text or "").strip()
     if not text:
         return None
-    if not text.isdigit() or not 1 <= int(text) <= TTL_MAX:
+    if not text.isdecimal() or not 1 <= int(text) <= TTL_MAX:
         raise ValueError(tr("The time is a number of seconds from 1 on; empty: it stays until it is unloaded."))
     return int(text)
 

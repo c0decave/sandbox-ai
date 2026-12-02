@@ -193,3 +193,38 @@ def test_removing_a_profile_asks_with_cancel_as_the_default(qapp, env, monkeypat
     box.remove()
     assert wait(lambda: removed == ["home"])
     box.deleteLater()
+
+
+def test_a_mullvad_profile_refused_after_its_new_account_secret_was_kept_removes_the_secret(qapp, env, monkeypatch, wait):
+    """Mullvad's account number is kept before `vpn add` reads it: a profile refused left the secret behind (a login
+    that is refused does not, add_login); it is removed again when it was not there before, and a removal that fails
+    says so."""
+    from PySide6.QtWidgets import QDialog, QWidget
+    from sandbox_ai_app import vpn_page, widgets
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
+    sai = backend.SandboxAI()
+    calls = []
+
+    def call(*args, timeout=120, input=None):
+        calls.append((args, input))
+        return (1, "", "no such location") if args[:2] == ("vpn", "add") else (0, "", "")
+    monkeypatch.setattr(sai, "call", call)
+    monkeypatch.setattr(sai, "secret_exists", lambda name, host="local": False)
+    parent = QWidget()
+
+    def run(dialog):
+        dialog.name.setText("mv")
+        dialog.kind.setCurrentIndex(dialog.kind.findData("mullvad"))
+        dialog.secret.setText("MV_ACCOUNT")
+        dialog.value.setText("1234123412341234")
+        return QDialog.DialogCode.Accepted
+    monkeypatch.setattr(vpn_page.VpnDialog, "exec", lambda dialog: run(dialog))
+    for removal, said in (((0, "", ""), "removed again"), ((1, "", "locked"), "stays")):
+        calls.clear()
+        monkeypatch.setattr(widgets, "SHOWN", [])
+        monkeypatch.setattr(sai, "delete_secret", lambda name, host="local", removal=removal: removal)
+        vpn_page.add_profile(parent, sai, lambda name: None)
+        assert wait(lambda: widgets.SHOWN, 10)
+        assert "no such location" in widgets.SHOWN[-1][1] and said in widgets.SHOWN[-1][1]
+        assert "1234123412341234" not in widgets.SHOWN[-1][1]
+    parent.deleteLater()

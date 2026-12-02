@@ -674,6 +674,7 @@ def test_check_services_refuses_the_setups(config, options, tor, match):
     ("cache:image=redis,user=1", [], "connection proxy's"),
     ("cache:image=redis,user=950:950", [], "tor's"),
     ("cache:image=redis,user=2", [], "sound server's"),
+    ("cache:image=redis,user=1000:951", [], "Tor Browser's"),  # (its group reaches Tor Browser's SocksPort)
     ("cache:image=redis,port=15001", [], "connection proxy"),
     ("cache:image=redis,port=53", [], "DNS"),
     ("cache:image=redis,port=9040", [], "Tor"),
@@ -719,10 +720,10 @@ def test_a_service_without_image_names_its_name_as_the_image_it_lacks(config):
         sv.check(start("--service", "service"), s)
     assert "give image=NAME of one of yours; your images: redis;" in str(refused.value)
     with pytest.raises(ValueError) as refused:  # image= given: no word of the name, the images still listed
-        sv.check(start("--service", "db:image=postgres"), s)
+        sv.check(start("--service", "db:image=mydb"), s)
     text = str(refused.value)
-    assert text.startswith("--service db: no image postgres of yours") and "without image=" not in text
-    assert "your images: redis" in text and "--as postgres" in text
+    assert text.startswith("--service db: no image mydb of yours") and "without image=" not in text
+    assert "your images: redis" in text and "--as mydb" in text
     assert sv.check(start("--service", "redis"), s)[0]["image"] == "redis"  # the name that is an image of yours
 
 
@@ -1194,7 +1195,7 @@ def test_run_pod_starts_the_services_and_keeps_their_output(config, tmp_path, mo
         def poll(self):
             return None
     monkeypatch.setattr(s.subprocess, "Popen", lambda argv: Child())
-    monkeypatch.setattr(s, "wait_child", lambda child: launched.wait(5) and 0)
+    monkeypatch.setattr(s, "wait_child", lambda child, heard=None: launched.wait(5) and 0)
     assert s.run_pod(a, tmp_path, tmp_path) == 0
     pod = s.pod_name(a)
     assert ("launch", pod) in order and order.index(("logs", pod)) < order.index(("podman", "pod", "rm"))

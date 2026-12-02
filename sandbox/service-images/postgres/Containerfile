@@ -1,0 +1,14 @@
+# PostgreSQL 17.6 (the official Debian image) for the presets with a database: a development database beside the agent
+#
+# Build it once: sandbox-ai images build-image postgres --builtin postgres (the start offers it). Nothing is added to
+# the image: the FROM below names an exact release (PostgreSQL 17.6 on Debian 12 "bookworm", released 2025-08-14), which
+# images build-image pulls once and records pinned by the digest it got. Like every image of yours it is marked
+# UNCHECKED: sandbox-ai has not reviewed PostgreSQL's image.
+#
+# As a service (--service db:image=postgres,port=5432,user=999:999,env=POSTGRES_USER=dev,env=POSTGRES_PASSWORD=dev,
+# env=POSTGRES_DB=dev,env=PGDATA=/var/lib/postgresql/data/pgdata,data=/var/lib/postgresql/data,data=/var/run/postgresql)
+# it runs beside the agent in the sandbox's pod: no capabilities, a read-only root, user 999:999 (the postgres user of
+# this Debian image: its entry point cannot change its user without capabilities), its data in memory, its network the
+# sandbox's. The password is a development one for a database that is gone with the run, never a secret of yours.
+FROM docker.io/library/postgres:17.6-bookworm
+USER 999:999

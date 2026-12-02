@@ -12,7 +12,9 @@ description: Explains the sandbox-ai environment this agent runs in - the projec
   `--allow-host HOST` and see what was blocked with `sandbox-ai logs`.
 - **Privacy check**: `git commit` and `git push` run sandbox-ai's privacy hooks. When a push to a public remote is
   refused because it would publish a private path, address, account name or token, remove that from the commits or
-  ask the user; do not bypass the hooks.
+  ask the user; do not bypass the hooks. Every write to a public host (an issue, comment, release, a form) is
+  checked too: change the text, check it first with `sandbox-ai-privacy-check FILE`; repeated refused writes or
+  pushes pause both for 15 minutes.
 - **HOME** (`/root`) is kept when the start ends and comes back with `sandbox-ai resume NAME`, unless the start ran
   with `--no-keep` or in the security mode `paranoid`; a new start begins with a fresh one.
 - **Memory**: `~/.qwen/QWEN.md` (your global context file). It belongs to this project only: sandbox-ai keeps it

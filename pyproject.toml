@@ -59,10 +59,10 @@ sandbox-ai-app = "sandbox_ai_app.launch:main"
 # The checkout keeps its directory name "sandbox"; installed it is "sandbox_ai". The desktop app comes from
 # projects/sandbox-ai-app (its own pyproject.toml there is for working on the app alone).
 package-dir = { "sandbox_ai" = "sandbox", "sandbox_ai_app" = "projects/sandbox-ai-app/sandbox_ai_app" }
-packages = ["sandbox_ai", "sandbox_ai_app"]
+packages = ["sandbox_ai", "sandbox_ai_app", "sandbox_ai_app.lang"]
 
 [tool.setuptools.package-data]
-sandbox_ai = ["Containerfile.*", "build_image.sh", "release-signers", "mcp-signers", "public_suffix_list.dat", "model_profiles.json", "model_usecases.json", "model_evidence.json", "live_evidence.json", "cairn_workers.json", "mcp_catalog_tools.json", "prices.json", "cloud_models.json", "web/*", "web/fonts/*",
+sandbox_ai = ["Containerfile.*", "build_image.sh", "release-signers", "mcp-signers", "torbrowser-signing-key.asc", "public_suffix_list.dat", "model_profiles.json", "model_usecases.json", "model_evidence.json", "live_evidence.json", "cairn_workers.json", "mcp_catalog_tools.json", "prices.json", "cloud_models.json", "dns_lists.json", "web/*", "web/fonts/*", "web/lang/*",
               "launcher/*.py",
               "presets/*.json", "rulesets/*.json",
               "templates/*/*.md", "templates/*/*.json",

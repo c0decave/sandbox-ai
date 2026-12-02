@@ -36,6 +36,13 @@ elif args[:1] == ["init"] or args[:1] == ["rm"]:
     pass
 elif args[:2] == ["container", "inspect"]:
     print("pasta|/run/user/1000/netns/netns-egress|" + os.environ["EGRESS_RESOLV"] + "|false")
+elif args[:1] == ["unshare"] and args[-1:] == ["egress-watch"]:
+    # (the watch of its rules in its namespace: ready, each release answered, until its stdin ends)
+    print(json.dumps({"watching": True}), flush=True)
+    for line in sys.stdin:
+        with open(nft + ".released", "a") as out:
+            out.write(line)
+        print(json.dumps({"released": json.loads(line)["release"]}), flush=True)
 elif args[:1] == ["unshare"] and args[-2:] == ["-f", "-"]:
     with open(nft, "w") as out:
         out.write(sys.stdin.read())
@@ -100,7 +107,10 @@ def test_e2e_a_server_with_network_starts_only_behind_its_egress_rules(host):
     assert '"echo": "initialize"' in done.stdout, (done.stdout, done.stderr)
     words = [call[0] if call[0] != "container" else "inspect" for call in calls(host)
              if call[:2] != ["image", "exists"]]
-    assert words == ["create", "init", "inspect", "unshare", "unshare", "start", "rm"], calls(host)
+    assert words == ["create", "init", "inspect", "unshare", "unshare", "unshare", "start", "rm"], calls(host)
+    watch = [call for call in calls(host) if call[-1:] == ["egress-watch"]]
+    assert len(watch) == 1 and watch[0][:3] == ["unshare", "nsenter", "--net=/run/user/1000/netns/netns-egress"], \
+        "its rules watched (refusals logged, releases opened) in its namespace, before it starts"
     create = calls(host)[[c[0] for c in calls(host)].index("create")]
     networks = [token for token in create if token.startswith("--network")]
     assert len(networks) == 1 and networks[0].startswith("--network=pasta:"), create
@@ -110,6 +120,37 @@ def test_e2e_a_server_with_network_starts_only_behind_its_egress_rules(host):
     assert unit.verdict(rules, "169.254.1.1", "udp", 53) == "accept", "pasta's resolver, port 53 only"
     assert unit.verdict(rules, "169.254.1.1", "tcp", 80) == "reject"
     assert unit.verdict(rules, "93.184.216.34", "tcp", 443) == "accept"
+
+
+def test_e2e_a_targets_server_reaches_what_was_released_and_mcp_allow_opens_more(host):
+    """--network targets end to end: the rules reach only the released address; `sandbox-ai mcp allow` while it runs
+    writes the release, which the next connection's watch hands to its namespace before the server runs; mcp show
+    lists it."""
+    config = host.home / ".config/sandbox-ai/mcp.json"
+    servers = json.loads(config.read_text())
+    servers["fr"] = {"image": IMAGE, "network": "targets", "allow_tcp": ["192.168.1.33:27042"], "source": "mcp:frida"}
+    config.write_text(json.dumps(servers))
+    try:
+        started = host.run("mcp", "start", "fr", timeout=120)
+        assert started.returncode == 0, started.stderr
+        allowed = host.run("mcp", "allow", "fr", "--allow-tcp", "192.168.1.40:5037", timeout=120)
+        assert allowed.returncode == 0 and "reaches 192.168.1.40:5037 now" in allowed.stdout, allowed.stderr
+        refused = host.run("mcp", "allow", "fr", "--allow-tcp", "169.254.169.254:80", timeout=120)
+        assert refused.returncode != 0 and "metadata" in refused.stderr
+        done = connect(host, "fr", [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}])
+        assert '"echo": "initialize"' in done.stdout, (done.stdout, done.stderr)
+        rules = Path(host.env["EGRESS_NFT"]).read_text()
+        assert unit.verdict(rules, "192.168.1.33", "tcp", 27042) == "accept"
+        for address, port in (("192.168.1.40", 5037), ("93.184.216.34", 443), ("169.254.1.1", 53)):
+            assert unit.verdict(rules, address, "tcp" if port != 53 else "udp", port) == "reject", address
+        released = [json.loads(line)["release"] for line in
+                    Path(host.env["EGRESS_NFT"] + ".released").read_text().splitlines()]
+        assert released == [{"allow_tcp": ["192.168.1.40:5037"], "allow_private": [], "pins": []}]
+        shown = json.loads(host.run("mcp", "show", "fr", "--json", timeout=60).stdout)
+        assert shown["released"] == {"fr": {"allow_tcp": ["192.168.1.40:5037"]}} and shown["network"].startswith(
+            "targets (")
+    finally:
+        host.run("mcp", "stop", "fr", timeout=60)
 
 
 def test_e2e_an_allowlist_host_that_answers_with_a_private_address_is_refused(host):

@@ -3,4 +3,8 @@ set -euo pipefail
 script_path=$(readlink -f -- "${BASH_SOURCE[0]}")
 # (dirname without a process of its own: the app reads other hosts through this script every few seconds)
 script_dir=${script_path%/*}
-exec python3 -I "$script_dir/sandbox/main.py" "$@"
+# (launcher/main.py runs main.py from its cached bytecode: 6 ms less than the script compiled anew; a copy without it
+# runs main.py itself)
+entry=$script_dir/sandbox/launcher/main.py
+[[ -f $entry ]] || entry=$script_dir/sandbox/main.py
+exec python3 -I "$entry" "$@"

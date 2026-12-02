@@ -30,7 +30,7 @@ def submenu(menu, title):
 def test_the_tours_and_videos_are_one_submenu_each(window):  # noqa: F811
     menu = help_menu(window)
     top = entries(menu)
-    assert top == ["Help: every topic, in English and German", "Tours", "Videos", "Check for updates",
+    assert top == ["Help: every topic", "Tours", "Videos", "Check for updates",
                    "Update sandbox-ai…", "Show the log", "Read the README", "About sandbox-ai-app"], top
     tours = submenu(menu, "Tours")
     assert entries(tours) == ["Tour of this page", "Guided tour", "Tour about…", "Area tours", "Tours through a task"]

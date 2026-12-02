@@ -38,6 +38,23 @@ def title_need(dialog):
     return QtGui.QFontMetrics(font).horizontalAdvance(dialog.windowTitle()) + TITLE_BAR_ROOM
 
 
+def qt_width(dialog, screen):
+    """DIALOG's width as it would be on a real SCREEN. Qt makes a message box at least as wide as its title in a title
+    bar's font plus 50 px, limited by its screen's free width (QMessageBoxPrivate::updateSize: the whole width of a
+    screen up to 1024 px). The screen of this test (widgets.screen_area) does not reach Qt, which limits by the
+    offscreen screen (800 px): a box that only Qt's title rule made wider than the test's screen is as wide as that
+    screen on a real one. (Measured otherwise, the large font's family decided: the theme's Inter, left by an earlier
+    test, made the German phone box 447 px, the plain one 409; the Finnish "Nimeä uudelleen: auburn-kakapo-bamboo"
+    451 px on the 412 px phone.)"""
+    width = dialog.width()
+    if isinstance(dialog, QtWidgets.QMessageBox):
+        rule = QtGui.QFontMetrics(QtWidgets.QApplication.font("QMdiSubWindowTitleBar")).horizontalAdvance(
+            dialog.windowTitle()) + 50
+        if width <= rule:
+            width = min(width, screen.width())
+    return width
+
+
 def problems(dialog, screen, rule=True):
     """What is wrong with DIALOG (shown) on SCREEN: [text]; RULE: what breaks the one rule too (rule_problems)."""
     app = QtWidgets.QApplication.instance()
@@ -45,17 +62,7 @@ def problems(dialog, screen, rule=True):
         app.processEvents()
     found = rule_problems(dialog, screen) if rule else []
     name = f"{type(dialog).__name__} {dialog.windowTitle()!r}"
-    width = dialog.width()
-    if isinstance(dialog, QtWidgets.QMessageBox):
-        # Qt makes a message box at least as wide as its title in a title bar's font plus 50 px, limited by its
-        # screen's free width (QMessageBoxPrivate::updateSize). The screen of this test (widgets.screen_area) does not
-        # reach Qt, which limits by the offscreen screen (800 px): a box that only Qt's title rule made wider than the
-        # test's screen is as wide as that screen on a real one. (Measured otherwise, the large font's family decided:
-        # the theme's Inter, left by an earlier test, made the German phone box 447 px, the plain one 409.)
-        rule = QtGui.QFontMetrics(QtWidgets.QApplication.font("QMdiSubWindowTitleBar")).horizontalAdvance(
-            dialog.windowTitle()) + 50
-        if width <= rule:
-            width = min(width, screen.width())
+    width = qt_width(dialog, screen)
     if width > screen.width() or dialog.height() > screen.height():
         found.append(f"{name}: {dialog.width()}x{dialog.height()} beyond the screen {screen.width()}x{screen.height()}")
     need = min(title_need(dialog), screen.width() - 8)  # (on a phone: nearly the whole width)
@@ -161,6 +168,9 @@ def rule_problems(dialog, screen):
     found = []
     name = f"{type(dialog).__name__} {dialog.windowTitle()!r}"
     placed = outer(dialog)
+    if qt_width(dialog, screen) < placed.width():  # (only Qt's title rule, against the offscreen screen: qt_width)
+        placed = QtCore.QRect(max(screen.left(), min(placed.left(), screen.right() - screen.width() + 1)),
+                              placed.top(), screen.width(), placed.height())
     if not screen.contains(placed):
         found.append(f"{name}: at {placed} - not inside the screen {screen}")
     share = 1.0 if screen.width() < 800 else 0.9
@@ -192,7 +202,7 @@ def showing(dialog, screens):
     dialog.close()
 
 
-LANGUAGES = ["en", "de"]
+LANGUAGES = ["en", "de", "pl", "fi"]  # (Polish and Finnish: longer words than German, Finnish by 30-50 %)
 FONTS = ["usual", "large"]
 
 
@@ -258,8 +268,8 @@ def test_an_input_dialog_is_as_wide_as_its_title(window, screens, monkeypatch, a
 def dialogs(window):
     """[(what, make)]: every dialog of the app's own, made with what its callers give it."""
     from sandbox_ai_app import (credentials_page, files_page, help_view, hosts_page, identities_page, images_page,
-                                kits_page, llm_page, model_picker, preset_gallery, reports, settings, team_page, ui,
-                                vpn_page, wizard)
+                                kits_page, llm_page, model_picker, operator_window, preset_gallery, reports, settings,
+                                team_page, ui, vpn_page, wizard)
     name = "auburn-kakapo-bamboo"
     targets = [{"name": name, "agent": "claude", "state": "running", "mcp": []}]
     instance = backend.Instance("session", f"session:{name}", name, run=f"claude-{name}", session=name,
@@ -274,6 +284,8 @@ def dialogs(window):
         ("workspace", lambda: ui.WorkspaceDialog(window, f"claude-{name}")),
         ("limits", lambda: ui.LimitsDialog(window, f"claude-{name}", current={"memory": 8 << 30, "cpus": 2, "pids": 512})),
         ("live mcp", lambda: ui.LiveMcpDialog(window, name, servers=[("fetch", "defined"), ("github", "")], agent="claude")),
+        ("add agent", lambda: operator_window.AddAgentDialog(window, instance, ["claude"])),
+        ("add member", lambda: operator_window.AddAgentDialog(window, instance, [], member=True)),
         ("resume with", lambda: ui.ResumeDialog(window, name, running=True, servers=["fetch"])),
         ("mcp start", lambda: ui.McpStartDialog(window, "fetch", targets)),
         ("attach server", lambda: ui.AttachServerDialog(window, "fetch", targets)),
@@ -332,24 +344,92 @@ def files_root():
     return files.Root(folder), folder
 
 
+def keep_lists(count):
+    """{(host, name): listing} as sandbox-ai keep NAME --json gives them: every kind once, a long project path, one item
+    never saved (stop_keep.StopKeepDialog)."""
+    kinds = [("host", "pypi.org", "net allow", None, True), ("host", "cdn.example.org", "approval", "once", False),
+             ("mcp", "fetch", "mcp attach", None, True), ("workspace", LONG_FOLDER, "workspace add", None, True),
+             ("limit", "memory 4g", "limits", None, True), ("toolchain", "go", "toolchain attach", None, True),
+             ("dns", "real", "net allow", None, True)]
+    found = {}
+    for number in range(count):
+        items = [{"id": f"{kind}:{value}", "kind": kind, "value": value, "source": source, "scope": scope,
+                  "option": ["--dns"] if kind == "dns" else ["--x", value], "ticked": ticked, "offered": True,
+                  "why": None, "session": kind == "mcp"} for kind, value, source, scope, ticked in kinds]
+        items.append({"id": "mode:low", "kind": "mode", "value": "low", "source": "mode", "scope": None,
+                      "option": ["mode", "low"], "ticked": False, "offered": False, "session": False,
+                      "why": "laxer than at its start (medium): a laxer mode is never kept for later starts"})
+        found[("local" if number == 0 else "build-box", f"projekt-{number}-mit-einem-langen-namen")] = {
+            "project": LONG_FOLDER + "/.sandbox-ai.json", "can_save": True, "setting": "ask", "items": items}
+    return found
+
+
+def board_of(window):
+    """The window's Board page (built where it was not yet)."""
+    window.show_page("board")
+    return window.built("board")
+
+
+TOR_STATUS = {"state": "ready", "version": "0.4.8.12", "bootstrap": {"percent": 100, "summary": "Done"},
+              "circuits_built": 1, "streams": 3, "warnings": [
+                  "Nov 29 10:00:05.000 [warn] Your guard Guardian is failing a very large amount of the circuits it "
+                  "tried: " + "x" * 120],
+              "circuits": [{"id": "11", "status": "BUILT", "purpose": "GENERAL", "streams": 2, "hops": [
+                  {"nickname": "RelayWithAVeryLongNickname" + str(n), "fingerprint": "A" * 40,
+                   "address": "203.0.113.10", "country": "de", "flags": ["Guard"]} for n in range(3)]}]}
+
+
+def tor_window(window, name):
+    """The Tor window of a start with a status to show (its own read answers the same: no host is asked)."""
+    from sandbox_ai_app import tor_view
+    sai = SimpleNamespace(tor_status=lambda host, start, circuits=False: dict(TOR_STATUS))
+    dialog = tor_view.TorWindow(window, sai, "local", name, name)
+    dialog.show_status(dict(TOR_STATUS))
+    return dialog
+
+
 def more_dialogs(window):
     """[(what, make)]: the rest of the app's dialog classes (test_every_dialog_class_is_measured: none left out)."""
-    from sandbox_ai_app import (agent_parts_view, bridges_view, bundle_dialogs, checkpoints_dialog, file_editor,
+    from sandbox_ai_app import (agent_parts_view, agents_live_view, bridges_view, bundle_dialogs, checkpoints_dialog, file_editor,
                                 storage_view,
                                 file_properties, file_search_view, guide_view, help_view, llm_loaded_view, llm_params, llm_params_view, llm_share_view,
                                 kits_live_view, mcp_copy_view, mcp_fields, notify_view, package_search, pages, preset_gallery,
                                 presets, registry_browser, remote_chooser, remote_source, schedules_view,
                                 session_inspect_dialog, session_logins_view, session_state_dialogs, session_transfer,
-                                traffic_page, ui, wizard)
+                                stop_keep, traffic_page, ui, wizard)
+    from sandbox_ai_app import board_problems, browser_start, service_live_view
     from sandbox_ai_app import board as B
     from sandbox_ai_app import credentials_page, device_window, images_page
     name = "auburn-kakapo-bamboo"
     root, folder = files_root()
     long_names = [f"projekt-{n}-mit-einem-langen-namen" for n in range(3)]
+    listed = {"agents": [{"agent": "claude", "kind": "lead"}], "can": {
+        "companion_live": ["codex"], "companion_restart": ["hermes"], "helper": ["qwen"],
+        "why": {"hermes": "Hermes Agent --with gets a read-only configuration of its own (/etc/hermes), which only a "
+                          "start mounts. A new start gives it: sandbox-ai resume " + name + " --restart --with hermes"}}}
     return [
+        ("add agent", lambda: agents_live_view.AddAgentDialog(window, name, listed)),
+        # a browser and a service for a start that runs (browser start, service add)
+        ("other browser", lambda: browser_start.OptionsDialog(window, name, "chromium", "both")),
+        ("add service", lambda: service_live_view.AddDialog(window, name, [
+            "datenbank-mit-langem-namen:image=localhost/sandbox-ai-service-postgres:latest,port=5432", "web:port=8080"])),
+        ("add member", lambda: agents_live_view.MemberDialog(window, "projekt-mit-langem-namen", ["claude"])),
+        ("swap agent", lambda: agents_live_view.SwapDialog(window, "projekt-mit-langem-namen", "claude")),
+        # the Tor of a start: circuits with the relay of each hop, tor's warnings (long names and lines)
+        ("tor status", lambda: tor_window(window, name)),
+        # a Board finding in full (a double click on it, Details…): a long refusal of the launcher, with its plan
+        ("board problem", lambda: board_problems.ProblemDetails(board_of(window), "agent-sandbox: --mount "
+                                                                + LONG_FOLDER + ":/mnt/apks:ro: " + LONG_FOLDER
+                                                                + " is not there " * 8, launcher=True)),
         ("import parts", lambda: agent_parts_view.ImportDialog(
             window, tr("Import into a kit"), tr("Import into a kit") + ": " + LONG_FOLDER, kits=["mine"])),
         ("checkpoints", lambda: checkpoints_dialog.CheckpointsDialog(window, window.sai, name)),
+        # the Stop question with what each start got during its run (one start, and Stop all's: several, long paths)
+        ("stop and save", lambda: stop_keep.StopKeepDialog(window, tr("Stop"), tr(
+            "Stop {what}? It ends; its HOME is kept and Resume starts it again.", what=name), keep_lists(1))),
+        ("stop all and save", lambda: stop_keep.StopKeepDialog(window, tr("Stop all"), tr(
+            "Stop these {count} starts? Each ends as Stop ends it; what a session keeps stays.", count=3),
+            keep_lists(3))),
         ("storage", lambda: storage_view.StorageDialog(window, window.sai, "local", name)),
         ("export bundle", lambda: bundle_dialogs.ExportDialog(window, window.sai, name, session=name)),
         ("import bundle", lambda: bundle_dialogs.ImportDialog(window, window.sai, path=LONG_FOLDER + "/board.tar")),
@@ -386,7 +466,7 @@ def more_dialogs(window):
                                                                   "GIT_TOKEN_EIN_RECHT_LANGER_NAME")),
         ("give a login", lambda: credentials_page.LoginGiveDialog(
             window, [__import__("types").SimpleNamespace(run=f"codex-{n}a2b3c4d", name=f"{name}-{n}", agent="codex")
-                     for n in range(3)], "codex", tr("of session {name}", name=name), host="build-box")),
+                     for n in range(3)], "codex", tr("the login of session {name}", name=name), host="build-box")),
         ("edit vpn", lambda: __import__("sandbox_ai_app.vpn_page", fromlist=["x"]).VpnEditDialog(
             window, "ein-profil-mit-langem-namen", "tailscale",
             {"provider": "headscale", "auth-key-secret": "TS_KEY", "exit-node": "exit-node-1.example.org",
@@ -409,6 +489,7 @@ def more_dialogs(window):
             {"run": "1", "reason": "timer", "started": 1700000000, "status": "ok", "seconds": 61,
              "changes": {"files": 3, "commits": 1}}], window)),
         ("server properties", lambda: mcp_fields.ServerPropertiesDialog(window, window.sai, {"name": "fetch"})),
+        ("release target", lambda: mcp_fields.ReleaseTargetDialog(window, "ein-server-mit-langem-namen", "build-box")),
         ("mcp copy", lambda: mcp_copy_view.McpCopyDialog(window, window.sai, "build-box")),
         ("registry", lambda: registry_browser.RegistryBrowser(window, lambda *a, **k: [])),
         ("derive", lambda: package_search.DeriveDialog(window, window.images, "mine", "Alpine Linux 3.20 (apk)")),
@@ -432,6 +513,7 @@ def more_dialogs(window):
             "fingerprint": "ab" * 32})),
         ("give to a running sandbox", lambda: kits_live_view.GiveDialog(window, window.sai, start=name,
                                                                         value=LONG_FOLDER + "/skills/review")),
+        ("log viewer", lambda: log_viewer(window, name)),
         ("install", lambda: install_dialog(window)),
         ("text", lambda: text_dialog(window)),
     ]
@@ -452,6 +534,15 @@ def install_dialog(window):
                                command=lambda *a: list(a), host_terminal=lambda *a: list(a),
                                hosts_supported=lambda: False, host_entries=lambda: [])
     return install_view.InstallDialog(window, stand_in, lambda *a: None, kind="mcp")
+
+
+def log_viewer(window, name):
+    """A start's supervisor log on a host (run_logs.LogViewer), read from a stand-in: long lines, the bound said."""
+    from sandbox_ai_app import run_logs
+    look = {"path": LONG_FOLDER + "/supervisor.log", "size": 40 << 20, "end": 40 << 20, "skipped_bytes": 32 << 20,
+            "restarted": False, "limit": 8 << 20, "lines": [f"line {n}: " + "text " * 40 for n in range(200)]}
+    stand_in = SimpleNamespace(start_log=lambda *a, **k: (0, "", "", look))
+    return run_logs.LogViewer(window, stand_in, "build-box-with-a-long-name", name, "supervisor")
 
 
 def text_dialog(window):

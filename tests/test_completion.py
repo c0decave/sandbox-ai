@@ -68,6 +68,10 @@ def home(tmp_path, monkeypatch):
     (["cairn", ""], {"workers"}, set()),  # how each harness fares as Cairn's worker
     (["cairn", "workers", ""], {"claude", "codex", "opencode", "pi", "goose"}, {c.FILES}),
     (["cairn", "workers", "--"], {"--json"}, set()),
+    # the Tor of a running start, from tor itself (tor_live.py)
+    (["tor", ""], {"status", "new-identity", "log"}, set()),
+    (["tor", "status", "--"], {"--circuits", "--json"}, set()),
+    (["tor", "log", "--"], {"--lines", "--since", "--json"}, set()),
 ])
 def test_candidates(words, expected, absent):
     found = set(c.complete(words))
@@ -395,3 +399,22 @@ def test_workspace_review_completes_the_runs_whose_review_is_kept(tmp_path, monk
         (folder / name).write_text("{}")
     assert set(c.complete(["workspace", "review", ""])) == {"claude-1a2b3c4d", "codex-5e6f7a8b"}
     assert c.complete(["workspace", "review", "co"]) == ["codex-5e6f7a8b"]
+
+
+def test_the_browser_sizes_offered_are_the_apps_display_sizes():
+    """browser start --size and browser size offer what browser.SIZES (the app's Display size menu) offers."""
+    spec = importlib.util.spec_from_file_location("browser_sizes_check", ROOT / "sandbox/browser.py")
+    browser = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(browser)
+    assert c.browser_sizes() == [f"{w}x{h}" for w, h in browser.SIZES]
+
+
+def test_the_decisions_per_kind_complete_in_a_start_and_in_approvals_kinds(home):
+    """--decide offers CATEGORY=VALUE (the runtime's own lists), approvals kinds a run and then the same."""
+    pairs = c.decide_pairs()
+    assert pairs[:3] == ["young-packages=ask", "young-packages=allow", "young-packages=deny"] and len(pairs) == 9
+    assert "pushes=deny" in c.complete(["claude", "--decide", "push"])
+    assert "-dk" not in c.complete(["claude", "--decide", ""]) and "new-packages=allow" in c.complete(["claude", "-dk", ""])
+    assert set(pairs) <= set(c.complete(["approvals", "kinds", "", ]))
+    assert c.complete(["approvals", "kinds", "some-run", "pushes="]) == ["pushes=ask", "pushes=allow", "pushes=deny"]
+    assert "--all-of-kind" in c.complete(["approvals", "allow", "1-2-3", "--all"])

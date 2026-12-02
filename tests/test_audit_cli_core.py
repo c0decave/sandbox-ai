@@ -422,8 +422,13 @@ def test_a_team_whose_first_member_fails_does_not_say_members_keep_running(host)
     text = " ".join((result.stdout + result.stderr).split())
     assert result.returncode != 0
     assert "the members that started keep running" not in text, text
-    assert "no member of tm1 started" in text and "sandbox-ai team delete tm1 --yes" in text, text
-    host.run("team", "delete", "tm1", "--yes")
+    # (review of the teams, 2026-11-25: when no member started and no session was kept, nothing is left of the team,
+    # so the same command works again - "start it again with the same command", no delete to do first)
+    assert "no member of tm1 started, and nothing is left of it" in text, text
+    assert "start it again with the same command" in text and "team delete tm1" not in text, text
+    again = host.run("team", "start", "tm1", "--agents", "claude,codex", "--workspace", host.workspace,
+                     env={"FAKE_PODMAN_RUN": "1:0"}, timeout=300)
+    assert "is there already" not in " ".join((again.stdout + again.stderr).split()), again.stderr
 
 
 # --- `vpn add` without a primary password: "or keep plain files: sandbox-ai secrets set NAME --plain" ---------------

@@ -102,8 +102,8 @@ def test_the_device_field_offers_the_boards_hosts_devices_grouped_by_kind(board,
     assert not header.isEnabled() and not header.isSelectable()
     # What sandbox-ai refuses is not offered; the line says what was found and what not.
     assert not any(value in ("usb:046d:c52b", "/dev/input/event5") for _, value in items)
-    assert field(board).note.text() == "6 detected on ct1; 2 refused by sandbox-ai (input devices, keyboards ...), " \
-                                       "not offered"
+    assert field(board).note.text() == "6 detected on ct1; refused by sandbox-ai, not offered (input devices, " \
+                                       "keyboards ...): 2"
     # Read on ct1 over SSH, never this machine's.
     assert tuple(SCAN) in asked(sai) and tuple(SCAN) not in asked(sai, "local")
     assert "/dev/ttyACM7" not in [value for _, value in items]

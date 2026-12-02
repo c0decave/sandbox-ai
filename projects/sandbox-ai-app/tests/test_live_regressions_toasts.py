@@ -330,7 +330,7 @@ def test_the_command_outcomes_that_only_report_are_notices():
         assert "short_notice" in body, marker
     settings = (PACKAGE / "settings.py").read_text()
     done = settings[settings.index("    def done(self, result, error):"):]
-    assert "short_notice(self, tr(\"Preset directories\"), text" in done[:done.index("\n    def ")]
+    assert "short_notice(self, tr(\"Preset folders\"), text" in done[:done.index("\n    def ")]
     reports = (PACKAGE / "reports.py").read_text()
     written = reports[reports.index('text = tr("Written to {path}.", path=printable(result))'):]
     assert "short_notice(parent, title, text)" in written[:300], "a report written: a notice"

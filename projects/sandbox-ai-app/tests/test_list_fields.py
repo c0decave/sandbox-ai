@@ -1,7 +1,7 @@
 """List fields as "kind drop-down -> Add -> values" (user 2026-11-19: "Board-Eigenschaften: 'erlaubte Hostnamen' bis
 'eigene Nameserver' sind immer unnötig große Formboxen offen ... Dropdown mit Klassen -> Add -> Werte eintragen"):
 list_fields.ListFields - a drop-down of the kinds, the value, Add; the values as chips grouped by kind, a kind without
-values takes no room. On the Board the network's list options (Allowed host names ... Own name servers) are one such
+values takes no room. On the Board the network's list options (Allowed host names ... name servers) are one such
 field, as are the agent's variables and keys, Git's push tokens, the proxy's TLS pass-through, the VPN's Tor bypass and
 the devices; the setup wizard's network page too. Every value keeps its board key and launcher option."""
 import os
@@ -412,12 +412,12 @@ def test_the_networks_lists_are_one_field_with_the_same_keys(page, qapp, wait):
     assert all(page.option_fields[option] is field for option in NETWORK_LISTS), "one field for all seven"
     assert [field.kind_box.itemData(i) for i in range(field.kind_box.count())] == list(NETWORK_LISTS)
     assert [field.kind_box.itemText(i) for i in range(field.kind_box.count())] == [
-        "Allowed host names (HTTPS)", "Allowed domains with every name below (HTTPS)",
+        "Allowed host names (HTTPS)", "Allowed domains and every name below them (HTTPS)",
         "Wildcards below a shared service (HTTPS, asked first)", "Allowed addresses and networks",
-        "Allowed TCP ports (IP:PORT)", "Ports on the host's loopback", "Own name servers"]
+        "Allowed TCP ports (IP:PORT)", "Ports on the host's loopback", "Your own name servers"]
     assert not page.inspector_holder.findChildren(LinesEdit), "no box per list any more"
     labels = row_labels(page)
-    assert "Hosts, addresses, name servers" in labels and "Own name servers" not in labels
+    assert "Hosts, addresses, name servers" in labels and "Your own name servers" not in labels
     assert labels.index("Hosts, addresses, name servers") < labels.index("Real DNS (1.1.1.1, 8.8.8.8)")
     assert not field.groups.isVisibleTo(field), "nothing set: one line"
     steps = page.undo.count()

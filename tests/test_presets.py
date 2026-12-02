@@ -316,8 +316,12 @@ def test_the_dirs_commands(capsys, own_config, tmp_path, no_sandboxes):
 def test_missing_names_what_to_add():
     preset = p.load("software-analysis")
     found = p.missing(preset, {}, "claude", mcp_names={"capa"})
-    assert any("needs: --preset-value samples=" in line for line in found)
-    assert "MCP server hub:floss is not added yet: sandbox-ai mcp add hub:floss" in found
+    assert not any("needs: --preset-value samples=" in line for line in found), "its folder has a default"
+    assert any("needs: --preset-value question=" in line
+               for line in p.missing(p.load("time-capsule"), {}, "claude", mcp_names=set()))
+    # (with the folder the preset's samples default to: the server's /work is that folder, read-only)
+    assert any(line.startswith("MCP server hub:floss is not added yet: sandbox-ai mcp add hub:floss --mount /work=")
+               and line.endswith("/software-analysis/samples:ro") for line in found), found
     assert not any("hub:capa" in line for line in found)
     assert p.missing(p.load("sand-chess"), {}, "codex", set())[0].startswith("preset sand-chess is for")
 
@@ -433,7 +437,9 @@ def test_check_names_what_the_options_need(own_config, monkeypatch):
         lambda: [{"kind": "pypi", "host": "upload.pypi.org", "secret": "T"}])}))
     assert p.missing(preset, {}, "codex", mcp_names={"search", "fixed"}) == []
     # the hint of a value without one: the exact command
-    tor = p.load("tor")
+    tor = p.load("tor")  # (its own value has a default now: the profile anon; one without gives the hint)
+    tor = {**tor, "values": {**tor["values"], "tor": {key: value for key, value in tor["values"]["tor"].items()
+                                                      if key != "default"}}}
     found = p.missing(tor, {}, "codex", mcp_names=set())
     assert any("--preset-value tor=..." in line and "sandbox-ai vpn add anon --tor --socks" in line for line in found)
 

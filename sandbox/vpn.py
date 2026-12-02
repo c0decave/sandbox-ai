@@ -24,7 +24,8 @@ the VPN where it can (Mullvad), and DNS must go to the VPN's resolvers through t
 start (--vpn-check warn only warns). The checks run again during the run every "recheck" seconds (checks.json,
 default 600); a leak ends it. Names allowed during a run are looked up by the VPN's resolvers. Tor has no tunnel: every TCP connection goes to tor's TransPort, every lookup
 to its DNSPort (.onion names included), only tor's own connections leave, and the exit must be one by the Tor
-Project's check.
+Project's check. Whether the tor of a running Tor start works now - its bootstrap, its circuits - is read from tor itself:
+sandbox-ai tor status NAME (nothing is asked of a service on the internet).
 
 Keys, account numbers, passwords and auth keys live in sandbox-ai secrets, an OpenVPN profile's file (with the client's
 key) encrypted like them (docs/SECRETS_DESIGN.md); they reach only the VPN container, through its standard input,
@@ -55,6 +56,24 @@ import threading
 import time
 import urllib.error
 import urllib.parse
+
+
+def _lazy_regex():
+    """LazyRegex (lazyre.py: a pattern compiled at its first use, not at import), the one copy of this process."""
+    import sys
+    loaded = sys.modules.get("sandbox_ai_lazyre")
+    if loaded is None:
+        import importlib.util
+        import os
+        spec = importlib.util.spec_from_file_location(
+            "sandbox_ai_lazyre", os.path.join(os.path.dirname(os.path.realpath(__file__)), "lazyre.py"))
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_lazyre", loaded)
+    return loaded.LazyRegex
+
+
+LazyRegex = _lazy_regex()
 
 LOADING = threading.RLock()  # the lazily loaded helper modules below
 
@@ -297,7 +316,7 @@ def list_profiles():
 
 # --- WireGuard ----------------------------------------------------------------------------------------------------
 
-WG_KEY = re.compile(r"[A-Za-z0-9+/]{42}[AEIMQUYcgkosw480]=")
+WG_KEY = LazyRegex(r"[A-Za-z0-9+/]{42}[AEIMQUYcgkosw480]=")
 HOST = re.compile(r"(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*")
 WG_COMMANDS = {"preup", "postup", "predown", "postdown"}
 
@@ -1143,9 +1162,10 @@ def openvpn_config(store, config_file):
     return data.decode("utf-8", "replace")
 
 
-def payload(profile, action, names=(), bypass=()):
+def payload(profile, action, names=(), bypass=(), tor_browser=False, dns_lists=None):
     """The VPN container's standard input: the profile, its secrets, the names to resolve, the checks; BYPASS (a Tor
-    profile's --vpn-bypass-tcp targets, "ADDRESS:PORT") for the kill switch."""
+    profile's --vpn-bypass-tcp targets, "ADDRESS:PORT") for the kill switch; TOR_BROWSER (a Tor profile's start with
+    --browser torbrowser): tor opens Tor Browser's SocksPort."""
     store, kind, values = secret_store(), profile["type"], {}
 
     def secret(name, what):
@@ -1184,7 +1204,29 @@ def payload(profile, action, names=(), bypass=()):
     return {"version": 1, "action": action, "profile": public, "secrets": values, "resolve": list(names),
             "checks": check_settings(profile),
             **({"bypass": [dict(zip(("address", "port"), runtime().bypass_target(value))) for value in bypass]}
-               if bypass else {})}
+               if bypass else {}),
+            **({"tor_browser": True} if tor_browser and kind == "tor" else {}),
+            # the DNS blocklists the start ticked: a Tor start's resolver refuses their names (vpn_runtime.DnsBlock)
+            **({"dns_lists": dns_lists} if dns_lists and kind == "tor" else {})}
+
+
+def dns_list_hit(a, event):
+    """A name the resolver in front of tor refused for a DNS blocklist (vpn_runtime.DnsBlock): one record of the run's
+    egress-denied.jsonl, as the supervisor's own DNS stub writes it - the safeguard "dns-list" shows it."""
+    try:
+        fields = {key: str(event.get(key))[:253] for key in ("list", "list_name", "category", "matched", "asker", "via")
+                  if event.get(key) is not None}
+        host = str(event.get("host") or "")[:253]
+        hits = event.get("hits") if isinstance(event.get("hits"), int) and event["hits"] > 0 else 1
+        record = {"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "host": host,
+                  "reason": f"on the DNS blocklist {fields.get('list_name') or fields.get('list')} "
+                            f"({fields.get('category')})", "dns_list": {**fields, "host": host, "hits": hits}}
+        log_dir = Path(a.log_dir).expanduser()
+        if log_dir.is_dir():
+            runtime_ = launcher().RUNTIME
+            runtime_.append_record(log_dir / "egress-denied.jsonl", (json.dumps(record) + "\n").encode(), 0o600)
+    except (OSError, ValueError, AttributeError):
+        pass  # (a record that cannot be written never stops the run)
 
 
 def image(profile):
@@ -1198,13 +1240,16 @@ def build_command(profile_or_image):
     return "sandbox-ai build tor" if name == TOR_IMAGE else "sandbox-ai build vpn"
 
 
-def container_command(podman, name, profile, action="serve", pod=None, network=None, labels=(), lend=None):
+def container_command(podman, name, profile, action="serve", pod=None, network=None, labels=(), lend=None,
+                      dns_lists=None):
     """podman run for the VPN container: only NET_ADMIN (NET_RAW too for tailscaled) and /dev/net/tun, a read-only
     image, nothing of the host but the runtime script and (Tailscale) the profile's own state. No secret is part of
     it: they follow on standard input. Tor needs no tun device; it binds port 53 (NET_BIND_SERVICE) as root and
     then becomes debian-tor (SETUID, SETGID), whose data directory is a tmpfs of its own. LEND (lend_mount): the
     folder of a start's lent tunnel - ("lender", RUN) for the start's own, ("borrower", RUN) for one of its MCP
-    servers', which has no tunnel (no tun device) and binds its relay's resolver on port 53 (NET_BIND_SERVICE)."""
+    servers', which has no tunnel (no tun device) and binds its relay's resolver on port 53 (NET_BIND_SERVICE).
+    DNS_LISTS: the folder of the DNS blocklists the start ticked (a Tor start's resolver refuses their names), mounted
+    read-only."""
     tor = profile["type"] == "tor"
     borrower = bool(lend) and lend[0] == "borrower"
     command = [*podman, "run", "--rm", "-i", "--pull=never", "--name", name, "--user=0:0", "--read-only",
@@ -1226,6 +1271,8 @@ def container_command(podman, name, profile, action="serve", pod=None, network=N
             command += ["--mount", f"type=bind,src={tailscale_state(profile)},dst=/var/lib/tailscale,rw"]
     if lend:
         command += lend_mount(lend[1], lend[2] if len(lend) > 2 else False, lender=not borrower)
+    if dns_lists and tor and not borrower:
+        command += ["--mount", f"type=bind,src={dns_lists},dst={runtime().DNS_LISTS_DIR},ro"]
     command += ["--pod", pod] if pod else ["--network", network or "none"]
     # Every VPN container names its profile: `vpn rotate` finds whatever uses it (agents, MCP servers, orphans).
     for label in [f"sandbox-ai.vpn-profile={profile['name']}", *labels]:
@@ -1949,6 +1996,52 @@ def tor_environment():
     return {TOR_ENV: "1", TOR_NETWORK_ENV: str(runtime().TOR_VIRTUAL_NET)}
 
 
+def tor_browser_wanted(a):
+    """Whether the Tor of the start A opens Tor Browser's SocksPort: every agent's Tor start (not an MCP server's or a
+    helper's), whether Tor Browser starts with it (--browser torbrowser) or later, while it runs (sandbox-ai browser
+    start NAME torbrowser) - ready without a restart. Nothing reaches the port but Tor Browser's container: the agent's
+    firewall lets only its group (TOR_BROWSER_GID) there and nothing of that group elsewhere, no process of the pod has
+    that group unless Tor Browser runs (the agent and the proxy cannot take it on, a service is refused it:
+    services.check_user), and what answers there is tor's alone (tor_browser_rules). Never where Tor Browser can
+    never run (review 2026-11-28): the modes high and paranoid (they refuse it, modes.RULES), a policy that forbids
+    --browser or --browser=torbrowser, a Podman service elsewhere (--podman-url) or podman machine (macOS): its view is
+    this Linux host's only, and Tor Browser is yours alone."""
+    if getattr(a, "mcp_socket_dir", None) or getattr(a, "helper_of", None):
+        return False
+    if getattr(a, "mode", None) in ("high", "paranoid"):
+        return False
+    forbid = ((getattr(a, "policy", None) or {}).get("forbid") or []) if isinstance(getattr(a, "policy", None), dict) \
+        else []
+    if any(str(entry) in ("--browser", "--browser=torbrowser") for entry in forbid):
+        return False
+    return not getattr(a, "podman_url", None) and sys.platform != "darwin"
+
+
+def tor_browser_rules():
+    """Lines for the top of the agent's output chain with Tor Browser (--browser torbrowser): its SocksPort only for its
+    container's group (TOR_BROWSER_GID, which only a process with CAP_SETGID could take on, and the agent, the proxy
+    and the services have none), refused to everyone else; and nothing of that group but there - not the internet
+    (through the connection proxy), not the pod's own loopback (the agent's servers), not a lookup."""
+    rt = runtime()
+    port, gid = rt.TOR_BROWSER_SOCKS_PORT, rt.TOR_BROWSER_GID
+    reject = "reject with icmpx type admin-prohibited"
+    # First: what answers on that port is tor's (TOR_UID). The port is free to bind for anyone in the pod while tor
+    # does not hold it (before it listens, once it ended): a server of the agent's there would get Tor Browser's
+    # connections and see every site you open. Its answers are reset (a handshake's SYN-ACK has no full socket and
+    # matches no user: its first data packet is the one refused).
+    # The one exception: the answers of its Remote Agent to the agent (--browser-control agent or both: its WebDriver
+    # BiDi on CONTROL_PORT) - the reply direction of a connection someone in the pod opened to it, from that port to
+    # the loopback, never a connection Tor Browser opens itself. Without --browser-control nothing listens there.
+    return [f"ip saddr 127.0.0.1 tcp sport {port} meta skuid ne {int(rt.TOR_UID)} reject with tcp reset",
+            f"ip daddr 127.0.0.1 tcp dport {port} meta skgid {gid} accept",
+            f"ip daddr 127.0.0.1 tcp dport {port} {reject}",
+            f"ip saddr 127.0.0.1 ip daddr 127.0.0.1 tcp sport {CONTROL_PORT} ct direction reply meta skgid {gid} accept",
+            f"meta skgid {gid} {reject}"]
+
+
+CONTROL_PORT = 9222  # browser.CDP_PORT: the sandbox's browser's control port in the pod
+
+
 def tor_agent_rules(dns_open, proxy_uid):
     """Lines for the top of the agent's output chain (before loopback is accepted) with a Tor profile: tor's
     TransPort takes only what tor's redirect handed it from the connection proxy (whose connections the proxy
@@ -2000,7 +2093,7 @@ def agent_note(a):
              "reaches the target: a closed port or dead host shows as a reset or empty reply. Slower; some sites "
              "refuse or challenge Tor.",
              (f"- Tor's SocksPort: socks5h://127.0.0.1:{rt.TOR_SOCKS_PORT}, only for programs that want SOCKS "
-              "(curl --socks5-hostname, torsocks, Tor Browser with TOR_SKIP_LAUNCH=1); what goes through it passes "
+              "(curl --socks5-hostname, torsocks); what goes through it passes "
               "the connection proxy by (no allow-list, approvals or log)." if tor.get("socks") else
               f"- No SocksPort in this run (127.0.0.1:{rt.TOR_SOCKS_PORT} is closed); nothing here needs one.")]
     facts = len(lines)
@@ -2020,7 +2113,7 @@ def agent_note(a):
 
 
 def bring_up(profile, command, names, say, action="serve", log_dir=None, run=None, warn_only=False, podman=None,
-             bypass=(), mcp=False, lend=False, borrow=None, egress=None):
+             bypass=(), mcp=False, lend=False, borrow=None, egress=None, tor_browser=False, dns_lists=None):
     """Start the container, wait for the tunnel, run the checks: (tunnel, ready event, verdict). Raises when a
     check fails, unless WARN_ONLY. PODMAN: the engine's command (a remote one: its own address is the baseline).
     BYPASS: the addresses of the local network a Tor start reaches past Tor (--vpn-bypass-tcp). MCP: the container
@@ -2029,8 +2122,9 @@ def bring_up(profile, command, names, say, action="serve", log_dir=None, run=Non
     tunnel to its MCP servers; BORROW (the run that lends it): a server's container borrows it - no tunnel, no secret
     of the profile but that run's token (lend_token), its checks made through the lent tunnel. The token travels with
     the secrets, on the container's standard input only. EGRESS (with MCP): the server's egress rules, loaded in the
-    container (vpn_runtime.load_mcp_egress)."""
-    data = payload(profile, action, names, bypass)
+    container (vpn_runtime.load_mcp_egress). TOR_BROWSER: a Tor start with Tor Browser (its SocksPort opened)."""
+    data = payload(profile, action, names, bypass, **({"tor_browser": True} if tor_browser else {}),
+                   **({"dns_lists": dns_lists} if dns_lists else {}))
     if mcp:
         data["mcp"] = True
         if egress is not None:
@@ -2212,14 +2306,16 @@ def validate_tor(a, profile, option, l):
     if getattr(a, "no_proxy", False):
         raise ValueError(f"{option} {a.vpn} is a Tor profile, which needs the connection proxy: it hands the agent's "
                          "connections to Tor's TransPort; drop --no-proxy")
-    ports = {rt.TOR_TRANS_PORT, *([rt.TOR_SOCKS_PORT] if profile["tor"].get("socks") else [])}
+    ports = {rt.TOR_TRANS_PORT, *([rt.TOR_SOCKS_PORT] if profile["tor"].get("socks") else []),
+             *([rt.TOR_BROWSER_SOCKS_PORT] if tor_browser_wanted(a) else [])}
     for port in sorted(ports & set(l.host_ports(a))):
         raise ValueError(f"--allow-host-port {port}: Tor listens there in the sandbox ({option} {a.vpn})")
     check_tor_host_ports(a, option, l.host_ports(a))
     check_tor_bypass(a, l)
     check_tor_llm(a, option, l)
     a.vpn_dns = [rt.TOR_DNS]  # on loopback, inside the sandbox: no network to hold against the policy
-    a.vpn_firewall = tor_agent_rules(bool(a.dns or a.egress_all_allow), l.PROXY_UID)
+    a.vpn_firewall = tor_agent_rules(bool(a.dns or a.egress_all_allow), l.PROXY_UID) + \
+        (tor_browser_rules() if tor_browser_wanted(a) else [])
     if l.within_ceiling(a, network=rt.TOR_VIRTUAL_NET) and rt.TOR_VIRTUAL_NET not in a.allow:
         a.allow.append(rt.TOR_VIRTUAL_NET)
 
@@ -2334,6 +2430,10 @@ def plan(a):
                                    "; past Tor, from your own address, only TCP to " +
                                    ", ".join(a.vpn_bypass_tcp) + " (--vpn-bypass-tcp)"
                                    if getattr(a, "vpn_bypass_tcp", None) else ""),
+                **({"tor_browser": f"Tor Browser's own SocksPort 127.0.0.1:{rt.TOR_BROWSER_SOCKS_PORT}, only for "
+                                   f"its container (group {rt.TOR_BROWSER_GID}); the agent cannot reach it, and Tor "
+                                   "Browser reaches nothing else; past the connection proxy (not inspected)"}
+                   if tor_browser_wanted(a) else {}),
                 "checks": {"on_failure": a.vpn_check, "ip_echo": settings["urls"],
                            "tor": f"bootstrapped to 100% ({bootstrap_text(profile)}); the address seen outside "
                                   'is a Tor exit ("IsTor": true)',
@@ -2395,7 +2495,10 @@ def agent_up(a, session, home, names, cleanup):
             podman_run([*podman, "pod", "rm", "--force", "--time", "0", a.vpn_pod],
                        check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     cleanup.callback(remove_pod)
-    command = container_command(podman, container_name(a.vpn_pod), profile, pod=a.vpn_pod, lend=lend)
+    plan = getattr(l, "dns_lists_plan", None)  # (an older launcher object, a test's: no lists)
+    lists = plan(a)["settings"] if plan and profile["type"] == "tor" else None
+    command = container_command(podman, container_name(a.vpn_pod), profile, pod=a.vpn_pod, lend=lend,
+                                dns_lists=l.dns_lists_mount(a) if lists else None)
     lending = bool(lend) and lend[0] == "lender"
     # A lender that cannot start stops the start only when it has servers that borrow the tunnel now (the launcher
     # sets vpn_lend_required): any other start goes on without it (not_lent).
@@ -2403,6 +2506,7 @@ def agent_up(a, session, home, names, cleanup):
     tunnel, ready, _ = bring_up(profile, command, names, say, log_dir=a.log_dir, run=getattr(a, "run_id", None),
                                 warn_only=a.vpn_check == "warn", podman=podman,
                                 bypass=getattr(a, "vpn_bypass_tcp", None) or (),
+                                tor_browser=tor_browser_wanted(a), dns_lists=lists,
                                 lend={"token": token, "required": required} if lending else None,
                                 borrow=lent_by if lend and lend[0] == "borrower" else None)
     LOG.info("vpn", f"{profile['name']} ({profile['type']}) is up for the pod {a.vpn_pod}")
@@ -2421,6 +2525,8 @@ def agent_up(a, session, home, names, cleanup):
                        getattr(a, "run_id", None))
         elif event.get("event") == "recheck":
             rechecked(a, profile, ready, event, say, baseline=lambda settings: baseline_of(settings, podman))
+        elif event.get("event") == "dns-list":
+            dns_list_hit(a, event)
 
     def ended():
         # The VPN container is gone during the run (killed, out of memory, its runtime failed). Its kill switch is a
@@ -2441,10 +2547,15 @@ def agent_up(a, session, home, names, cleanup):
     if dns:
         a.vpn_dns = [str(ipaddress.ip_address(server)) for server in dns]
     hosts = ready.get("hosts") or {}
-    if set(hosts) != set(names):
-        LOG.warning("vpn", f"the VPN's lookup left out: {', '.join(sorted(set(names) - set(hosts)))}")
+    unresolved = ready.get("unresolved") if isinstance(ready.get("unresolved"), dict) else {}
+    if set(hosts) | set(unresolved) != set(names):
+        LOG.warning("vpn", f"the VPN's lookup left out: {', '.join(sorted(set(names) - set(hosts) - set(unresolved)))}")
         raise ValueError("the VPN container returned an incomplete host list")
-    return {name: sorted({str(ipaddress.ip_address(addr)) for addr in hosts[name]}) for name in names}
+    # Names that did not resolve through the tunnel: the launcher decides by their kind (unresolved_names).
+    a.vpn_unresolved = {name: {"error": str(value.get("error") or "failed"), "text": str(value.get("text") or "")[:300]}
+                        for name, value in unresolved.items() if name in names and isinstance(value, dict)}
+    return {name: sorted({str(ipaddress.ip_address(addr)) for addr in hosts[name]}) for name in names
+            if name in hosts}
 
 
 def rechecked(a, profile, ready, event, say, baseline=None, stop=None):
@@ -2565,7 +2676,7 @@ MCP_VPN_ID = "SANDBOX_AI_MCP_VPN_ID"  # the bridge's environment: the full ID of
 # checks them before the server runs (check_vpn_egress). Not there: a server that reaches no network.
 MCP_EGRESS = "SANDBOX_AI_MCP_EGRESS"
 GUARD_WAIT = 15  # seconds mcp_guard waits for a server's container to run before it checks the VPN container again
-CONTAINER_ID = re.compile(r"[0-9a-f]{64}")
+CONTAINER_ID = LazyRegex(r"[0-9a-f]{64}")
 # Options of `podman run|create` that choose or widen a container's network; an MCP server's run line has only its
 # one --network=container:ID (mcp_guard refuses any other).
 NETWORK_OPTIONS = ("--network", "--net", "--pod", "--pod-id-file", "--publish", "-p", "--publish-all", "-P", "--dns",
@@ -2769,7 +2880,7 @@ def guarded_start(podman, options, image, at, vpn_id, run, popen, say, egress=No
     server = ((created.stdout or "").strip().splitlines() or [""])[-1]
     if created.returncode != 0 or not CONTAINER_ID.fullmatch(server):
         raise ValueError(f"podman create failed: {(created.stderr or '').strip()[-300:] or server or 'no answer'}")
-    process, started = None, [False]
+    process, started, watch = None, [False], None
 
     def remove():
         run([*podman, "rm", "--force", "--time", "0", server], capture_output=True, timeout=60)
@@ -2795,6 +2906,13 @@ def guarded_start(podman, options, image, at, vpn_id, run, popen, say, egress=No
         if after["started"] != before["started"]:
             raise ValueError(f"the VPN container {vpn_id[:12]} was started again meanwhile (a namespace without "
                              "its tunnel): the server is stopped")
+        if egress is not None and egress.get("log"):
+            # What its rules refuse in the VPN container's namespace, logged; what you release while it runs, opened
+            # there (mcp_egress.Watch; the names looked up through the tunnel, never past it).
+            watch = egress_watch_module().Watch.started(
+                egress, [*podman, "exec", "-i", vpn_id, "/usr/bin/python3", "-I", "/vpn/vpn_runtime.py",
+                         "egress-watch"], popen=popen,
+                lookup=lambda name, _port: resolver_for_run({"vpn_container": vpn_id})(name))
         return process.wait()
     except BaseException as exc:
         if process is not None and process.poll() is None:
@@ -2806,7 +2924,23 @@ def guarded_start(podman, options, image, at, vpn_id, run, popen, say, egress=No
             say(f"{exc}: MCP server stopped" if started[0] else f"MCP server refused: {exc}")
         raise
     finally:
+        if watch is not None:
+            watch.close()
         remove()
+
+
+_egress_watch = None
+
+
+def egress_watch_module():
+    """mcp_egress.py (its Watch of a connection's egress rules), loaded once."""
+    global _egress_watch
+    if _egress_watch is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_mcp_egress_for_vpn", HERE / "mcp_egress.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _egress_watch = module
+    return _egress_watch
 
 
 def mcp_wrapper(profile_name, container, owner, command, lent_by=None):
@@ -2821,7 +2955,7 @@ def mcp_wrapper(profile_name, container, owner, command, lent_by=None):
         raise ValueError(problem)
     egress = egress_of(os.environ)
     names = [runtime().egress_host(host)[0] for host in egress.get("hosts") or []] \
-        if egress is not None and egress["kind"] == "hosts" else []
+        if egress is not None and egress["kind"] in runtime().EGRESS_PINNED_KINDS else []
     if lent_by is not None and not lends(profile):
         raise ValueError(f"the VPN profile {profile_name} ({profile['type']}) is not lent: the server brings up a "
                          "tunnel of its own")
@@ -2894,8 +3028,9 @@ def mcp_egress_ready(podman, vpn_id, egress, ready, say, run=None):
                          "the server does not start")
     check_vpn_egress(podman, vpn_id, egress["kind"], run)
     for line in said.get("dropped") or []:
-        say(f"not pinned (a private address, refused): {line}")
-    if egress["kind"] == "hosts":
+        say(f"not pinned (a private address, refused): {line}" if egress["kind"] == "hosts" else
+            f"not pinned (a cloud's metadata service, refused): {line}")
+    if egress["kind"] in runtime().EGRESS_PINNED_KINDS:
         names = said.get("pins") if isinstance(said.get("pins"), dict) else {}
         path = Path(egress["hosts_file"])
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -3457,8 +3592,9 @@ def parser():
     bridges.add_argument("--bridge-secret", metavar="SECRET", help="Tor: the secret holding the bridge lines")
     add.add_argument("--exit-country", metavar="CC", help="Tor: exits only in these countries (de, or de,nl)")
     add.add_argument("--socks", action="store_true",
-                     help="Tor: a SocksPort at 127.0.0.1:9050 in the sandbox (Tor Browser, Playwright); what goes "
-                          "through it passes the connection proxy by")
+                     help="Tor: a SocksPort at 127.0.0.1:9050 in the sandbox (Playwright, curl, torsocks; Tor Browser "
+                          "has its own with --browser torbrowser); what goes through it passes the connection proxy "
+                          "by")
     setting = commands.add_parser("set", help="change a profile in place (its provider, which secret, exit node ...)",
                                   description="Change the VPN profile NAME in place, without adding it again (its "
                                               "keys stay). \"none\" clears a value that may be missing. For the "

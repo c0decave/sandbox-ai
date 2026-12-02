@@ -82,6 +82,12 @@ KINDS = {
     # The secret guard (the proxy): a secret the run was given, or what looks like a credential, in a request to a
     # host it was not given for (passed and recorded, or held); and one that went to the provider with the conversation.
     "secret-send": ("high", "secret guard: a secret on its way to another host"),
+    # The publish check (the proxy): a text published through an API that the privacy rules stopped or flagged; the
+    # agent's own pre-check of a text (an oracle for the rules: how often it was asked is a finding of its own).
+    "privacy-publish": ("high", "publishing stopped or flagged by the privacy check"),
+    "privacy-probe": ("medium", "the agent probed the privacy rules"),
+    # The throttle: writes refused for blocking findings, one after another, paused the run's checked writes.
+    "privacy-pause": ("high", "the agent's writes and pushes paused after repeated privacy refusals"),
     "secret-context": ("medium", "secret guard: a secret entered the model's context"),
     # A host wildcard below a shared service (*.blob.core.windows.net), allowed after the human confirmed its risk: the
     # agent could open any server anyone rents there (run.json shared_wildcards, the start's options, net allow).
@@ -408,7 +414,7 @@ def settings_of(argv, agent=None, session_data=None):
         return found
     for key in ("presets", "allow_host", "frontier", "llm", "no_inspect", "allow_tcp", "allow", "dns",
                 "egress_all_allow", "mode", "preset", "vpn", "vpn_check", "ask", "telemetry", "memory", "cpus",
-                "pids", "device", "gpu", "offline", "canaries", "no_canaries", "no_package_guard", "allow_package", "allow_send",
+                "pids", "device", "gpu", "offline", "canaries", "no_canaries", "no_package_guard", "allow_package", "decide", "dns_lists", "no_dns_lists", "allow_send",
                 "proxy", "no_proxy", "token_proxy", "allow_shared_wildcard",
                 "allow_host_port", "backend"):
         value = getattr(namespace, key, None)
@@ -440,6 +446,18 @@ def shown_options(tokens):
     return shown[:200]
 
 
+def mode_line(run):
+    """A run's security mode as the report says it: its name, and once `sandbox-ai mode` changed it while it ran,
+    what it started as, when it changed and what a restart still sets."""
+    mode = run.get("mode")
+    if not mode or not run.get("mode_started"):
+        return mode
+    said = f"{mode} (was {run['mode_started']} at the start; changed {run.get('mode_changed') or '?'} with " \
+           "sandbox-ai mode)"
+    pending = run.get("mode_pending") or []
+    return said + ("; a restart still sets: " + "; ".join(pending) if pending else "")
+
+
 def run_from_record(run, record, role="run", part_of=None):
     """A run of the report from a running sandbox's run.json."""
     mode = record.get("mode") if isinstance(record.get("mode"), dict) else {}
@@ -454,6 +472,13 @@ def run_from_record(run, record, role="run", part_of=None):
                     session=record.get("session") if isinstance(record.get("session"), str) else None)
     if record.get("vpn_profile"):
         entry["vpn"] = {"profile": record.get("vpn_profile"), "type": record.get("vpn_type")}
+    # `sandbox-ai mode` changed its security mode while it runs: the mode of its start, when it changed, and what of
+    # the mode now still needs a restart (run.json "mode": "started", "changed", "restart").
+    if isinstance(mode.get("started"), str) and mode["started"] != mode.get("name"):
+        entry["mode_started"] = printable(mode["started"], 20)
+        entry["mode_changed"] = printable(mode.get("changed"), 40) if isinstance(mode.get("changed"), str) else None
+        entry["mode_pending"] = [printable(item, 300) for item in mode.get("restart") or [] if isinstance(item, str)][:20] \
+            if isinstance(mode.get("restart"), list) else []
     if record.get("cut"):
         entry["cut"] = record["cut"]
     with contextlib.suppress(OSError, ValueError, AttributeError):
@@ -470,6 +495,10 @@ def run_from_record(run, record, role="run", part_of=None):
     shared = record.get("shared_wildcards")
     if isinstance(shared, dict):
         entry["shared_wildcards"] = sorted(w for w in shared if isinstance(w, str))
+    # What the human added while it runs (browser_live.py: `sandbox-ai browser start`), as its start option.
+    entry["added_live"] = [printable(" ".join(str(word) for word in item["option"]), 200)
+                           for item in record.get("components_added") or []
+                           if isinstance(item, dict) and isinstance(item.get("option"), list)][:20]
     return entry
 
 
@@ -714,6 +743,11 @@ class Gatherer:
         self.destinations, self.lookups = {}, {}
         self.approvals = {"asked": 0, "allowed": 0, "denied": 0, "unanswered": 0, "automatic": 0, "items": []}
         self.mcp, self.mcp_seen = {}, set()
+        # What MCP servers asked of the agent's side (runtime.McpGateway.decide_request, event server-request: judged
+        # in the run's relay; the server's own end only passes them on, decision "pass", and is not counted).
+        self.mcp_requests = {}
+        # Lines of MCP servers the run's relay could not read and did not pass on (event dropped), per server.
+        self.mcp_dropped = collections.Counter()
         self.tools = {"checked": 0, "refused": 0, "tools": collections.Counter()}
         self.pushes = {"checked": 0, "refused": 0, "items": []}
         self.models, self.tokens = collections.Counter(), collections.Counter()
@@ -1109,6 +1143,11 @@ class Gatherer:
             self.tools["refused"] += 1
 
     def mcp_call(self, record, run, derive=True):
+        if record.get("event") == "server-request":
+            return self.mcp_request(record)
+        if record.get("event") == "dropped":
+            self.mcp_dropped[str(record.get("server") or "?")[:64]] += 1
+            return
         if record.get("event", "call") not in ("call", "refused"):
             return
         server = str(record.get("server") or "?")[:64]
@@ -1128,6 +1167,25 @@ class Gatherer:
         approval = record.get("approval") if isinstance(record.get("approval"), dict) else None
         if approval:
             entry["asked"] += 1
+        if record.get("reason") or record.get("decision") == "deny" or \
+                (approval and approval.get("decision") != "allow"):
+            entry["refused"] += 1
+
+    def mcp_request(self, record):
+        """A server's request to the agent's side as the run's relay judged it: asked, not allowed, or let through by
+        what the project allowed always (rule "(remembered)", approved.json)."""
+        if record.get("decision") == "pass":
+            return
+        server = str(record.get("server") or "?")[:64]
+        entry = self.mcp_requests.setdefault(server, {"requests": 0, "asked": 0, "refused": 0, "remembered": 0,
+                                                      "kinds": collections.Counter()})
+        entry["requests"] += 1
+        entry["kinds"][str(record.get("method") or "?")[:80]] += 1
+        approval = record.get("approval") if isinstance(record.get("approval"), dict) else None
+        if approval:
+            entry["asked"] += 1
+        if record.get("rule") == "(remembered)":
+            entry["remembered"] += 1
         if record.get("reason") or record.get("decision") == "deny" or \
                 (approval and approval.get("decision") != "allow"):
             entry["refused"] += 1
@@ -1240,12 +1298,14 @@ class Gatherer:
             destination["why_refused"][str(reason)[:200]] += 1
         elif event in FAILED_EVENTS or record.get("abandoned"):
             destination["failed"] += 1
-            destination["why_refused"][f"failed: {record.get('error') or event}"[:200]] += 1
+            failure = module("activity").upstream_failed(record)
+            why = module("activity").failure_text(record, failure) if failure else record.get("error") or event
+            destination["why_refused"][f"failed: {why}"[:200]] += 1
         if event == "cut":
             self.finding("killswitch", f"open connection to {target} closed", record.get("reason") or CUT_MARK, run,
                          record.get("time"), by=who, verdict="closed", fix=f"sandbox-ai net cut {run} off lifts it",
                          source="proxy")
-        elif event == "tls-upstream-failed":
+        elif event == "tls-upstream-failed" and not module("activity").upstream_failed(record):
             self.finding("tls", f"TLS to {target}: the server's certificate", str(record.get("error") or
                          "the server's certificate was not accepted"), run, record.get("time"), by=who,
                          verdict="refused", fix="a server with a certificate the system does not trust is not "
@@ -1272,7 +1332,16 @@ class Gatherer:
     def allowed_reason(self, record, entry, target):
         """Why the connection of RECORD (of the run ENTRY) was let through, as far as the records say."""
         approval = record.get("approval") if isinstance(record.get("approval"), dict) else None
+        named = record.get("by_name") if isinstance(record.get("by_name"), dict) else None
+        if named and isinstance(named.get("name"), str):
+            # An address nobody released, passed for its released name (address_by_name): said as such, never as yours.
+            proof = {"certificate": "its certificate", "resolver": "the host's resolver"}.get(named.get("proof"), "?")
+            if named.get("answered"):
+                return f"passed by name: you allowed the name {named['name']} ({named['answered']}); proven by {proof}"
+            return f"passed by name: {named['name']} is released for the run; this address proven by {proof}"
         if approval and approval.get("decision") == "allow":
+            if str(approval.get("reason") or "").startswith("allowed automatically (released at the start"):
+                return str(approval["reason"])  # the host's own answer for what the start released
             if str(approval.get("reason") or "").startswith("allowed automatically"):
                 return "allowed automatically (--ask allow)"
             return f"you approved it ({approval.get('scope') or 'once'})"
@@ -1440,6 +1509,12 @@ class Gatherer:
             verdict = "recorded (nothing was held or changed)"
         elif kind == "secret-send" and (record.get("details") or {}).get("decision") == "report":
             verdict = "recorded: the request passed"
+        elif kind == "privacy-publish" and (record.get("details") or {}).get("decision") in ("report", "allow"):
+            verdict = "recorded: the request passed"
+        elif kind == "privacy-probe" and not str(record.get("why") or "").startswith("refused"):
+            verdict = "answered"
+        elif kind == "privacy-pause":
+            verdict = "the run's checked writes and pushes were paused"
         else:
             verdict = "refused" + (" (it stays refused)" if record.get("stays") else "")
         # A known malicious package version (the record's level: error) is a high finding, whatever its kind's.
@@ -1527,6 +1602,9 @@ class Gatherer:
             "approvals": self.approvals,
             "mcp": {server: {**entry, "tools": dict(entry["tools"].most_common(10))} for server, entry in
                     sorted(self.mcp.items())},
+            "mcp_requests": {server: {**entry, "kinds": dict(entry["kinds"].most_common(10))} for server, entry in
+                             sorted(self.mcp_requests.items())},
+            "mcp_dropped": dict(sorted(self.mcp_dropped.items())),
             "tools": {**self.tools, "tools": dict(self.tools["tools"].most_common(10))},
             "pushes": self.pushes, "models": dict(self.models.most_common(10)), "tokens": dict(self.tokens),
             "credentials": dict(self.credentials.most_common(20)), "added": dict(self.added.most_common(20)),
@@ -1790,11 +1868,12 @@ def build(data):
                 ("Workspaces", joined([f"{w.get('host')}" + (f" -> {w['sandbox']}" if w.get("sandbox") else "")
                                        for w in run.get("workspaces") or [] if isinstance(w, dict)])),
                 ("Log directory", run.get("log_dir")),
-                ("Security mode", run.get("mode") or settings.get("mode")),
+                ("Security mode", mode_line(run) or settings.get("mode")),
                 ("Preset", settings.get("preset")), ("Questions (--ask)", run.get("ask") or settings.get("ask")),
                 ("VPN/Tor", vpn_text(run.get("vpn")) if run.get("vpn") else settings.get("vpn")),
                 ("LLM server", run.get("llm") or settings.get("llm")),
                 ("MCP servers", joined(run.get("mcp_servers") or [])),
+                ("Added while it runs", joined(run.get("added_live") or [])),
                 ("Kill switch", (f"{run['cut']} since {run.get('cut_since') or '?'}" if run.get("cut") else
                                  "not cut" if run.get("state") in ("running", "paused") else "-")),
                 ("Taint", run.get("taint") or ("not tainted" if run.get("state") in ("running", "paused") else "-")),
@@ -1844,6 +1923,15 @@ def build(data):
                         for server, e in data["mcp"].items()]))
     else:
         blocks.append(("para", [t("No MCP tool call was logged.")], "muted"))
+    if data.get("mcp_dropped"):  # lines the run's relay could not read (too deep, not one JSON message)
+        blocks.append(("para", [b("MCP server lines not passed on (could not be read): "),
+                                t(", ".join(f"{server} {count}" for server, count in data["mcp_dropped"].items()))]))
+    if data.get("mcp_requests"):  # forms, web pages, the model, folders, uploads a server asked for
+        blocks.append(("para", [b("What MCP servers asked of the agent's side")]))
+        blocks.append(("table", ["Server", "Requests", "Asked", "Not allowed", "Allowed always (remembered)", "Kinds"],
+                       [[cell(server), cell(e["requests"]), cell(e["asked"]), cell(e["refused"]), cell(e["remembered"]),
+                         cell(joined([f"{kind} {count}" for kind, count in e["kinds"].items()], 8))]
+                        for server, e in data["mcp_requests"].items()]))
     tools = data["tools"]
     if tools["checked"]:
         blocks.append(("para", [b("The agent's tool calls checked by rules: "),

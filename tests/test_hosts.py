@@ -252,7 +252,7 @@ def test_ssh_never_prompts_and_learns_the_host_key_once(remote):
 
 def test_a_terminal_shows_no_connection_closed_line_of_ssh(remote):
     """User report 2026-11-19: the app's tab Preparing the start (an MCP server added on a host) showed ssh's own
-    "Connection to 192.168.88.150 closed." under the command's output. Every ssh with a terminal (-tt: the app's and
+    "Connection to 192.168.50.150 closed." under the command's output. Every ssh with a terminal (-tt: the app's and
     the web's terminal tabs, hosts update in a terminal) runs with LogLevel=ERROR - its errors still said; one without
     a terminal (-T) prints no such line and keeps ssh's default."""
     h.save({"ct1": h.check("ct1", {"ssh": "user@ct1"})})
@@ -630,6 +630,7 @@ def test_control_folder_without_xdg_runtime_dir(monkeypatch):
     try:
         monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
         monkeypatch.delenv("SANDBOX_AI_SSH_MULTIPLEX", raising=False)
+        monkeypatch.delenv("XDG_CACHE_HOME", raising=False)  # (the fallback below is ~/.cache's: short, as on a Mac)
         monkeypatch.setenv("HOME", str(scratch / "home"))
         monkeypatch.setenv("TMPDIR", str(scratch / "tmp"))
         (scratch / "home").mkdir()

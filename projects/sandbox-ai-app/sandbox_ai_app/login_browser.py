@@ -301,7 +301,7 @@ class LoginBrowser(QWidget):
         layout.setContentsMargins(4, 4, 4, 4)
         top = QHBoxLayout()
         self.back = QPushButton(tr("Back"))
-        self.back.setToolTip(tr("The page before"))
+        self.back.setToolTip(tr("Go back to the page before"))
         self.reload = QPushButton(tr("Reload"))
         self.address = QLineEdit()
         self.address.setReadOnly(True)

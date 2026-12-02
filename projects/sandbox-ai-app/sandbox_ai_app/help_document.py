@@ -25,8 +25,8 @@ WORDS = (N_("How do I…"), N_("More about this"), N_("Related"), N_("Show me"),
 
 
 def say_in(text, language=None):
-    """TEXT (tours.Text) in LANGUAGE (default: the app's)."""
-    return text.de if (language or i18n.language()) == "de" else text.en
+    """TEXT (tours.Text) in LANGUAGE (default: the app's; an added language's translation, else English)."""
+    return i18n.say(text, language)
 
 FIRST_VIEW_LINES = 3  # no paragraph of the first view is longer than about this many lines
 LINE_CHARACTERS = 78  # the text column: at most about this many characters a line

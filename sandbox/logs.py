@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """sandbox-ai logs: summarize a sandbox's logs and suggest options: blocked egress, file access, the
-connection proxy's log (requests, model calls and tokens, pushes, credentials sent, refusals), processes
-and the MCP tool calls of the servers.
+connection proxy's log (requests, model calls and tokens, pushes, credentials sent, refusals), processes,
+the MCP tool calls of the servers and the connections their network rules refused (with the command that opens one).
 
   sandbox-ai logs [DIR]          a log directory (default: the wizard's one for the current project)
   sandbox-ai logs --project P    the wizard's log directory of project P
   sandbox-ai logs --json         machine-readable
+  sandbox-ai logs NAME --supervisor|--launcher|--mcp-calls [--follow] [--lines N] [--since BYTES] [--json]
+                                 one of the start NAME's own logs: its newest lines (of its last VIEW_BYTES),
+                                 secrets masked, control characters escaped; --follow: what is written, as it comes
+  sandbox-ai logs NAME --list    which logs the start NAME has, where, and why not
 
 Suggestions are options to review, not to apply blindly: every one widens the sandbox.
 """
@@ -19,8 +23,10 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import threading
+import time
 
 LOADING = threading.RLock()  # the lazily loaded helper modules below
 
@@ -382,7 +388,8 @@ def telemetry(directory):
     models, hosts, credentials = Counter(), Counter(), Counter()
     tokens = Counter()
     pushes = {"ok": 0, "refused": 0}
-    refusals = Counter()
+    refusals, failures = Counter(), Counter()
+    failed_of = activity_module().upstream_failed
     for path in connection_logs(directory):
         for record in iter_records(path, budget):
             event = record.get("event")
@@ -400,7 +407,12 @@ def telemetry(directory):
             push = record.get("push")
             if isinstance(push, dict):
                 pushes["ok" if push.get("ok") else "refused"] += 1
-            if event in ("denied", "tls-refused", "tls-upstream-failed") and not record.get("abandoned"):
+            failure = failed_of(record) if event in ("error", "tls-upstream-failed") else None
+            if failure:  # the host could not reach an allowed destination: no refusal of the sandbox
+                target = activity_module().named_target(str(record.get("destination") or host), record)
+                failures[f"{target}: connection {failure}"
+                         + (f" ({record['errno']})" if isinstance(record.get("errno"), str) else "")] += 1
+            elif event in ("denied", "tls-refused", "tls-upstream-failed") and not record.get("abandoned"):
                 refusals[f"{event} {record.get('destination') or host}"
                          + (f" rule {record['rule']}" if record.get("rule") else "") + by(record)] += 1
     commands, processes = Counter(), 0
@@ -410,7 +422,8 @@ def telemetry(directory):
         commands[(str(record.get("command", "")).split() or ["?"])[0].rsplit("/", 1)[-1]] += 1
     return {"requests": sum(hosts.values()), "hosts": hosts.most_common(20), "model_calls": dict(models),
             "tokens": dict(tokens), "pushes": pushes, "credentials": credentials.most_common(20),
-            "refused": refusals.most_common(20), "processes": processes, "programs": commands.most_common(20),
+            "refused": refusals.most_common(20), "failed": failures.most_common(20), "processes": processes,
+            "programs": commands.most_common(20),
             "older_lines_skipped": skipped_lines(budget) if budget["skipped_bytes"] or budget["long"] else 0,
             "spend": spend_summary(directory)}
 
@@ -470,6 +483,40 @@ def tool_calls(state_root=None):
     return calls
 
 
+def mcp_refused(state_root=None, limit=20):
+    """{server: {"count", "newest": [records]}} of the connections the MCP image servers' egress rules refused (each
+    server's and instance's egress-refused.jsonl: mcp_egress.py), the newest LIMIT of each with why and the command
+    that releases it."""
+    root = Path(state_root or os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "sandbox-ai" / "mcp"
+    found = {}
+    try:
+        servers = sorted(p for p in root.iterdir() if p.is_dir() and not p.is_symlink())
+    except OSError:
+        return found
+    for server in servers:
+        try:
+            with open(server / "egress-refused.jsonl", "rb") as stream:  # (bounded: mcp_egress.REFUSED_LOG_LIMIT)
+                stream.seek(max(0, stream.seek(0, os.SEEK_END) - (4 << 20)))
+                lines = stream.read().decode("utf-8", "replace").splitlines()
+        except OSError:
+            continue
+        records = []
+        for line in lines:
+            try:
+                record = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(record, dict) and isinstance(record.get("address"), str):
+                records.append({key: str(record.get(key, ""))[:300] for key in
+                                ("time", "server", "address", "protocol", "port", "why", "release")})
+        if records:
+            name = server.name.split(".", 1)[0]
+            entry = found.setdefault(name, {"count": 0, "newest": []})
+            entry["count"] += len(records)
+            entry["newest"] = sorted(entry["newest"] + records, key=lambda r: r["time"])[-limit:]
+    return found
+
+
 def report(summary, out=print):
     p = safe
     out(f"Logs in {p(summary['directory'])}")
@@ -498,7 +545,7 @@ def report(summary, out=print):
     for error in summary["file_errors"]:
         out(f"  note: {p(error)}")
     seen = summary.get("telemetry") or {}
-    if seen.get("requests") or seen.get("processes"):
+    if seen.get("requests") or seen.get("processes") or seen.get("failed"):
         out("")
         out(f"Connections: {seen['requests']} HTTP request(s); pushes {seen['pushes']['ok']} checked, "
             f"{seen['pushes']['refused']} refused")
@@ -516,6 +563,8 @@ def report(summary, out=print):
             out(f"  credential {p(entry)} ({count}x)")
         for entry, count in seen["refused"][:10]:
             out(f"  refused {p(entry)} ({count}x)")
+        for entry, count in (seen.get("failed") or [])[:10]:
+            out(f"  did not answer from the host (not refused by the sandbox): {p(entry)} ({count}x)")
         out(f"Processes started: {seen['processes']}" + (": " + ", ".join(
             f"{p(name)} {count}" for name, count in seen["programs"][:10]) if seen["programs"] else ""))
     shown_refusals = summary.get("refusals") or []
@@ -544,7 +593,28 @@ def report(summary, out=print):
         refused = sum(1 for call in calls if call[2:] and call[2] != "allow")
         out(f"MCP {p(server)}: {len(calls)} tool call(s)" + (f", {refused} not allowed outright" if refused else "")
             + ": " + ", ".join(sorted({p(str(call[1])) for call in calls})[:10]))
+    for server, refused in (summary.get("mcp_refused") or {}).items():
+        out(f"MCP {p(server)}: {refused['count']} connection(s) refused by its network rules, newest last:")
+        for record in refused["newest"][-10:]:
+            out(f"  {p(record['time'])}  {p(record['address'])}:{p(record['port'])}/{p(record['protocol'])}: "
+                f"{p(record['why'])}" + (f"; release it: {p(record['release'])}" if record.get("release") else ""))
     return 0
+
+
+_activity = None
+
+
+def activity_module():
+    """sandbox/activity.py, loaded once: how it reads a connection record (upstream_failed, named_target)."""
+    global _activity
+    if _activity is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_activity_for_logs", HERE / "activity.py")
+        with LOADING:
+            if _activity is None:
+                loaded = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(loaded)
+                _activity = loaded
+    return _activity
 
 
 def start_log_dir(name):
@@ -562,8 +632,258 @@ def start_log_dir(name):
         return None
 
 
+# -- a start's own logs: sandbox-ai logs NAME --supervisor|--launcher|--mcp-calls [--follow] [--lines N] --
+
+# What one look reads of a log's end at most, and the lines it prints by default (--lines). A log is never read
+# whole: a session's supervisor.log grows with every start and resume, an MCP server's until it is rotated.
+VIEW_BYTES = 8 << 20
+VIEW_LINES = 200
+LINES_MOST = 1_000_000
+FOLLOW_SECONDS = 0.5   # how often --follow looks for more
+# The logs of a start, in the order `--list` and the app's Logs menu name them.
+START_LOGS = ("supervisor", "launcher", "mcp-calls", "summary", "approvals")
+_launchlog = None
+
+
+def redacted(text):
+    """TEXT with what looks like a secret masked, as launcher.log masks its lines (launchlog.redact: progress.scrub's
+    patterns for tokens, keys and passwords, HTTP credentials)."""
+    global _launchlog
+    if _launchlog is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_launchlog_for_logs", HERE / "launchlog.py")
+        with LOADING:
+            if _launchlog is None:
+                loaded = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(loaded)
+                _launchlog = loaded
+    return _launchlog.redact(text)
+
+
+def launcher_log():
+    """launcher.log of this machine (every command of sandbox-ai writes it; launchlog.py)."""
+    return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "sandbox-ai" / "launcher.log"
+
+
+def find_start(name):
+    """The entry of the start NAME (its name, id or run, as sandbox-ai list shows it), or None."""
+    try:
+        spec = importlib.util.spec_from_file_location("sandbox_report_for_start_logs", HERE / "report.py")
+        report_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(report_module)
+        return report_module.find_entry(report_module.start_entries(), name)
+    except Exception:  # noqa: BLE001 - no registry: no start known by that name
+        return None
+
+
+def entry_log_dir(entry):
+    """The log directory of the start ENTRY (a session's or a run's; an MCP server has none), or None."""
+    if entry.get("kind") == "mcp":
+        return None
+    if entry.get("kind") == "run":
+        try:
+            record = activity_module().running_record(entry.get("run"))
+        except Exception:  # noqa: BLE001 - not running any more: its log directory is not known here
+            record = None
+        found = record.get("log_dir") if isinstance(record, dict) else None
+        return Path(found) if isinstance(found, str) and found else None
+    return start_log_dir(str(entry.get("id") or entry.get("name")))
+
+
+def start_logs(entry):
+    """{log: {"path", "why"}} of the start ENTRY, for each of START_LOGS: PATH where that log is (None: it has none),
+    WHY when it has none or none yet (said as such)."""
+    kind, directory = entry.get("kind"), entry.get("directory")
+    running = entry.get("state") in ("running", "paused")
+    found = {}
+    if kind in ("session", "mcp") and directory:
+        path = Path(directory) / "supervisor.log"
+        found["supervisor"] = {"path": str(path), "why": None if path.exists() else "not written yet"}
+    else:
+        found["supervisor"] = {"path": None, "why": "a run without a kept start writes to its terminal: it has no "
+                                                    "supervisor.log (a session has one)"}
+    path = launcher_log()
+    found["launcher"] = {"path": str(path), "why": None if path.exists() else "not written yet"}
+    log_dir = None if kind == "mcp" else entry_log_dir(entry)
+    if kind == "mcp" and directory:
+        path = Path(directory) / "mcp-calls.jsonl"
+        found["mcp-calls"] = {"path": str(path), "why": None if path.exists() else "no tool call yet"}
+    elif log_dir is not None:
+        path = log_dir / "mcp-calls.jsonl"
+        found["mcp-calls"] = {"path": str(path), "why": None if path.exists() else "no MCP tool call yet"}
+    else:
+        found["mcp-calls"] = {"path": None, "why": "its log directory is not known (it does not run)"}
+    if kind == "mcp":
+        found["summary"] = {"path": None, "why": "an MCP server has no log directory of its own: its MCP calls"}
+    elif log_dir is not None:
+        found["summary"] = {"path": str(log_dir), "why": None if log_dir.is_dir() else "no log yet"}
+    else:
+        found["summary"] = {"path": None, "why": "its log directory is not known (it does not run)"}
+    found["approvals"] = {"path": None, "why": None if running else
+                          "only while it runs: its questions go with its run directory"}
+    return found
+
+
+def mcp_row(record):
+    """One MCP call record (mcp-calls.jsonl) as a row: time, server, event, tool, decision, why, arguments."""
+    def cell(key, limit):
+        value = record.get(key)
+        return "" if value is None else str(value)[:limit]
+    what = cell("reason", 300) or cell("why", 300) or cell("rule", 200)
+    return "  ".join(part for part in (cell("time", 40), cell("server", 80) or "-", cell("event", 40) or "call",
+                                       cell("tool", 200) or "-", cell("decision", 20) or "-", what,
+                                       cell("arguments", 600)) if part != "")
+
+
+def tail(path, lines=VIEW_LINES, since=None, limit=VIEW_BYTES, rows=False, inode=None):
+    """The end of the log PATH, as one look shows it: {"path", "size", "start", "end", "skipped_bytes", "restarted",
+    "inode", "lines", "skipped_lines", "gap_bytes"} - its newest LINES lines (0: all that was read) of at most its last LIMIT bytes, secrets masked
+    (redacted); ROWS: a JSON-lines log shown one record per row (mcp_row). SINCE (an "end" an earlier look gave): only
+    what was written after it, never a line cut in two; a log smaller than SINCE, or another file than INODE (the one
+    an earlier look read), was rotated or emptied (RESTARTED: read anew, bounded as a first look). FileNotFoundError:
+    no such log."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(str(path), flags)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError(f"not a regular file: {path}")
+        size = info.st_size
+        restarted = since is not None and (since > size or (inode is not None and inode != info.st_ino))
+        if since is not None and not restarted:
+            start = max(since, size - limit)
+        else:
+            start = max(0, size - limit)
+        stream.seek(start)
+        data = stream.read(size - start)
+    end = start + len(data)
+    if start and (since is None or restarted or start != since):
+        cut = data.find(b"\n")  # read from the middle of a line: from the next one
+        data = data[cut + 1:] if cut >= 0 else b""
+    if since is not None:
+        last = data.rfind(b"\n")  # a line still being written waits for the next look
+        held = len(data) - (last + 1)
+        data, end = data[:last + 1], end - held
+    text = data.decode("utf-8", "replace")
+    found = text.splitlines()
+    if rows:
+        shown = []
+        for line in found:
+            try:
+                record = json.loads(line)
+            except (ValueError, RecursionError):
+                record = None
+            shown.append(mcp_row(record) if isinstance(record, dict) else line)
+        found = shown
+    dropped = 0
+    if lines:
+        dropped = max(0, len(found) - lines)
+        found = found[-lines:]
+    # What a follow look (SINCE) did not show: the lines past --lines, and the bytes before the newest LIMIT of what
+    # was written since (never read). Said by the viewers (skipped_bytes is where this look began).
+    gap = start - since if since is not None and not restarted and start > since else 0
+    return {"path": str(path), "size": size, "start": start, "end": end, "skipped_bytes": start,
+            "skipped_lines": dropped, "gap_bytes": gap,
+            "restarted": restarted, "inode": info.st_ino, "lines": [redacted(line) for line in found]}
+
+
+def log_path(which, target):
+    """(path, why) of the log WHICH (supervisor, launcher, mcp-calls) of TARGET: a start's name or id, or a
+    directory that holds it; PATH None with WHY when there is none."""
+    if which == "launcher":
+        return launcher_log(), None
+    name = {"supervisor": "supervisor.log", "mcp-calls": "mcp-calls.jsonl"}[which]
+    if target is None:
+        return None, "name a start (sandbox-ai list) or a directory"
+    if Path(target).is_dir():
+        return Path(target) / name, None
+    entry = find_start(str(target)) if os.sep not in str(target) else None
+    if entry is None:
+        return None, f"no start or directory named {target} (sandbox-ai list shows the starts)"
+    found = start_logs(entry)[which]
+    return (Path(found["path"]) if found["path"] else None), found["why"]
+
+
+def said(line):
+    print(line, flush=True)  # (--follow into a pipe: each line as it comes)
+
+
+def show_log(which, target, lines, follow, as_json, since=None, out=said, rounds=None, sleep=None):
+    """sandbox-ai logs [NAME] --supervisor|--launcher|--mcp-calls: the log's newest LINES lines (--json: the look as
+    tail() gives it), then with FOLLOW what is written to it, until Ctrl+C (ROUNDS: that many looks, for tests)."""
+    path, why = log_path(which, target)
+    if path is None:
+        print(f"sandbox-ai logs: {safe(target)} has no {which} log: {why}", file=sys.stderr)
+        return 1
+    rows = which == "mcp-calls"
+    try:
+        look = tail(path, lines, since=since, rows=rows)
+    except FileNotFoundError:
+        print(f"sandbox-ai logs: no {which} log yet ({safe(path)})", file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(f"sandbox-ai logs: {safe(path)}: {safe(exc.strerror or exc)}", file=sys.stderr)
+        return 1
+    if as_json:
+        out(json.dumps({"log": which, **look, "limit": VIEW_BYTES}))
+    else:
+        if look["skipped_bytes"]:
+            out(f"(the last {VIEW_BYTES >> 20} MiB of {safe(path)}, {look['size']} bytes; older lines not shown)")
+        for line in look["lines"]:
+            out(safe(line))
+    if not follow:
+        return 0
+    sleep = sleep or time.sleep
+    end, done = look["end"], 0
+    try:
+        while rounds is None or done < rounds:
+            done += 1
+            sleep(FOLLOW_SECONDS)
+            try:
+                look = tail(path, 0, since=end, rows=rows, inode=look["inode"])
+            except FileNotFoundError:
+                continue  # (rotated: the new file comes)
+            end = look["end"]
+            if as_json:
+                if look["lines"] or look["restarted"] or look["gap_bytes"]:
+                    out(json.dumps({"log": which, **look, "limit": VIEW_BYTES}))
+                continue
+            if look["restarted"]:
+                out("(the log began anew: rotated or emptied)")
+            if look["gap_bytes"] or look["skipped_lines"]:
+                out(f"(skipped: {look['gap_bytes']} bytes"
+                    f"{' and ' + str(look['skipped_lines']) + ' lines' if look['skipped_lines'] else ''} written "
+                    "faster than they are read)")
+            for line in look["lines"]:
+                out(safe(line))
+    except KeyboardInterrupt:
+        return 0
+    return 0
+
+
+def list_logs(target, as_json, out=print):
+    """sandbox-ai logs NAME --list: which logs the start NAME has, where, and why not."""
+    entry = find_start(str(target)) if target is not None and os.sep not in str(target) else None
+    if entry is None:
+        print(f"sandbox-ai logs: no start named {safe(target)} (sandbox-ai list shows the starts)", file=sys.stderr)
+        return 1
+    found = start_logs(entry)
+    if as_json:
+        out(json.dumps({"name": entry.get("name"), "kind": entry.get("kind"), "state": entry.get("state"),
+                        "logs": found}))
+        return 0
+    commands = {"supervisor": "--supervisor", "launcher": "--launcher", "mcp-calls": "--mcp-calls", "summary": "",
+                "approvals": "(sandbox-ai approvals history NAME)"}
+    for which in START_LOGS:
+        item = found[which]
+        where = safe(item["path"]) if item["path"] else "-"
+        state = f"no: {safe(item['why'])}" if item["why"] else "yes"
+        out(f"{which:11} {state}  {where}  {commands[which]}".rstrip())
+    return 0
+
+
 def cli(argv):
-    parser = argparse.ArgumentParser(prog="sandbox-ai logs", description="Summarize a sandbox log directory.")
+    parser = argparse.ArgumentParser(prog="sandbox-ai logs", description="Summarize a sandbox log directory, or show "
+                                     "one of a start's own logs (--supervisor, --launcher, --mcp-calls).")
     parser.add_argument("directory", nargs="?", type=Path,
                         help="a log directory, or the name or id of a start (sandbox-ai list)")
     parser.add_argument("-p", "--project", type=Path, help="Project whose wizard log directory to read")
@@ -571,7 +891,40 @@ def cli(argv):
     parser.add_argument("--user", metavar="USER",
                         help="root only: the start NAME of USER (also USER:NAME), read as USER with root's own "
                              "sandbox-ai copy (sandbox-ai list --all-users shows them)")
+    shown = parser.add_mutually_exclusive_group()
+    shown.add_argument("--supervisor", action="store_const", const="supervisor", dest="which",
+                       help="the start's supervisor.log: what its launcher and agent said (a session's or an MCP "
+                            "server's)")
+    shown.add_argument("--launcher", action="store_const", const="launcher", dest="which",
+                       help="launcher.log of this machine: what every sandbox-ai command was asked and decided")
+    shown.add_argument("--mcp-calls", action="store_const", const="mcp-calls", dest="which",
+                       help="the MCP tool calls, one row each: an MCP server's own, else those of the start's log "
+                            "directory (shared by the runs of its project)")
+    shown.add_argument("--list", action="store_const", const="list", dest="which",
+                       help="which logs the start has, where, and why not")
+    parser.add_argument("-f", "--follow", action="store_true",
+                        help="with --supervisor, --launcher or --mcp-calls: go on printing what is written (Ctrl+C "
+                             "ends)")
+    parser.add_argument("-n", "--lines", type=int, metavar="N",
+                        help=f"with --supervisor, --launcher or --mcp-calls: the newest N lines (default {VIEW_LINES}; "
+                             f"0: all of its last {VIEW_BYTES >> 20} MiB)")
+    parser.add_argument("--since", type=int, metavar="BYTES",
+                        help="with --supervisor, --launcher or --mcp-calls: only what was written after byte BYTES "
+                             "(the \"end\" of an earlier --json look: how a viewer follows a log)")
     a = parser.parse_args(argv)
+    if a.lines is not None and not 0 <= a.lines <= LINES_MOST:
+        parser.error(f"--lines is 0 to {LINES_MOST}")
+    if a.since is not None and a.since < 0:
+        parser.error("--since is a byte offset, 0 or more")
+    if a.which is None and (a.follow or a.since is not None or a.lines is not None):
+        parser.error("--follow, --lines and --since go with --supervisor, --launcher or --mcp-calls")
+    if a.which is not None and a.user is None:
+        target = str(a.directory) if a.directory is not None else None
+        if a.which == "list":
+            if a.follow or a.since is not None:
+                parser.error("--list takes neither --follow nor --since")
+            return list_logs(target, a.json)
+        return show_log(a.which, target, VIEW_LINES if a.lines is None else a.lines, a.follow, a.json, since=a.since)
     if a.user is not None:  # (sandbox-ai's dispatcher runs another user's as that user: main.py, allusers.py)
         print("sandbox-ai logs: --user USER goes through sandbox-ai (as root): sandbox-ai logs --user USER NAME",
               file=sys.stderr)
@@ -600,6 +953,7 @@ def cli(argv):
     summary = summarize(directory)
     summary["telemetry"] = telemetry(directory)
     summary["tool_calls"] = tool_calls()
+    summary["mcp_refused"] = mcp_refused()
     summary["refusals"] = refusals(directory)
     if a.json:
         print(json.dumps(summary, indent=2))

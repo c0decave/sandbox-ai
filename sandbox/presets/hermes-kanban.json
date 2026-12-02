@@ -3,11 +3,11 @@
   "version": 1,
   "id": "hermes-kanban",
   "title": "Hermes Kanban: an orchestrator and its workers",
-  "description": "Hermes Agent's Kanban board in one sandbox: Hermes, as the orchestrator, breaks a goal into cards, the dispatcher in its gateway hands each card to a worker (another Hermes process in this sandbox), and the board is kept with the start; you watch it with hermes kanban watch in the shell window. No messaging platform unless you add one.",
+  "description": "Hermes Agent's Kanban board in one sandbox: Hermes, as the orchestrator, breaks a goal into cards, the dispatcher in its gateway hands each card to a worker (another Hermes process in this sandbox), and the board is kept with the start; you watch it with hermes kanban watch in the shell window. No messaging platform unless you add one. Pushes and what the agent publishes through an API are checked against your privacy rules.",
   "translations": {
     "de": {
       "title": "Hermes-Kanban: ein Orchestrator und seine Worker",
-      "description": "Das Kanban-Board von Hermes Agent in einer Sandbox: Hermes zerlegt als Orchestrator ein Ziel in Karten, der Dispatcher in seinem Gateway gibt jede Karte einem Worker (ein weiterer Hermes-Prozess in dieser Sandbox), und das Board bleibt mit dem Start erhalten; Sie verfolgen es mit hermes kanban watch im Shell-Fenster. Keine Messaging-Plattform, außer Sie fügen eine hinzu."
+      "description": "Das Kanban-Board von Hermes Agent in einer Sandbox: Hermes zerlegt als Orchestrator ein Ziel in Karten, der Dispatcher in seinem Gateway gibt jede Karte einem Worker (ein weiterer Hermes-Prozess in dieser Sandbox), und das Board bleibt mit dem Start erhalten; Sie verfolgen es mit hermes kanban watch im Shell-Fenster. Keine Messaging-Plattform, außer Sie fügen eine hinzu. Pushes und was der Agent über eine API veröffentlicht, werden mit Ihren Datenschutzregeln geprüft."
     }
   },
   "category": "development",

@@ -167,3 +167,47 @@ def test_debug_mode_logs_each_step_with_its_component(capsys, monkeypatch):
     finally:
         applog.set_debug(False)
         monkeypatch.delenv("SANDBOX_AI_APP_DEBUG", raising=False)
+
+
+PLAIN = "plain-" + "but-secret"
+SECRET = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+
+
+def test_an_unhandled_error_never_writes_a_secret_into_the_log(capsys, monkeypatch):
+    """A slot or thread that dies with a failed command (CalledProcessError: its text is the whole command as a Python
+    list, the value of --token in it) or with a message that quotes a credential: the entry is written masked."""
+    import subprocess
+    monkeypatch.setattr(applog, "_listeners", [])
+
+    def fails():
+        raise subprocess.CalledProcessError(1, ["sandbox-ai", "secrets", "add", "--token", PLAIN],
+                                            stderr=f"denied for {SECRET}")
+    try:
+        fails()
+    except subprocess.CalledProcessError:
+        text = applog.entry(*sys.exc_info())
+    assert PLAIN not in text and SECRET not in text
+    assert "CalledProcessError" in text and "secrets add" in text and "exit status 1" in text
+
+    try:
+        try:
+            raise ValueError(f"login failed with Authorization: Bearer {SECRET}")
+        except ValueError as exc:
+            raise RuntimeError("could not sign in") from exc
+    except RuntimeError:
+        text = applog.entry(*sys.exc_info())
+    assert SECRET not in text and "could not sign in" in text and "login failed" in text
+
+
+def test_a_message_that_quotes_a_credential_is_masked_by_the_writer(capsys, monkeypatch):
+    """The callers mask what they log (argv_text, tail, error_text): the writer is the second wall - a token's shape,
+    a URL's password and a bearer header never pass it - and an ordinary message is written as it is."""
+    seen = []
+    monkeypatch.setattr(applog, "_listeners", [])
+    monkeypatch.setattr(applog, "_repeat", {"key": None, "count": 0, "since": 0.0})
+    applog.add_listener(lambda found: seen.append(found["message"]))
+    applog.log("INFO", "test", f"cloning https://me:{'hunter' + '2pass'}@example.org/r.git with {SECRET}")
+    applog.log("INFO", "test", "tokens: 5 used of 100")
+    error = capsys.readouterr().err
+    assert SECRET not in error and "hunter2pass" not in error and not any(SECRET in item for item in seen)
+    assert "tokens: 5 used of 100" in error

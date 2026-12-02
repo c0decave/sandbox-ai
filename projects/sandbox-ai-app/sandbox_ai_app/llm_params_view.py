@@ -303,11 +303,9 @@ class ParamsDialog(QDialog):
         self.setWindowTitle(tr("Advanced settings of {name}", name=printable(self.name)))
         layout = QVBoxLayout(self)
         layout.addWidget(explanation(tr(
-            "The server's defaults for every start (a board's values win for its start). Sampling parameters the "
-            "connection proxy applies to this server's requests only, whatever agent sends them: set where the "
-            "agent's request has none, forced ones in place of the agent's own; max_tokens is a ceiling, num_ctx "
-            "the context window the agents are told. Only what this kind of server takes is offered: per request, "
-            "at the model's load (LM Studio) or in the agents' configuration.")))
+            "Defaults for every start that uses this server; a board's values win for its start. The connection "
+            "proxy puts them into each request that has none (a forced one replaces the agent's). max_tokens is a "
+            "ceiling, num_ctx the context window the agents are told.")))
         if host_label:
             layout.addWidget(plain_label(tr("on {host}", host=host_label), role="secondary"))
         form = QFormLayout()
@@ -319,7 +317,7 @@ class ParamsDialog(QDialog):
             if isinstance(model, str) and MODEL.fullmatch(model):
                 self.scope.addItem(printable(model), model)
         self.scope.setCurrentIndex(max(self.scope.findData(scope), 0))
-        self.scope.setToolTip(tr("Whose parameters: every model's, or one model's (over every model's)"))
+        self.scope.setToolTip(tr("Whose parameters: every model's, or one model's (they override every model's)"))
         form.addRow(tr("Model"), self.scope)
         self.context = plain_label(role="secondary")
         form.addRow(tr("Context window"), self.context)

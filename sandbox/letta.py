@@ -404,7 +404,7 @@ def write_json(path, document):
 def write_text(path, text):
     if os.path.islink(path):
         return
-    temporary = f"{path}.sandbox-ai.{os.getpid()}"
+    temporary = f"{path}.sandbox-ai.{os.getpid()}-{os.urandom(4).hex()}"
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as stream:
         stream.write(text)

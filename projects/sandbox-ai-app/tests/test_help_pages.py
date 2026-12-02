@@ -57,7 +57,7 @@ def test_no_paragraph_of_the_first_view_is_longer_than_about_three_lines():
                 assert len(text) <= LIMIT, f"{section.id} ({language}): {len(text)} characters: {text[:80]}…"
             for task in section.tasks:
                 for step in task.steps:
-                    text = getattr(step, language)
+                    text = i18n.say(step, language)
                     if not text.startswith("$ "):
                         assert len(text) <= 2 * D.LINE_CHARACTERS, f"{section.id} ({language}): a step is one line: {text}"
 

@@ -154,3 +154,31 @@ def test_a_write_across_a_session_bridge_is_answered_here_with_its_diff(page, en
     assert "this one write only" in page.open.item(page.open.currentRow(), 2).text()
     page.arguments.toggle.setChecked(True)
     assert "+print('two')" in page.arguments.text.toPlainText()
+
+
+def test_what_a_server_asks_of_the_agents_side_says_what_it_wants(page, env):
+    """MCP 2025-11-25 / 2026-07-28 (docs/design/mcp-protocol-2026.md): a server asks the agent to open a web page; the
+    question's line says so with the relay's reason, not "call the MCP tool elicitation/create"."""
+    run = fake_run(env)
+    params = {"mode": "url", "message": "Log in", "url": "https://bank.example/login"}
+    asked = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    (run / "approvals" / "1700000000-1-3.json").write_text(json.dumps({
+        "id": "1700000000-1-3", "time": asked, "timeout": 60, "kind": "mcp", "server": "bank",
+        "tool": "elicitation/create", "rule": "(server request)", "ruleset": "sandbox-ai",
+        "server_request": "elicitation/create", "via": "request", "arguments": json.dumps(params),
+        "arguments_full": json.dumps(params, indent=2),
+        "reason": "the MCP server bank wants a page of bank.example opened in your browser"}))
+    page.poll()
+    select(page, "1700000000-1-3")
+    line = page.open.item(page.open.currentRow(), 2).text()
+    assert line.startswith("let the agent answer elicitation/create of the MCP server bank: the MCP server bank "
+                           "wants a page of bank.example opened in your browser"), line
+    assert "call the MCP tool" not in line
+
+
+def test_the_remembered_list_names_a_servers_request(page, env):
+    """Inspection › Remembered: an MCP server's request allowed always, with its kind (forgotten like the others)."""
+    entry = "mcp:bank:elicitation/create@login.example"
+    page.always_ready(page.always_token, [("/srv/app", entry, "mcp-request")], None)
+    cells = [page.always.item(0, column).text() for column in range(3)]
+    assert cells == ["/srv/app", entry, "allowed: an MCP server's request"]

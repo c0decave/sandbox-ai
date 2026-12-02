@@ -16,6 +16,7 @@ import gzip
 import hashlib
 import importlib.util
 import inspect
+import ipaddress
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -36,8 +37,10 @@ import urllib.parse
 import weakref
 import zlib
 
+from . import l10n
 from . import applog
 from .files import printable, printable_text
+from .i18n import N_
 
 # Fallbacks only, for the moments before an installation is loaded; SandboxAI reads the real values from
 # sandbox-ai's own modules (the launcher's parser, approvals.ID, secret_store.NAME and LIMIT, ...).
@@ -100,14 +103,15 @@ GROUPS = {
                 "--allow-http", "--allow-pypi", "--allow-github", "--allow-gitlab",
                 "--allow-kernel-org", "--allow-duckduckgo", "--allow-npm", "--allow-tcp", "--allow", "--allow-host-port",
                 "--frontier", "--no-provider-defaults", "--dns", "--nameserver", "--egress-all-allow", "--offline",
-                "--network", "--ip", "--ip6", "--subnet", "--subnet6", "--vpn", "--vpn-check", "--vpn-bypass-host-ports", "--vpn-bypass-tcp", "--llm", "--use-case", "--llm-models", "--llm-param", "--llm-tools", "--no-llm-profile", "--llm-traffic", "--llm-traffic-limit"],
+                "--network", "--ip", "--ip6", "--subnet", "--subnet6", "--vpn", "--vpn-check", "--vpn-bypass-host-ports", "--vpn-bypass-tcp", "--llm", "--use-case", "--llm-models", "--llm-param", "--llm-tools", "--no-llm-profile", "--llm-for", "--llm-traffic", "--llm-traffic-limit"],
     "Proxy & privacy": ["--mode", "--mode-at-least", "--no-proxy", "--no-inspect", "--rules", "--privacy-check", "--privacy-rules",
-                        "--canaries", "--no-canaries", "--allow-package", "--no-package-guard", "--allow-send",
+                        "--privacy-writes", "--address-by-name", "--canaries", "--no-canaries", "--allow-package", "--no-package-guard", "--decide", "--dns-lists", "--no-dns-lists",
+                        "--allow-send",
                         "--telemetry",
                         "--log-dir", "--log-debug", "--budget"],
     "Git": ["--identity", "--git-identity", "--git-token-env", "--git-token-file", "--git-token-secret", "--git-logins",
             "--token-proxy", "--git-credentials"],
-    "Agent": ["--model", "--effort", "--show-thinking", "--preset", "--preset-value", "--dangerously-skip-permissions", "--mcp", "--mcp-limits", "--mcp-mount", "--mcp-env", "--service", "--helper", "--with", "--kit", "--kit-dir", "--no-default-kit",
+    "Agent": ["--model", "--effort", "--show-thinking", "--preset", "--preset-value", "--dangerously-skip-permissions", "--mcp", "--mcp-limits", "--mcp-mount", "--mcp-env", "--mcp-service", "--service", "--helper", "--with", "--no-companion-tabs", "--kit", "--kit-dir", "--no-default-kit",
               "--no-memory", "--no-plugins", "--intro", "--no-intro", "--local-config", "--env", "--secret-env",
               "--api-key", "--publish",
               "--hermes-enable", "--qwen-enable", "--goose-enable", "--openhands-enable", "--nanobot-enable", "--letta-enable",
@@ -115,7 +119,7 @@ GROUPS = {
               "--pi-enable"],
     "Login": ["--copy-auth", "--no-auth", "--auth-file", "--auth-from-session", "--import-codex-auth"],
     "Display & terminal": ["--gui", "--gui-vnc", "--gui-screen", "--gui-wayland", "--browser", "--browser-control",
-                           "--browser-profile", "--audio", "--tmux", "--no-tmux"],
+                           "--browser-profile", "--browser-tor-security", "--audio", "--tmux", "--no-tmux"],
     "Cairn": ["--cairn", "--cairn-workers", "--cairn-origin", "--cairn-goal", "--cairn-hint", "--cairn-board"],
     "ARTEX": ["--artex", "--artex-data", "--artex-port"],
     "Hardware": ["--device", "--gpu"],
@@ -258,6 +262,37 @@ class TooOld(RuntimeError):
     """The installed sandbox-ai lacks what the app needs."""
 
 
+class FoldersScan:
+    """One scan of this machine's start folders (starts.folders: it reads every start's options, ~1.7 ms each - 340 ms at
+    200 starts), shared by every start whose folders are asked for meanwhile. Kept KEPT seconds; forget() (the list of
+    starts changed, an action ran) drops it. Never forgotten under the GUI thread's feet: a scan under way is not
+    waited for - the generation tells it that what it read may be out of date, and the next asker scans again."""
+    KEPT = 8
+
+    def __init__(self, kept=None):
+        self.kept = self.KEPT if kept is None else kept
+        self.scanning = threading.Lock()  # (one scan at a time: a second asker waits for it and takes its result)
+        self.listed, self.at, self.generation, self.read_generation = None, 0.0, 0, -1
+
+    def forget(self):
+        self.generation += 1
+
+    def listing(self, read):
+        """What READ() (the scan) returns - the one kept when it is fresh and nothing was forgotten since."""
+        def fresh():
+            return self.listed is not None and self.read_generation == self.generation \
+                and time.monotonic() - self.at < self.kept
+        if fresh():
+            return self.listed
+        with self.scanning:
+            if fresh():  # (the asker before us scanned meanwhile)
+                return self.listed
+            generation = self.generation
+            listed = read()
+            self.listed, self.at, self.read_generation = listed, time.monotonic(), generation
+            return listed
+
+
 class SandboxAI:
     """One sandbox-ai installation."""
 
@@ -366,7 +401,9 @@ class SandboxAI:
         return list(found)
 
     def command(self, *args):
-        """argv of a sandbox-ai command, run with this Python like the installed entry points."""
+        """argv of a sandbox-ai command, run with this Python like the installed entry points. Never one whose command
+        is an empty word (NoAgent)."""
+        no_empty_command(args)
         return [sys.executable, "-I", str(self.directory / "main.py"), *args]
 
     _watch = threading.local()  # what watching() set for the calls of the current thread
@@ -786,6 +823,20 @@ class SandboxAI:
         (the Board page shows them for its project), or None."""
         return self.__dict__.get("_session_starts", {}).get(ident)
 
+    def session_options(self, ident):
+        """The launcher options of session IDENT: as session_start has them, else - a session the listing has not
+        read yet - from its own file now (small; [] when it cannot be read)."""
+        start = self.session_start(ident)
+        if start is not None:
+            return list(start[1])
+        try:
+            data = self.module("sessions").load(ident)
+        except Exception as exc:  # a session gone meanwhile, a damaged file: no options
+            applog.swallowed("backend", f"session_options {ident}", exc)
+            return []
+        options = data.get("options") if isinstance(data, dict) else None
+        return [str(option) for option in options] if isinstance(options, list) else []
+
     def session_exit(self, ident):
         """The exit status of the last run of session IDENT (its exit.json, sessions.exit_status), or None."""
         sessions = self.module("sessions")
@@ -803,7 +854,7 @@ class SandboxAI:
     def mcp_servers(self):
         """[(name, status, what)] of the defined MCP servers (Burp: its mode and edition, burp_text)."""
         mcp = self.module("mcp")
-        return [(name, mcp.status(name), burp_text(d) if is_burp(d) else
+        return [(name, mcp.status(name), burp_text(d) if is_burp(d) else endpoint_text(d) if is_endpoint_server(d) else
                  d["image"] if "image" in d else " ".join(d.get("command", [])))
                 for name, d in sorted(mcp.definitions().items())]
 
@@ -823,10 +874,11 @@ class SandboxAI:
         return [entry for entry in starts if entry.get("kind") != "mcp" and entry.get("directory")
                 and entry.get("state") != "damaged"]
 
-    def mcp_attach(self, name, start, restart=False):
-        """The result of `sandbox-ai mcp attach NAME START --json [--restart]` ({"attached", "message", ...})."""
-        status, out, err = self.call("mcp", "attach", name, start, "--json", *(["--restart"] if restart else []),
-                                     timeout=600)
+    def mcp_attach(self, name, start, restart=False, again=()):
+        """The result of `sandbox-ai mcp attach NAME START --json [--restart [AGAIN]]` ({"attached", "message", ...});
+        AGAIN: the words of the question about what the run released for the run (again_args)."""
+        status, out, err = self.call("mcp", "attach", name, start, "--json",
+                                     *(["--restart", *again_args(again)] if restart else []), timeout=600)
         try:
             return json.loads(out)
         except (ValueError, RecursionError):
@@ -1008,6 +1060,16 @@ class SandboxAI:
             return None
         return None
 
+    def remove_orphan_secret(self, name, host="local"):
+        """The secret NAME the app kept a moment ago for a login or profile that was then refused, removed again (it
+        did not exist before): the words that say whether that worked - and, when not, that it stays and how to
+        remove it."""
+        status, out, err = self.delete_secret(name, host)
+        if status == 0:
+            return f"(the secret {name} kept for it was removed again)"
+        return (f"(the secret {name} kept for it stays - it could not be removed: "
+                f"{printable_text(((err or '') + (out or '')).strip())[-200:]}; sandbox-ai secrets delete {name})")
+
     def add_login(self, host, command, add_args, secret, value=None, existed=None):
         """login_steps on HOST, one after the other: (status, out, err) of the first that failed, or of the add. A
         token typed for a secret that did not exist before (EXISTED False) is removed again when the add fails: no
@@ -1022,8 +1084,8 @@ class SandboxAI:
                 result = self.host_run(host, *args, timeout=90)
             said.append(((result[1] or "") + (result[2] or "")).strip())
             if result[0] != 0:
-                if args[0] != "secrets" and value and existed is False and self.delete_secret(secret, host)[0] == 0:
-                    said.append(f"(the secret {secret} kept for it was removed again)")
+                if args[0] != "secrets" and value and existed is False:
+                    said.append(self.remove_orphan_secret(secret, host))
                 return result[0], "", "\n".join(part for part in said if part)
         return 0, "\n".join(part for part in said if part), ""
 
@@ -1067,14 +1129,36 @@ class SandboxAI:
                               *([f"--url={entry['url']}"] if entry.get("url") else []), "--", name, kind])
         return steps
 
+    @staticmethod
+    def step_words(step):
+        """What one of identity_steps' argument lists does, for what a half-saved identity says: "login
+        https://github.com", "add" (the subcommand and what it names after "--"; never a secret, which a step
+        carries by its name in an option only)."""
+        named = step[step.index("--") + 2:] if "--" in step else []
+        return " ".join([step[1], *named])
+
+    def identity_failure(self, name, steps, failed, said):
+        """The output SAID of identity_steps STEPS that stopped at index FAILED, with a line that says what was
+        saved before it and what was not (the steps run one after the other: a failed one left the identity half
+        saved, and its output alone never said so)."""
+        words = [self.step_words(step) for step in steps]
+        parts = [f"the identity {name} is saved only in part"]
+        if failed:
+            parts.append("done: " + ", ".join(words[:failed]))
+        parts.append("failed: " + words[failed])
+        if failed + 1 < len(words):
+            parts.append("not run: " + ", ".join(words[failed + 1:]))
+        return "\n".join([*(part for part in said if part), "(" + "; ".join(parts) + ")"])
+
     def save_identity(self, name, old, new):
-        """Run identity_steps one after the other; (status, output) of the first that failed, or (0, output)."""
-        said = []
-        for step in self.identity_steps(name, old, new):
+        """Run identity_steps one after the other; (status, output) of the first that failed - with what was saved
+        before it and what was not - or (0, output)."""
+        said, steps = [], self.identity_steps(name, old, new)
+        for index, step in enumerate(steps):
             status, out, err = self.call(*step, timeout=60)
             said.append((out + err).strip())
             if status != 0:
-                return status, "\n".join(said)
+                return status, self.identity_failure(name, steps, index, said)
         return 0, "\n".join(part for part in said if part)
 
     VPN_KINDS = ("wireguard", "openvpn", "mullvad", "tailscale")
@@ -1153,6 +1237,31 @@ class SandboxAI:
             return approvals.bridge_runs() if hasattr(approvals, "bridge_runs") else {}
         except Exception:  # noqa: BLE001 - no bridges known
             return {}
+
+    def asking_runs(self, runs=None, bridges=None):
+        """[(name, record)] of everything whose questions the Approvals page lists: the running sandboxes (RUNS:
+        live_runs()), the session bridges (BRIDGES: bridge_runs()) and the state directory of each MCP server that
+        runs - its gateway's tool-call questions, which `sandbox-ai approvals list` lists too (approvals.asking_runs;
+        the page did not, so a tool call allowed there was in no tab: user 2026-12-01). A list, not a dict: an MCP
+        server's own sandbox registers as run mcp-NAME and its state directory is called mcp-NAME as well, one
+        would hide the other. The same folder once. Only the state directory of a server that runs: what a run
+        asked is kept while it runs, as a sandbox's questions are."""
+        runs = self.live_runs() if runs is None else runs
+        bridges = (self.bridge_runs() if bridges is None else bridges) or {}
+        mcp = {}
+        try:
+            approvals = self.module("approvals")
+            if runs and hasattr(approvals, "mcp_runs"):
+                mcp = {name: record for name, record in approvals.mcp_runs().items() if name in runs}
+        except Exception as _exc:  # noqa: BLE001 - no MCP state directory known: the sandboxes' own questions
+            applog.swallowed("backend", "SandboxAI.asking_runs: no MCP state directory read", _exc)
+        found, seen = [], set()
+        for name, record in (*runs.items(), *mcp.items(), *bridges.items()):
+            folder = os.path.realpath(str(record.get("directory") or ""))
+            if folder not in seen:
+                seen.add(folder)
+                found.append((name, record))
+        return found
 
     # -- session bridges (sandbox-ai bridge): read from its files, changed only through the command --
 
@@ -1274,6 +1383,29 @@ class SandboxAI:
         finally:
             self._questions_lock.release()
 
+    def ended_questions(self):
+        """[(run, {}, RemoteQuestion)] of the answers of this machine's runs that ended (sandbox-ai's approvals.ended_listed:
+        written when a run ends, kept 30 days; the Approvals page's answered tabs show them greyed out, user 2026-12-02),
+        as rows of the page: no run record is left, the question's "sandbox" says which one it was, with the session's name.
+        Read again only when the files of the store changed (the page scans every second). [] with a sandbox-ai that
+        keeps none."""
+        try:
+            approvals = self.module("approvals")
+            if not hasattr(approvals, "ended_listed"):
+                return []
+            store = approvals.ended_store()
+            signature = tuple(approvals.ended_files(store)) if store is not None else ()
+            kept = getattr(self, "_ended", None)
+            if kept is not None and kept[0] == signature:
+                return kept[1]
+            rows = [(question.get("run", ""), {}, question) for question in remote_questions(
+                "", approvals.ended_listed("all") if signature else [], self.question_id)]
+            self._ended = (signature, rows)
+            return rows
+        except Exception as exc:  # noqa: BLE001 - none shown, said in the log
+            applog.swallowed("backend", "SandboxAI.ended_questions", exc)
+            return []
+
     def watcher_heartbeat(self, on=True):
         """The app watches the questions and notifies of them itself (ON): its heartbeat (approvals.heartbeat("app"))
         tells the launchers to show no notification of their own, so each question has one prompt, the app's. OFF:
@@ -1289,21 +1421,44 @@ class SandboxAI:
             applog.swallowed("backend", "SandboxAI.watcher_heartbeat: a heartbeat that cannot be written: the l…", _exc)
             return False
 
-    def answer(self, ident, decision, scope="once"):
+    def domain_levels(self, question):
+        """[(domain, shared suffix or None)] a release from connection QUESTION may name ("The domain D and every
+        name below it": sandbox-ai's approvals.domain_levels - another host's as it listed them), [] for none."""
+        if isinstance(question, RemoteQuestion):
+            return [(level["domain"], level.get("shared")) for level in question.get("domains") or []]
+        name = claimed_name(question)
+        if name is None:
+            return []
+        try:
+            return [(level["domain"], level.get("shared")) for level in self.module("approvals").domain_levels(name)]
+        except Exception as exc:  # noqa: BLE001 - none offered (said in the log)
+            applog.swallowed("backend", "domain_levels", exc)
+            return []
+
+    def answer(self, ident, decision, scope="once", name=False, domain=None, yes=False, all_of_kind=False):
         """Answer question IDENT through `sandbox-ai approvals allow|deny --scope SCOPE` - an open one, one nobody
         answered in time, or one answered already (the run's decision changed; SCOPE None: sandbox-ai's default, for
         the run); DECISION "ask-again": `sandbox-ai approvals ask-again` (what the run decided is forgotten). Deny
         "always" blocks it for the project (refused at every later start without a question). Scopes wider than the
-        administrator's max_approval_scope are refused here already (sandbox-ai refuses them too)."""
+        administrator's max_approval_scope are refused here already (sandbox-ai refuses them too). NAME: a connection
+        question's NAME is allowed, not only its address (--name: every address that proves to be it). DOMAIN: its
+        domain and every name below it (--domain DOMAIN; YES: a shared service's risk confirmed, --yes). ALL_OF_KIND:
+        this answer for every question of its kind in the run (--all-of-kind: young-packages, new-packages, pushes):
+        for the run, an allow or a deny, nothing else with it."""
         if not self.question_id.fullmatch(str(ident)) or decision not in ("allow", "deny", "ask-again") or \
-                scope not in (*SCOPES, None):
+                scope not in (*SCOPES, None) or (name or domain) and decision != "allow" or name and domain or \
+                domain is not None and not HOST_NAME.fullmatch(str(domain)) or \
+                all_of_kind and (decision == "ask-again" or scope not in ("run", None) or name or domain):
             return 2, "", "invalid question or answer"
         if decision == "ask-again":
             return self.call("approvals", "ask-again", ident, timeout=60)
         # The policy caps allows only (as sandbox-ai does): a deny, also Block always, is never refused for its scope.
         if decision == "allow" and scope is not None and SCOPES.index(scope) > SCOPES.index(self.max_scope()):
             return 2, "", f"the administrator's policy allows answers up to {self.max_scope()!r}"
-        return self.call("approvals", decision, ident, *(["--scope", scope] if scope else []), timeout=90)
+        return self.call("approvals", decision, ident, *(["--scope", scope] if scope else []),
+                         *(["--name"] if name else []), *(["--domain", domain] if domain else []),
+                         *(["--yes"] if domain and yes else []), *(["--all-of-kind"] if all_of_kind else []),
+                         timeout=90)
 
     # -- administrator policy --
 
@@ -1341,7 +1496,8 @@ class SandboxAI:
 
     def remembered(self):
         """[(project, entry, kind)] of what was allowed or blocked "always" (approvals.remembered: read from
-        the file, valid entries only); kind: "host", "tcp", "blocked-host" or "blocked-tcp". Older sandbox-ai
+        the file, valid entries only); kind: "host", "tcp", "mcp-request", "privacy-warning", "blocked-host" or
+        "blocked-tcp". Older sandbox-ai
         versions lack it: AttributeError."""
         return remembered_rows(self.module("approvals").remembered())
 
@@ -1853,6 +2009,41 @@ class SandboxAI:
         if not valid_run(run) or mode not in CUT_MODES:
             return 2, "", "invalid run or mode"
         return self.host_run(host, "net", "cut", run, mode, "--json", timeout=CUT_WAIT)
+
+    # -- the security mode of a running sandbox (sandbox-ai mode) --
+
+    def mode_show(self, run, host="local"):
+        """`sandbox-ai mode RUN --json` on HOST: {"name", "mode", "started", "changed", "floor", "live", "live_why",
+        "restartable", "restart_why", "pending", "modes": [{"name", "summary", "direction", "refused"}]} - the mode
+        now, the mode of its start, and what it can change to. ValueError says why not (mode_answer)."""
+        if not valid_run(run):
+            raise ValueError("invalid run")
+        return mode_answer(self.host_run(host, "mode", run, "--json", timeout=MODE_WAIT), host)
+
+    def mode_plan(self, run, mode, host="local"):
+        """`sandbox-ai mode RUN MODE --dry-run --json` on HOST: the change as it would be (nothing is changed) -
+        {"was", "mode", "direction", "refused", "confirm", "opens", "closes", "reset", "live", "restart", "drop",
+        "can_live", "live_why", "can_restart", "restart_why"}; sandbox/mode_cmd.py describes each. ValueError says why
+        there is no plan."""
+        if not valid_run(run) or mode not in MODE_NAMES:
+            raise ValueError("invalid run or mode")
+        return mode_answer(self.host_run(host, "mode", run, mode, "--dry-run", "--json", timeout=MODE_WAIT), host)
+
+    def mode_set(self, run, mode, restart=False, drop=(), host="local", again=()):
+        """`sandbox-ai mode RUN MODE --yes [--restart [--drop-option NAME ...] [AGAIN]] --json` on HOST: the change made -
+        the part that holds at once, and with RESTART the start again with the mode kept in its options (DROP: saved
+        options left out, those the new mode refuses; AGAIN: the answer about what the run released for the run,
+        again_args). The answer as mode_plan's, with "applied": {"live",
+        "restart"}, "restart_error" and "notes". The human's yes is the caller's to get first (a laxer mode opens
+        something: ModeDialog). ValueError says why nothing was done."""
+        if not valid_run(run) or mode not in MODE_NAMES:
+            raise ValueError("invalid run or mode")
+        drops = [str(name) for name in drop if re.fullmatch(r"[a-z0-9][a-z0-9-]{0,60}(=.{1,500})?", str(name))]
+        extra = ["--restart", *[part for name in drops for part in ("--drop-option", name)], *again_args(again)] \
+            if restart else []
+        return mode_answer(self.host_run(host, "mode", run, mode, "--yes", *extra, "--json",
+                                         timeout=MODE_RESTART_WAIT if restart else MODE_WAIT), host,
+                           refusals=True)
 
     def cut_every_host(self, mode):
         """The emergency stop (MODE "all") or Lift every cut ("off") on this machine and on every host of `sandbox-ai
@@ -2411,6 +2602,108 @@ class SandboxAI:
             return self.host_run(host, "secrets", "delete", name, timeout=90)
         return self.call("secrets", "delete", name, timeout=60)
 
+    def start_log(self, host, name, which, since=None, lines=None):
+        """One look at the log WHICH (supervisor, launcher, mcp-calls, tor) of the start NAME on HOST, as `sandbox-ai logs
+        NAME --WHICH --json --lines N [--since END]` there gives it (bounded there, secrets masked): (status, out, err,
+        look) - LOOK {"path", "size", "end", "skipped_bytes", "restarted", "lines", "limit"}, None when it was not
+        read (STATUS, OUT and ERR say why)."""
+        if which not in ("supervisor", "launcher", "mcp-calls", "tor") or not valid_run(name) or \
+                (since is not None and (not isinstance(since, int) or isinstance(since, bool) or since < 0)):
+            return 2, "", "invalid start, log or offset", None
+        tail = ["--lines", str(LOG_VIEW_LINES if lines is None else int(lines)),
+                *([] if since is None else ["--since", str(since)])]
+        # (tor's own log is `sandbox-ai tor log`: its look has the shape of the others')
+        args = ["tor", "log", "--json", *tail, "--", name] if which == "tor" else \
+            ["logs", *([] if which == "launcher" else [name]), f"--{which}", "--json", *tail]
+        status, out, err = self.host_run(host, *args, timeout=60)
+        if status != 0:
+            if which == "tor":  # (its refusals are JSON on stdout: the words of it, as the others' are on stderr)
+                try:
+                    said = json.loads(out)
+                except (ValueError, RecursionError):
+                    said = None
+                if isinstance(said, dict) and isinstance(said.get("error"), str):
+                    err = said["error"]
+            return status, out, err, None
+        try:
+            look = json.loads(out)
+        except (ValueError, RecursionError):
+            return 1, out, "not JSON", None
+        if not isinstance(look, dict) or not isinstance(look.get("lines"), list):
+            return 1, out, "not a log look", None
+        look["lines"] = [line for line in look["lines"] if isinstance(line, str)][-LOG_VIEW_MOST:]
+        return status, out, err, look
+
+    def start_folders(self, instance, scan=None):
+        """The folders of the start INSTANCE for the Files page, as `sandbox-ai list --folders --json` on its host lists
+        them (its workspaces, its HOME), and its run directory (where its supervisor.log is: a session's or an MCP
+        server's state folder, a run's run directory): [{"kind": "workspace"|"home"|"run-dir", "path", "why"}] - PATH
+        None with WHY (a code of FOLDER_WHY) where it has none or it is not there. A folder another start was listed
+        first for ("also": the ids of the others) is this start's too. SCAN (a FoldersScan): this machine's listing is
+        shared with the other starts asked for meanwhile (the Sessions page: one scan for every row chosen in a row).
+        ValueError: not read."""
+        host = getattr(instance, "host", "local") or "local"
+        if host == "local":  # (here: sandbox-ai's own listing, read in this process - no command for it)
+            starts = self.module("starts")
+            listed = starts.folders() if scan is None else scan.listing(starts.folders)
+        else:
+            status, out, err = self.host_run(host, "list", "--folders", "--json", timeout=60)
+            try:
+                listed = json.loads(out) if status == 0 else None
+            except (ValueError, RecursionError):
+                listed = None
+            if not isinstance(listed, list):
+                raise ValueError(printable_text((err or out or "").strip()[-300:]) or f"exit status {status}")
+        record = instance.record if isinstance(instance.record, dict) else {}
+        names = {value for value in (instance.ident, instance.name, instance.run, instance.session,
+                                     record.get("id"), record.get("run")) if isinstance(value, str) and value}
+        mine = [entry for entry in listed if isinstance(entry, dict) and isinstance(entry.get("path"), str)
+                and entry["path"].startswith("/") and "\0" not in entry["path"]
+                and (entry.get("id") in names or entry.get("name") in names
+                     or (isinstance(entry.get("also"), list)
+                         and names.intersection(i for i in entry["also"] if isinstance(i, str))))]
+        found = [{"kind": "workspace", "path": entry["path"], "why": None} for entry in mine
+                 if entry.get("kind") in ("run", "session")]
+        homes = [entry["path"] for entry in mine if entry.get("kind") in ("run-home", "session-home")]
+        if homes:
+            found.append({"kind": "home", "path": homes[0], "why": None})
+        elif instance.kind == "session":
+            why = "home-host"
+            if host == "local":
+                try:
+                    directory = self.module("sessions").session_dir(instance.ident or instance.name)
+                    why = "home-packed" if self.module("homepack").state(directory) == "packed" else "home-gone"
+                except Exception:  # noqa: BLE001 - not known: said as not there
+                    why = "home-gone"
+            found.append({"kind": "home", "path": None, "why": why})
+        else:
+            found.append({"kind": "home", "path": None, "why": "home-mcp" if instance.kind == "mcp" else "home-run"})
+        if host != "local":
+            found.append({"kind": "run-dir", "path": None, "why": "run-dir-host"})
+            return found
+        directory = None
+        try:
+            if instance.kind == "session":
+                directory = str(self.module("sessions").session_dir(instance.ident or instance.name))
+            elif instance.kind == "mcp" and instance.mcp:
+                directory = str(self.module("mcp").state_dir(instance.mcp))
+            elif isinstance(record.get("directory"), str):
+                directory = record["directory"]
+        except Exception:  # noqa: BLE001 - not a name sandbox-ai takes: none
+            directory = None
+        there = bool(directory) and os.path.isdir(directory)
+        found.append({"kind": "run-dir", "path": directory if there else None,
+                      "why": None if there else "run-dir-gone"})
+        return found
+
+    def start_logs_summary(self, host, name):
+        """`sandbox-ai logs NAME` on HOST: its blocked egress and file access with the suggestions, as the command
+        says them (status, out, err); out at most its last 200000 characters."""
+        if not valid_run(name):
+            return 2, "", "invalid start"
+        status, out, err = self.host_run(host, "logs", name, timeout=180)
+        return status, (out or "")[-200_000:], err
+
     def host_approvals_history(self, host, run=None):
         """The questions of HOST's sandboxes with their answers, as `sandbox-ai approvals history [RUN]` there says
         them (its table, escaped; the newest last). ValueError: not answered."""
@@ -2707,8 +3000,11 @@ class SandboxAI:
         """(status, out, err) of `sandbox-ai ARGS` on host NAME (this machine for "local"). INPUT, if given, is its
         standard input (a secret's value: never an argument); `sandbox-ai hosts run` hands its own on to ssh.
         Through the host's shared SSH connection, as `sandbox-ai hosts run` does it (shared_connection)."""
+        no_empty_command(args)
         extra = {} if input is None else {"input": input}
         if name == "local":
+            if tuple(args) == ("list", "--json") and input is None and self.run is subprocess.run:
+                return self.local_list_json()
             return self.call(*args, timeout=timeout, **extra)
         deadline = time.monotonic() + timeout
         shared = self.shared_connection(name, deadline)
@@ -2737,6 +3033,27 @@ class SandboxAI:
             with self._masters_lock:  # it carried this command: used without a check for MASTER_TRUSTED seconds
                 self._masters[str(control)] = time.monotonic()
         return status, out, err
+
+    def local_list_json(self):
+        """(status, out, err) of `sandbox-ai list --json` on this machine, run in this process: sandbox-ai's own starts
+        module with the arguments the command takes - the same listing, without a Python start (70 ms of a core, and
+        `podman pod ps` each time, for the Terminals page's look every few seconds; here Podman's answer is kept a
+        while, as for the Sessions page). An older sandbox-ai without the module's main runs the command."""
+        try:
+            starts = self.module("starts")
+            if not callable(getattr(starts, "main", None)):
+                raise AttributeError("main")
+        except Exception as _exc:  # noqa: BLE001 - the command itself then
+            applog.swallowed("backend", "SandboxAI.local_list_json: the command itself then", _exc)
+            return self.call("list", "--json", timeout=90)
+        said, errors = [], []
+        try:
+            status = starts.main(["list", "--json"], out=said.append, err=errors.append)
+        except SystemExit as exc:
+            status = exc.code if isinstance(exc.code, int) else 1
+        except Exception as exc:  # noqa: BLE001 - as the command would say it
+            return 1, "", f"sandbox-ai list: {exc}"
+        return int(status or 0), "".join(f"{line}\n" for line in said), "".join(f"{line}\n" for line in errors)
 
     def shared_connection(self, name, deadline):
         """(entry, control socket) of host NAME's shared SSH connection (sandbox-ai's hosts module: one ssh master per
@@ -3384,8 +3701,31 @@ class SandboxAI:
         except (ValueError, RecursionError):
             raise ValueError((err or out).strip()[-500:] or f"exit status {status}") from None
 
+    def host_receive_rules(self, name, rules):
+        """The ruleset RULES (a dict: a board's project ruleset) copied to host NAME over its SSH connection
+        (`sandbox-ai rules receive --json` there, the ruleset on standard input): the path of the file it is kept in
+        there, for that host's --rules. A board start passes --no-config, so the project file there is not read; before, such a
+        board was refused for another host (user report 2026-11-29). ValueError with the reason (an older sandbox-ai
+        there: the update to do)."""
+        text = json.dumps(rules, indent=2, sort_keys=True) + "\n"
+        status, out, err = self.host_run(name, "rules", "receive", "--json", timeout=60, input=text)
+        try:
+            path = json.loads(out).get("path") if status == 0 else None
+        except (ValueError, RecursionError, AttributeError):
+            path = None
+        if isinstance(path, str) and path.startswith("/"):
+            return path
+        said = (err or out or "").strip()
+        if "invalid choice: 'receive'" in said or "argument command: invalid choice" in said:
+            from .i18n import tr  # (no Qt)
+            raise ValueError(tr("the sandbox-ai on {host} is too old to take the project's ruleset (sandbox-ai rules "
+                                "receive, 0.2.53): update it there (sandbox-ai hosts update {host})",
+                                host=printable(name)))
+        raise ValueError(said[-500:] or f"exit status {status}")
+
     def host_terminal(self, name, *args):
         """argv of `sandbox-ai ARGS` on host NAME in a terminal (ssh -tt for another host)."""
+        no_empty_command(args)
         return list(self.module("hosts").argv(name, list(args), tty=True))
 
     def host_update_supported(self):
@@ -3665,12 +4005,34 @@ class SandboxAI:
                 raise ValueError("this sandbox-ai has no default agent_intro yet; update it")
             if value is not None and value is not False:
                 raise ValueError("agent_intro is false, or unset (the agent is told: the default)")
+        elif key == "keep_at_stop":
+            # What a stop does with what the run got that its project file lacks (keep.py: ask, save, off).
+            if not self.keep_at_stop_known():
+                raise ValueError("this sandbox-ai has no default keep_at_stop yet; update it")
+            if value is not None and value not in KEEP_AT_STOP:
+                raise ValueError("keep_at_stop is ask, save or off")
         elif key == "fix_questions":
             # What a start lacks: one question for everything, or one per fix (fixes.QUESTIONS).
             if not self.fix_questions_known():
                 raise ValueError("this sandbox-ai has no default fix_questions yet; update it")
             if value is not None and value not in ("all", "each"):
                 raise ValueError("fix_questions is all or each")
+        elif key == "privacy_writes":
+            # Settings > Privacy: which writes the privacy check's warnings are asked about (agent_sandbox.PRIVACY_WRITES)
+            if "privacy_writes" not in getattr(self.launcher, "DEFAULTS_KEYS", ()):
+                raise ValueError("this sandbox-ai has no default privacy_writes yet; update it")
+            if value is not None and value not in ("every", "publish"):
+                raise ValueError("privacy_writes is every or publish")
+        elif key == "privacy_rules":
+            # Settings > Privacy: the folder of your own privacy rules (privacy.py reads it; every file must read)
+            if "privacy_rules" not in getattr(self.launcher, "DEFAULTS_KEYS", ()):
+                raise ValueError("this sandbox-ai has no default privacy_rules yet; update it")
+            if value is not None:
+                if not isinstance(value, str) or not os.path.isabs(os.path.expanduser(value)):
+                    raise ValueError("privacy_rules is the absolute path of a folder")
+                count, why = self.module("privacy").rules_dir_status(value)
+                if why:
+                    raise ValueError(why)
         elif key == "ask_timeout":
             # How long a request waits for its answer (agent_sandbox.ASK_TIMEOUT_RANGE): only with this sandbox-ai.
             if "ask_timeout" not in getattr(self.launcher, "DEFAULTS_KEYS", ()):
@@ -3813,7 +4175,10 @@ class SandboxAI:
         finally:
             os.close(fd)
         path = Path(directory) / name
-        launcher.trust_config(path, digest=hashlib.sha256(data).hexdigest())
+        try:
+            launcher.trust_config(path, digest=hashlib.sha256(data).hexdigest())
+        except (OSError, ValueError) as exc:  # (the file is there by now: "not written" would be wrong)
+            raise WrittenNotTrusted(f"{path}: {exc}") from exc
         keep_trusted_copy(data)  # what the next change is shown against
         return path
 
@@ -3948,6 +4313,7 @@ class SandboxAI:
     def host_command(self, name, *args):
         """argv of `sandbox-ai ARGS` on host NAME without a terminal (for AsyncCommand, Task and QProcess): this
         machine's sandbox-ai for "local", else `sandbox-ai hosts run NAME -- ARGS` (standard input goes on to ssh)."""
+        no_empty_command(args)
         if name == "local":
             return self.command(*args)
         if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", name):
@@ -3985,12 +4351,12 @@ class SandboxAI:
 
     def host_save_identity(self, host, name, old, new):
         """save_identity on HOST: the steps of identity_steps one after the other; (status, output)."""
-        said = []
-        for step in self.identity_steps(name, old, new):
+        said, steps = [], self.identity_steps(name, old, new)
+        for index, step in enumerate(steps):
             status, out, err = self.host_run(host, *step, timeout=90)
             said.append((out + err).strip())
             if status != 0:
-                return status, "\n".join(said)
+                return status, self.identity_failure(name, steps, index, said)
         return 0, "\n".join(part for part in said if part)
 
     # A line of `sandbox-ai login --status` there: every agent it names (Hermes and Qwen Code too) that this app knows.
@@ -4362,6 +4728,187 @@ class SandboxAI:
         if not valid_run(run):
             return 2, "", "invalid run"
         return self.host_run(host, "canaries", "resume", "--", run, timeout=120)
+
+    # DNS blocklists (sandbox-ai dns-lists): ticked, synced and read here or on a host; the hits of a run
+    DNS_LIST_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+    DNS_NAME = re.compile(r"(?!-)[A-Za-z0-9_.-]{1,253}")
+    DNS_SYNC_WAIT = 900  # seconds one list may take to download, read and sort (a big one, a slow server)
+
+    def has_dns_lists(self):
+        """This sandbox-ai has `sandbox-ai dns-lists` (the DNS blocklists you only tick)."""
+        return (self.directory / "dns_lists.py").is_file()
+
+    def dns_ids(self, ids):
+        """IDS as list ids that go back to sandbox-ai (ValueError: one that is none)."""
+        ids = list(dict.fromkeys(ids))
+        if any(not isinstance(ident, str) or not self.DNS_LIST_ID.fullmatch(ident) for ident in ids):
+            raise ValueError("not the id of a DNS blocklist")
+        return ids
+
+    def dns_names(self, names):
+        """NAMES as domain names that go back to sandbox-ai, never read as an option (ValueError: one that is none)."""
+        names = [str(name).strip().lower().rstrip(".") for name in names]
+        if not names or any(not self.DNS_NAME.fullmatch(name) or "." not in name for name in names):
+            raise ValueError("not a domain name")
+        return list(dict.fromkeys(names))
+
+    def dns_lists_run(self, host, *args, timeout=60):
+        """(status, out, err) of `sandbox-ai dns-lists ARGS` on HOST (this machine: "local"); a sandbox-ai that does
+        not know the command says so in its err (the update to do)."""
+        result = self.host_run(host or "local", "dns-lists", *args, timeout=timeout)
+        said = self.too_old_text(host, result, ("dns-lists", *args[:1]))
+        if said is None and result[0] == 2 and "invalid choice: 'dns-lists'" in f"{result[2]}{result[1]}":
+            said = "This sandbox-ai has no DNS blocklists yet; update it with: sandbox-ai update"
+        return (result[0], result[1], said) if said else result
+
+    def dns_lists_json(self, host, *args, timeout=60, failing=False):
+        """The JSON `sandbox-ai dns-lists ARGS` prints on HOST. FAILING: also from a command that answers with a
+        status of 1 (sync with a list that failed, check with a name that is listed). ValueError: no answer, or what
+        sandbox-ai said."""
+        status, out, err = self.dns_lists_run(host, *args, timeout=timeout)
+        try:
+            document = json.loads(out)
+        except (ValueError, RecursionError):
+            document = None
+        if document is not None and (status == 0 or (failing and status == 1)):
+            return document
+        raise ValueError(printable_text((err or out).strip())[-500:] or f"exit status {status}")
+
+    def dns_catalog(self, host="local"):
+        """`sandbox-ai dns-lists catalog --json` on HOST: {"categories": [{id, title, title_de, note, note_de, lists:
+        [{id, name, source, homepage, url, format, kind, license, note, note_de, exclusive, recommended, enabled,
+        verified}]}], "enabled", "recommended", "exclusive": {group: [ids]}}."""
+        document = self.dns_lists_json(host, "catalog", "--json", timeout=60)
+        if not isinstance(document, dict) or not isinstance(document.get("categories"), list):
+            raise ValueError("sandbox-ai dns-lists catalog --json: not a catalog")
+        return document
+
+    def dns_status(self, host="local"):
+        """`sandbox-ai dns-lists status --json` on HOST: {"directory", "enabled", "lists": [row of each ticked list:
+        id, name, category, kind, enabled, synced, fetched, age_days, stale, entries, bytes, sha256, problem],
+        "muted", "stale", "entries", "problems"}."""
+        document = self.dns_lists_json(host, "status", "--json", timeout=60)
+        if not isinstance(document, dict) or not isinstance(document.get("lists"), list):
+            raise ValueError("sandbox-ai dns-lists status --json: not a status")
+        return document
+
+    def dns_enable(self, host, ids=(), recommended=False):
+        """Tick IDS (or the recommended ones) on HOST: {"enabled": [ids], "replaced": [[old, new, group]]}; a second
+        variant of an exclusive group replaces the first there."""
+        ids = self.dns_ids(ids)
+        if not ids and not recommended:
+            raise ValueError("choose the lists to tick")
+        return self.dns_lists_json(host, "enable", "--json", *(["--recommended"] if recommended else []),
+                                   *(["--", *ids] if ids else []), timeout=60)
+
+    def dns_disable(self, host, ids=(), everything=False):
+        """Untick IDS (or every list) on HOST: {"enabled": [ids]}."""
+        ids = self.dns_ids(ids)
+        if not ids and not everything:
+            raise ValueError("choose the lists to untick")
+        return self.dns_lists_json(host, "disable", "--json", *(["--all"] if everything else []),
+                                   *(["--", *ids] if ids else []), timeout=60)
+
+    def dns_sync(self, host, ids=()):
+        """Download the ticked lists (or IDS) on HOST, where they are used: {"synced": [rows], "failed": [{id,
+        error}]}. Slow: a big list takes minutes."""
+        ids = self.dns_ids(ids)
+        return self.dns_lists_json(host, "sync", "--json", *(["--", *ids] if ids else []),
+                                   timeout=self.DNS_SYNC_WAIT, failing=True)
+
+    def dns_check(self, host, domains):
+        """[{"domain", "lists": [{id, name, category, matched}]}] of the ticked lists that hold each name (looked up on
+        HOST, nothing is sent)."""
+        document = self.dns_lists_json(host, "check", "--json", "--", *self.dns_names(domains), timeout=60,
+                                       failing=True)
+        if not isinstance(document, list):
+            raise ValueError("sandbox-ai dns-lists check --json: not a list")
+        return document
+
+    def dns_exceptions(self, host="local"):
+        """[{"project": folder or None (every project), "domain"}] of the exceptions you made, on HOST."""
+        document = self.dns_lists_json(host, "list", "--all", "--json", timeout=60)
+        if not isinstance(document, list):
+            raise ValueError("sandbox-ai dns-lists list --json: not a list")
+        return [row for row in document if isinstance(row, dict) and isinstance(row.get("domain"), str)]
+
+    def dns_exception_args(self, command, domains, project):
+        if project is not None and not absolute_line(project):
+            raise ValueError("a project is an absolute folder")
+        return (command, f"--project={project}" if project is not None else "--everywhere", "--",
+                *self.dns_names(domains))
+
+    def dns_allow(self, host, domains, project=None):
+        """(status, out, err) of `dns-lists allow` on HOST: DOMAINS pass whatever a list says, in every run of PROJECT
+        (an absolute folder there) or, without one, of every project (asked first: dns-lists-allow)."""
+        try:
+            args = self.dns_exception_args("allow", domains, project)
+        except ValueError as exc:
+            return 2, "", str(exc)
+        return self.dns_lists_run(host, *args, timeout=60)
+
+    def dns_forget(self, host, domains, project=None):
+        """(status, out, err) of `dns-lists forget` on HOST: the exception for DOMAINS in PROJECT (or everywhere) goes."""
+        try:
+            args = self.dns_exception_args("forget", domains, project)
+        except ValueError as exc:
+            return 2, "", str(exc)
+        return self.dns_lists_run(host, *args, timeout=60)
+
+    def dns_mute(self, host, ids, muted=True):
+        """(status, out, err) of `dns-lists mute|unmute` on HOST: the hits of the lists are recorded, never announced."""
+        try:
+            ids = self.dns_ids(ids)
+        except ValueError as exc:
+            return 2, "", str(exc)
+        if not ids:
+            return 2, "", "choose the lists"
+        return self.dns_lists_run(host, "mute" if muted else "unmute", "--", *ids, timeout=60)
+
+    def dns_hits(self, host, run):
+        """`sandbox-ai dns-lists hits RUN --json` on HOST: {"hits": [{host, list, name, category, asker, via, count,
+        first, last, run}], "summary": {total, names, lists: [{list, name, category, count, names}], top: [{host,
+        count}]}}: the names a run asked for that a ticked list refused."""
+        if not valid_run(run):
+            raise ValueError("invalid run")
+        document = self.dns_lists_json(host, "hits", "--json", "--", run, timeout=90)
+        if not isinstance(document, dict) or not isinstance(document.get("hits"), list):
+            raise ValueError("sandbox-ai dns-lists hits --json: not hits")
+        return document
+
+    def dns_hit_runs(self, host="local"):
+        """[{"run", "last", "names", "records"}] of the runs on HOST that have a record of a name on a DNS blocklist,
+        the newest first (`sandbox-ai safeguards --all --kind dns-list --json`)."""
+        result = self.host_run(host or "local", "safeguards", "--all", "--kind", "dns-list", "--json", "--tail", "5000",
+                               timeout=90)
+        status, out, err = result
+        if status != 0:
+            raise ValueError(self.too_old_text(host, result, ("safeguards",)) or printable_text((err or out).strip())[-500:]
+                             or f"exit status {status}")
+        runs = {}
+        for line in out.splitlines():
+            try:
+                record = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(record, dict) or record.get("kind") != "dns-list" or not valid_run(record.get("run")):
+                continue
+            details = record.get("details") if isinstance(record.get("details"), dict) else {}
+            found = runs.setdefault(record["run"], {"run": record["run"], "last": "", "hosts": set(), "records": 0})
+            found["last"] = max(found["last"], str(record.get("time") or ""))
+            found["hosts"].add(details.get("host") or record.get("target"))
+            found["records"] += 1
+        return sorted(({"run": r["run"], "last": r["last"], "names": len(r["hosts"]), "records": r["records"]}
+                       for r in runs.values()), key=lambda r: r["last"], reverse=True)
+
+    def muted_dns_lists(self):
+        """The DNS blocklists muted on this machine (`dns-lists mute`: recorded, never announced); none for a sandbox-ai
+        without them. Reads one small file."""
+        try:
+            return set(self.module("dns_lists").muted_lists())
+        except Exception as _exc:  # noqa: BLE001 - an older sandbox-ai, or a damaged file: nothing muted
+            applog.swallowed("backend", "SandboxAI.muted_dns_lists: nothing muted", _exc)
+            return set()
 
     # presets, preset directories and trusted project configurations
     def host_presets(self, host):
@@ -4945,11 +5492,12 @@ class SandboxAI:
             return 2, "", "empty task"
         return self.host_run(host, "team", "post", "--", name, agent, task, timeout=60)
 
-    def team_stop(self, host, name):
-        """`sandbox-ai team stop -- NAME` on HOST: every member and the board end (asked first: start-stop)."""
+    def team_stop(self, host, name, no_keep=False):
+        """`sandbox-ai team stop -- NAME` on HOST: every member and the board end (asked first: start-stop). NO_KEEP:
+        the Stop question decided what of their runs is saved (stop_keep): the stop saves nothing more."""
         if not self.TEAM_NAME.fullmatch(str(name)):
             return 2, "", "invalid team"
-        return self.host_run(host, "team", "stop", "--", name, timeout=300)
+        return self.host_run(host, "team", "stop", *(["--no-keep"] if no_keep else []), "--", name, timeout=300)
 
     def team_delete(self, host, name):
         """`sandbox-ai team delete --yes -- NAME` on HOST: stopped, its members' HOMEs and its board removed (asked
@@ -4957,6 +5505,277 @@ class SandboxAI:
         if not self.TEAM_NAME.fullmatch(str(name)):
             return 2, "", "invalid team"
         return self.host_run(host, "team", "delete", "--yes", "--", name, timeout=300)
+
+    # == agents and teams added while a session runs (docs/AGENTS_LIVE_API.md): `sandbox-ai agents ...`, `team
+    # from-session | add-member | remove-member`, each with --json on HOST ==
+
+    TOO_OLD = re.compile(r"invalid choice|unrecognized arguments|the following arguments are required|unknown command")
+
+    def agents_json(self, host, args, timeout=600):
+        """`sandbox-ai ARGS` (ending in --json) on HOST: its JSON object when it says "ok": true; AgentsRefused (its
+        "error", "code", "restart") when it refuses; HostTooOld for a sandbox-ai there without the command; ValueError
+        for anything else, with what it said."""
+        status, out, err = self.host_run(host, *args, timeout=timeout)
+        try:
+            data = json.loads(out)
+        except (ValueError, RecursionError):
+            data = None
+        if isinstance(data, dict) and data.get("ok") is True:
+            data["said"] = [printable(line.strip())[:500] for line in (err or "").splitlines() if line.strip()][:10]
+            return data
+        if isinstance(data, dict) and data.get("ok") is False:
+            raise AgentsRefused(printable(str(data.get("error") or ""))[:1500] or f"exit status {status}",
+                                data.get("code"), data)
+        text = (err or out).strip()
+        if host != "local" and self.TOO_OLD.search(text):
+            raise HostTooOld(host, tuple(args[:2]), [args[1]], needs=self.version() if hasattr(self, "version")
+                             else None)
+        raise ValueError(printable(text[-800:]) or f"exit status {status}")
+
+    def browser_start(self, host, start, kind=None, control=None):
+        """`sandbox-ai browser start START [KIND] [--control C] --json` on HOST (browser_live.py): the sandbox's own
+        browser for the running start now. Its JSON when it started; AgentsRefused with its "code" (image-missing with
+        "build", restart with "restart") when it refuses; HostTooOld for a sandbox-ai there without the command."""
+        if not valid_run(start) or kind not in (None, "chromium", "firefox", "torbrowser") or \
+                control not in (None, "human", "agent", "both"):
+            raise ValueError("invalid start, browser or control")
+        return self.agents_json(host, ["browser", "start", *(["--control", control] if control else []), "--json",
+                                       "--", start, *([kind] if kind else [])], timeout=600)
+
+    def browser_stop(self, host, start):
+        """`sandbox-ai browser stop START --json` on HOST (browser_live.py): the browser of the running start ended, its
+        display's folder removed. Its JSON when it stopped; AgentsRefused when it refuses; HostTooOld for a sandbox-ai
+        there without the command."""
+        if not valid_run(start):
+            raise ValueError("invalid start")
+        return self.agents_json(host, ["browser", "stop", "--json", "--", start], timeout=300)
+
+    def tor_status(self, host, start, circuits=False):
+        """`sandbox-ai tor status START [--circuits] --json` on HOST (tor_live.py): what the tor of the running start says
+        of itself - {"state": ready|bootstrapping|no-circuits|down, "bootstrap": {"percent", "summary"}, "circuits_built",
+        "streams", "version", "traffic", "warnings", "circuits": [{"id", "purpose", "status", "streams", "hops": [{"nickname",
+        "fingerprint", "address", "country", "flags"}]}] (with CIRCUITS), "problem" ({"code", "error"}: tor cannot be asked)}.
+        Read from tor itself (its control socket, over podman exec on the host that runs it): nothing leaves for an outside
+        service. AgentsRefused with its "code" (not-tor, not-running, paused, old-container ...) when it refuses; HostTooOld
+        for a sandbox-ai there without the command."""
+        if not valid_run(start):
+            raise ValueError("invalid start")
+        return self.agents_json(host, ["tor", "status", *(["--circuits"] if circuits else []), "--json", "--", start],
+                                timeout=90)
+
+    def tor_new_identity(self, host, start):
+        """`sandbox-ai tor new-identity START --json` on HOST: tor's SIGNAL NEWNYM; {"ok", "wait", "message"}."""
+        if not valid_run(start):
+            raise ValueError("invalid start")
+        return self.agents_json(host, ["tor", "new-identity", "--json", "--", start], timeout=90)
+
+    def service_add(self, host, start, spec):
+        """`sandbox-ai service add START SPEC --json` on HOST (service_live.py): a service (--service SPEC) beside the
+        running start now. AgentsRefused with its "code" (restart with "restart") when it refuses."""
+        if not valid_run(start) or not isinstance(spec, str) or not spec or len(spec) > 4000 or "\n" in spec:
+            raise ValueError("invalid start or service")
+        return self.agents_json(host, ["service", "add", "--json", "--", start, spec], timeout=900)
+
+    def mcp_change(self, host, start, server, limits=None, mounts=(), keep=False):
+        """`sandbox-ai mcp change NAME START [--limits L] [--mount M]... [--keep] --json` on HOST (mcp_change.py): the
+        attached server's limits (LIMITS: {memory, cpus, pids, tmp} or its text KEY=VALUE,...) and folders (MOUNTS:
+        TARGET=HOST[:ro|rw]) for the running START now - only that start's instance restarts. AgentsRefused with its
+        "code" (restart with "restart") when it refuses; HostTooOld for a sandbox-ai there without the command."""
+        if isinstance(limits, dict):
+            limits = ",".join(f"{key}={limits[key]}" for key in ("memory", "cpus", "pids", "tmp")
+                              if str(limits.get(key) or "").strip())
+        if not valid_run(start) or not re.fullmatch(MCP_NAME, str(server or "")) or \
+                limits and not re.fullmatch(r"(?:memory|cpus|pids|tmp)=[A-Za-z0-9.]{1,20}"
+                                            r"(?:,(?:memory|cpus|pids|tmp)=[A-Za-z0-9.]{1,20}){0,3}", limits) or \
+                any(not isinstance(m, str) or not m or len(m) > 4000 or "\n" in m or "\0" in m for m in mounts) or \
+                not (limits or mounts):
+            raise ValueError("invalid start, server, limits or folders")
+        words = [*(["--limits", limits] if limits else []), *[w for m in mounts for w in ("--mount", m)],
+                 *(["--keep"] if keep else [])]
+        return self.agents_json(host, ["mcp", "change", *words, "--json", "--", server, start], timeout=900)
+
+    def service_remove(self, host, start, name):
+        """`sandbox-ai service remove START NAME --json` on HOST: a service added while it runs, ended."""
+        if not valid_run(start) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,23}", str(name or "")):
+            raise ValueError("invalid start or service")
+        return self.agents_json(host, ["service", "remove", "--json", "--", start, name], timeout=300)
+
+    @staticmethod
+    def agents_args(start, agent=None, *words):
+        if not valid_run(start) or agent is not None and agent not in AGENTS:
+            raise ValueError("invalid start or agent")
+        return [*words, "--", start, *([agent] if agent is not None else [])]
+
+    def session_parts(self, host, start):
+        """`sandbox-ai session parts START --json` on HOST (session_parts.py): what the running start's sandbox has
+        now, part by part ({"start", "run", "state", "parts": [{"kind", "option", "how"}], "options", "verdicts",
+        "notes"}), every text escaped. HostTooOld for a sandbox-ai there without it; ValueError for anything else."""
+        if not valid_run(start):
+            raise ValueError("invalid start")
+        status, out, err = self.host_run(host, "session", "parts", start, "--json", timeout=120)
+        try:
+            data = json.loads(out) if status == 0 else None
+        except (ValueError, RecursionError):
+            data = None
+        if not isinstance(data, dict) or not isinstance(data.get("parts"), list):
+            text = (err or out or "").strip()
+            if host != "local" and ("invalid choice" in text or self.TOO_OLD.search(text)):
+                raise HostTooOld(host, ("session", "parts"), ["parts"], needs=self.version()
+                                 if hasattr(self, "version") else None)
+            raise ValueError(printable((text.splitlines() or [f"exit status {status}"])[-1])[:500])
+
+        def words(value):
+            return [printable(str(word))[:2000] for word in value] if isinstance(value, list) and \
+                all(isinstance(word, str) for word in value) else None
+        parts = [{"kind": printable(str(item.get("kind") or ""))[:40], "option": words(item.get("option")),
+                  "how": "added" if item.get("how") == "added" else "start"}
+                 for item in data["parts"] if isinstance(item, dict) and words(item.get("option"))]
+        verdicts = {}
+        for option, verdict in (data.get("verdicts") or {}).items() if isinstance(data.get("verdicts"), dict) else ():
+            if isinstance(option, str) and option.startswith("--") and isinstance(verdict, dict) and \
+                    verdict.get("verdict") in ("live", "restart"):
+                verdicts[option] = {"verdict": verdict["verdict"],
+                                    **{key: printable(str(verdict[key]))[:300] for key in ("command", "why")
+                                       if isinstance(verdict.get(key), str)}}
+        found = {"start": printable(str(data.get("start") or start))[:80], "run": printable(str(data.get("run") or ""))
+                 [:80], "state": printable(str(data.get("state") or ""))[:20], "parts": parts,
+                 "options": words(data.get("options")) or [], "verdicts": verdicts,
+                 "notes": [printable(str(note))[:500] for note in data.get("notes") or [] if isinstance(note, str)][:20]}
+        if isinstance(data.get("components"), list):  # (what runs for the start: the Sessions page's part rows, the
+            # Operator's header, the Board's Tor row; a sandbox-ai without it sends none and the key stays out)
+            found["components"] = [self.session_component(item, words) for item in data["components"][:200]
+                                   if isinstance(item, dict)]
+        return found
+
+    @staticmethod
+    def session_component(item, words):
+        """One of session parts' "components" (a part that runs for the start) with every text escaped and bounded:
+        {"kind", "name", "state", "fact", "why", "expected", "container", "since", "how", "option", "detail"}."""
+        def text(value, limit=300):
+            return printable(str(value))[:limit] if isinstance(value, (str, int)) and not isinstance(value, bool) \
+                else None
+        detail = item.get("detail") if isinstance(item.get("detail"), dict) else {}
+        return {"kind": text(item.get("kind"), 40) or "", "name": text(item.get("name"), 200) or "",
+                "state": text(item.get("state"), 20) or "", "fact": text(item.get("fact")) or "",
+                "why": text(item.get("why")) or "", "expected": item.get("expected") is not False,
+                "container": text(item.get("container"), 200), "since": text(item.get("since"), 40),
+                "how": item.get("how") if item.get("how") in ("start", "added") else None,
+                "option": words(item.get("option")),
+                "detail": {text(key, 40): value if isinstance(value, bool) or value is None else
+                           [text(v, 100) for v in value[:20]] if isinstance(value, list) else text(value)
+                           for key, value in list(detail.items())[:20] if isinstance(key, str)}}
+
+    def agents_list(self, host, start):
+        """`sandbox-ai agents list START --json` on HOST: its agents (lead, companions, helpers), its team, what it
+        can take ("can")."""
+        return self.agents_json(host, ["agents", "list", "--json", *self.agents_args(start)], timeout=120)
+
+    def agents_add(self, host, start, agent, helper=False, dry_run=False, model=None, provider=False, yes=False):
+        """`sandbox-ai agents add START AGENT [--helper [--model MODEL | --provider] [--yes]] [--dry-run] --json` on
+        HOST (MODEL, PROVIDER: where a helper's model runs in a run with --llm; YES: what was asked is answered)."""
+        flags = [*(["--helper"] if helper else []), *(["--model", model] if helper and model else []),
+                 *(["--provider"] if helper and provider else []), *(["--yes"] if helper and yes else []),
+                 *(["--dry-run"] if dry_run else []), "--json"]
+        return self.agents_json(host, ["agents", "add", *flags, *self.agents_args(start, agent)])
+
+    def agents_check(self, host, start, agent):
+        """agents_add's dry run (a companion): what it would do and open; nothing is done."""
+        return self.agents_add(host, start, agent, dry_run=True)
+
+    def agents_helper_check(self, host, start, agent, model=None, provider=False, yes=False):
+        """agents_add's dry run for a helper: every check of its add (the helper's own start's too); nothing is done."""
+        return self.agents_add(host, start, agent, True, True, model, provider, yes)
+
+    def team_add_member_check(self, host, team, agent, role=None, own=None, vpn=None, provider=False):
+        """team_add_member's dry run: every check and the launcher's dry run of its start; nothing starts."""
+        return self.team_add_member(host, team, agent, role, own, vpn, dry_run=True, provider=provider)
+
+    def agents_remove(self, host, start, agent, helper=False):
+        """`sandbox-ai agents remove START AGENT [--helper] --json` on HOST."""
+        return self.agents_json(host, ["agents", "remove", *(["--helper"] if helper else []), "--json",
+                                       *self.agents_args(start, agent)])
+
+    def agents_restart_argv(self, host, start, agent):
+        """argv for a terminal of `sandbox-ai agents add START AGENT --restart` on HOST: the start started again with
+        --with AGENT (a restart ends what runs in it: only on the human's word)."""
+        return self.host_terminal(host, "agents", "add", "--restart", *self.agents_args(start, agent))
+
+    def agents_swap_check(self, host, start, agent):
+        """`sandbox-ai agents swap START AGENT --dry-run --json` on HOST: what replacing the start's own agent by
+        AGENT does ("message", "state", "back": AGENT's HOME comes back, "parked_options"), or its refusal."""
+        return self.agents_json(host, ["agents", "swap", "--dry-run", "--json", *self.agents_args(start, agent)])
+
+    def agents_swap_argv(self, host, start, agent):
+        """argv for a terminal of `sandbox-ai agents swap START AGENT --yes` on HOST: the start started again with
+        AGENT as its agent (a restart: only on the human's word, asked in the app)."""
+        return self.host_terminal(host, "agents", "swap", "--yes", *self.agents_args(start, agent))
+
+    AGENT_TERMINALS = (("attach",), ("activity", "--session"))
+
+    def agents_drop_restart_argv(self, host, start, agent):
+        """argv for a terminal of `sandbox-ai resume START --restart --drop-option with=AGENT` on HOST: the start
+        started again without a companion it was given at the start (a restart ends what runs in it: only on the
+        human's word)."""
+        if not valid_run(start) or agent not in AGENTS:
+            raise ValueError("invalid start or agent")
+        return self.host_terminal(host, "resume", "--restart", "--drop-option", f"with={agent}", "--", start)
+
+    def agent_terminal_argv(self, host, words):
+        """argv for a terminal of an agent's "terminal" WORDS (agents list/add): `attach START [--agent AGENT]`, or a
+        helper's `activity --session START --follow --kind mcp` - only these, their names checked."""
+        words = [str(word) for word in words or []]
+        if words[:1] == ["attach"] and len(words) in (2, 4) and valid_run(words[1]) and (
+                len(words) == 2 or words[2] == "--agent" and words[3] in AGENTS):
+            return self.host_terminal(host, "attach", *(words[2:]), "--", words[1])
+        if words[:2] == ["activity", "--session"] and len(words) == 6 and valid_run(words[2]) \
+                and words[3:] == ["--follow", "--kind", "mcp"]:
+            return self.host_terminal(host, *words)
+        raise ValueError("not an agent's terminal")
+
+    def team_from_session(self, host, start, name=None):
+        """`sandbox-ai team from-session START [--name TEAM] --json` on HOST: the running start leads a new team."""
+        if name is not None and not self.TEAM_NAME.fullmatch(str(name)):
+            raise ValueError("a team's name: 1-20 of a-z, 0-9, '_' and '-'")
+        return self.agents_json(host, ["team", "from-session", *(["--name", name] if name else []), "--json",
+                                       *self.agents_args(start)])
+
+    def team_add_member(self, host, team, agent, role=None, own=None, vpn=None, dry_run=False, provider=False,
+                        yes=False):
+        """`sandbox-ai team add-member TEAM AGENT [--role TEXT] [--model|--llm|--mode VALUE] [--vpn PROFILE]
+        [--provider] [--yes] [--dry-run] --no-login-question --json` on HOST (OWN: {"--model"/"--llm"/"--mode": value};
+        PROVIDER: its own provider in a team whose lead runs with --llm - asked in the app first; YES: the question its
+        dry run named ("asks": another model on the lead's LM Studio) answered in the app)."""
+        if not self.TEAM_NAME.fullmatch(str(team)) or agent not in AGENTS:
+            raise ValueError("invalid team or agent")
+        words = []
+        if role is not None and str(role).strip():
+            if not str(role).isprintable():
+                raise ValueError("a role is one line of text")
+            words += ["--role", str(role).strip()]
+        for option, value in (own or {}).items():
+            if option not in ("--model", "--llm", "--mode") or not isinstance(value, str) or not value.isprintable():
+                raise ValueError("a member's own options are --model, --llm and --mode")
+            if value.strip():
+                words += [option, value.strip()]
+        if provider:
+            words.append("--provider")
+        if yes:
+            words.append("--yes")
+        if vpn:
+            if not self.VPN_PROFILE.fullmatch(str(vpn)):
+                raise ValueError("invalid VPN profile")
+            words += ["--vpn", vpn]
+        return self.agents_json(host, ["team", "add-member", *words, *(["--dry-run"] if dry_run else []),
+                                       "--no-login-question", "--json", "--", team, agent])
+
+    def team_remove_member(self, host, team, member, delete_home=False, no_keep=False):
+        """`sandbox-ai team remove-member TEAM MEMBER [--delete-home] --json` on HOST: that member stopped, out of the
+        team. NO_KEEP: the question decided what of its run is saved (stop_keep): nothing more is."""
+        if not self.TEAM_NAME.fullmatch(str(team)) or not (member in AGENTS or valid_run(member)):
+            raise ValueError("invalid team or member")
+        return self.agents_json(host, ["team", "remove-member", *(["--delete-home"] if delete_home else []),
+                                       *(["--no-keep"] if no_keep else []), "--json", "--", team, member],
+                                timeout=300)
 
     # == end of the parity agent's section ==
 
@@ -5052,7 +5871,10 @@ class SandboxAI:
     def host_dry_run(self, name, agent, argv):
         """(plan or None, message) of `sandbox-ai AGENT ARGV --dry-run` on host NAME (nothing starts there)."""
         if name == "local":
-            return self.dry_run(agent, argv)
+            status, out, err = self.call(agent, *self.as_given(argv), "--dry-run", timeout=60)
+            if status == 124 and not (out or "").strip():  # (no answer in time: no refusal of the options)
+                raise TimeoutError((err or "").strip() or "no answer within 60 s")
+            return parse_dry_run(status, out, err)
         self.host_version_known(name)  # (a worker) a host just added: its version first, for host_as_given
         argv = self.host_as_given(name, agent, argv)
         status, out, err = self.host_run(name, agent, *argv, "--dry-run", timeout=90)
@@ -5100,6 +5922,7 @@ class SandboxAI:
             rows.append((entry["name"], printable(str(entry.get("status") or ""))[:20],
                          printable(", ".join(str(s) for s in serves))[:300],
                          printable(burp_text(definition) if is_burp(definition) else
+                                   endpoint_text(definition) if is_endpoint_server(definition) else
                                    str(entry.get("image") or entry.get("command") or ""))[:300],
                          origin_text(entry) if "catalog" in entry else ""))
         return rows
@@ -5123,19 +5946,23 @@ class SandboxAI:
                 below = mcp.below_recommended(definition) if "image" in definition or "rootfs" in definition else {}
                 # The newer image its catalog pins (as last read here): Update takes it (sandbox-ai mcp update).
                 newer = mcp.newer_pin(definition) if hasattr(mcp, "newer_pin") and server in own else None
-                if problem or below or newer:
-                    found[server] = {"problem": problem, "below": below, "newer": newer_shown(newer)}
+                # Its instances that still run the image from before its update: Restart takes the new one.
+                older = older_shown(mcp.older_instances(server, definition)) if hasattr(mcp, "older_instances") and \
+                    ("image" in definition or "rootfs" in definition) else []
+                if problem or below or newer or older:
+                    found[server] = {"problem": problem, "below": below, "newer": newer_shown(newer), "older": older}
             return found
         found = {}
         for entry in self.__dict__.get("_mcp_listed", {}).get(name, []):
             problem = entry.get("last_problem") if isinstance(entry.get("last_problem"), dict) else None
             below = entry.get("below_recommended") if isinstance(entry.get("below_recommended"), dict) else {}
             newer = newer_shown(entry.get("newer"))
-            if problem or below or newer:
+            older = older_shown(entry.get("older"))
+            if problem or below or newer or older:
                 found[entry["name"]] = {"problem": {k: printable_text(str(problem.get(k) or ""))[:600]
                                                     for k in ("time", "what", "why", "fix", "log")} if problem else None,
                                         "below": {printable(str(k))[:20]: printable(str(v))[:20] for k, v in below.items()},
-                                        "newer": newer}
+                                        "newer": newer, "older": older}
         return found
 
     def host_burp_extension(self, host, name):
@@ -5168,6 +5995,91 @@ class SandboxAI:
         if status != 0 or not isinstance(result, dict):
             raise ValueError(printable_text((err or out).strip()[-1500:] or f"exit status {status}"))
         return result
+
+    def host_mcp_allow(self, host, name, kind, value, keep=False):
+        """`sandbox-ai mcp allow NAME --allow-tcp|--allow-host|--allow-private VALUE [--keep] --json` on HOST: a target
+        released for the running server now (KEEP: in its definition too, for every start). KIND: tcp (IP:PORT), host
+        (NAME:PORT) or network (CIDR). {"instances", "kept", "message"}; ValueError with what it said otherwise."""
+        option = mcp_allow_option(kind, value)
+        if not re.fullmatch(MCP_NAME, str(name)):
+            raise ValueError("not an MCP server's name")
+        status, out, err = self.host_run(host, "mcp", "allow", str(name), option, *(["--keep"] if keep else []),
+                                         "--json", timeout=120)
+        try:
+            result = json.loads(out)
+        except (ValueError, RecursionError):
+            result = None
+        if status != 0 or not isinstance(result, dict):
+            raise ValueError(printable_text((err or out).strip()[-1500:] or f"exit status {status}"))
+        return {"instances": [printable(str(n))[:80] for n in result.get("instances") or []],
+                "kept": bool(result.get("kept")), "message": printable_text(str(result.get("message") or ""))[:1500]}
+
+    def host_mcp_restart(self, host, name):
+        """`sandbox-ai mcp restart NAME --older --json` on HOST, asked first by the page (mcp-instance-restart): each
+        instance that runs an older image than its definition names stopped and started again as it was started.
+        {"restarted": [...], "not_restarted": [{"instance", "why"}]}; ValueError with what it said when it failed."""
+        if not re.fullmatch(MCP_NAME, str(name)):
+            raise ValueError("not an MCP server's name")
+        status, out, err = self.host_run(host, "mcp", "restart", str(name), "--older", "--json", timeout=900)
+        try:
+            result = json.loads(out)
+        except (ValueError, RecursionError):
+            result = None
+        if not isinstance(result, dict):
+            raise ValueError(printable_text((err or out).strip()[-1500:] or f"exit status {status}"))
+        return {"restarted": [printable(str(n))[:80] for n in result.get("restarted") or []],
+                "not_restarted": [{"instance": printable(str(n.get("instance")))[:80],
+                                   "why": printable_text(str(n.get("why") or ""))[:600]}
+                                  for n in result.get("not_restarted") or [] if isinstance(n, dict)]}
+
+    def host_mcp_logs(self, host, name, lines=200):
+        """The text of `sandbox-ai mcp logs NAME --lines LINES` on HOST: where its logs are, the newest lines of its
+        supervisor.log (the server's own error output marked mcp-server:), its failed tool calls with their error
+        text, why it ended, what its rules refused (the user, 2026-11-29: no log said why radare2 opened no file).
+        ValueError with what it said when it failed (an older sandbox-ai there has no `mcp logs`: mcp show NAME)."""
+        if not re.fullmatch(MCP_NAME, str(name)):
+            raise ValueError("not an MCP server's name")
+        status, out, err = self.host_run(host, "mcp", "logs", str(name), "--lines", str(int(lines)), timeout=60)
+        if status != 0:
+            said = (err or out).strip()
+            if "invalid choice" in said:
+                said = f"its sandbox-ai has no `mcp logs` yet (update it); sandbox-ai mcp show {name} names its log"
+            raise ValueError(printable_text(said[-1500:] or f"exit status {status}"))
+        return printable_text(out[-400000:])
+
+    # what runs and has an update (sandbox-ai outdated): Settings › Updates, the status line, the Hosts page
+    def has_outdated(self):
+        return (self.directory / "outdated.py").is_file()
+
+    def outdated(self, host="local", refresh=False, check=False):
+        """`sandbox-ai outdated --json` on HOST ([--refresh]: the catalogs read now; [--check]: the background run -
+        read at most every 6 hours, each mode's notice, an update of mode auto in its window): outdated_data of what
+        it printed. ValueError: not answered."""
+        args = ["outdated", "--json", *(["--refresh"] if refresh else ["--check"] if check else [])]
+        return outdated_data(self.host_json(host, *args, timeout=900 if refresh or check else 180))
+
+    def outdated_update(self, host="local", restart=False):
+        """`sandbox-ai outdated --update --yes --json [--restart]` on HOST, asked first by the caller (outdated-update):
+        what runs and has an update taken now. (outdated_data, [error]); ValueError when it printed nothing."""
+        status, out, err = self.host_run(host, "outdated", "--update", "--yes", "--json",
+                                         *(["--restart"] if restart else []), timeout=3600)
+        try:
+            data = json.loads(out)
+        except (ValueError, RecursionError):
+            raise ValueError(printable_text((err or out).strip()[-1500:] or f"exit status {status}")) from None
+        done = data.get("done") if isinstance(data, dict) and isinstance(data.get("done"), dict) else {}
+        return outdated_data(data), [printable_text(str(e))[:600] for e in done.get("errors") or []]
+
+    def set_outdated_mode(self, category, mode, host="local"):
+        """`sandbox-ai defaults set mcp_update_mode|toolchain_update_mode MODE` on HOST, asked first by the caller
+        (outdated-mode). ValueError with what it said when it failed."""
+        key = OUTDATED_KEYS.get(category)
+        if key is None or mode not in OUTDATED_MODES:
+            raise ValueError("not an update mode of what runs")
+        status, out, err = self.host_run(host, "defaults", "set", key, mode, timeout=60)
+        if status != 0:
+            raise ValueError(printable_text((err or out).strip()[-600:] or f"exit status {status}"))
+        return mode
 
     def host_mcp_check(self, host, names=()):
         """`sandbox-ai mcp check NAMES --json` on HOST (no names: --all): each server started as a start starts it,
@@ -5291,6 +6203,11 @@ class SandboxAI:
                                                                                                        catalogs)}
         if limits:
             entry["limits"] = limits
+        terms = item.get("terms")
+        if isinstance(terms, dict) and isinstance(terms.get("name"), str) and isinstance(terms.get("url"), str):
+            # (the license terms to accept before it is added: the pages say it, the build plan carries the words)
+            entry["terms"] = {"name": text(terms["name"], 120), "url": text(terms["url"], 300),
+                              "build_only": terms.get("build_only") is True, "accepted": terms.get("accepted") is True}
         if isinstance(item.get("tool_timeout"), int) and not isinstance(item.get("tool_timeout"), bool):
             entry["tool_timeout"] = item["tool_timeout"]
         return prefix, entry
@@ -5318,14 +6235,14 @@ class SandboxAI:
         return [{"name": i.name, "agent": i.agent, "state": i.state, "mcp": []}
                 for i in self.host_instances(name) if i.kind == "session"]
 
-    def host_mcp_attach(self, name, server, start, restart=False):
+    def host_mcp_attach(self, name, server, start, restart=False, again=()):
         """mcp_attach on host NAME: {"attached", "message", ...}. ValueError: not attached."""
         if name == "local":
-            return self.mcp_attach(server, start, restart)
+            return self.mcp_attach(server, start, restart, again) if again else self.mcp_attach(server, start, restart)
         if not re.fullmatch(MCP_NAME, str(server)) or not valid_run(start):
             raise ValueError("invalid server or start")
-        data = self.host_json(name, "mcp", "attach", server, start, "--json", *(["--restart"] if restart else []),
-                              timeout=600)
+        data = self.host_json(name, "mcp", "attach", server, start, "--json",
+                              *(["--restart", *again_args(again)] if restart else []), timeout=600)
         if not isinstance(data, dict):
             raise ValueError("not what sandbox-ai mcp attach says")
         return data
@@ -5566,6 +6483,113 @@ class SandboxAI:
             raise ValueError("not what sandbox-ai logs says")
         return data
 
+    def again_list(self, host, name):
+        """What the stopped session NAME on HOST had released for the run by its last run and its resume offers again
+        (`sandbox-ai keep NAME --last-run --json` there): {"start", "setting" (ask, yes, off), "items": [{"id",
+        "kind", "value", "source", "scope", "offered", "why", ...}]}, every text printable. None when that host's
+        sandbox-ai has no such option (older than this) or it is no kept session; ValueError for another failure."""
+        if not valid_run(name):
+            raise ValueError("invalid start")
+        status, out, err = self.host_run(host, "keep", name, "--last-run", "--json", timeout=60)
+        if status == 2 and re.search(r"invalid choice|unrecognized arguments|unknown command", (err or "") + (out or "")):
+            return None
+        if status != 0:
+            if "no kept session" in (err or "") or "nothing named" in (err or ""):
+                return None
+            raise ValueError(printable_text((err or out).strip()[-400:]) or f"exit status {status}")
+        found = checked_keep_list(out)
+        try:
+            setting = json.loads(out).get("setting")
+        except (ValueError, AttributeError, RecursionError):
+            setting = None
+        found["setting"] = setting if setting in ("ask", "yes", "off") else "ask"
+        return found
+
+    def keep_list(self, host, name):
+        """What the running start NAME on HOST got during its run that its project file lacks (`sandbox-ai keep NAME
+        --json` there: its file there): {"start", "project", "can_save", "why", "setting", "items": [...], ...}, every
+        text printable (checked_keep_list). None when that host's sandbox-ai has no such command (older than 0.2.18:
+        its stop asks nothing, as before) or the start does not run; ValueError for any other failure."""
+        if not valid_run(name):
+            raise ValueError("invalid start")
+        status, out, err = self.host_run(host, "keep", name, "--json", timeout=90)
+        if status == 2 and re.search(r"invalid choice|unrecognized arguments|unknown command", (err or "") + (out or "")):
+            return None
+        if status != 0:
+            if "does not run" in (err or "") or "nothing named" in (err or ""):
+                return None
+            raise ValueError(printable_text((err or out).strip()[-400:]) or f"exit status {status}")
+        return checked_keep_list(out)
+
+    def keep_team_list(self, host, team):
+        """What each running member of TEAM on HOST got during its run that the project file lacks (`sandbox-ai keep
+        TEAM --team --json` there: the lead first, an item two members got listed once): {(host, member's start):
+        listing with its "member"}. None when that host's sandbox-ai has no such command (its team stop asks nothing,
+        as before); ValueError for any other failure."""
+        if not self.TEAM_NAME.fullmatch(str(team)):
+            raise ValueError("invalid team")
+        status, out, err = self.host_run(host, "keep", team, "--team", "--json", timeout=150)
+        if status == 2 and re.search(r"invalid choice|unrecognized arguments|unknown command", (err or "") + (out or "")):
+            return None
+        if status != 0:
+            raise ValueError(printable_text((err or out).strip()[-400:]) or f"exit status {status}")
+        try:
+            data = json.loads(out)
+        except (ValueError, RecursionError):
+            raise ValueError("not what sandbox-ai keep --team says") from None
+        if not isinstance(data, dict) or not isinstance(data.get("members"), list):
+            raise ValueError("not what sandbox-ai keep --team says")
+        found = {}
+        for member in data["members"][:20]:
+            listing = checked_keep_list(json.dumps(member))
+            if valid_run(listing["start"]):
+                listing["member"] = printable(str(member.get("member") or ""))[:40] if isinstance(member, dict) else ""
+                found[(host, listing["start"])] = listing
+        return found
+
+    def keep_save(self, host, name, ids):
+        """`sandbox-ai keep NAME --yes --only ID ...` on HOST: the items IDS (of keep_list) saved into the start's
+        project file there (asked first: the Stop question with its list, or the human's keep_at_stop save). The
+        result {"project", "saved", "added", "new_file", "notes"}; ValueError when nothing was written."""
+        if not valid_run(name):
+            raise ValueError("invalid start")
+        ids = [i for i in ids if isinstance(i, str) and KEEP_ID.fullmatch(i)]
+        if not ids:
+            return {"project": None, "saved": [], "added": [], "new_file": False, "notes": []}
+        status, out, err = self.host_run(host, "keep", name, "--yes", "--json", *(f"--only={i}" for i in ids),
+                                         timeout=90)
+        try:
+            data = json.loads(out)
+        except (ValueError, RecursionError):
+            data = None
+        if status != 0 or not isinstance(data, dict) or "error" in data:
+            said = data.get("error") if isinstance(data, dict) and isinstance(data.get("error"), str) else \
+                (err or out).strip()[-400:]
+            raise ValueError(printable_text(said) or f"exit status {status}")
+        return {"project": printable(data.get("project") or "")[:4096],
+                "saved": [printable(i)[:600] for i in data.get("saved") or [] if isinstance(i, str)],
+                "added": [printable(a)[:600] for a in data.get("added") or [] if isinstance(a, str)],
+                "new_file": data.get("new_file") is True,
+                "notes": [printable(n)[:600] for n in data.get("notes") or [] if isinstance(n, str)]}
+
+    def keep_at_stop_known(self):
+        """This sandbox-ai has `sandbox-ai keep` and its default keep_at_stop."""
+        try:
+            return "keep_at_stop" in getattr(self.launcher, "DEFAULTS_KEYS", ())
+        except Exception as _exc:  # noqa: BLE001
+            applog.swallowed("backend", "SandboxAI.keep_at_stop_known failed (went on without it)", _exc)
+            return False
+
+    def keep_at_stop(self):
+        """This machine's keep_at_stop: "ask" (the default), "save" or "off" - what a stop does with what the run got
+        that its project file lacks (sandbox-ai's default, which the command line and the web interface read too)."""
+        try:
+            value = self.sandbox_defaults()[0].get("keep_at_stop")
+        except Exception as _exc:  # noqa: BLE001 - not read: the default
+            applog.swallowed("backend", "SandboxAI.keep_at_stop: the defaults were not read (ask)", _exc)
+            value = None
+        return value if value in KEEP_AT_STOP else KEEP_AT_STOP[0]
+
     def net_keep(self, name, run, every=False):
         """`sandbox-ai net show RUN --keep` (EVERY: --keep-all) on host NAME: what the run was given, kept for its
         project's later starts (into its trusted .sandbox-ai.json). (status, out, err)."""
@@ -5638,7 +6662,7 @@ def web_listen_address(value):
     ValueError otherwise."""
     import ipaddress
     host, sep, port = (value or "").rpartition(":")
-    if not sep or not port.isdigit() or not 0 <= int(port) <= 65535:
+    if not sep or not port.isdecimal() or not 0 <= int(port) <= 65535:
         raise ValueError(f"--listen {printable(value)}: ADDRESS:PORT, e.g. 127.0.0.1:8443 or [::]:8443")
     return ipaddress.ip_address(host.strip("[]") or "127.0.0.1")
 
@@ -5699,6 +6723,11 @@ def marketplaces_document(document):
     return document
 
 
+class WrittenNotTrusted(ValueError):
+    """The project file is written (write_project) but could not be trusted: it is there, the launcher refuses it
+    until it is trusted."""
+
+
 class HostUnreachable(ValueError):
     """HOST gave no answer of its sandbox-ai: ssh itself failed (exit status 255: not reached, refused, a host key that
     changed) or nothing came in time. Not a refusal of the launcher there; str(): ssh's own words."""
@@ -5706,6 +6735,18 @@ class HostUnreachable(ValueError):
     def __init__(self, host, message):
         super().__init__(message)
         self.host = host
+
+
+class AgentsRefused(ValueError):
+    """`sandbox-ai agents ...` or `team from-session|add-member|remove-member` refused (docs/AGENTS_LIVE_API.md):
+    CODE ("restart", "refused", "too-old", ...), DATA its JSON answer, RESTART the words after sandbox-ai of the new
+    start that gives it, or None."""
+
+    def __init__(self, text, code=None, data=None):
+        super().__init__(text)
+        self.code, self.data = code, dict(data or {})
+        restart = self.data.get("restart")
+        self.restart = [str(word) for word in restart] if isinstance(restart, list) else None
 
 
 class HostTooOld(ValueError):
@@ -5724,7 +6765,7 @@ class HostTooOld(ValueError):
                       "(Hosts › Update from this machine's copy), then try again.", host=printable(self.host),
                       command=" ".join(self.command), version=printable(str(self.needs or "?")))
         return tr("The sandbox-ai on {host} is too old for this: `sandbox-ai {command}` there does not know {options}. "
-                  "Update the host (Hosts › Update), then try again.", host=printable(self.host),
+                  "Update the host (Hosts › Update sandbox-ai), then try again.", host=printable(self.host),
                   command=" ".join(self.command), options=", ".join(self.missing))
 
 
@@ -5746,14 +6787,17 @@ class ProjectReview:
 
 
 def remembered_rows(known):
-    """[(project, entry, kind)] of approvals.remembered()'s {project: {"hosts", "tcp", "blocked_hosts",
-    "blocked_tcp"}} (also another host's JSON: only strings are taken, sorted)."""
+    """[(project, entry, kind)] of approvals.remembered()'s {project: {"hosts", "tcp", "mcp_requests" (an MCP
+    server's request allowed always: mcp:SERVER:METHOD[@HOST]), "privacy_warnings" (privacy:RULE@HOST), "kept_domains"
+    (domain:D: a domain released always from a question, kept in the project file), "blocked_hosts", "blocked_tcp"}} (also another host's
+    JSON: only strings are taken, sorted)."""
     rows = []
     for project, entry in sorted((known if isinstance(known, dict) else {}).items()):
         if not isinstance(entry, dict):
             continue
-        for kind, field in (("host", "hosts"), ("tcp", "tcp"), ("blocked-host", "blocked_hosts"),
-                            ("blocked-tcp", "blocked_tcp")):
+        for kind, field in (("host", "hosts"), ("tcp", "tcp"), ("mcp-request", "mcp_requests"),
+                            ("privacy-warning", "privacy_warnings"), ("domain", "kept_domains"),
+                            ("blocked-host", "blocked_hosts"), ("blocked-tcp", "blocked_tcp")):
             values = entry.get(field)
             rows += [(str(project), value, kind) for value in (values if isinstance(values, list) else [])
                      if isinstance(value, str)]
@@ -5814,6 +6858,53 @@ def listed_file(value):
 # The kill switch (sandbox-ai net cut): its modes, and how long one host's answer may take (every run at once there).
 CUT_MODES = ("remote", "local", "api", "all", "off")
 CUT_WAIT = 90
+
+# The security modes, laxest first (sandbox/modes.py NAMES; a test keeps both the same), and how long `sandbox-ai
+# mode` may take: two dry runs of the start and the supervisor's answer; with --restart the stop and the new start.
+MODE_NAMES = ("lax", "low", "medium", "high", "paranoid")
+MODE_WAIT = 120
+MODE_RESTART_WAIT = 600
+MODE_OLD = "no-mode-command"  # mode_answer's ValueError for a sandbox-ai without `sandbox-ai mode`
+
+
+def mode_answer(result, host="local", refusals=False):
+    """The object `sandbox-ai mode ... --json` printed, from RESULT ((status, out, err)). ValueError with why there
+    is none: what it said ({"error"}), MODE_OLD for a sandbox-ai that does not know the command yet (a host to be
+    updated), else the end of its output. A change it refused is an answer too ("refused" says why; with REFUSALS
+    also when its status is 1, as a refused or half-done change has)."""
+    status, out, err = result
+    data = None
+    with contextlib.suppress(ValueError, RecursionError):
+        data = json.loads(out) if (out or "").strip().startswith("{") else None
+    if isinstance(data, dict) and isinstance(data.get("error"), str):
+        raise ValueError(printable_text(data["error"])[:2000])
+    if isinstance(data, dict) and (status == 0 or "refused" in data):
+        return data
+    text = (err or out or "").strip()
+    if "unknown command" in text and "mode" in text:
+        raise ValueError(MODE_OLD)
+    raise ValueError(printable_text(text)[-1500:] or f"exit status {status}")
+
+
+def mode_entry(run_record):
+    """A running sandbox's run.json RUN_RECORD ("mode": {"name", "started", "restart"}) as the fields a list entry
+    has (mode_of_record reads them): {"mode", "mode_started", "mode_pending"}."""
+    mode = run_record.get("mode") if isinstance(run_record, dict) else None
+    mode = mode if isinstance(mode, dict) else {}
+    return {"mode": mode.get("name"), "mode_started": mode.get("started") or mode.get("name"),
+            "mode_pending": mode.get("restart") if isinstance(mode.get("restart"), list) else []}
+
+
+def mode_of_record(record):
+    """(mode, started, pending) of a start's list entry RECORD (`sandbox-ai list --json`: "mode", "mode_started",
+    "mode_pending"): its security mode now, the one of its start (the same unless `sandbox-ai mode` changed it while
+    it runs) and what of it still needs a restart; (None, None, []) for none (not running, an MCP server)."""
+    record = record if isinstance(record, dict) else {}
+    mode = record.get("mode") if record.get("mode") in MODE_NAMES else None
+    started = record.get("mode_started") if record.get("mode_started") in MODE_NAMES else mode
+    pending = record.get("mode_pending")
+    pending = [str(item) for item in pending if isinstance(item, str)] if isinstance(pending, list) else []
+    return mode, started, pending
 
 
 def cut_name(value):
@@ -5994,6 +7085,18 @@ NEEDS_CONFIRM = {
     "board-import": "importing a bundle from elsewhere writes its parts here (MCP and LLM servers, kits, presets, "
                     "rulesets, image recipes; replaced ones when chosen) and keeps its board",
     "start-stop": "stopping a start ends what runs in it (and its HOME, unless it is kept)",
+    "agents-add": "another agent in a running start: a companion in its sandbox gets its login and opens its "
+                  "provider's hosts for the run; a helper gets a sandbox of its own on the same workspace",
+    "browser-start": "a browser beside a running start: a container of its own on the agent's network (its firewall "
+                     "and proxy); where the agent drives it (control agent or both), the agent gets a browser",
+    "service-add": "a service beside a running start: a container of its own on the agent's network, which the agent "
+                   "reaches by its name",
+    "mcp-allow": "the MCP server reaches that target now, until it stops (keep: at every start too); never a "
+                 "cloud's metadata service, and refused while a start it serves runs in the modes high or paranoid",
+    "team-from-session": "the running start leads a team: its task board is attached to it now and kept for its "
+                         "later starts",
+    "team-member-add": "a new member gets a sandbox of its own on the team's workspace, its login and the board",
+    "team-member-remove": "removing a member stops it; its tasks not done yet are closed on the board",
     "kits-attach": "skills, subagents, commands or a plugin given to a running start reach its agent at once "
                    "(read-only; a plugin's code runs as the agent; kept: also its later starts)",
     "kits-detach": "taking a skill, subagent, command or plugin out of a running start takes it from its agent (and "
@@ -6013,6 +7116,11 @@ NEEDS_CONFIRM = {
                  "wildcards, Git logins included)",
     "net-untaint": "untaint takes back the rules for tainted runs: the sandbox is treated as if no untrusted content "
                    "had entered it",
+    "net-resume-writes": "the run's writes are checked again at once, before the pause that repeated refusals set has "
+                         "ended",
+    "mode-laxer": "a laxer security mode widens what the running sandbox may reach and do, at once",
+    "mode-restart": "the restart ends what runs in the sandbox (the agent continues its conversation) and starts it "
+                    "again with that security mode kept in its options",
     "workspace-writable": "a writable workspace lets the agent change the directory on that host",
     "workspace-force": "a forced removal leaves what a process there still holds usable, also for writing, until it "
                        "is closed; a copy the agent took stays usable until the sandbox restarts",
@@ -6109,6 +7217,15 @@ NEEDS_CONFIRM = {
                        "reports go too",
     "schedule-timer": "the timer runs sandbox-ai schedule tick every minute as that host's user (a systemd user "
                       "timer or a LaunchAgent): off, no schedule starts by itself",
+    # what runs and has an update (sandbox-ai outdated, mcp restart, mcp_update_mode / toolchain_update_mode)
+    "mcp-instance-restart": "restarting an MCP server's running instances ends their open connections now (a tool call "
+                            "under way fails); the starts they serve reach the new image with their next connection",
+    "outdated-update": "what runs there and has an update is taken now: MCP servers get the newer image their catalog "
+                       "pins, toolchains the newest version of their line (each signature checked again); images are "
+                       "only named",
+    "outdated-mode": "the update mode of what runs decides what that host does by itself: off says nothing, notify "
+                     "tells, ask asks, auto takes a signed update in the update window when nothing uses it (never in "
+                     "the modes high and paranoid)",
     "update-mode": "the update mode decides what that host's sandbox-ai does by itself: off checks nothing, notify "
                    "announces a newer signed release, download also fetches and checks it, auto also installs it in "
                    "its window while nothing runs (a timer as that host's user)",
@@ -6122,6 +7239,10 @@ NEEDS_CONFIRM = {
                      "what changed in it is no longer asked about",
     "mcp-pin-forget": "forgetting the pin lets the server's next list be pinned without a question (trust on first "
                       "use again)",
+    # sandbox-ai dns-lists allow (the web interface's /dns-lists/allow asks the same): a name a ticked DNS blocklist
+    # refuses passes, in every run of a project or of every project
+    "dns-lists-allow": "an exception lets a name through whatever a DNS blocklist you ticked says: in every run of the "
+                       "project, or of every project",
 }
 APP_NEEDS_CONFIRM = {
     # Settings › Updates: sandbox-ai update --apply and --rollback (the web interface has neither)
@@ -6143,6 +7264,8 @@ APP_NEEDS_CONFIRM = {
     "llm-unload": "unloading a model takes it from the server's memory: a running sandbox that uses it waits for it to "
                   "load again at its next request (or fails)",
     "files-delete": "deleting removes the files or folders for good (there is no wastebasket)",
+    # sandbox-ai browser stop START: the browser of a running start ends (the web interface has no such route)
+    "browser-stop": "stopping the browser ends its open pages, and with a fresh profile its cookies and history go",
     "files-replace": "replacing overwrites what is there now with what is copied or moved",
     # a use case's pair the local-model research marks unsafe for it (use_case_view.PairList): asked, never hidden
     "unsafe-pair": "the research marks this model unsafe for the use case: it followed an instruction planted in the "
@@ -6154,7 +7277,13 @@ APP_NEEDS_CONFIRM = {
                     "changed",
     "board-discard": "dropping the board's unapplied changes loses them",
     "editor-discard": "closing or reloading the file manager's editor loses the changes not saved to the file",
+    # (the operator window's Files pane closed while its file manager copies: the copy is cancelled)
+    "files-copy-stop": "stopping a copy that still runs removes what it has created so far",
     "board-remove-part": "the part and its connections go from the board (Undo brings them back)",
+    "notes-delete": "deleting a note removes its file on this machine (a copy sent into a workspace stays there)",
+    # sandbox-ai agents remove START AGENT [--helper] (the Board's agent parts; the web's route asks nothing)
+    "agents-remove": "removing an agent from a running start ends it there: a companion's terminal, a helper's "
+                     "sandbox",
     "tab-close": "closing the tab drops the board's unapplied changes",
     "terminal-end": "ending the command of a terminal tab loses what it did not save",
     "login-browser-forget": "forgetting the login browser's data signs you out of every provider there (its cookies, "
@@ -6203,6 +7332,14 @@ def needs_confirm(action, detail=None):
     if action == "secret-replace" and detail.get("exists") is False:
         return None
     if action == "session-replace" and detail.get("replace") is False:  # a copy without --replace deletes nothing
+        return None
+    if action == "start-stop" and detail.get("asked") is True:  # the human chose Stop in a question of its own
+        return None  # (a terminal tab's Close): only the list of what to save is asked then (stop_keep)
+    # A browser only you drive gives the agent nothing; a dialog of the action's own was the question (the browser's
+    # "start it now?", Other browser…, Add a service…, Release a target…).
+    if action == "browser-start" and (detail.get("asked") is True or detail.get("control") == "human"):
+        return None
+    if action in ("service-add", "mcp-allow", "browser-stop") and detail.get("asked") is True:
         return None
     if action == "board-remove-part" and detail.get("ask") is False:  # Settings: remove without asking
         return None
@@ -6271,8 +7408,9 @@ def defaults_lowered(old, new, canary_default=None):
     lowers the protection of every later start: [(key, before, after)] - a weaker mode (MODE_ORDER), telemetry less
     private (TELEMETRY_ORDER), canary categories no longer planted (against that host's own CANARY_DEFAULT), a
     keep_days lowered (kept starts and their HOME go sooner; none is 90 days, 0 never), preset_dirs gaining a
-    directory (later starts read presets from it too) and any change of subnet or subnet6 (the network of every later
-    start changes): the rules of the web interface's lowered_default. Empty: nothing does."""
+    directory (later starts read presets from it too), any change of subnet or subnet6 (the network of every later
+    start changes) and keep_at_stop save (what a run got is written into its project file at its stop, unasked): the
+    rules of the web interface's lowered_default. Empty: nothing does."""
     found = []
     for key, order, default in (("mode", MODE_ORDER, DEFAULT_MODE), ("telemetry", TELEMETRY_ORDER, DEFAULT_TELEMETRY)):
         before, after = old.get(key, default), new.get(key, default)
@@ -6296,6 +7434,13 @@ def defaults_lowered(old, new, canary_default=None):
     for key in ("subnet", "subnet6"):  # set, changed or unset: another network for every later start
         if new.get(key) != old.get(key):
             found.append((key, old.get(key), new.get(key)))
+    if new.get("keep_at_stop") == "save" and old.get("keep_at_stop") != "save":
+        found.append(("keep_at_stop", old.get("keep_at_stop"), "save"))  # saved into project files unasked
+    if new.get("privacy_writes") == "publish" and old.get("privacy_writes") != "publish":
+        found.append(("privacy_writes", old.get("privacy_writes"), "publish"))  # warnings of other writes unasked
+    if old.get("privacy_rules") and new.get("privacy_rules") != old.get("privacy_rules"):
+        # (your own privacy rules gone or swapped: the privacy check may find less)
+        found.append(("privacy_rules", old.get("privacy_rules"), new.get("privacy_rules")))
     return found
 
 
@@ -7052,7 +8197,7 @@ def write_private_text(path, text):
 # The commands of sandbox-ai a fix may be (fixes.COMMANDS): what the app runs of a plan a host answered - never
 # anything else that answer names (a host's answer is its text, not this machine's instructions).
 FIX_COMMANDS = ("build", "images", "mcp", "toolchain", "identities", "login", "vpn", "plugins", "kits", "hosts", "llm",
-                "secrets", "publish-logins")
+                "secrets", "publish-logins", "folder")
 FIX_VERDICTS = ("offered", "manual", "refused")
 
 
@@ -7087,12 +8232,14 @@ def checked_fix_plan(text):
         change = item.get("options") if isinstance(item.get("options"), dict) else None
         if change is not None:
             words = {key: [str(word) for word in change.get(key) or [] if isinstance(word, str)][:16]
-                     for key in ("add", "remove")}
+                     for key in ("add", "remove", "flags")}
             fine = all(word == printable(word) and word.strip() == word and word and len(word) <= 400
                        for key in words for word in words[key]) and \
-                all(word.startswith("--") for word in words["remove"]) and \
+                all(word.startswith("--") for word in words["remove"] + words["flags"]) and \
                 (not words["add"] or words["add"][0].startswith("--")) and "--" not in words["add"]
-            change = words if fine and (words["add"] or words["remove"]) else None
+            if not words["flags"]:  # ("flags": options taken out without a value, only where a fix has them)
+                del words["flags"]
+            change = words if fine and (words["add"] or words["remove"] or words.get("flags")) else None
         if verdict == "offered" and not own and change is None:
             verdict, why = "manual", why or "not a command of sandbox-ai's own"
         fixes.append({"id": line(item.get("id"), 200), "kind": line(item.get("kind"), 40),
@@ -7112,10 +8259,36 @@ def checked_fix_plan(text):
             "mode": line(plan.get("mode"), 40)}
 
 
+class Refusal(str):
+    """A launcher's refusal of a start (its words, as it said them) with the ways out it names itself: FIXES, the
+    fixes the refusal carries (sandbox/fixes.py), each checked as checked_fix_plan checks a plan's - a way to start
+    that changes the start's options (start without --dns) the page applies itself."""
+    fixes = ()
+
+
+def refusal_of(status, out, err):
+    """The message of a refused dry run as a Refusal: its fixes from the JSON line {"refused", "fixes"} the launcher
+    prints on standard output for a refusal that carries any (agent_sandbox.launch); none from an older one."""
+    fixes, said = [], None
+    for line in reversed((out or "").strip().splitlines()[-4:]):
+        try:
+            data = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(data, dict) and isinstance(data.get("refused"), str) and isinstance(data.get("fixes"), list):
+            with contextlib.suppress(ValueError):
+                fixes = checked_fix_plan(json.dumps({"fixes": data["fixes"]}))["fixes"]
+            said = data["refused"]
+        break
+    message = Refusal(err.strip() or said or out.strip())
+    message.fixes = tuple(fixes)
+    return message
+
+
 def parse_dry_run(status, out, err):
-    """(plan or None, message) of `sandbox-ai AGENT ... --dry-run`."""
+    """(plan or None, message) of `sandbox-ai AGENT ... --dry-run`; a refusal's message is a Refusal (its fixes)."""
     if status != 0:
-        return None, err.strip() or out.strip()
+        return None, refusal_of(status, out, err)
     try:
         return json.loads(out), err.strip()
     except (ValueError, RecursionError):
@@ -7128,7 +8301,7 @@ def parse_dry_run(status, out, err):
 # Other options' values may hold a comma or a space by meaning (--api-key HOST=NAME=SECRET, --allow-http rules,
 # paths): never split.
 LIST_OPTIONS = ("--allow", "--allow-host", "--allow-domain", "--allow-shared-wildcard", "--allow-tcp", "--allow-host-port", "--no-inspect",
-                "--nameserver", "--vpn-bypass-tcp")
+                "--nameserver", "--vpn-bypass-tcp", "--dns-lists")
 
 
 def list_items(text):
@@ -7288,6 +8461,10 @@ def values_from_argv(options, argv, canonical=None):
 
 
 LOG_BYTES = 16 << 20  # the newest part of a connection log that is read
+# A start's own logs in the app's log viewer (run_logs): the newest lines a first look asks for, and the most lines
+# one answer may hand over (what sandbox-ai there sends is cut to them).
+LOG_VIEW_LINES = 20_000
+LOG_VIEW_MOST = 100_000
 
 
 def open_log(path):
@@ -7370,42 +8547,82 @@ def read_connections(path, limit=5000, max_bytes=LOG_BYTES, strict=False, since=
         info = os.fstat(fd)
         if str(path).endswith(".gz"):  # compressed by sandbox-ai gc once its run ended: never appended to
             data, start = compressed_tail(fd, max_bytes)
+            end = start + len(data)
+            if track:
+                complete = data.rfind(b"\n") + 1
+                data, end = data[:complete], start + complete
+            lines = data.split(b"\n")
+            if start > 0 and lines:
+                lines = lines[1:]  # begins in the middle of a line
+            records = parse_newest(reversed(lines), limit)
         else:
             size = info.st_size
             start = max(0, size - max_bytes)
             if track and since is not None and since[0] == info.st_ino and start <= since[1] <= size:
                 start, appended = since[1], True
-            os.lseek(fd, start, os.SEEK_SET)
-            chunks, left = [], size - start
-            while left > 0:
-                chunk = os.read(fd, min(left, 1 << 20))
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                left -= len(chunk)
-            data = b"".join(chunks)
+            end = size
+            if track:  # only the complete lines count: a line being written is read the next time
+                end = last_line_end(fd, start, size)
+            # (from the end, a block at a time, until LIMIT records are in: the newest part of a busy log is
+            # rarely the whole 16 MiB, and the lines of the rest are never cut apart or parsed)
+            records = parse_newest(newest_lines(fd, start, end, skip_first=start > 0 and not appended), limit)
     finally:
         os.close(fd)
-    end = start + len(data)
     if track:
-        complete = data.rfind(b"\n") + 1
-        data, end = data[:complete], start + complete
-    lines = data.split(b"\n")
-    if start > 0 and lines and not appended:
-        lines = lines[1:]  # begins in the middle of a line
+        return records[::-1], (info.st_ino, end), appended
+    return records[::-1]
+
+
+LOG_BLOCK = 1 << 20  # what read_connections reads from the end of a log at a time
+
+
+def last_line_end(fd, start, stop):
+    """The offset just after the last newline in the bytes START..STOP of FD (START if there is none)."""
+    pos = stop
+    while pos > start:
+        low = max(start, pos - LOG_BLOCK)
+        block = os.pread(fd, pos - low, low)
+        cut = block.rfind(b"\n")
+        if cut >= 0:
+            return low + cut + 1
+        pos = low
+    return start
+
+
+def newest_lines(fd, start, stop, skip_first=False):
+    """The lines of the bytes START..STOP of FD, the last one first, read from the end a block at a time. With
+    SKIP_FIRST the first line (which begins before START: cut) is left out."""
+    tail = b""  # (the beginning of a line that goes on in the block read before: its own beginning comes next)
+    pos = stop
+    while pos > start:
+        low = max(start, pos - LOG_BLOCK)
+        block = os.pread(fd, pos - low, low)
+        parts = (block + tail).split(b"\n") if tail else block.split(b"\n")
+        tail = parts[0]
+        yield from reversed(parts[1:])
+        pos = low
+    if not skip_first:
+        yield tail
+
+
+def parse_newest(lines, limit):
+    """[record] (newest first) of the first LIMIT JSON objects among LINES (newest first): damaged lines and
+    lines that are no object are left out."""
     records = []
-    for line in reversed(lines):  # newest first, until LIMIT good records
+    loads = json.loads
+    for line in lines:
         if len(records) >= limit:
             break
         try:
-            record = json.loads(line)
+            # (a text of its own for the common line, "{" and no byte-order mark or wide characters: json.loads of
+            # bytes first guesses the encoding of each line)
+            record = loads(line.decode("utf-8", "surrogatepass")) \
+                if len(line) > 3 and line[0] == 123 and line[1] != 0 else loads(line)
         except (ValueError, RecursionError):
             continue
         if isinstance(record, dict):
             records.append(record)
-    if track:
-        return records[::-1], (info.st_ino, end), appended
-    return records[::-1]
+    return records
 
 
 BODY_KEYS = ("text", "base64")
@@ -7502,15 +8719,58 @@ def with_bodies(record, records=(), path=None):
     return shown, left
 
 
+# A connection the sandbox allowed that the host could not make (its destination refused it, did not answer, reset it,
+# was unreachable): the proxy's record says so ("failure"; one before 0.2.5 by its "connect: ..." error). Shown as
+# "failed", never as a refusal (the user, 2026-11-25: an address the host could not reach read "denied").
+NETWORK_FAILURES = ("refused", "timed out", "reset", "unreachable", "other")
+# How a connection the host could not make failed, in the app's words (summary(): "connection refused" ...).
+FAILURE_WORDS = {"refused": N_("connection refused"), "timed out": N_("connection timed out"),
+                 "reset": N_("connection reset"), "unreachable": N_("destination unreachable"),
+                 "other": N_("connection failed (another error)")}  # (whole phrases: no word slotted after "connection")
+REFUSED_EVENTS = ("denied", "tls-refused", "tls-upstream-failed", "push REFUSED")
+
+
+def upstream_failed(record):
+    """How the connection RECORD failed from the host (refused, timed out, reset, unreachable, other), or None: a
+    refusal of the sandbox, a certificate the proxy did not trust, or no failure (as sandbox-ai's activity.py)."""
+    event, failure = record.get("event"), record.get("failure")
+    if event not in ("error", "tls-upstream-failed"):
+        return None
+    if failure in NETWORK_FAILURES:
+        return failure
+    error = record.get("error")
+    if event == "error" and failure is None and isinstance(error, str) and error.startswith("connect: "):
+        lowered = error.lower()
+        return next((word for word, needle in (("refused", "refused"), ("timed out", "timed out"),
+                                               ("reset", "reset"), ("unreachable", "unreachable"),
+                                               ("unreachable", "no route")) if needle in lowered), "other")
+    return None
+
+
+def named_target(target, record):
+    """TARGET with the run's pinned names of its address the record carries ("18.190.81.45:443 (upload.pypi.org)")."""
+    names = [str(name)[:120] for name in record.get("names") or [] if isinstance(name, str)][:5] \
+        if isinstance(record.get("names"), list) else []
+    return f"{target} ({', '.join(names)})" if names and not any(name in str(target) for name in names) else target
+
+
 def summary(record):
     """(time, event, method or protocol, status, target, bytes) of a log record for the table."""
     event = record.get("event", "")
     push = record.get("push")
     if isinstance(push, dict):
         event = "push " + ("ok" if push.get("ok") else "REFUSED")
-    target = record.get("url") or record.get("host") or record.get("destination") or ""
+    target = named_target(record.get("url") or record.get("host") or record.get("destination") or "", record)
     why = record.get("reason") or record.get("error")
-    if why and event in ("denied", "error", "tls-refused", "tls-upstream-failed"):
+    failure = upstream_failed(record)
+    if failure:
+        event = "failed"
+        code = record.get("errno") if isinstance(record.get("errno"), str) else str(why or "")[:200]
+        from .i18n import tr  # (no Qt)
+        word = tr(FAILURE_WORDS[failure]) if failure in FAILURE_WORDS else failure
+        target = f"{target}  (" + tr("did not answer from the host: {failure}{detail} - not refused by the "
+                                     "sandbox", failure=word, detail=f": {code}" if code else "") + ")"
+    elif why and event in ("denied", "error", "tls-refused", "tls-upstream-failed"):
         target = f"{target}  ({why})"
     size = (record.get("bytes_out") or 0) + (record.get("bytes_in") or 0)
     return (str(record.get("time", "")), event, str(record.get("method") or record.get("protocol") or ""),
@@ -7889,9 +9149,56 @@ class QuestionCache:
             store[key] = value if isinstance(value, dict) else None
         return store[key]
 
+    def _result(self, path):
+        """(the answer in the .done file PATH, when it was written as sandbox-ai writes times), read again when the file
+        changed; (None, None) while it cannot be read (not cached: it may be in the middle of being written). A
+        question file never changes after it was written, but its .done does: allow|deny ID and ask-again ID write it
+        again (the run's decision changed, approvals.mark_changed), and an answer read once and kept for good showed
+        the old decision for as long as the page lived (an allowed row that was denied meanwhile stayed in the
+        Allowed tab, and the time it was answered at would have stayed the first one)."""
+        key = str(path)
+        try:
+            info = os.stat(path)
+        except OSError:
+            return None, None
+        stamp = (info.st_mtime_ns, info.st_size)
+        kept = self.results.get(key)
+        if kept is None or kept[0] != stamp:
+            try:
+                with open(path, "rb") as stream:  # in the run's control directory: not the agent's
+                    data = stream.read(self.limit + 1)
+                value = json.loads(data) if len(data) <= self.limit else None
+            except (OSError, ValueError, RecursionError):
+                self.results.pop(key, None)
+                return None, None
+            kept = self.results[key] = (stamp, value if isinstance(value, dict) else None)
+        return kept[1], self._stamp(info.st_mtime)
+
+    @staticmethod
+    def _stamp(seconds):
+        """SECONDS since the epoch as sandbox-ai writes times (2026-12-01T10:00:00Z), or None."""
+        try:
+            return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+        except (ValueError, OverflowError, OSError):
+            return None
+
+    def _given(self, path):
+        """({"decision", "scope"} of the .answer file PATH, when it was written): the answer a sandbox has not applied
+        yet, read now and not kept (it goes away with its .done)."""
+        try:
+            info = os.stat(path)
+            with open(path, "rb") as stream:
+                value = json.loads(stream.read(4096))
+        except (OSError, ValueError, RecursionError):
+            return {}, None
+        value = value if isinstance(value, dict) else {}
+        return {k: value[k] for k in ("decision", "scope") if k in value}, self._stamp(info.st_mtime)
+
     def _entries(self, directory):
         """[(kind, question, result, paths)] of the folder DIRECTORY ("open" or "answered"; RESULT of an answered
-        one), and whether all of it could be read (a file in the middle of being written: no); None: no folder."""
+        one), and whether all of it could be read (a file in the middle of being written: no); None: no folder. An
+        answered question carries "answered": when its answer was given (the .done's or .answer's modification time:
+        what the Allowed and Refused tabs sort by - the question's own "time" is when it was asked)."""
         try:
             with os.scandir(directory) as entries:
                 names = {entry.name for entry in entries}
@@ -7912,12 +9219,16 @@ class QuestionCache:
                 continue
             if f"{stem}.done" in names:
                 done = directory / f"{stem}.done"
-                result = self._json(done, self.results)
+                result, when = self._result(done)
                 if result is None and str(done) not in self.results:
                     complete = False
-                found.append(("answered", question, result or {}, paths))
+                found.append(("answered", {**question, **({"answered": when} if when else {})}, result or {}, paths))
             elif f"{stem}.answer" in names:
-                found.append(("answered", question, {"reason": "answered, being applied"}, paths))
+                # Answered, the sandbox not yet done with it: listed by the answer given (as approvals.questions
+                # does) - it showed as refused, whatever was answered.
+                given, when = self._given(directory / f"{stem}.answer")
+                found.append(("answered", {**question, **({"answered": when} if when else {})},
+                              {**given, "reason": "answered, being applied"}, paths))
             elif f"{stem}.state" in names:
                 # The supervisor's word on it (0.1.98): "timeout" - nobody answered in time, it stays answerable -
                 # or "open" again (a later try waits for it, counting from then). Read anew: it changes.
@@ -7937,7 +9248,7 @@ class QuestionCache:
     def scan(self, runs):
         pending, answered, live, listings = [], [], set(), {}
         now = time.time()
-        for name, record in runs.items():
+        for name, record in (runs.items() if isinstance(runs, dict) else runs):  # (or [(name, record)]: asking_runs)
             directory = Path(record.get("directory", "")) / "approvals"
             try:
                 stat = os.stat(directory)
@@ -7995,10 +9306,64 @@ def question_state(question):
     return "timeout" if str(result.get("reason") or "").startswith(("no answer", "not answered yet")) else "refused"
 
 
+def answer_order(question):
+    """What the answered tabs of the Approvals page (Allowed, Refused, Timed out, All) are sorted by, the newest first
+    (reverse): when the answer was given ("answered"), for one nobody answered when it timed out, else when it was asked;
+    then when it was asked, then its id as numbers (the clock, the process, a counter: of one second the question asked
+    last is the newer). The same as sandbox-ai's own (approvals.answer_order: `approvals list` of another host comes
+    in it already). Not the question's "time" alone - that is when it was asked, and one answered late sat among
+    those asked later - and never the order the runs and hosts were read in."""
+    ident = tuple(int(part) for part in str(question.get("id")).split("-") if part.isdigit())
+    return (str(question.get("answered") or question.get("timed_out") or question.get("time") or ""),
+            str(question.get("time") or ""), ident)
+
+
 def answerable(question):
     """QUESTION still waits for its answer (open, or timed out and still open) - answered as a question."""
     return question_state(question) in ("open", "timeout") and not isinstance(question.get("result"), dict) and \
         question.get("answerable") is not False
+
+
+NAME_PROOFS = ("certificate", "resolver")  # how a question's offered NAME is proven (approvals.NAME_PROOFS)
+
+
+def name_offer(question):
+    """(name, proof) of the NAME a connection question offers beside its address (allow it: every address that proves
+    to be it), or None."""
+    offer = question.get("name_offer") if isinstance(question, dict) and question.get("kind") == "connect" else None
+    if not isinstance(offer, dict) or not isinstance(offer.get("name"), str) or offer.get("proof") not in NAME_PROOFS:
+        return None
+    return offer["name"], offer["proof"]
+
+
+HOST_NAME = re.compile(r"(?=.{1,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z0-9-]{1,63}")
+
+
+def claimed_name(question):
+    """The host name a connection question names (the agent's claim: its TLS server name or Host; sandbox-ai's
+    approvals.claimed_name - another host's as it listed it, "claimed"), or None for a bare address."""
+    if not isinstance(question, dict) or question.get("kind") != "connect":
+        return None
+    value = question.get("claimed") if isinstance(question, RemoteQuestion) else question.get("host")
+    value = value.lower().rstrip(".") if isinstance(value, str) else None
+    return value if value and HOST_NAME.fullmatch(value) and not re.fullmatch(r"[0-9.]+", value) else None
+
+
+def again_of(question):
+    """(name, count, released) of a connection question about a name its run asked about before (sandbox-ai's
+    "again": the name was asked about, allowed or released already - COUNT: this question's number for it; RELEASED:
+    the name is released, but this address did not prove to be it), or None."""
+    again = question.get("again") if isinstance(question, dict) and question.get("kind") == "connect" else None
+    if not isinstance(again, dict) or not isinstance(again.get("name"), str) or not HOST_NAME.fullmatch(again["name"]):
+        return None
+    count = again.get("count")
+    count = count if isinstance(count, int) and not isinstance(count, bool) and 0 < count < 10 ** 6 else 1
+    return again["name"], count, bool(again.get("released"))
+
+
+# The kinds of question one answer can cover for the whole run (sandbox-ai's approvals.DECIDE_CATEGORIES: a test keeps
+# them alike).
+KIND_CATEGORIES = ("young-packages", "new-packages", "pushes")
 
 
 class RemoteQuestion(dict):
@@ -8009,8 +9374,9 @@ class RemoteQuestion(dict):
     will not let be opened elsewhere has no "url" but "url_refused" (why) and "url_host" (where it leads);
     "url_truncated": the URL is not whole."""
 
-    FIELDS = {"id": 40, "run": 128, "sandbox": 400, "kind": 20, "time": 40, "question": 2000, "always": 400,
-              "url": 65536, "max_scope": 10, "allow_refused": 400, "url_refused": 400, "url_host": 255}
+    FIELDS = {"id": 40, "run": 128, "sandbox": 400, "kind": 20, "time": 40, "answered": 40, "question": 2000,
+              "always": 400, "url": 65536, "max_scope": 10, "allow_refused": 400, "url_refused": 400,
+              "url_host": 255}  # ("answered": when it was answered; the tabs sort by it)
 
     def __init__(self, host, item, read_at=None):
         super().__init__()
@@ -8030,6 +9396,42 @@ class RemoteQuestion(dict):
             self["max_scope"] = "always"  # an older sandbox-ai there: it refuses what its policy does not allow
         if item.get("url_truncated") is True:
             self["url_truncated"] = True
+        # The kind it is of (young-packages, new-packages, pushes) and the buttons that answer the whole kind
+        # (approvals list --json "category", "kind_choices"): kept only checked; none for anything else.
+        if item.get("category") in KIND_CATEGORIES:
+            self["category"] = item["category"]
+            if isinstance(item.get("kind_choices"), list):
+                self["kind_choices"] = [
+                    {"decision": choice["decision"], "enabled": choice.get("enabled") is not False,
+                     "why": printable(choice["why"])[:400] if isinstance(choice.get("why"), str) else ""}
+                    for choice in item["kind_choices"][:2]
+                    if isinstance(choice, dict) and choice.get("decision") in ("allow", "deny")]
+        # A connection's NAME offered beside its address (sandbox-ai's approvals.name_offer): kept only checked.
+        offer = item.get("name_offer")
+        if self.get("kind") == "connect" and isinstance(offer, dict) and isinstance(offer.get("name"), str) and \
+                re.fullmatch(r"(?=.{1,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)+[a-z0-9-]{1,63}",
+                             offer["name"]) and offer.get("proof") in NAME_PROOFS:
+            self["name_offer"] = {"name": offer["name"], "proof": offer["proof"]}
+        # The name it claims and the domains a release from it may name (approvals list --json "claimed",
+        # "domains"), and whether its run asked about that name before ("again"): kept only checked.
+        if self.get("kind") == "connect" and isinstance(item.get("destination"), str) and \
+                re.fullmatch(r"\[?[0-9A-Fa-f:.]{2,45}\]?:[0-9]{1,5}", item["destination"]) and \
+                isinstance(item.get("port"), int) and not isinstance(item.get("port"), bool):
+            self["destination"], self["port"] = item["destination"], item["port"]  # (Add a release… fills it in)
+        if self.get("kind") == "connect" and isinstance(item.get("claimed"), str) and \
+                HOST_NAME.fullmatch(item["claimed"]):
+            self["claimed"] = item["claimed"]
+            self["domains"] = [{"domain": level["domain"], "shared": level.get("shared") if isinstance(
+                level.get("shared"), str) and HOST_NAME.fullmatch(level["shared"]) else None}
+                for level in (item.get("domains") if isinstance(item.get("domains"), list) else [])[:8]
+                if isinstance(level, dict) and isinstance(level.get("domain"), str)
+                and HOST_NAME.fullmatch(level["domain"]) and item["claimed"].endswith(level["domain"])]
+        again = item.get("again")
+        if self.get("kind") == "connect" and isinstance(again, dict) and isinstance(again.get("name"), str) and \
+                HOST_NAME.fullmatch(again["name"]):
+            self["again"] = {"name": again["name"], **{k: again[k] for k in ("count",) if isinstance(
+                again.get(k), int) and not isinstance(again.get(k), bool)}, **(
+                {"released": "yes"} if again.get("released") else {})}
         # Its state (sandbox-ai 0.1.98 on: list --state all), what the run decided and what may be done about it.
         if item.get("state") in QUESTION_STATES:
             self["state"] = item["state"]
@@ -8037,9 +9439,17 @@ class RemoteQuestion(dict):
             self["timed_out"] = printable(item["timed_out"])[:40]
         if item.get("answerable") is False:
             self["answerable"] = False
+        # The run ended (sandbox-ai's approvals-ended, 30 days: "ended": true): what it was answered stays to be read;
+        # nothing of it can be changed, whatever "actions" say.
+        if item.get("ended") is True:
+            self["ended"] = True
+            self["answerable"] = False
+            self["actions"] = []
+            if isinstance(item.get("ended_at"), str):
+                self["ended_at"] = printable(item["ended_at"])[:40]
         if item.get("asked_again") is True:
             self["asked_again"] = True
-        if isinstance(item.get("actions"), list):
+        if isinstance(item.get("actions"), list) and not self.get("ended"):
             self["actions"] = [a for a in item["actions"] if a in ENTRY_ACTIONS]
         result = item.get("result")
         if isinstance(result, dict):
@@ -8367,7 +9777,7 @@ def image_rows(document):
         size = image.get("size") or 0
         rows.append((str(image.get("agent", "")), bool(image.get("present")), str(image.get("agent_version") or ""),
                      str(image.get("created") or "").replace("T", " "),
-                     f"{size / 1e9:.2f} GB" if isinstance(size, (int, float)) and size else "",
+                     f"{l10n.decimal(size / 1e9, 2)} GB" if isinstance(size, (int, float)) and size else "",
                      str(image.get("image", ""))))
     return rows
 
@@ -8425,6 +9835,41 @@ def choice_unknown(option, value, known):
     return bool(listed) and f"{option.long}={value}" not in listed
 
 
+class NoAgent(ValueError):
+    """A start (or a command) whose agent is an empty word: never sent - sandbox-ai would only say "unknown command
+    ''" (user report 2026-11-29: "irgendwie wird manchmal der agent durch etwas ersetzt was es nicht gibt ''"). Its
+    text says so in words; the Board and the Start page offer the agents to choose from."""
+
+
+def no_agent_text():
+    from .i18n import tr  # (no Qt)
+    return tr("This start names no agent (its agent is empty: a project file, a saved board or a start record without "
+              "one): choose the agent first, for example claude or codex.")
+
+
+def no_empty_command(args):
+    """NoAgent when ARGS (the words after sandbox-ai) begin with an empty word: an agent that was never chosen."""
+    if args and not str(args[0]).strip():
+        raise NoAgent(no_agent_text())
+
+
+# Options with which a start starts no session: a probe checks the isolation without an agent, a dry run starts
+# nothing. The launcher refuses --session with --probe; the app's Start is a session by default ("as session").
+NO_SESSION = ("--probe", "-pb", "--dry-run", "-n")
+
+
+def session_of_start(argv, session):
+    """SESSION, the name the app's Start would give the start of the launcher options ARGV, or None when that start
+    starts no session (NO_SESSION; user report 2026-11-29: '--session manages its own state; drop
+    --state-dir/--probe' at every Start of a board with --probe)."""
+    options = list(argv)
+    if "--" in options:
+        options = options[:options.index("--")]
+    if session and any(str(token).split("=", 1)[0] in NO_SESSION for token in options):
+        return None
+    return session
+
+
 def argv_for_host(options, values, known=None):
     """Launcher arguments of VALUES (argv_from_values) without the options a host's launcher does not know (KNOWN:
     host_launch_options; None: not known, all of them)."""
@@ -8474,12 +9919,25 @@ def path_value(value, what):
     return value
 
 
-def resume_args(name, restart=False, workspaces=(), mounts=(), mcp=(), options=(), dropped=()):
+AGAIN_WORD = re.compile(r"--again|--no-again|--again-only=[a-z-]{1,12}:[A-Za-z0-9.:\[\]/*_ -]{1,300}")
+
+
+def again_args(words):
+    """WORDS (stop_keep.again_words: --again, --again-only=ID ..., --no-again) as the list a restart takes before its
+    NAME - what the app's question said about what the run released for the run. ValueError for any other word."""
+    words = [str(word) for word in words or []]
+    if any(not AGAIN_WORD.fullmatch(word) for word in words) or len(words) > 200:
+        raise ValueError("only --again, --again-only=ID and --no-again answer what the run released for the run")
+    return words
+
+
+def resume_args(name, restart=False, workspaces=(), mounts=(), mcp=(), options=(), dropped=(), again=()):
     """The words after `sandbox-ai` of `resume [--workspace=DIR]... [--mount=SOURCE:DESTINATION:MODE]...
     [--mcp=NAME]... [--drop-option=OPTION]... [--restart] NAME [OPTIONS]` (each kept for the start's later starts),
     checked: DIRs and the mounts' paths absolute (on the start's host), MOUNTS [(source, destination, "ro"|"rw")]
     without ':' in them, MCP servers by name; OPTIONS (launcher options, after NAME: sandbox-ai checks them as a new
-    start) begin with an option, DROPPED are option names (with =VALUE). ValueError says what is wrong."""
+    start) begin with an option, DROPPED are option names (with =VALUE); AGAIN: what the question about the last run's
+    releases answered (again_args). ValueError says what is wrong."""
     if not valid_run(name):
         raise ValueError("not a start's name")
     args = ["resume"]
@@ -8511,7 +9969,7 @@ def resume_args(name, restart=False, workspaces=(), mounts=(), mcp=(), options=(
         raise ValueError("these options cannot be passed on")
     if len(args) > 1 + 48:
         raise ValueError("too many workspaces, mounts and servers at once")
-    return args + (["--restart"] if restart else []) + [name] + options
+    return args + again_args(again) + (["--restart"] if restart else []) + [name] + options
 
 
 SESSION_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}")  # the launcher's SESSION_NAME (--session, --as)
@@ -8693,18 +10151,25 @@ def kits_live_args(start, kind, value, keep=False, restart=False, allow_findings
     return ["kits", "attach", start, f"--{kind.replace('_', '-')}={value}", *flags]
 
 
-def kits_detach_args(start, value, restart=False):
+DETACH_SCOPES = ("this-run", "whole-kit")  # kits detach of one part of a kit kept for the later starts: the human's answer
+
+
+def kits_detach_args(start, value, restart=False, scope=None):
     """`kits detach START NAME --json` (a skill, subagent, command or a kit attached), or `plugins detach START
-    NAME@MARKETPLACE --json`; with --restart its agent started again inside the sandbox."""
+    NAME@MARKETPLACE --json`; with --restart its agent started again inside the sandbox. SCOPE (DETACH_SCOPES): the
+    answer to the question one part of a kit kept for the later starts asks - only this run (--this-run), or the whole
+    kit out of the later starts too (--whole-kit)."""
     if not valid_run(start):
         raise ValueError("not a start's name")
     value = str(value or "").strip()
+    if scope is not None and scope not in DETACH_SCOPES:
+        raise ValueError(f"one of {', '.join(DETACH_SCOPES)}")
     flags = [*(["--restart"] if restart else []), "--json"]
     if PLUGIN_ID.fullmatch(value):
-        return ["plugins", "detach", start, value, *flags]
+        return ["plugins", "detach", start, value, *flags]  # (a plugin has no kit to ask about)
     if not LIVE_ENTRY.fullmatch(value):
         raise ValueError("the name of what was given (a skill, subagent, command or kit)")
-    return ["kits", "detach", start, value, *flags]
+    return ["kits", "detach", start, value, *([f"--{scope}"] if scope else []), *flags]
 
 
 def restart_agent_args(start):
@@ -8779,6 +10244,43 @@ def mcp_copy_args(source, target, names, as_name=None, paths=None, drop_paths=()
     return args
 
 
+KEEP_AT_STOP = ("ask", "save", "off")  # keep_at_stop's values, the default first (agent_sandbox.KEEP_AT_STOP)
+KEEP_KINDS = ("host", "wildcard", "address", "network", "dns", "host-port", "device", "workspace", "mount", "mcp",
+              "helper", "companion", "kit", "plugin", "toolchain", "limit", "mode")  # keep.KINDS
+KEEP_ID = re.compile(r"(?:" + "|".join(re.escape(k) for k in KEEP_KINDS) + r"):[^\x00-\x1f\x7f]{1,590}")
+
+
+def checked_keep_list(text):
+    """The answer of `sandbox-ai keep NAME --json` (TEXT) as the app shows it: every field of its shape, every text
+    printable and bounded (another host's answer is data). ValueError when it is not that answer."""
+    try:
+        data = json.loads(text)
+    except (ValueError, RecursionError):
+        raise ValueError("not what sandbox-ai keep says") from None
+    if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+        raise ValueError("not what sandbox-ai keep says")
+
+    def line(value, limit=600):
+        return printable(str(value))[:limit] if isinstance(value, str) else None
+    items = []
+    for item in data["items"][:500]:
+        if not isinstance(item, dict) or item.get("kind") not in KEEP_KINDS or not isinstance(item.get("id"), str) \
+                or not KEEP_ID.fullmatch(item["id"]):
+            continue
+        items.append({"id": item["id"], "kind": item["kind"], "value": line(item.get("value")) or "",
+                      "source": line(item.get("source"), 40) or "", "scope": item.get("scope")
+                      if item.get("scope") in ("once", "run", "always") else None,
+                      "option": [line(o, 600) for o in item.get("option") or [] if isinstance(o, str)][:2],
+                      "ticked": item.get("ticked") is True and item.get("offered") is True,
+                      "offered": item.get("offered") is True, "why": line(item.get("why")),
+                      "session": item.get("session") is True})
+    return {"start": line(data.get("start"), 200) or "", "project": line(data.get("project"), 4096),
+            "new_file": data.get("new_file") is True, "can_save": data.get("can_save") is True,
+            "why": line(data.get("why")), "mode": line(data.get("mode"), 20),
+            "setting": data.get("setting") if data.get("setting") in KEEP_AT_STOP else "ask",
+            "items": items, "notes": [line(n) for n in data.get("notes") or [] if isinstance(n, str)][:50]}
+
+
 def stop_args(name, wait=None):
     """`stop NAME [--wait SECONDS]` (how long sandbox-ai waits for the start to end; its default is 30 s)."""
     if not valid_run(name):
@@ -8804,10 +10306,12 @@ def catalog_options(catalogs):
 
 # An MCP server's network (sandbox-ai mcp add|set --network) and how the app names it: the internet without your local
 # network, only the hosts its catalog entry declares, the internet and your network (asked first: mcp-lan), nothing.
-MCP_NETWORKS = ("full", "allowlist", "lan", "none")  # as every sandbox-ai's mcp add/set --network takes them
+MCP_NETWORKS = ("full", "allowlist", "lan", "targets", "none")  # as mcp add/set --network takes them (targets:
+# sandbox-ai 0.2.25 on - an older host refuses it, saying so)
 # Shown in the agents' words (sandbox-ai 2026-11-24: offline, egress-all, allowlist, lan); a host or catalog that
 # says them so is read as the same (mcp_network), and what the app sends stays the older word every host knows.
-MCP_NETWORK_WORDS = {"none": "offline", "full": "egress-all", "allowlist": "allowlist", "lan": "lan"}
+MCP_NETWORK_WORDS = {"none": "offline", "full": "egress-all", "allowlist": "allowlist", "lan": "lan",
+                     "targets": "targets"}
 
 
 def mcp_network(value):
@@ -8821,6 +10325,39 @@ def mcp_network_word(value):
     return MCP_NETWORK_WORDS.get(mcp_network(value), value) if isinstance(value, str) else value
 
 
+MCP_ALLOW_KINDS = ("tcp", "host", "network")  # what `mcp allow` releases: --allow-tcp, --allow-host, --allow-private
+MCP_HOST_PORT = r"(?=.{1,253}:)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}" \
+    r"[A-Za-z0-9])?)+:[0-9]{1,5}"  # (vpn_runtime.EGRESS_HOST: a DNS name with a dot, a port)
+
+
+def mcp_allow_option(kind, value):
+    """The option of `mcp allow` for KIND (MCP_ALLOW_KINDS) and VALUE, its form checked (sandbox-ai checks the
+    rest: never a metadata service, never every address). ValueError says what is wrong."""
+    text = str(value or "").strip()
+    if kind == "tcp":
+        match = re.fullmatch(r"\[([0-9A-Fa-f:.]+)\]:([0-9]{1,5})|([0-9.]+):([0-9]{1,5})", text)
+        try:
+            ipaddress.ip_address(match[1] or match[3]) if match else None
+        except ValueError:
+            match = None
+        if not match or not 0 < int(match[2] or match[4]) < 65536:
+            raise ValueError("an address and port: 192.168.1.33:27042 ([fd00::7]:8080 for IPv6)")
+        return f"--allow-tcp={text}"
+    if kind == "host":
+        if not re.fullmatch(MCP_HOST_PORT, text) or not 0 < int(text.rpartition(":")[2]) < 65536:
+            raise ValueError("a name with a dot and a port: gitea.example.org:443")
+        return f"--allow-host={text}"
+    if kind == "network":
+        try:
+            network = ipaddress.ip_network(text, strict=False)
+        except ValueError:
+            raise ValueError("a network: 192.168.1.0/24 (one address: 192.168.1.33/32)") from None
+        if network.prefixlen == 0:
+            raise ValueError("every address is never released")
+        return f"--allow-private={text}"
+    raise ValueError("release an address and port, a name and port, or a network")
+
+
 MCP_DEFAULT_FOLDER = "default"  # --mount TARGET=default: the folder's default (sandbox-ai's mcp.DEFAULT_HOST)
 
 
@@ -8831,8 +10368,16 @@ def mcp_folder_value(value):
         path_value(value, "a mount's host directory")
 
 
+def mcp_entry_unpublished(entry):
+    """True when the catalog ENTRY (this machine's, or a host's in the shape remote_catalog_entry gives) has no
+    published image - the catalog lists it for review, or its license forbids one (CodeQL: build-only) - so it is
+    built from its source on the host (`mcp add --build`) and `mcp add` alone would refuse it."""
+    return isinstance(entry, dict) and not entry.get("digest") and not entry.get("_listed") \
+        and entry.get("kind") in (None, "oci")
+
+
 def mcp_add_args(entry, name_as=None, mounts=(), env=(), network=None, memory=None, pids=None, catalogs=(),
-                 no_pull=False, engine=None, unsigned=False, vpn=None, cpus=None, tmp=None):
+                 no_pull=False, engine=None, unsigned=False, vpn=None, cpus=None, tmp=None, allow_given=False):
     """(the words after `sandbox-ai` of `mcp add ... ENTRY`, the host directories mounted writable) with --as,
     --mount TARGET=HOST:MODE, --env, --network, --memory, --cpus, --pids, --catalog, --no-pull, --backend,
     --unsigned and --vpn, every value checked as the web interface checks it. ValueError says what is wrong."""
@@ -8855,7 +10400,7 @@ def mcp_add_args(entry, name_as=None, mounts=(), env=(), network=None, memory=No
     if network:
         network = mcp_network(network)
         if network not in MCP_NETWORKS:
-            raise ValueError("the network is offline, egress-all, allowlist or lan")
+            raise ValueError("the network is offline, egress-all, allowlist, lan or targets")
         args.append(f"--network={network}")
     if memory:
         if not re.fullmatch(SIZE, str(memory)):
@@ -8886,6 +10431,8 @@ def mcp_add_args(entry, name_as=None, mounts=(), env=(), network=None, memory=No
         args.append(f"--vpn={vpn}")
     if unsigned:
         args.append("--unsigned")
+    if allow_given:  # (the target named by a variable given: released with it - sandbox-ai 0.2.25 on)
+        args.append("--allow-given")
     return args + [entry], writable
 
 
@@ -8922,9 +10469,12 @@ def mcp_set_args(name, stop=False, **changes):
     command checks the rest as `mcp add` does). ValueError says what is wrong."""
     if not re.fullmatch(MCP_NAME, str(name or "")):
         raise ValueError("a name for --mcp is 1-32 letters, digits, '_' or '-'")
-    if set(changes) - {"memory", "cpus", "pids", "tmp", "network", "mounts", "env", "vpn", "recommended"}:
+    if set(changes) - {"memory", "cpus", "pids", "tmp", "network", "mounts", "env", "vpn", "recommended",
+                       "allow_given"}:
         raise ValueError("only memory, cpus, pids, tmp, network, mounts, env and vpn can be set")
     args = ["mcp", "set", str(name)]
+    if changes.get("allow_given"):
+        args.append("--allow-given")
     if changes.get("recommended"):
         args.append("--recommended")
     for key, pattern in (("memory", SIZE), ("cpus", CPUS), ("pids", r"[0-9]{1,7}"), ("tmp", SIZE)):
@@ -8936,7 +10486,7 @@ def mcp_set_args(name, stop=False, **changes):
     if "network" in changes:
         network = mcp_network(changes["network"])
         if network not in MCP_NETWORKS:
-            raise ValueError("the network is offline, egress-all, allowlist or lan")
+            raise ValueError("the network is offline, egress-all, allowlist, lan or targets")
         args.append(f"--network={network}")
     if "mounts" in changes:
         if not changes["mounts"]:
@@ -8990,6 +10540,26 @@ def burp_text(definition):
     return tr("{title}, host mode ({where})", title=title, where=printable(where)[:80])
 
 
+def is_endpoint_server(definition):
+    """Whether DEFINITION is an endpoint entry's server on a machine of yours (sandbox-ai's endpoints.py: x64dbg in
+    your Windows VM, "endpoint_entry")."""
+    return isinstance(definition, dict) and isinstance(definition.get("endpoint_entry"), dict) and \
+        isinstance(definition.get("endpoint"), str)
+
+
+ENDPOINT_TITLES = {"mcp:x64dbg": N_("x64dbg (Windows debugger, in a VM of yours)")}
+
+
+def endpoint_text(definition):
+    """What the MCP page and the board show of a server on a machine of yours: what it is and where it is reached -
+    "x64dbg (Windows debugger, in a VM of yours) at 192.168.56.101:9094"."""
+    from .i18n import tr  # (no Qt)
+    title = ENDPOINT_TITLES.get(str(definition.get("source") or ""))
+    what = tr(title) if title else printable(str(definition.get("description") or definition.get("source") or "?"))[:120]
+    where = str(definition["endpoint"]).split("//", 1)[-1].split("/", 1)[0]
+    return tr("{what} at {where}", what=what, where=printable(where)[:80])
+
+
 def origin_text(origin):
     """What the MCP list shows of where a server comes from (mcp list --json's "catalog" and "signed"): the catalog,
     and whether its signature was verified."""
@@ -9027,15 +10597,61 @@ def newer_shown(newer):
     return {**shown, "signed": newer.get("signed") is True} if shown else None
 
 
+def older_shown(older):
+    """What the app shows of mcp.older_instances (a host's "older" too): [{"instance", "runs", "defined"}], each
+    printable and bounded; [] for none (or not of that shape)."""
+    if not isinstance(older, list):
+        return []
+    return [{key: printable(str(item.get(key) or ""))[:200] for key in ("instance", "runs", "defined")}
+            for item in older[:32] if isinstance(item, dict) and isinstance(item.get("instance"), str)]
+
+
+OUTDATED_MODES = ("off", "notify", "ask", "auto")  # outdated.py MODES
+OUTDATED_KEYS = {"mcp": "mcp_update_mode", "toolchain": "toolchain_update_mode"}  # outdated.py KEYS
+OUTDATED_KINDS = ("mcp", "mcp-instance", "toolchain", "image", "burp")
+
+
+def outdated_data(data):
+    """What `sandbox-ai outdated --json` printed, checked and bounded: {"items": [{"kind", "category", "name", "what",
+    "command", "key", "signed", "auto" (True or why not)}], "count", "read", "modes", "window", "security_mode",
+    "told": [items told now], "asked", "taken", "waiting"}. ValueError for another shape."""
+    if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+        raise ValueError("not the answer of sandbox-ai outdated --json")
+
+    def items(values):
+        found = []
+        for item in values if isinstance(values, list) else []:
+            if not isinstance(item, dict) or item.get("kind") not in OUTDATED_KINDS:
+                continue
+            found.append({"kind": item["kind"], "category": item.get("category") if item.get("category") in
+                          ("mcp", "toolchain", "image") else "image",
+                          "name": printable(str(item.get("name") or ""))[:80],
+                          "what": printable_text(str(item.get("what") or ""))[:300],
+                          "command": printable(str(item.get("command") or ""))[:200],
+                          "key": printable(str(item.get("key") or ""))[:300], "signed": item.get("signed") is True,
+                          "auto": True if item.get("auto") is True else printable_text(str(item.get("auto") or ""))[:300]})
+        return found[:500]
+    modes = data.get("modes") if isinstance(data.get("modes"), dict) else {}
+    return {"items": items(data["items"]), "count": len(items(data["items"])),
+            "read": data["read"] if isinstance(data.get("read"), (int, float)) and not isinstance(data["read"], bool)
+            else None,
+            "modes": {key: modes.get(key) if modes.get(key) in OUTDATED_MODES else "notify" for key in OUTDATED_KEYS},
+            "window": printable(str(data.get("window") or ""))[:20],
+            "security_mode": printable(str(data.get("security_mode") or ""))[:20],
+            "told": items(data.get("told")), "asked": data.get("asked") is True,
+            "taken": [printable(str(name))[:120] for name in data.get("taken") or [] if isinstance(name, str)][:50],
+            "waiting": [printable_text(str(why))[:300] for why in data.get("waiting") or []][:50]}
+
+
 def short_digest(value):
     """The first 12 of an image's digest (REF@sha256:HEX) or of a rootfs's SHA-256."""
     value = str(value)
     return value.rpartition("@sha256:")[2][:12] if "@sha256:" in value else value[:12]
 
 
-def mcp_start_args(name, engine=None, vpn=None, for_start=None, restart=False):
-    """The words after `sandbox-ai` of `mcp start [--backend B] [--vpn PROFILE] [--for START --json [--restart]]
-    NAME`, checked. ValueError says what is wrong."""
+def mcp_start_args(name, engine=None, vpn=None, for_start=None, restart=False, again=()):
+    """The words after `sandbox-ai` of `mcp start [--backend B] [--vpn PROFILE] [--for START --json [--restart
+    [AGAIN]]] NAME`, checked (AGAIN: again_args). ValueError says what is wrong."""
     if not re.fullmatch(MCP_NAME, str(name or "")):
         raise ValueError("not an MCP server's name")
     args = ["mcp", "start"]
@@ -9050,7 +10666,7 @@ def mcp_start_args(name, engine=None, vpn=None, for_start=None, restart=False):
     if for_start:
         if not valid_run(for_start):
             raise ValueError("not a start's name")
-        args += [f"--for={for_start}", "--json"] + (["--restart"] if restart else [])
+        args += [f"--for={for_start}", "--json"] + (["--restart", *again_args(again)] if restart else [])
     elif restart:
         raise ValueError("a restart goes with a start (--for)")
     return args + [name]

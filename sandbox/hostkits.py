@@ -1112,6 +1112,14 @@ def skill_files(part):
     """The files of the skill PART as a kit takes them: its SKILL.md's own hooks taken out (kept beside it in
     hooks.disabled.yaml, which nothing runs); (files, notes)."""
     files, notes = [], []
+    # A skill that has a hooks.disabled.yaml of its own keeps it: the taken-out hooks go beside it under a name it does
+    # not have (the same name twice made the kit's file creation fail and the whole import with it).
+    taken = {path for path, _, _ in part["files"]}
+    disabled = "hooks.disabled.yaml"
+    for number in range(2, 1000):
+        if disabled not in taken:
+            break
+        disabled = f"hooks.disabled-{number}.yaml"
     for path, data, mode in part["files"]:
         if path == "SKILL.md":
             try:
@@ -1121,11 +1129,11 @@ def skill_files(part):
             kept, hooks = strip_hooks(keys)
             if hooks:
                 data = with_front_matter(kept, body).encode()
-                files.append(("hooks.disabled.yaml", ("# Taken out of SKILL.md by sandbox-ai kits host-import: a "
-                                                      "skill's own hooks would run without approval. Add a hook "
-                                                      "with: sandbox-ai kits add-hook\n" + hooks).encode(), 0o644))
+                files.append((disabled, ("# Taken out of SKILL.md by sandbox-ai kits host-import: a skill's own hooks "
+                                         "would run without approval. Add a hook with: sandbox-ai kits add-hook\n"
+                                         + hooks).encode(), 0o644))
                 notes.append("its own hooks are taken out of SKILL.md (they would run without approval): kept in "
-                             "hooks.disabled.yaml, which nothing runs; add one with sandbox-ai kits add-hook")
+                             f"{disabled}, which nothing runs; add one with sandbox-ai kits add-hook")
         files.append((path, data, mode))
     return files, notes
 

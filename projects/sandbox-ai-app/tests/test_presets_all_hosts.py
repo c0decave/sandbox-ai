@@ -246,6 +246,8 @@ def test_clicking_along_a_row_moves_nothing_on_the_right(sai, monkeypatch):
             assert (card_.size(), card_.sizeHint()) == size, mode
     finally:
         theme.apply("system", QtWidgets.QApplication.instance())
+    for _ in range(3):  # (the cards' sizes follow the theme: the cards flow again, the scroll range with them)
+        QtWidgets.QApplication.processEvents()
     # The keyboard shows the whole row of the card it moves to, and only as far as needed.
     bar.setValue(0)
     gallery.choose(gallery.visible_cards()[0])

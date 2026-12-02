@@ -169,7 +169,7 @@ def unavailable_text(result):
         why = tr("no user namespace is available ({error}: user.max_user_namespaces reached or out of memory)",
                  error=result.error)
     return tr("Terminal tabs show a web view, and Chromium's sandbox for it cannot start right now: {why}. Making "
-              "the view now would end the whole app, so the command opens in a terminal window instead.\n\n"
-              "What you can do: end sandboxes you no longer need, or raise the limit (sysctl "
-              "user.max_user_namespaces); the next terminal checks again. Or switch on Settings > Window > \"Use "
-              "web views without Chromium's sandbox\" (applies at the next start).", why=why)
+              "the view now would end the whole app, so the command opens in a terminal window instead.\n\nWhat you "
+              "can do: end sandboxes you no longer need, or raise the limit (sysctl user.max_user_namespaces); the "
+              "next terminal checks again. Or switch on Settings › Window › \"Use web views without Chromium's "
+              "sandbox\" (applies at the next start).", why=why)

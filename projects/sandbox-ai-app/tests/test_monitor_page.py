@@ -135,13 +135,14 @@ def test_a_warning_says_what_helps_and_raising_the_limit_asks_first(page, wait, 
 
 
 def test_german_texts_of_every_kind():
+    """German words and German numbers (the decimal comma: l10n; "7.6 GiB" is no German decimal)."""
     i18n.set_language("de")
     try:
         what, advice = warning_texts(MEMORY_WARNING, "web")
-        assert what == "web belegt 7.6 von 8.0 GiB"
-        assert advice == "--memory auf 12g anheben: Spitze 7.8 von 8.0 GiB mit 3 Drosselungen"
+        assert what == "web belegt 7,6 von 8,0 GiB"
+        assert advice == "--memory auf 12g anheben: Spitze 7,8 von 8,0 GiB mit 3 Drosselungen"
         idle = {"kind": "idle", "values": {"memory": int(3.2 * GIB), "seconds": 7200}, "argv": ["stop", "api"]}
-        assert warning_texts(idle, "api")[1] == "Untätigen Lauf api stoppen: 3.2 GiB seit 2.0 h"
+        assert warning_texts(idle, "api")[1] == "Untätigen Lauf api stoppen: 3,2 GiB seit 2,0 h"
         for kind in ("oom", "cpu", "io", "pids", "host-memory", "host-swap"):
             assert len(warning_texts({"kind": kind, "values": {}, "text": "t", "advice": "a"}, "x")) == 2  # no error
         broken = {"kind": "cpu", "values": {"throttled": "x"}, "text": "plain", "advice": "do"}

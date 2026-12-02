@@ -3,6 +3,7 @@ section that exists, a (?) on every page and for every part of the board, More i
 a searchable Help page in English and German, and tours whose steps point at controls that exist and are ticked
 off when done."""
 import ast
+import re
 from pathlib import Path
 import string
 
@@ -133,6 +134,23 @@ def test_the_help_page_searches_both_languages_and_switches(window, qapp):
     assert not page.show_section("no-such-section")
 
 
+def test_the_help_page_searches_the_details_in_every_language(window, qapp):
+    """The Help says its search finds words in any of its languages: a Polish or Finnish word of a section's details
+    (not of its first view) finds it too (it looked only through the English and German details)."""
+    page = window.show_help("canaries")
+    section = page.content.BY_ID["canaries"]
+    for language in ("pl", "fi"):
+        seen = " ".join([section.title.en, section.title.de, section.body.en, section.body.de]
+                        + [text for lang in i18n.LANGUAGES for text in page.first_view_texts(section, lang)]).lower()
+        word = next(w for w in re.findall(r"\w{9,}", H.say(section.body, language).lower())
+                    if w not in seen)
+        page.search.setText(word)
+        visible = [page.index.item(r).data(0x0100) for r in range(page.index.count())
+                   if not page.index.item(r).isHidden()]
+        assert "canaries" in visible, (language, word)
+    page.search.setText("")
+
+
 def test_help_and_tours_from_the_menu(window):
     assert [k.toString() for k in window.actions["help"].shortcuts()] == ["Shift+F1"]
     window.actions["help"].trigger()
@@ -170,7 +188,7 @@ def test_the_construct_tour_ticks_steps_off_as_they_are_done(window, qapp, tmp_p
     window.show()
     window.help.tour_requested.emit("own-construct")  # from the Help page
     panel = window.task_tour
-    assert panel.where.text() == "Your own construct, saved as a preset · 1 of 12"
+    assert panel.where.text() == "Your own board, saved as a preset · 1 of 12"
     assert window.current_page() == "board" and window.tour_dock.isVisible()
     panel.go(1)  # add a mount
     qapp.processEvents()

@@ -347,3 +347,22 @@ def test_the_web_runs_only_the_plans_commands():
                 ["gc", "--pack", "--home", "big"], ["gc", "--only", "--compact-transcripts", "0"]):
         with pytest.raises(web.Refused):
             web.storage_argv(bad)
+
+
+def test_a_compacted_file_whose_trailer_lies_is_not_counted_without_end(tmp_path, monkeypatch):
+    """The size of a compacted transcript is the trailer's; one that says less than what was read (an agent wrote the file
+    in its HOME: a gzip bomb with its trailer zeroed) was counted by reading the whole of it - without end for a bomb
+    (`sandbox-ai session files` hung). Counted only up to COUNT_LIMIT bytes past what was read: the size is then 'at
+    least' that."""
+    packed = tmp_path / "bomb.jsonl.gz"
+    raw = bytearray(gzip.compress(b"\0" * (8 << 20)))
+    raw[-4:] = b"\0\0\0\0"  # (the size it claims: none)
+    packed.write_bytes(bytes(raw))
+    monkeypatch.setattr(st, "COUNT_LIMIT", 1 << 20)
+    fd = os.open(packed, os.O_RDONLY)
+    try:
+        data, size = st.read_fd(fd, os.fstat(fd), 10, packed.name)
+    finally:
+        os.close(fd)
+    assert data == b"\0" * 10
+    assert 1 << 20 <= size < 8 << 20, size

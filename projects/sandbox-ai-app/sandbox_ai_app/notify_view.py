@@ -45,7 +45,7 @@ FIELDS = {
                  ("language", N_("Its language"), "en"),
                  ("api", N_("Another API URL (optional)"), "https://graph.facebook.com/v23.0")),
     "webhook": (("url", N_("URL"), "https://hooks.example.org/in"),
-                ("url_secret", N_("Or: the URL is the secret"), "HOOK_URL"),
+                ("url_secret", N_("URL secret (instead of the URL)"), "HOOK_URL"),
                 ("token_secret", N_("Token (a secret's name, optional)"), "HOOK_TOKEN")),
 }
 NOTES = {
@@ -73,7 +73,7 @@ class ChannelDialog(QDialog):
         self.form = form = QFormLayout()
         layout.addLayout(form)
         self.name = QLineEdit(channel.get("name", ""))
-        self.name.setPlaceholderText(tr("phone"))
+        self.name.setPlaceholderText("phone")  # (an example of a name: the same in every language)
         self.name.setReadOnly(bool(channel))
         form.addRow(tr("Name"), self.name)
         self.kind = QComboBox()

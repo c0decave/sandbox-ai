@@ -251,7 +251,7 @@ def test_a_task_is_posted_in_the_vm_where_the_lock_holds(mac, monkeypatch, tmp_p
         """podman exec: team_board.py --post for real, on the board's directory."""
         calls.append(argv)
         out = io.StringIO()
-        args = argv[argv.index("--members"):]
+        args = argv[argv.index(team.BOARD_TARGET) + 1:]  # (--members-file members.json: a team of this version)
         args[args.index("--dir") + 1] = str(team.teams_dir() / "app" / "board")
         code = tb.main(args, stdin=io.StringIO(input), out=out)
         return subprocess.CompletedProcess(argv, code, out.getvalue(), "")

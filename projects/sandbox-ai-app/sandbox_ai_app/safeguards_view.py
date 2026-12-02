@@ -16,6 +16,8 @@ Everything in a record may quote the agent: plain text, control characters escap
 sandbox-ai and hold no secret values."""
 from __future__ import annotations
 
+import inspect
+
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QGuiApplication
 from PySide6.QtWidgets import (
@@ -49,6 +51,10 @@ TITLES = {
     "package": N_("package guard"),
     "secret-send": N_("a secret on its way to another host"),
     "secret-context": N_("a secret entered the model's context"),
+    "privacy-publish": N_("publishing stopped by the privacy check"),
+    "privacy-probe": N_("the agent probed the privacy rules"),
+    "privacy-pause": N_("the agent's writes are paused by the privacy check"),
+    "dns-list": N_("name on a DNS blocklist"),
 }
 # The grouped popup of each kind: {count} in the last minute, {target} where.
 GROUPED = {
@@ -66,6 +72,10 @@ GROUPED = {
     "package": N_("{count} package guard findings ({target}) in the last minute"),
     "secret-send": N_("{count} requests carried a secret to {target} in the last minute"),
     "secret-context": N_("secrets entered the model's context {count} times in the last minute ({target})"),
+    "privacy-publish": N_("{count} texts to {target} stopped or flagged by the privacy check in the last minute"),
+    "privacy-probe": N_("the agent asked the privacy pre-check {count} times in the last minute"),
+    "privacy-pause": N_("the agent's writes were paused {count} times by the privacy check in the last minute"),
+    "dns-list": N_("{count} refusals by a DNS blocklist ({target}) in the last minute"),
 }
 
 
@@ -104,7 +114,7 @@ def popup(notification):
     kind, count = notification.get("kind"), notification.get("count") or 1
     if kind == "summary":
         return ("warning", R.fmt(tr("{run}: {count} more safeguard events"), run=run, count=str(count)),
-                R.fmt(tr("Kinds: {kinds}. All of them: Activity > Safeguards"),
+                R.fmt(tr("Kinds: {kinds}. All of them: Activity › Safeguards"),
                       kinds=R.code(", ".join(notification.get("kinds") or []))))
     entry = notification.get("entry") or {}
     if count > 1:
@@ -173,7 +183,7 @@ class SafeguardsView(QWidget):
         self.copy_button.clicked.connect(lambda _=False: self.copy_fix())
         self.copy_button.setEnabled(False)
         row.addWidget(self.copy_button)
-        row.addWidget(explanation(tr("Mute kinds: Settings > Window (they are still listed here).")), 1)
+        row.addWidget(explanation(tr("Mute kinds: Settings › Window (they are still listed here).")), 1)
         from .widgets import list_menu
         list_menu(self.tree, lambda: [self.copy_button, None, self.refresh_button])
         lower_layout.addWidget(self.detail, 1)
@@ -263,7 +273,7 @@ class SafeguardsView(QWidget):
         runs = len({r.get("run") for r in shown})
         errors = sum(1 for r in shown if r.get("level") == "error")
         if shown:
-            text = tr("{count} record(s) in {runs} run(s)", count=len(shown), runs=runs)
+            text = tr("Records: {count}; runs: {runs}", count=len(shown), runs=runs)
             if errors:
                 text += " · " + tr("{count} error(s)", count=errors)
         else:
@@ -342,11 +352,14 @@ class SafeguardAlerts(QObject):
     def __init__(self, sai, notify, interval=3000, parent=None, clock=None):
         super().__init__(parent)
         self.sai, self.notify, self.reading, self.muted = sai, notify, None, set()
+        self.muted_lists = set()  # DNS blocklists whose hits are recorded, never announced (sandbox-ai dns-lists mute)
         self.notifier = None
         if getattr(sai, "has_safeguards", lambda: False)():
             module = sai.module("safeguards")
             self.tail = module.Tail()
             options = {"clock": clock} if clock is not None else {}
+            if "lists" in inspect.signature(module.Notifier.__init__).parameters:  # (a sandbox-ai with the blocklists)
+                options["lists"] = lambda: self.muted_lists
             self.notifier = module.Notifier(self.send, muted=lambda: self.muted, **options)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
@@ -354,7 +367,9 @@ class SafeguardAlerts(QObject):
             self.timer.start(interval)
 
     def read(self):
-        """In a thread: the muted kinds and the new records of what runs now."""
+        """In a thread: the muted kinds and the new records of what runs now (and, kept for the Notifier, the DNS
+        blocklists muted)."""
+        self.muted_lists = set(getattr(self.sai, "muted_dns_lists", lambda: set())())
         return self.sai.muted_safeguards(), self.tail.running(self.sai.runs())
 
     def tick(self):

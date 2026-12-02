@@ -62,7 +62,7 @@ def test_ctrl_shift_f_the_button_and_the_menu_open_it_for_the_folder_shown(setup
     page.searches["host"].close()
     menu = page.menu(left, at_row=False)
     texts = [action.text() for action in menu.actions() if not action.isSeparator()]
-    assert "Search below this folder…" in texts and texts.index("Search below this folder…") > texts.index("Refresh")
+    assert "Search this folder and its subfolders…" in texts and texts.index("Search this folder and its subfolders…") > texts.index("Refresh")
     page.hide()
 
 

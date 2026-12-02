@@ -52,7 +52,7 @@ class ViewSwitch(QWidget):
         for key, title, what in VIEWS:
             button = QRadioButton(tr(title))
             button.setObjectName(f"viewSwitch-{key}")
-            button.setToolTip(safe_tooltip(tr("{view}: {what} ({keys} switches)", view=tr(title), what=tr(what),
+            button.setToolTip(safe_tooltip(tr("{view}: {what} ({keys} switches the view)", view=tr(title), what=tr(what),
                                               keys=SWITCH_KEYS)))
             button.setAccessibleName(tr("{view} view", view=tr(title)))
             button.clicked.connect(lambda _=False, k=key: self.chosen.emit(k))

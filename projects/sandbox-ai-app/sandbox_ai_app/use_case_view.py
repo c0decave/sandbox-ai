@@ -58,7 +58,7 @@ class PairList(QWidget):
         row = QHBoxLayout()
         self.use_button = QPushButton(tr("Use this pair"))
         self.use_button.setToolTip(safe_tooltip(tr("Sets the agent and the model of the pair selected (the use case's "
-                                                   "settings for them go over the model profile)")))
+                                                   "settings for them override the model profile)")))
         self.use_button.clicked.connect(lambda _=False: self.use())
         row.addWidget(self.use_button)
         row.addStretch()

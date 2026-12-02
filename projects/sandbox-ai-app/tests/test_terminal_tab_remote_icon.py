@@ -1,0 +1,46 @@
+"""A terminal tab says where its command runs (user 2026-11-30): a tab of another host has an icon of its own (a
+drawing of the app's, in the theme's text colour) and its host in the tooltip; a tab of this machine has none."""
+import pytest
+
+QtWidgets = pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not installed")
+from conftest import open_tab  # noqa: E402
+from sandbox_ai_app import button_icons, widgets  # noqa: E402
+from test_terminal_reopen import sai, stub_web, terminal  # noqa: E402,F401
+
+
+@pytest.fixture
+def page(terminal, stub_web, sai, monkeypatch):
+    monkeypatch.setattr(widgets, "SHOWN", [])
+    found = terminal.TerminalsPage(stub_web, sai=sai)
+    yield found
+    found.close_all()
+    found.deleteLater()
+
+
+def fake_ssh(tmp_path):
+    tool = tmp_path / "sshbin" / "ssh"
+    tool.parent.mkdir(exist_ok=True)
+    tool.write_text("#!/bin/sh\nexec sleep 60\n")
+    tool.chmod(0o755)
+    return str(tool)
+
+
+def test_a_tab_of_another_host_has_the_remote_icon_and_its_host_in_the_tooltip(page, tmp_path, monkeypatch):
+    monkeypatch.setattr(page, "host_of", lambda argv: "ct1")
+    view = open_tab(page, [fake_ssh(tmp_path), "-tt", "ct1", "sandbox-ai attach web"], "ct1: web")
+    index = page.tabs.indexOf(view)
+    assert view.start_host == "ct1"
+    assert not page.tabs.tabIcon(index).isNull(), "another host: its icon"
+    assert page.tabs.tabToolTip(index).startswith("On ct1: ")
+
+
+def test_a_tab_of_this_machine_has_no_icon(page, sai):
+    view = open_tab(page, sai.command("attach", "web"), "web")
+    index = page.tabs.indexOf(view)
+    assert page.tabs.tabIcon(index).isNull() and not page.tabs.tabToolTip(index).startswith("On ")
+    build = open_tab(page, ["sh", "-c", "sleep 30"], "build")
+    assert page.tabs.tabIcon(page.tabs.indexOf(build)).isNull()
+
+
+def test_the_remote_drawing_is_one_of_the_apps_own():
+    assert "remote" in button_icons.SVGS and button_icons.SVGS["remote"].startswith("<svg")

@@ -18,20 +18,21 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QScrollArea, QSizePolicy, QVB
 from .i18n import N_
 from .widgets import explanation, plain_label
 
-# Why a kind of credential cannot be given to a sandbox that runs (its Give… button is there, greyed out, with this).
+# The kinds of credential a running sandbox gets only with a restart (its Give to a running sandbox… asks which
+# session, then the one restart question: restart_question.restart_option), each with why in one clause.
 NOT_WHILE_RUNNING = {
-    "publish": N_("A publish login cannot be given to a sandbox that runs: its tools' variables are set when it "
-                  "starts, and the questions before every upload are rules of that start. Restart it with --publish "
-                  "KIND (Sessions › Resume with options…); the token alone, without those questions: the Secrets "
-                  "tab's Give to a running sandbox… (as an API key)."),
-    "identities": N_("An identity is chosen when a sandbox starts (--identity NAME): its commit name, its Git logins "
-                     "and its publish logins are set up then. Restart the sandbox with it (Sessions › Resume with "
-                     "options…); one of its Git logins for a running sandbox: the Git logins tab's (or the Secrets "
-                     "tab's) Give to a running sandbox…."),
-    "vpn": N_("A VPN is set up before the agent starts (its tunnel and kill switch are the sandbox's network): a "
-              "running sandbox cannot be given one. Restart it with --vpn PROFILE (Sessions › Resume with "
-              "options…)."),
+    "publish": N_("Only a restart gives a running sandbox a publish login (its tools' variables and the questions "
+                  "before every upload are set when it starts): Give to a running sandbox… asks which session, then "
+                  "restarts it with --publish KIND - its state is kept, the agent continues."),
+    "identities": N_("Only a restart gives a running sandbox an identity (commits before and after would carry "
+                     "different names): Give to a running sandbox… asks which session, then restarts it with "
+                     "--identity NAME - its state is kept, the agent continues."),
+    "vpn": N_("Only a restart gives a running sandbox a VPN or Tor (connections made before the tunnel would have left "
+              "outside it): Give to a running sandbox… asks which session, then restarts it with --vpn PROFILE - its "
+              "state is kept, the agent continues."),
 }
+# The start option each of them is given with.
+RESTART_OPTION = {"publish": "--publish", "identities": "--identity", "vpn": "--vpn"}
 
 MARGINS = (10, 10, 10, 10)
 SPACING = 8

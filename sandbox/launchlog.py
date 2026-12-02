@@ -31,6 +31,24 @@ import sys
 import threading
 import time
 
+
+def _lazy_regex():
+    """LazyRegex (lazyre.py: a pattern compiled at its first use, not at import), the one copy of this process."""
+    import sys
+    loaded = sys.modules.get("sandbox_ai_lazyre")
+    if loaded is None:
+        import importlib.util
+        import os
+        spec = importlib.util.spec_from_file_location(
+            "sandbox_ai_lazyre", os.path.join(os.path.dirname(os.path.realpath(__file__)), "lazyre.py"))
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_lazyre", loaded)
+    return loaded.LazyRegex
+
+
+LazyRegex = _lazy_regex()
+
 HERE = Path(__file__).resolve().parent
 NAME = "sandbox_ai_launchlog"  # its name in sys.modules: one per process
 DEBUG_VARIABLE = "SANDBOX_AI_DEBUG"
@@ -51,12 +69,12 @@ STATES_AGE = 30 * 86400
 STATES_MOST = 20000
 LEVELS = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "ERROR": 40}
 # Options whose value is secret (the value after them, or after "="), and names of NAME=VALUE pairs that are.
-SECRET_OPTIONS = re.compile(r"^--?[a-z0-9-]*(?:token|secret|password|passwd|api-?key|apikey|credential|auth-key"
+SECRET_OPTIONS = LazyRegex(r"^--?[a-z0-9-]*(?:token|secret|password|passwd|api-?key|apikey|credential|auth-key"
                             r"|private-key|passphrase)[a-z0-9-]*$", re.I)
-SECRET_NAME = re.compile(r"(?:token|secret|passw|api_?key|apikey|credential|auth|cookie|private|signature|session"
+SECRET_NAME = LazyRegex(r"(?:token|secret|passw|api_?key|apikey|credential|auth|cookie|private|signature|session"
                          r"|passphrase)", re.I)
 # An HTTP credential (Authorization: Bearer X, Basic X, token X): before progress.scrub, which masks the scheme only.
-BEARER = re.compile(r"\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}", re.I)
+BEARER = LazyRegex(r"\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{8,}", re.I)
 
 _lock = threading.RLock()
 _secrets = set()

@@ -91,10 +91,37 @@ def entry(exc_type, exc, tb, delivered=None, thread=None):
     """The log entry of one exception: a header line, the exception, the traceback, indented."""
     name, place = component(tb)
     lines = [header("ERROR", name, thread) + f" at {place}" + (f" (delivered by {delivered})" if delivered else "")]
-    lines.append(f"  {exc_type.__name__}: {exc}")
-    for text in traceback.format_exception(exc_type, exc, tb):
+    lines.append(f"  {exc_type.__name__}: {safe_message(exc)}")
+    shown = "".join(traceback.format_exception(exc_type, exc, tb))
+    # What the exceptions of the chain say may quote a credential (a failed command's text is its whole argv, the value
+    # of --token in it; a login's error the header it was refused for): each text is replaced by its masked form. The
+    # traceback's own lines (source code) are left as they are.
+    seen, chained = set(), exc
+    while chained is not None and id(chained) not in seen and len(seen) < 8:
+        seen.add(id(chained))
+        raw, safe = str(chained), safe_message(chained)
+        if raw and raw != safe:
+            shown = shown.replace(raw, safe)
+        chained = chained.__cause__ or chained.__context__
+    for text in [shown]:
         lines += ["  | " + line for line in text.rstrip("\n").split("\n")]
     return "\n".join(lines) + "\n"
+
+
+def safe_message(exc):
+    """The text of the exception EXC for a log: a failed command (subprocess's errors hold the whole argv) as its masked
+    command line, its status and the masked tail of its output; any other text with what looks like a credential
+    masked (backstop)."""
+    if hasattr(exc, "cmd"):
+        status = f", exit status {exc.returncode}" if getattr(exc, "returncode", None) is not None else \
+            f", no answer within {exc.timeout} s" if getattr(exc, "timeout", None) is not None else ""
+        output = getattr(exc, "stderr", None) or getattr(exc, "output", None) or ""
+        if isinstance(output, bytes):
+            output = output.decode("utf-8", "replace")
+        error = tail(output, lines=3, limit=400) if str(output).strip() else ""
+        cmd = exc.cmd if isinstance(exc.cmd, (list, tuple)) else str(exc.cmd).split()
+        return f"command {argv_text(cmd)}{status}" + (f"; error output: {error}" if error else "")
+    return backstop(str(exc))
 
 
 def log_path(environ=None):
@@ -220,6 +247,7 @@ def log(level, where, message):
     level = level if level in LEVELS else LEVEL_NAMES.get(level, "INFO")
     if level == "DEBUG" and not debugging() and not _debug_wanted:
         return
+    message = backstop(message)
     if _repeated(level, where, message):
         return
     text = f"{header(level, where)}\n  " + "\n  ".join(str(message).split("\n")) + "\n"
@@ -314,7 +342,7 @@ def debug(event, **fields):
     caller = sys._getframe(1)
     where = f"{os.path.splitext(os.path.basename(caller.f_code.co_filename))[0]}.{caller.f_code.co_name}"
     details = " ".join(f"{key}={value!r}" for key, value in fields.items())
-    message = f"{event}{' ' + details if details else ''}"
+    message = backstop(f"{event}{' ' + details if details else ''}")
     if on:
         write_debug(f"{header('DEBUG', where)}\n  {message}\n")
     notify("DEBUG", where, message)
@@ -337,6 +365,16 @@ SECRET_OPTION = re.compile(r"(?i)^--?[A-Za-z0-9_.-]*(key|token|secret|passw|cred
 SECRET_RUN = re.compile(r"[A-Za-z0-9_\-+/=.]{32,}")
 SECRET_PREFIXES = ("sk-", "ghp_", "gho_", "github_pat_", "glpat-", "xoxa-", "xoxb-", "xoxp-", "AKIA", "ya29.",
                    "hf_", "AIza", "npm_", "pypi-AgE", "sk_live_", "rk_live_")
+
+
+def backstop(text):
+    """TEXT with what is a credential by its shape masked (***): a token of the usual forms, a URL's password, a bearer
+    or basic header. The writers of the log run it over every entry whatever the caller did - the second wall behind
+    argv_text, tail and error_text (redact's NAME=VALUE rule is left to them: it would also mask "tokens: 5")."""
+    text = str(text)
+    text = URL_PASSWORD.sub(r"\1***@", text)
+    text = BEARER.sub(lambda m: m[1] + " ***", text)
+    return SECRET_TOKEN.sub("***", text)
 
 
 def looks_secret(value):
@@ -524,6 +562,7 @@ def qt_message(mode, context, message):
         return  # Qt's own debug messages only with SANDBOX_AI_APP_DEBUG=all (--debug=all): they flooded the log
     category = getattr(context, "category", None) or "qt"
     where = f"{category}" + (f" {context.file}:{context.line}" if getattr(context, "file", None) else "")
+    message = backstop(message)
     text = f"{header(level, where)}\n  {message}\n"
     write_debug(text) if level == "DEBUG" else write(text)
     notify(level, where, message)
@@ -561,5 +600,5 @@ def install(debug_mode=False):
         qInstallMessageHandler(qt_message)
     except Exception:  # noqa: BLE001
         pass
-    write(f"{header('INFO', 'start')}, {platform.platform()}, argv {sys.argv[1:]}, log {log_path()}"
+    write(f"{header('INFO', 'start')}, {platform.platform()}, argv {backstop(sys.argv[1:])}, log {log_path()}"
           f"{', debug mode' if debugging() else ''}\n")

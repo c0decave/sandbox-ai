@@ -40,7 +40,7 @@ def test_the_tour_walks_every_page_in_the_windows_order():
 OWN = {"workspace": {"path", "readonly"}, "mount": {"source", "dest", "mode"}, "mcp": {"name"}, "service": {"name", "image"},
        "agent": {"agent", "model", "effort", "thinking"}, "proxy": {"enabled"}, "home": {"login"},
        "session": {"tmux"}, "bridge": {"peer", "direction", "message", "watch"}, "team": {"name", "lead"},
-       "other": {"tokens"}}
+       "other": {"tokens"}, "companion": {"agent"}, "helper": {"agent"}}
 
 
 def test_every_question_is_about_what_its_node_owns(sai):

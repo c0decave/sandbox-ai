@@ -53,11 +53,13 @@ LIST_POOLS = {
     "--git-token-secret": ["https://gitlab.com=GL"],
     "--device": ["/dev/video0", "usb:1234:abcd"],
     "--runtime": PATHS,
+    "--decide": ["young-packages=allow", "pushes=deny", "new-packages=ask"],
 }
 FEATURES = ["web", "browser", "-odd"]
 # Board.extra: options no part owns, among them ones a project file may not hold (--mode, --session, --project-name)
+# (--with and --helper have parts of their own since the Board's live agents: generate() adds those)
 EXTRAS = [["--mode", "high"], ["--mode=paranoid"], ["--project-name", "proj"], ["--session", "s1"], ["--probe"],
-          ["--with", "codex"], ["--budget", "3"], ["--keep"], ["--mode", "low", "--session", "s2"]]
+          ["--budget", "3"], ["--keep"], ["--mode", "low", "--session", "s2"]]
 
 
 def parse(sai, agent, argv):
@@ -118,7 +120,7 @@ def generate(sai, seed):
     props["model"] = rng.choice(["", "", "sonnet", "local/qwen3", "-weird"])
     props["arguments"] = shlex.join(rng.sample(["--verbose", "fix it", "-p", "a b", "--", "ü"], rng.randint(0, 3)))
     for kind in B.KINDS.values():
-        if kind.key in ("workspace", "mount", "mcp", "service", "bridge", "team"):
+        if kind.key in ("workspace", "mount", "mcp", "service", "bridge", "team", "companion", "helper"):
             continue
         if not kind.required and rng.random() < 0.4:
             continue
@@ -141,6 +143,9 @@ def generate(sai, seed):
             node.props["variables"] = ["FOO=bar baz", "TOKEN@MY_SECRET"]
     for index in range(rng.randint(0, 2)):
         board.add("service", **B.default_service(f"db{index}"))
+    for kind in ("companion", "helper"):  # (--with AGENT, --helper AGENT: one part per agent)
+        for name in rng.sample([a for a in B.AGENTS if a != agent], rng.randint(0, 2)):
+            board.add(kind, agent=name)
     if board.first("llm") is not None and rng.random() < 0.5:
         board.first("llm").props["--llm"] = "lab"
         board.first("llm").props["params"] = {"temperature": "0.2"}
@@ -190,6 +195,8 @@ def expected(sai, board):
             items = backend.option_items(name, value)
             if action.type is not None:
                 items = [action.type(item) for item in items]
+            if isinstance(action, argparse._ExtendAction):  # (--with A,B: each value a list of its own, extended)
+                items = [one for item in items for one in item]
             want[action.dest] = (want.get(action.dest) or []) + items
         else:
             text = str(value).strip()

@@ -52,15 +52,34 @@ import sys
 import threading
 import time
 
+
+def _lazy_regex():
+    """LazyRegex (lazyre.py: a pattern compiled at its first use, not at import), the one copy of this process."""
+    import sys
+    loaded = sys.modules.get("sandbox_ai_lazyre")
+    if loaded is None:
+        import importlib.util
+        import os
+        spec = importlib.util.spec_from_file_location(
+            "sandbox_ai_lazyre", os.path.join(os.path.dirname(os.path.realpath(__file__)), "lazyre.py"))
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_lazyre", loaded)
+    return loaded.LazyRegex
+
+
+LazyRegex = _lazy_regex()
+
 HERE = Path(__file__).resolve().parent
 LOADING = threading.RLock()
 _modules = {}
+_provided = {}  # {name: function that returns the module}: the launcher's own copy of one, instead of a second load
 
 VALUE_MIN, VALUE_MAX = 8, 4096   # characters of a value that is registered (shorter: ordinary traffic carries it)
 VALUES_LIMIT = 128               # values one start registers
 # A variable whose name says secret (the activity log's rule, activity.SECRET_NAME): --env NAME with such a name is
 # registered as --secret-env is.
-SECRET_NAME = re.compile(r"token|secret|passw|api_?key|apikey|auth|credential|private|cookie|session_?key", re.I)
+SECRET_NAME = LazyRegex(r"token|secret|passw|api_?key|apikey|auth|credential|private|cookie|session_?key", re.I)
 # The literals a shape's matches begin with: the proxy looks for the shape only where one of them is (a tenth of the
 # time). A shape of the privacy check that is missing here is searched whole (a test keeps the two lists the same).
 SHAPE_ANCHORS = {
@@ -110,7 +129,7 @@ ENV_HOSTS = {
     "MISTRAL_API_KEY": ["api.mistral.ai"], "DEEPSEEK_API_KEY": ["api.deepseek.com"], "XAI_API_KEY": ["api.x.ai"],
     "GROQ_API_KEY": ["api.groq.com"],
 }
-VALUE_ID = re.compile(r"(?:env:[A-Za-z_][A-Za-z0-9_]{0,63}|git-(?:token|login):[a-z0-9\[\]][a-z0-9.:\[\]-]{0,99}"
+VALUE_ID = LazyRegex(r"(?:env:[A-Za-z_][A-Za-z0-9_]{0,63}|git-(?:token|login):[a-z0-9\[\]][a-z0-9.:\[\]-]{0,99}"
                       r"|mcp:[A-Za-z0-9_-]{1,32}:[A-Za-z_][A-Za-z0-9_]{0,63})")
 HOST = re.compile(r"\*|(?:\*\.)?(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?")
 
@@ -119,6 +138,9 @@ def module(name):
     """A sibling module, loaded once by its path (the launcher runs with python -I)."""
     with LOADING:
         if name not in _modules:
+            if name in _provided:
+                _modules[name] = _provided[name]()
+                return _modules[name]
             spec = importlib.util.spec_from_file_location(f"sandbox_ai_{name}_for_secret_guard", HERE / f"{name}.py")
             loaded = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(loaded)

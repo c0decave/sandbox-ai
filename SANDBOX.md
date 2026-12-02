@@ -41,6 +41,7 @@
 | `sandbox/procinfo.py` | Processes of the host: `/proc` on Linux, `sysctl` and `libproc` on macOS |
 | `sandbox/sessions.py`, `sandbox/starts.py`, `sandbox/home_review.py` | Background sessions with tmux and kept starts; the registry of every start (list, names, history, gc); the review of a kept HOME before it comes back |
 | `sandbox/net.py`, `sandbox/devices.py`, `sandbox/workspaces.py`, `sandbox/approvals.py` | Changes to a running sandbox (network, taint, stop; devices and limits; workspaces added and taken back); questions and their answers |
+| `sandbox/keep.py` | What a running start got that its project file lacks, saved there (`sandbox-ai keep`, the question at a stop) |
 | `sandbox/privacy.py`, `sandbox/canary.py` | The privacy check of commits and pushes; decoy files with tokens made for each run |
 | `sandbox/secret_store.py`, `sandbox/git_logins.py`, `sandbox/publish_logins.py`, `sandbox/identities.py` | Secrets in the keyring or private files; logins the connection proxy adds on the wire; identities |
 | `sandbox/mcp.py`, `sandbox/mcp_rootfs.py`, `sandbox/mcp_egress.py`, `sandbox/mcp_demo.py`, `sandbox/agent_mcp.py` | MCP server sandboxes (each server's network decided in one place, `server_network`, and proven after its start, `verify_network`); catalog servers under Bubblewrap; each networked catalog server's egress rules (the internet, not your local network; only its hosts for an allowlist entry) loaded into its namespace before it runs; built-in test server; an agent as another agent's helper |

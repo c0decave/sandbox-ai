@@ -114,15 +114,16 @@ def test_startup_matrix(agent, backend, auth, workspace_exists, tmp_path, monkey
             target.write_text('{"fixture":"sandbox refreshed copy"}')
         assert config["command"][0] == (agent if backend == "podman" else fake_tool(tmp_path, agent))
         assert (config["command"][1:3] == ["--sandbox", "danger-full-access"]) == (agent == "codex")
-        # Only the Git helper for logins added during the run, the privacy hooks and the run's name: no variable of
-        # the host crosses by default.
+        # Only the Git helper for logins added during the run, the privacy hooks, the run's name and the session's
+        # bin/ on PATH (sandbox-ai-privacy-check): no variable of the host crosses by default.
         assert re.fullmatch(rf"{agent}-[0-9a-f]{{8}}", config["env"]["SANDBOX_AI_RUN"])
         # (and the agent's switches against its telemetry, --telemetry off: test_telemetry.py).
         telemetry = s.TELEMETRY_ENV[agent]["off"]
         assert {k: v for k, v in config["env"].items() if k not in telemetry and k != "OPENCODE_CONFIG_CONTENT"} == {
             "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": s.RUNTIME_GIT_HELPER,
             "GIT_CONFIG_KEY_1": "core.hooksPath", "GIT_CONFIG_VALUE_1": s.PRIVACY_HOOKS,
-            "SANDBOX_AI_RUN": config["env"]["SANDBOX_AI_RUN"]} and not config["probe"]
+            "SANDBOX_AI_RUN": config["env"]["SANDBOX_AI_RUN"],
+            "PATH": "/sandbox/session/bin:" + s.RUNTIME.base_env()["PATH"]} and not config["probe"]
         assert all(config["env"][k] == v for k, v in telemetry.items())
         assert json.loads(config["env"].get("OPENCODE_CONFIG_CONTENT", "{}")) == (
             s.OPENCODE_TELEMETRY_CONFIG if agent == "opencode" else {})

@@ -3,11 +3,11 @@
   "version": 1,
   "id": "qt-cpp",
   "title": "Qt with C++",
-  "description": "Qt applications in C++ with CMake or qmake: the Qt SDK (headers, libraries, CMake packages, moc, uic, rcc, Designer and the other tools, every module) mounted in, GCC from the image variant gcc; without a display Qt draws offscreen. Everything else closed.",
+  "description": "Qt applications in C++ with CMake or qmake: the Qt SDK (headers, libraries, CMake packages, moc, uic, rcc, Designer and the other tools, every module) mounted in, GCC from the image variant gcc; without a display Qt draws offscreen. Everything else closed. Pushes and what the agent publishes through an API are checked against your privacy rules.",
   "translations": {
     "de": {
       "title": "Qt mit C++",
-      "description": "Qt-Anwendungen in C++ mit CMake oder qmake: das Qt-SDK (Header, Bibliotheken, CMake-Pakete, moc, uic, rcc, Designer und die übrigen Werkzeuge, alle Module) eingehängt, GCC aus der Image-Variante gcc; ohne Bildschirm zeichnet Qt offscreen. Alles andere zu."
+      "description": "Qt-Anwendungen in C++ mit CMake oder qmake: das Qt-SDK (Header, Bibliotheken, CMake-Pakete, moc, uic, rcc, Designer und die übrigen Werkzeuge, alle Module) eingehängt, GCC aus der Image-Variante gcc; ohne Bildschirm zeichnet Qt offscreen. Alles andere zu. Pushes und was der Agent über eine API veröffentlicht, werden mit Ihren Datenschutzregeln geprüft."
     }
   },
   "category": "development",

@@ -170,14 +170,30 @@ def help_sections():
     return help_content.SECTIONS
 
 
+def app_options():
+    """The long options of sandbox-ai-app itself (its main.py's option_parser: what its --help lists)."""
+    sys.path.insert(0, str(ROOT / "projects" / "sandbox-ai-app"))
+    sys.dont_write_bytecode = True
+    try:
+        from sandbox_ai_app import main as app_main  # noqa: PLC0415 - no Qt at its import
+    finally:
+        sys.path.remove(str(ROOT / "projects" / "sandbox-ai-app"))
+    return {option for action in app_main.option_parser()._actions for option in action.option_strings
+            if option.startswith("--")}
+
+
 def test_every_command_line_of_the_app_s_help_runs_as_shown():
     """The command lines each Help section names (its "Command line" box, also the web page's help) parse; each
-    option it names (also a bare `--memory`) is one of sandbox-ai's."""
-    known = sync.every_option() | GLOBAL_OPTIONS
+    option it names (also a bare `--memory`) is one of sandbox-ai's - or, on a line of sandbox-ai-app, one of the
+    app's own (its --help)."""
+    known, app = sync.every_option() | GLOBAL_OPTIONS, app_options()
+    assert "--operator" in app
     failed, checked = [], 0
     for section in help_sections():
         for line in section.cli:
             for option in OPTION.findall(line):
+                if line.startswith("sandbox-ai-app ") and option in app:
+                    continue
                 if option not in known and option not in sync.FOREIGN_OPTIONS:
                     failed.append(f"{section.id}: {line}: no option {option}")
             argv = line_argv(re.split(r" && ", line)[0])

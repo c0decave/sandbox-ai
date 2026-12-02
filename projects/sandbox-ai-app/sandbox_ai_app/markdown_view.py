@@ -526,6 +526,7 @@ class MarkdownView(QWidget):
         self.too_many = None  # the one picture of every image beyond 2 * IMAGES (image())
         self.generation = 0  # forget_images(): what a read begun before it brings is dropped
         self.headings = []  # the page's positions of the headings, in order (their rows in the outline)
+        self.jumped = None  # (row, scroll value) of the outline's heading jumped to last (follow() keeps it marked)
         self.last_link_text = ""  # the text of the link clicked last (the window's question names it if it differs)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -587,7 +588,7 @@ class MarkdownView(QWidget):
     def read_outline(self, notes=()):
         """The outline and the anchors of the page made anew - and the title lines of its alerts coloured."""
         self.outline.clear()
-        self.anchors, self.headings = {}, []
+        self.anchors, self.headings, self.jumped = {}, [], None
         titles, alerts = markdown_text.alert_titles(), []
         # (the number each name goes on from: counted up from 1 past every heading of that name before, 20,000
         # headings of one name held up the window for half a minute; and each paragraph compared with every note's
@@ -625,11 +626,27 @@ class MarkdownView(QWidget):
             cursor.mergeCharFormat(fmt)
 
     def follow(self, *_):
-        """The heading being read (the last one above the view's top) marked in the outline as the page scrolls."""
+        """The heading being read (the last one whose top is at or above the view's top) marked in the outline as the
+        page scrolls - the one jumped to while the view stays where the jump put it."""
         if not self.headings:
             return
-        top = self.browser.cursorForPosition(self.browser.viewport().rect().topLeft()).position()
-        row = max(0, bisect.bisect_right(self.headings, top) - 1)
+        bar = self.browser.verticalScrollBar()
+        if self.jumped is not None and self.jumped[1] == bar.value():
+            row = self.jumped[0]
+        else:
+            # (by the blocks' places, not by the text under the view's top left corner: that point lies in the top
+            # margin of a heading scrolled to - still the block before it - so the heading above was marked; a
+            # bisection over the headings' tops, laid out once each, keeps a page of 20,000 headings quick)
+            self.jumped = None
+            layout, document, top = self.browser.document().documentLayout(), self.browser.document(), bar.value()
+            low, high = 0, len(self.headings)
+            while low < high:
+                middle = (low + high) // 2
+                if layout.blockBoundingRect(document.findBlock(self.headings[middle])).top() <= top + 1:
+                    low = middle + 1
+                else:
+                    high = middle
+            row = max(0, low - 1)
         if self.outline.currentRow() != row:
             self.outline.blockSignals(True)
             self.outline.setCurrentRow(row)
@@ -643,7 +660,12 @@ class MarkdownView(QWidget):
         self.browser.setTextCursor(cursor)
 
     def jump(self, item):
+        """ITEM of the outline shown - and marked, even where the page ends too soon to bring its heading to the top
+        (the last headings) or several headings share the view's top line."""
+        self.jumped = None
         self.scroll_to(int(item.data(Qt.ItemDataRole.UserRole)))
+        self.jumped = (self.outline.row(item), self.browser.verticalScrollBar().value())
+        self.follow()
 
     # -- links --
 

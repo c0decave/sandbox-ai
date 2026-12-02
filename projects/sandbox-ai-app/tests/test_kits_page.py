@@ -604,7 +604,7 @@ def test_kit_hooks_end_to_end_with_sandbox_ai(window, env):
 
 VENDORED = {"hallmark": "hallmark", "superpowers": "brainstorming", "playwright-skill": "playwright-skill",
             "hyperframes": "hyperframes-cli", "security-audit": "security-audit", "design-system": "design-system",
-            "ffuf": "ffuf-web-fuzzing", "tdd": "tdd"}  # kit -> one of its skills
+            "ffuf": "ffuf-web-fuzzing", "tdd": "tdd", "bughunter": "bug-bounty"}  # kit -> one of its skills
 
 
 def test_the_vendored_skill_kits_are_listed_and_switched_on_and_off(window, env, wait):

@@ -13,5 +13,8 @@ HERE = Path(__file__).resolve().parent
 
 
 def main():
-    path = str(HERE / "main.py")
+    # launcher/main.py runs main.py from its cached bytecode (6 ms of every command); a copy without it runs main.py
+    path = str(HERE / "launcher" / "main.py")
+    if not os.path.isfile(path):
+        path = str(HERE / "main.py")
     os.execv(sys.executable, [sys.executable, "-I", path, *sys.argv[1:]])

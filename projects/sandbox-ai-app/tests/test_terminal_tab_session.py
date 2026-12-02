@@ -98,7 +98,10 @@ def test_the_tab_menu_offers_the_sessions_actions_with_their_reasons(page, sai):
     assert entries(page, 0) == [("Rename…", True), ("Restart", True), ("Stop session", True),
                                 ("Focus in Sessions", True),
                                 ("Show on the Board", False),  # (no window whose Board could show it, in this page alone)
+                                ("Operator mode", False),  # (no window to open it from, in this page alone)
                                 ("File manager", False),  # (no window to open the Files page in this page alone)
+                                ("Logs", False),  # (no window whose Sessions page lists its logs, in this page alone)
+                                ("Notes…", False),  # (no window to open the notes from, in this page alone)
                                 ("Open shell", False),  # (no window to open a shell tab from, in this page alone)
                                 ("Add folder…", False),  # (no window to add a folder from, in this page alone)
                                 ("Close tab", True),
@@ -136,6 +139,33 @@ def test_restart_restarts_the_session_and_attaches_again_in_the_same_tab(page, s
     assert page.tabs.count() == 3 and page.tabs.widget(2) is not done and page.tabs.widget(2).argv == done.argv
 
 
+def test_the_restart_of_a_tab_asks_what_the_run_released_for_the_run_and_hands_on_the_answer(page, sai, wait,
+                                                                                            monkeypatch):
+    """User 2026-12-01 (new network approvals lost at a restart): the tab's restart is a command in the background -
+    no terminal for sandbox-ai to ask on - so the app asks (stop_keep.ask_again) and says --again-only, --again or
+    --no-again; Cancel restarts nothing; nothing released: the restart as before."""
+    from sandbox_ai_app import stop_keep
+    listing = {"start": "web", "setting": "ask", "items": [
+        {"id": "host:cdn.example.net", "kind": "host", "value": "cdn.example.net", "source": "approval",
+         "scope": "run", "option": ["--allow-host", "cdn.example.net"], "offered": True, "why": None}]}
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
+    monkeypatch.setattr(sai, "again_list", lambda host, name: listing)
+    answers = [{("local", "web"): (["host:cdn.example.net"], True)}, None]
+    questions = []
+    monkeypatch.setattr(stop_keep, "ask_again", lambda parent, found, run=None, restart=False: questions.append(
+        (sorted(found), restart)) or answers.pop(0))
+    view = open_tab(page, sai.command("attach", "web"), "web")
+    assert page.restart(view)
+    assert wait(lambda: ("local", ("resume", "--again", "--restart", "web")) in sai.asked, 10)
+    assert questions == [([("local", "web")], True)]
+    # Cancel: not restarted
+    sai.asked.clear()
+    again = open_tab(page, sai.command("attach", "web"), "web")
+    assert page.restart(again)
+    assert wait(lambda: len(questions) == 2, 10)
+    assert not [args for _, args in sai.asked if args and args[0] == "resume"]
+
+
 def test_rename_renames_the_session_and_its_tab_or_only_a_tab(page, sai, wait, monkeypatch):
     view = open_tab(page, sai.command("attach", "web"), "web")
     monkeypatch.setattr(QtWidgets.QInputDialog, "getText", lambda *a, **k: ("webapp", True))
@@ -147,6 +177,40 @@ def test_rename_renames_the_session_and_its_tab_or_only_a_tab(page, sai, wait, m
     monkeypatch.setattr(QtWidgets.QInputDialog, "getText", lambda *a, **k: ("my build", True))
     asked = len(sai.asked)
     assert page.rename(build) and page.tabs.tabText(1) == "my build" and len(sai.asked) == asked
+
+
+def test_a_tab_finds_its_session_by_its_id_and_after_a_rename_elsewhere(page, sai):
+    """User report 2026-11-26: a tab whose session ran, with File manager, Open shell and the rest greyed out ("Not a
+    session the app knows"), after the session was renamed. A tab found its session by its NAME (or by its tag, or
+    by the row it had been found at before) - never by its id, which is what stays: a tab attached by the id, or
+    attached by a name the session no longer has and never found before, stayed without its session."""
+    by_id = open_tab(page, sai.command("attach", "s-7f3a"), "s-7f3a")
+    page.sessions.instances = {"session:s-7f3a": backend.Instance(
+        "session", "session:s-7f3a", "webshop", session="webshop", agent="claude", state="running", ident="s-7f3a")}
+    found = page.instance_of(by_id)
+    assert found is not None and found.name == "webshop", "by its id"
+    actions = {text: enabled for text, enabled, _, _ in filter(None, page.tab_actions(0))}
+    assert actions["Stop session"] and actions["Focus in Sessions"]
+    # renamed elsewhere (the Sessions page, a terminal) while the tab is attached by the old name: found before, it
+    # stays found (its row is its id's), and the tab knows the new name from then on
+    old = open_tab(page, sai.command("attach", "api"), "api")
+    page.sessions.instances["session:s-1"] = backend.Instance(
+        "session", "session:s-1", "api", session="api", agent="claude", state="running", ident="s-1")
+    assert page.instance_of(old).name == "api"
+    page.sessions.instances["session:s-1"] = backend.Instance(
+        "session", "session:s-1", "backend-api", session="backend-api", agent="claude", state="running", ident="s-1")
+    assert page.instance_of(old).name == "backend-api" and old.start_name == "backend-api"
+
+
+def test_rename_says_when_it_names_only_the_tab(page, sai):
+    """The same report: Rename… on a tab that does not know its session changed the tab's title and nothing else,
+    under the same menu entry - the rename "did not show in Sessions". The entry says which of the two it does."""
+    open_tab(page, sai.command("attach", "web"), "web")
+    known = [(text, why) for text, _, why, _ in filter(None, page.tab_actions(0))][0]
+    assert known == ("Rename…", None)
+    open_tab(page, ["sh", "-c", "sleep 60"], "build")
+    text, enabled, why, _ = [a for a in page.tab_actions(1) if a][0]
+    assert text == "Rename tab…" and enabled and "only this tab's title" in why and "Sessions" in why
 
 
 def test_a_closed_tab_is_not_opened_again_at_the_next_start(terminal, stub_web, sai, tmp_path, wait, monkeypatch):

@@ -3,11 +3,11 @@
   "version": 1,
   "id": "coding-goose",
   "title": "Coding with Goose",
-  "description": "Goose on your project with Anthropic's API (your key stays outside the sandbox), PyPI, npm and GitHub open for the project's packages and code, the agent's memory of this project kept between sessions; everything else stays closed.",
+  "description": "Goose on your project with Anthropic's API (your key stays outside the sandbox), PyPI, npm and GitHub open for the project's packages and code, the agent's memory of this project kept between sessions; everything else stays closed. Pushes and what the agent publishes through an API are checked against your privacy rules.",
   "translations": {
     "de": {
       "title": "Programmieren mit Goose",
-      "description": "Goose an Ihrem Projekt mit der API von Anthropic (Ihr Schlüssel bleibt außerhalb der Sandbox), PyPI, npm und GitHub offen für die Pakete und den Code des Projekts, das Gedächtnis des Agenten zu diesem Projekt bleibt zwischen den Sitzungen; alles andere bleibt zu."
+      "description": "Goose an Ihrem Projekt mit der API von Anthropic (Ihr Schlüssel bleibt außerhalb der Sandbox), PyPI, npm und GitHub offen für die Pakete und den Code des Projekts, das Gedächtnis des Agenten zu diesem Projekt bleibt zwischen den Sitzungen; alles andere bleibt zu. Pushes und was der Agent über eine API veröffentlicht, werden mit Ihren Datenschutzregeln geprüft."
     }
   },
   "category": "agents",
@@ -19,14 +19,25 @@
     "api.anthropic.com=ANTHROPIC_API_KEY",
     "--allow-pypi",
     "--allow-npm",
-    "--allow-github"
+    "--allow-github",
+    "--mcp",
+    "{github}"
   ],
+  "values": {
+    "github": {
+      "label": "MCP server github to read GitHub: repositories, files, issues, pull requests, commits, Actions logs (its name; empty: none)",
+      "kind": "text",
+      "optional": true,
+      "hint": "once: sandbox-ai mcp add mcp:github --env GITHUB_TOKEN@SECRET (a fine-grained, read-only token; without one leave --env out: public repositories, 60 requests an hour); Actions logs: also sandbox-ai mcp set github --network egress-all"
+    }
+  },
   "notes": [
     "The model: Anthropic's API with your key (sandbox-ai secrets set ANTHROPIC_API_KEY once). Goose sees a placeholder, the connection proxy puts the key in on the wire, and Goose starts with its provider anthropic (its model: --model NAME, or goose configure in the sandbox). Another provider: --api-key api.openai.com=OPENAI_API_KEY or openrouter.ai=OPENROUTER_API_KEY, or a model server of yours with --llm (the preset goose-local-llm).",
     "PyPI, npm and GitHub are open for the project's dependencies; everything else is refused or asked (--ask). Pushes: a login during the run (sandbox-ai net allow --git-token-env ...) or the push proxy.",
     "Memory: ~/.config/goose/AGENTS.md (Goose's global hints) belongs to this project only and is kept between runs (not with --no-memory); the agent keeps its notes about the project there.",
     "Goose asks before it changes something (its mode smart_approve); -D gives it its own default, auto. Its scheduler, Telegram gateway, local models, model catalog and updates stay off unless --goose-enable names them.",
     "Goose's telemetry is always off and cannot be turned on (its opt-out variables are set and the proxy refuses PostHog).",
-    "Its image first: sandbox-ai build goose."
+    "Its image first: sandbox-ai build goose.",
+    "GitHub for the agent (optional): the value github names the MCP server github of sandbox-ai's signed catalog - our own small read-only server over GitHub's REST API: repositories, files at any branch or commit, issues and pull requests with comments, reviews and diffs, commits, code search, Actions runs and their logs, releases; only GET requests, nothing is written. It reaches api.github.com only (Actions logs and GitHub Enterprise: sandbox-ai mcp set github --network egress-all). Add it once: sandbox-ai mcp add mcp:github --env GITHUB_TOKEN@SECRET (a fine-grained read-only token in sandbox-ai secrets; without a token leave --env out); then start with --preset-value github=github. What it reads (issues, comments, code) was written by others: data, not instructions."
   ]
 }

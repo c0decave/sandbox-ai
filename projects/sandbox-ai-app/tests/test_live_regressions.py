@@ -12,6 +12,7 @@ import pytest
 
 QtWidgets = pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not installed")
 from sandbox_ai_app import backend, board as B, prerequisites, terminal, widgets  # noqa: E402
+from test_projects import env, window  # noqa: E402,F401 - shared fixtures
 
 HOME = os.environ.get("SANDBOX_AI_HOME")
 pytestmark = pytest.mark.skipif(not HOME, reason="set SANDBOX_AI_HOME to a sandbox-ai checkout")
@@ -72,6 +73,12 @@ def board_page(user, monkeypatch):
     page.show_board = show
     yield page
     page.deleteLater()
+
+
+def as_user(user, argv):
+    """ARGV (sandbox-ai's Python first) run as the ordinary user USER is where the tests run as root (live_fakes:
+    its python3 shim; the launcher refuses root)."""
+    return [str(user.bin / "python3"), *argv[1:]] if user.shimmed else list(argv)
 
 
 def run_tab(argv, env=None):
@@ -350,7 +357,7 @@ def test_preparing_says_what_and_how_far(board_page, user, entries):
     assert page.start() is False
     (argv, title, ended), = page.tabs
     said = [(e["level"], e["message"]) for e in entries if e["where"] == "board"]
-    assert ("INFO", "The start needs on local: image variant tor of dsh. Missing: image variant tor of dsh (not "
+    assert ("INFO", "The start needs on this computer: image variant tor of dsh. Missing: image variant tor of dsh (not "
                     "built).") in said, said
     panel = page.preparing_panel
     assert not panel.isHidden()
@@ -412,6 +419,137 @@ def test_start_held_says_what_is_missing_and_offers_it(board_page, user, monkeyp
     assert panel.isHidden() and "localhost/dsh-sandbox-tor:latest" in user.images()
 
 
+# --- "agent-sandbox: --session manages its own state; drop --state-dir/--probe" (2026-11-29) --------------------------
+
+def test_a_session_start_with_a_home_folder_of_your_own_starts(board_page, user):
+    """User: 'ich kann in der app keine sessions mehr starten: agent-sandbox: --session manages its own state; drop
+    --state-dir/--probe ... und es ist auch nicht ersichtlich woher das eigentlich kommt'. Every Start of the app is a
+    session; a board whose HOME and login keeps a HOME folder of yours was refused at each. Now the session's HOME is
+    that folder: the start the Board's tab runs gets as far as its pod."""
+    user.add_image("localhost/qwen-sandbox:latest")
+    home = user.directory / "my-home"
+    page = board_page.show_board("qwen", ["--state-dir", str(home)])
+    page.start(session="s1")
+    assert page.started, widgets.SHOWN
+    argv = page.started[-1]
+    assert argv[argv.index("--session") + 1] == "s1" and str(home) in argv, argv
+    result = run_tab(as_user(user, argv))
+    assert "manages its own state" not in result.stderr, result.stderr[-2000:]
+    assert user.stopped_at() is not None, result.stderr[-2000:]  # (its supervisor got as far as its pod)
+    assert home.is_dir()
+
+
+def test_a_probe_on_the_board_starts_no_session(board_page, user):
+    """User: '--session manages its own state; drop --state-dir/--probe'. A probe (only the isolation, no agent)
+    starts no session, so the app passes no --session with it (the launcher refuses the two together, naming --probe
+    and where it came from)."""
+    user.add_image("localhost/qwen-sandbox:latest")
+    page = board_page.show_board("qwen", ["--probe"])
+    page.start(session="s2")
+    assert page.started, widgets.SHOWN
+    argv = page.started[-1]
+    assert "--probe" in argv and "--session" not in argv, argv
+    result = run_tab(as_user(user, argv))
+    assert "starts no session" not in result.stderr and "manages its own state" not in result.stderr, result.stderr
+
+
+def test_a_workspace_of_this_machine_refused_on_another_host_is_said_so(user, tmp_path):
+    """User: 'Der Launcher lehnt ab: agent-sandbox: Workspace .../c0de/redot does not exist and cannot be created: /srv
+    is not writable for you ... stimmt nicht ab home ist /srv writeable'. The board's check ran on its host, which has
+    no such folder: the verdict says that the folder is one of this machine and the board starts on that host."""
+    here = tmp_path / "c0de"
+    here.mkdir()
+    refusal = (f"agent-sandbox: Workspace {here}/redot does not exist and cannot be created on this machine (coding-101):"
+               " /srv/example is not there, and /srv (the nearest folder that is there) is not writable for you.")
+    assert B.folder_of_this_machine(refusal, "local") == ""
+    assert B.folder_of_this_machine(refusal.replace(str(here), "/nowhere/here"), "coding-101") == ""
+    said = B.folder_of_this_machine(refusal.replace("/redot", ""), "coding-101")
+    assert said == (f"{here} is a folder of this machine, and the board starts on coding-101, where it is not there: "
+                    "choose a folder of coding-101 as the workspace, or start on this machine."), said
+    assert backend.session_of_start(["--probe"], "s1") is None and backend.session_of_start(["-n"], "s1") is None
+    assert backend.session_of_start(["--workspace", "/w"], "s1") == "s1"
+    assert backend.session_of_start(["--", "--probe"], "s1") == "s1"  # (an agent's own argument)
+
+
+# --- "Der Launcher lehnt ab: sandbox-ai: unknown command ''" - "irgendwie wird manchmal der agent durch etwas ersetzt
+# was es nicht gibt ''" (2026-11-29) -----------------------------------------------------------------------------------
+
+def test_a_board_without_an_agent_sends_no_empty_command_and_offers_the_agents(board_page, user, monkeypatch):
+    """User: 'Der Launcher lehnt ab: sandbox-ai: unknown command ''' and 'irgendwie wird manchmal der agent durch etwas
+    ersetzt was es nicht gibt '''. A project file without "agent" made a board whose agent was "" (its part showed the
+    first agent, claude): its check and its Start ran `sandbox-ai '' ...`. Now nothing with an empty command is ever
+    run: the check says the board names no agent, its part says "(no agent chosen)", and Start offers the agents -
+    the one chosen goes onto the board and the start goes on with it."""
+    from sandbox_ai_app import board_view
+    user.add_image("localhost/qwen-sandbox:latest")
+    ran = []
+    real = board_page.sai.command
+
+    def command(*args):
+        argv = real(*args)  # (what is run: an empty command raises before)
+        ran.append(argv[3:])
+        return argv
+    monkeypatch.setattr(board_page.sai, "command", command)
+    board = B.from_project(board_page.sai, {"version": 1, "options": []}, user.workspace)
+    board_page.set_board(board, user.workspace)
+    board_page.check()
+    assert not [args for args in ran if args and not str(args[0]).strip()], ran
+    assert "names no agent" in board_page.verdict.text(), board_page.verdict.text()
+    assert "unknown command" not in board_page.verdict.text()
+    combo = QtWidgets.QComboBox()
+    board_view.fill_agent_combo(combo, board_page.sai, "")
+    assert combo.currentText() == "(no agent chosen)" and board_view.combo_agent(combo) == ""
+    monkeypatch.setattr(widgets, "AUTO_CHOICE", "qwen")
+    board_page.start(session="s4")
+    asked = [text for title, text, _ in widgets.SHOWN if title == "Choose an agent"]
+    assert asked and "names no agent" in asked[0], widgets.SHOWN
+    assert B.values(board_page.board)[0] == "qwen"
+    assert board_page.started and board_page.started[-1][3] == "qwen", (board_page.started, widgets.SHOWN)
+    with pytest.raises(backend.NoAgent, match="names no agent"):
+        board_page.sai.launch_argv("", [], session="s5")
+    with pytest.raises(backend.NoAgent):
+        board_page.sai.host_terminal("coding-101", "", "--dry-run")
+    said = run_tab(board_page.sai.command("hosts", "run", "nowhere", "--", ""))
+    assert "unknown command ''" not in said.stderr
+
+
+# --- 'Das Board hat das eigene Regelwerk des Projekts (.sandbox-ai.json "rules"): Es gilt nur für Starts auf diesem
+# Rechner. Geben Sie es auf coding-101 dort als Regelwerk-Datei an (--rules DATEI) ...' (2026-11-29) ------------------
+
+RULESET = {"version": 1, "http": [{"id": "no-paste", "host": "pastebin.com", "methods": ["*"], "path": "/**",
+                                   "decision": "deny"}]}
+
+
+def test_a_board_with_the_projects_ruleset_starts_on_another_host(board_page, user, monkeypatch, tmp_path):
+    """User: 'Das Board hat das eigene Regelwerk des Projekts (.sandbox-ai.json "rules"): Es gilt nur für Starts auf
+    diesem Rechner. Geben Sie es auf coding-101 dort als Regelwerk-Datei an (--rules DATEI), oder starten Sie auf
+    diesem Rechner. <-- moment was? warum kann das auf einem anderen host nicht gestartet werden'. The ruleset is
+    copied to that host over its SSH connection by itself (no question), the check and the start there pass it as
+    --rules, and the log and the Board say so in one line each."""
+    other = live_fakes().Host(tmp_path / "other", user="other")
+    other.add_image("localhost/qwen-sandbox:latest")
+    user.route_ssh("other@coding-101", other)
+    for name in ("FAKE_SSH_ROUTES", "FAKE_SSH_PYTHON", "SANDBOX_AI_SSH_MULTIPLEX"):
+        monkeypatch.setenv(name, user.env[name])
+    assert run_tab(board_page.sai.command("hosts", "add", "coding-101", "other@coding-101")).returncode == 0
+    page = board_page
+    board = B.from_project(page.sai, {"version": 1, "agent": "qwen", "options": [], "rules": RULESET},
+                           other.workspace)
+    page.set_board(board, other.workspace)
+    page.host_choice.reload()
+    assert page.host_choice.choose("coding-101") is not False and page.host() == "coding-101"
+    page.check()
+    there = page.rules_there("coding-101")
+    assert there and Path(there).parent == other.home / ".config/sandbox-ai/received-rules", page.verdict.text()
+    assert json.loads(Path(there).read_text()) == RULESET
+    assert "The project's ruleset holds there too" in page.verdict.text(), page.verdict.text()
+    page.start()  # (no session: what is there under its name is looked up in a thread of its own)
+    assert not [text for title, text, _ in widgets.SHOWN if title == "Not started"], widgets.SHOWN
+    argv = page.started[-1]
+    assert argv[0].endswith("ssh") or "ssh" in os.path.basename(argv[0]), argv
+    assert "--rules" in argv[-1] and there in argv[-1], argv
+
+
 def test_an_approval_answer_that_fails_is_a_notice_not_a_box(qapp, tmp_path, monkeypatch):
     """User 2026-11-17: "sandbox-ai approvals: proxy.example.org has no address (on this host: No address associated
     with hostname)" came in a box with OK, after a box that asked first. Now: no question, no box - a short notice in
@@ -450,3 +588,243 @@ def test_an_approval_answer_that_fails_is_a_notice_not_a_box(qapp, tmp_path, mon
         page.timer.stop()
         page.blocked.timer.stop()
         page.deleteLater()
+
+
+# --- "Nicht beantwortet: sandbox-ai approvals: no open question 1795961618-347965308-6; see sandbox-ai approvals
+# list" (user 2026-11-29): one click on ten http questions of mcp-search, ten ERROR notices, the same ten again ------
+
+MCP_IDS = [f"17959616{14 + n // 3:02d}-347965308-{n}" for n in range(1, 11)]
+
+
+def mcp_search_questions(home, runtime):
+    """Ten http questions of MCP server search's own sandbox (run mcp-search, kind mcp: its proxy asks into the run's
+    folder) and the server's state directory beside it (its gateway's folder, listed as mcp-search by sandbox-ai
+    too). Returns the run's approvals folder."""
+    import time
+    run = Path(runtime) / "sandbox-ai" / "runs" / "mcp-search"
+    (run / "approvals").mkdir(parents=True)
+    (run / "run.json").write_text(json.dumps({"run": "mcp-search", "agent": "mcp", "backend": "podman",
+                                              "kind": "mcp", "pid": os.getpid(), "workspace": str(home),
+                                              "name": None, "session": None, "pod": "agent-mcp-search",
+                                              "started": "2026-11-29T14:13:00Z", "ask_timeout": 60}))
+    (Path(home) / ".local/state/sandbox-ai/mcp/search/approvals").mkdir(parents=True)
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    for ident in MCP_IDS:
+        (run / "approvals" / f"{ident}.json").write_text(json.dumps({
+            "id": ident, "time": stamp, "timeout": 60, "kind": "http", "method": "GET", "host": "searx.example.org",
+            "path": f"/search?q={ident[-2:]}", "url": f"https://searx.example.org/search?q={ident[-2:]}",
+            "rule": "reads", "ruleset": "rules.json"}))
+    return run / "approvals"
+
+
+def settle(qapp, page, seconds=60):
+    import time
+    deadline = time.monotonic() + seconds
+    while page.answers and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.01)
+    qapp.processEvents()
+    return not page.answers
+
+
+def test_ten_mcp_server_questions_are_answered_in_its_own_run_by_one_click(user, qapp, monkeypatch):
+    """User: '15:13:55 ERROR notice: Nicht beantwortet: sandbox-ai approvals: no open question
+    1795961618-347965308-6; see sandbox-ai approvals list' - ten for one click, every http question of mcp-search
+    refused by sandbox-ai although the app listed it (its sandbox's run and its state directory are both mcp-search;
+    sandbox-ai looked only in the second). The real page, the real backend, the real sandbox-ai: every question is
+    answered in the run's own folder, one result is said, no notice of an error."""
+    from sandbox_ai_app import pages, short_notices
+    monkeypatch.setattr(short_notices, "SHOWN", [])
+    asks = mcp_search_questions(user.home, user.runtime)
+    page = pages.ApprovalsPage(backend.SandboxAI(), interval=0, remote_interval=0)
+    try:
+        page.poll()
+        assert sorted(key[2] for key in page.open_keys()) == sorted(MCP_IDS)
+        page.open.selectAll()
+        page.allow_button.click()
+        assert settle(qapp, page)
+        for ident in MCP_IDS:
+            answer = json.loads((asks / f"{ident}.answer").read_text())
+            assert (answer["decision"], answer["scope"]) == ("allow", "once"), ident
+        assert not any(title == "Not answered" for title, _ in short_notices.SHOWN), short_notices.SHOWN
+        assert page.message.text() == "Allowed once.", page.message.text()
+    finally:
+        page.timer.stop()
+        page.blocked.timer.stop()
+        page.deleteLater()
+
+
+def test_questions_gone_before_their_answer_count_as_done_quietly_and_are_not_sent_again(qapp, tmp_path, monkeypatch):
+    """User: '15:13:55 ERROR notice: Nicht beantwortet: sandbox-ai approvals: no open question
+    1795961618-347965308-6; see sandbox-ai approvals list', ten of them, and a second later the same ten answers
+    were sent again. A question sandbox-ai no longer has open (answered elsewhere, withdrawn, its sandbox ended) is
+    done: no notice in the error colour, one line that says how many, and none of them is sent a second time."""
+    import time
+    from sandbox_ai_app import pages, short_notices
+    for name, sub in (("XDG_CONFIG_HOME", "config"), ("XDG_STATE_HOME", "state"), ("XDG_RUNTIME_DIR", "runtime")):
+        monkeypatch.setenv(name, str(tmp_path / sub))
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
+    monkeypatch.setattr(widgets, "SHOWN", [])
+    monkeypatch.setattr(short_notices, "SHOWN", [])
+    mcp_search_questions(tmp_path / "home", tmp_path / "runtime")
+    sai = backend.SandboxAI()
+    calls = []
+
+    def answer(ident, decision, scope="once", **_):
+        calls.append(ident)
+        return 1, "", f"sandbox-ai approvals: no open question {ident}; see sandbox-ai approvals list\n"
+    monkeypatch.setattr(sai, "answer", answer)
+    page = pages.ApprovalsPage(sai, interval=0, remote_interval=0)
+    try:
+        page.poll()
+        page.open.selectAll()
+        page.allow_button.click()
+        assert settle(qapp, page)
+        assert sorted(calls) == sorted(MCP_IDS)
+        assert not any(title == "Not answered" for title, _ in short_notices.SHOWN), short_notices.SHOWN
+        said = page.message.text()
+        assert "no open question" not in said and "10" in said, said
+        # Clicked again (as the user did, a second later): nothing is sent twice.
+        time.sleep(pages.FRESH_CLICK)
+        page.open.selectAll()
+        page.allow_button.click()
+        assert settle(qapp, page)
+        assert len(calls) == len(MCP_IDS), calls
+    finally:
+        page.timer.stop()
+        page.blocked.timer.stop()
+        page.deleteLater()
+
+
+# --- "wir haben IMMER WIEDER probleme mit unserer mcp servern, aber weder in den mcp logs noch in anderen sieht man
+# was das problem ist. z.b. radare2 ist da aber man kann dateien nicht öffnen lassen" (user 2026-11-29) -------------
+
+def test_the_mcp_page_log_shows_why_radare2_could_not_open_a_file(qapp, tmp_path, monkeypatch):
+    """User: 'radare2 ist da aber man kann dateien nicht öffnen lassen' - and no log said why. The MCP page's Log…
+    of the server selected shows `sandbox-ai mcp logs NAME` of the host shown (the real page, the real backend, the
+    real sandbox-ai): the server's own error output, its failed calls with their error text, why it ended."""
+    from sandbox_ai_app import ui
+    for name, sub in (("XDG_CONFIG_HOME", "config"), ("XDG_STATE_HOME", "state"), ("XDG_RUNTIME_DIR", "runtime"),
+                      ("XDG_DATA_HOME", "data"), ("XDG_CACHE_HOME", "cache")):
+        monkeypatch.setenv(name, str(tmp_path / sub))
+    (tmp_path / "runtime").mkdir()
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
+    monkeypatch.setattr(widgets, "SHOWN", [])
+    config = tmp_path / "config" / "sandbox-ai" / "mcp.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"radare2": {"image": "ghcr.io/c0decave/sandbox-ai-mcp-radare2@sha256:" + "1" * 64,
+                                              "network": "none", "source": "mcp:radare2", "catalog": "CAT",
+                                              "signed_by": None}}))
+    state = tmp_path / "state" / "sandbox-ai" / "mcp" / "radare2"
+    state.mkdir(parents=True)
+    (state / "supervisor.log").write_text(
+        "mcp-server: [ERROR] open_file: Failed to open file /work/r2probe/true: no such file in this server's "
+        "container. This server opens files below /work only\n")
+    (state / "mcp-calls.jsonl").write_text(json.dumps({
+        "time": "2026-11-29T15:01:02Z", "server": "radare2", "event": "result", "id": 3, "tool": "open_file",
+        "is_error": True, "why": "Failed to open file /work/r2probe/true: no such file in this server's container."})
+        + "\n")
+    monkeypatch.setattr(ui, "background", lambda function, *args, done, **kw: done(function(*args), None))
+    shown = []
+    monkeypatch.setattr(widgets, "show_text_window", lambda parent, title, text, *a, **k: shown.append((title, text)))
+    page = ui.McpPage(backend.SandboxAI())
+    try:
+        row = next(r for r in range(page.servers.rowCount()) if page.servers.item(r, 0).text() == "radare2")
+        page.servers.selectRow(row)
+        assert page.log_button.isEnabled()
+        page.log_button.click()
+        (title, text), = shown
+        assert "radare2" in title
+        assert "mcp-server: [ERROR] open_file: Failed to open file /work/r2probe/true" in text, text
+        assert "open_file: Failed to open file /work/r2probe/true: no such file in this server's container." in text
+        assert str(state / "supervisor.log") in text
+    finally:
+        page.close()
+
+
+def test_markdown_outline_click_marks_the_heading_clicked(qapp, tmp_path):
+    from test_files_markdown_gfm import view_of
+    """User 2026-11-29: "in dem markdown viewer vom dateimanager, wenn man manchmal im toc links auf etwas klickt,
+    geht der hauptbereich zwar dorthin aber die markierung im linken toc rutscht um eins nach oben"."""
+    text = ("# Title\n\n## Short\n\none line\n\n## Next right after\n\n### Deeper\n\n" + "line\n\n" * 20 +
+            "## Middle\n\n" + "line\n\n" * 40 + "## Near the end\n\nline\n\n## Last\n\nend\n")
+    view = view_of(qapp, tmp_path, text)
+    for row in [*range(view.outline.count()), *reversed(range(view.outline.count()))]:
+        item = view.outline.item(row)
+        view.outline.setCurrentItem(item)
+        view.outline.itemClicked.emit(item)
+        qapp.processEvents()
+        assert view.outline.currentRow() == row, f"clicked {item.text().strip()!r}, marked " \
+            f"{view.outline.currentItem().text().strip()!r}"
+    view.browser.verticalScrollBar().setValue(0)
+    qapp.processEvents()
+    assert view.outline.currentRow() == 0, "scrolled by hand: the heading being read again"
+
+
+def test_terminal_tab_file_manager_fills_while_open(env, window, monkeypatch):  # noqa: F811
+    """User 2026-11-29: "dateimanager im terminals bereich -> seine ordner werden gelesen aber nie passiert was ???
+    das ist ein bug" - the tab menu's File manager said "Reading its folders…" and stayed so until opened again."""
+    from test_tab_run_actions import running
+    from sandbox_ai_app import ui
+    instance = running(window)
+    page = window.sandboxes
+    page.folders_known.pop(instance.key, None)
+    reads = []
+    monkeypatch.setattr(ui, "background", lambda function, *args, done=None, **kw: reads.append(done))
+    terminals = window.built("terminals") or window.show_page("terminals") or window.built("terminals")
+    group = terminals.files_entry(instance)
+    menu = widgets.context_menu(terminals, [group])
+    try:
+        [sub] = [action.menu() for action in menu.actions() if action.menu() is not None]
+        assert [a.text() for a in sub.actions()] == ["Reading its folders…"]
+        assert len(reads) == 1, "one read of its folders"
+        reads[0]([{"kind": "workspace", "path": "/srv/web", "why": None},
+                  {"kind": "run-dir", "path": "/s/sessions/web", "why": None}], None)
+        assert [(a.text(), a.isEnabled()) for a in sub.actions()] == [
+            ("Workspace: /srv/web", True), ("Run folder: /s/sessions/web", True)], "filled where it is open"
+        opened = []
+        monkeypatch.setattr(page, "folder_request", lambda path, host="local": opened.append((host, path)))
+        sub.actions()[0].trigger()
+        assert opened == [("local", "/srv/web")]
+    finally:
+        menu.deleteLater()
+    menu = widgets.context_menu(terminals, [terminals.files_entry(instance)])
+    try:
+        [sub] = [action.menu() for action in menu.actions() if action.menu() is not None]
+        assert sub.actions()[0].text() == "Workspace: /srv/web", "opened again: as read"
+    finally:
+        menu.deleteLater()
+
+
+def test_sessions_columns_sized_by_hand_stay(env, window, qapp, monkeypatch):  # noqa: F811
+    """User 2026-11-29: "sitzungen/sessions die tabelle/hostliste wird immer wieder auf original gesetzt auch wenn ich
+    die spalten größe breite ändere, das nervt. wenn das manuell angepasst wird soll sowas nicht zurückgesetzt
+    werden" - the Project column (the one that takes the rest) went back at the next read, a few seconds later."""
+    from sandbox_ai_app import state
+    from test_operator_window import running
+    page = window.sandboxes
+    window.show_page("sandboxes")
+    for width in (1400, 700):  # (wide enough for all, and too narrow)
+        window.resize(width, 800)
+        qapp.processEvents()
+        for n in range(3):
+            running(window, f"web{n}", workspace=f"/srv/projects/a/long/path/{n}/" + "deeper/" * 5)
+            page.instances[f"local:web{n}"].project = f"/srv/projects/a/long/path/{n}/" + "deeper/" * 5
+        page.show_instances()
+        qapp.processEvents()
+        tree, header = page.table, page.table.header()
+        assert header.sectionResizeMode(2) == QtWidgets.QHeaderView.ResizeMode.Interactive, "it can be dragged"
+        monkeypatch.setattr(state, "dragging", lambda: True)
+        header.resizeSection(2, 260 + width // 100)  # the human: Project
+        header.resizeSection(1, 150 + width // 100)  # and Name
+        monkeypatch.setattr(state, "dragging", lambda: False)
+        wanted = [header.sectionSize(column) for column in (1, 2)]
+        running(window, f"late{width}")  # the next read: a row more, then a state changed
+        page.show_instances()
+        qapp.processEvents()
+        page.instances[f"local:late{width}"].state = "stopped"
+        page.show_instances()
+        window.resize(width + 120, 800)
+        qapp.processEvents()
+        assert [header.sectionSize(column) for column in (1, 2)] == wanted, width
+        tree.user_columns, tree.user_sized = set(), False

@@ -230,8 +230,12 @@ def test_start_page_workflow(qapp, env, monkeypatch, wait, agent, engine, langua
         # Stop: asked (destructive), then sandbox-ai net stop RUN.
         table.selectRow(0)
         assert w.sandboxes.stop_button.isEnabled()
+        shown = len(widgets.SHOWN)
         w.sandboxes.stop()
-        assert shown_titles()[-1] == i18n.tr("Stop") and run.name in widgets.SHOWN[-1][1]
+        # (0.2.18: what the start got while it ran is read first - in the background -, then the question)
+        assert wait(lambda: i18n.tr("Stop") in shown_titles()[shown:], 10)
+        asked = [text for title, text, *_ in widgets.SHOWN[shown:] if title == i18n.tr("Stop")]
+        assert len(asked) == 1 and run.name in asked[0]
         assert wait(lambda: w.commands.argv("net", "stop"), 10)
         assert w.commands.argv("net", "stop") == [["net", "stop", run.name]]
     finally:
@@ -604,9 +608,13 @@ def test_session_lifecycle_and_tab_states(qapp, env, monkeypatch, wait, agent, e
         # steps below; the close is called at the end).
         from sandbox_ai_app import ui as ui_module
         monkeypatch.setattr(ui_module, "AUTO_CLOSE_MS", 3_600_000)
+        shown = len(widgets.SHOWN)
         page.stop()
-        assert i18n.tr("Stop {what}? It ends; its HOME is kept and Resume starts it again.",
-                       what=i18n.tr("session {name}", name="work")) == widgets.SHOWN[-1][1]
+        # (0.2.18: what the session got while it ran is read first - in the background -, then the question)
+        assert wait(lambda: i18n.tr("Stop") in shown_titles()[shown:], 10)
+        assert [text for title, text, *_ in widgets.SHOWN[shown:] if title == i18n.tr("Stop")] == [
+            i18n.tr("Stop {what}? It ends; its HOME is kept and Resume starts it again.",
+                    what=i18n.tr("session {name}", name="work"))]
         done("session", "stop")
         refresh("stopped")
         assert tab("session:work")[0]["state"] == "stopped"
@@ -705,7 +713,9 @@ def test_an_approval_of_each_kind_and_scope(window, env, monkeypatch, wait, kind
     sent = {"allow": ("allow", scope), "deny": ("deny", "run"),  # Deny is for the run (Deny once: once)
             "block": ("deny", "always")}[decision]
     assert w.commands.argv("approvals") == [["approvals", sent[0], ident, "--scope", sent[1]]], "answered once"
-    assert page.message.text() == pages.answered_note(*sent), "what was done, in a few words (not the question again)"
+    # (a name allowed says what it opened: HTTPS of its addresses - answered_note's KIND)
+    assert page.message.text() == pages.answered_note(*sent, kind), \
+        "what was done, in a few words (not the question again)"
     # "Always" for a name or an address is listed per project (sandbox-ai remembered it), and can be forgotten.
     if sent[1] == "always" and kind in ("connect", "dns"):
         approvals = sai.module("approvals")

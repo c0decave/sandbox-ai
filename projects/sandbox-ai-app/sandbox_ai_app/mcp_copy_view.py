@@ -47,6 +47,12 @@ def alive(widget):
 
 
 def where(host):
+    """HOST by name, for a text said of another host (this machine's texts are whole texts of their own)."""
+    return printable(host)
+
+
+def label(host):
+    """HOST as a chooser or a line names it: "this machine" or its name (in brackets or as a subject only)."""
     return tr("this machine") if host == LOCAL else printable(host)
 
 
@@ -72,14 +78,18 @@ def plan_lines(result):
                 # (a folder default of the source - the start's workspace, a folder of the server's own - is that
                 # default there: said in words, never as the definition's marker)
                 there = where(str(result.get("to") or ""))
+                here = str(result.get("to") or "") == LOCAL
                 kept = path.get("kind") == "mount" and not path.get("dropped") and path.get("to") in FOLDER_DEFAULTS
                 lines.append("  " + tr("folder {path}: {state}", path=tr("the start's workspace")
                                        if path.get("path") == WORKSPACE_MARKER else printable(str(path.get("path"))),
                                        state=(
-                    tr("the default folder on {host}", host=there) if default else
-                    tr("the workspace of the start that uses it on {host}", host=there)
+                    (tr("the default folder on this machine") if here else
+                     tr("the default folder on {host}", host=there)) if default else
+                    (tr("the workspace of the start that uses it on this machine") if here else
+                     tr("the workspace of the start that uses it on {host}", host=there))
                     if kept and path.get("to") == WORKSPACE_MARKER else
-                    tr("a folder of its own on {host}, new and empty", host=there) if kept else
+                    (tr("a folder of its own on this machine, new and empty") if here else
+                     tr("a folder of its own on {host}, new and empty", host=there)) if kept else
                     tr("left out") if path.get("dropped") else printable(str(path["to"])) if path.get("to") else
                     tr("not resolved"))))
         secrets = plan.get("secrets") if isinstance(plan.get("secrets"), dict) else {}
@@ -128,28 +138,40 @@ class McpCopyDialog(QDialog):
         if self.server:
             host, name = self.server
             self.setWindowTitle(tr("Copy {name} to another host", name=printable(name)))
-            form.addRow(explanation(tr("The MCP server {name} of {host}, copied to another host: a catalog server is "
+            form.addRow(explanation(tr("The MCP server {name} of this machine, copied to another host: a catalog "
+                                       "server is added there from its catalog (its signature checked there), a "
+                                       "server of your own is checked there as mcp.json is. Secrets travel by name "
+                                       "only; a folder of this machine is never mounted there unasked.",
+                                       name=printable(name)) if host == LOCAL else
+                                    tr("The MCP server {name} of {host}, copied to another host: a catalog server is "
                                        "added there from its catalog (its signature checked there), a server of your "
                                        "own is checked there as mcp.json is. Secrets travel by name only; a folder of "
                                        "{host} is never mounted there unasked.", name=printable(name),
                                        host=where(host))))
-            self.source.addItem(f"{printable(name)} ({where(host)})", self.server)
+            self.source.addItem(f"{printable(name)} ({label(host)})", self.server)
             self.source.setEnabled(False)
             form.addRow(tr("MCP server"), self.source)
             self.target_choice = QComboBox()
             self.target_choice.setAccessibleName(tr("To host"))
             for other in [LOCAL, *sai.remote_hosts()]:
                 if other != host:
-                    self.target_choice.addItem(where(other), other)
+                    self.target_choice.addItem(label(other), other)
             if not self.target_choice.count():
                 self.target_choice.addItem(tr("No other host: add one on the Hosts page."), None)
                 self.target_choice.setEnabled(False)
             form.addRow(tr("To host"), self.target_choice)
         else:
-            self.setWindowTitle(tr("MCP server from another host for {start} on {host}", start=printable(start),
-                                   host=where(target)) if start else
+            here = target == LOCAL
+            self.setWindowTitle((tr("MCP server from another host for {start} on this machine", start=printable(start))
+                                 if here else tr("MCP server from another host for {start} on {host}",
+                                                 start=printable(start), host=where(target))) if start else
+                                tr("MCP server from another host to this machine") if here else
                                 tr("MCP server from another host to {host}", host=where(target)))
-            form.addRow(explanation(tr("A server of your own of another host, copied to {host}: a catalog server is "
+            form.addRow(explanation(tr("A server of your own of another host, copied to this machine: a catalog "
+                                       "server is added there from its catalog (its signature checked there), a "
+                                       "server of your own is checked there as mcp.json is. Secrets travel by name "
+                                       "only; a folder of the other host is never mounted there unasked.") if here else
+                                    tr("A server of your own of another host, copied to {host}: a catalog server is "
                                        "added there from its catalog (its signature checked there), a server of your "
                                        "own is checked there as mcp.json is. Secrets travel by name only; a folder of "
                                        "the other host is never mounted there unasked.", host=where(target))))
@@ -187,12 +209,13 @@ class McpCopyDialog(QDialog):
         self.plan = widgets.MessageText()
         self.plan.setAccessibleName(tr("What is copied"))
         self.plan.setPlaceholderText(tr("Check says what is copied, what changes, and what {host} cannot take as it "
-                                        "is.", host=where(target)) if target else
+                                        "is.", host=label(target)) if target else
                                      tr("Check says what is copied, what changes, and what the host chosen cannot "
                                         "take as it is."))
         form.addRow(self.plan)
         self.check_button = QPushButton(tr("Check"))
-        self.check_button.setToolTip(tr("sandbox-ai mcp copy --dry-run: nothing is copied"))
+        self.check_button.setToolTip(tr("Check what the copy would do; nothing is copied (sandbox-ai mcp copy "
+                                        "--dry-run)"))
         self.check_button.clicked.connect(lambda _=False: self.check())
         buttons = self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok |
                                                   QDialogButtonBox.StandardButton.Cancel)
@@ -234,10 +257,10 @@ class McpCopyDialog(QDialog):
         unread = []
         for host, servers, problem in (rows or []) if error is None else []:
             if problem:
-                unread.append(f"{where(host)}: {printable_text(problem)[:200]}")
+                unread.append(f"{label(host)}: {printable_text(problem)[:200]}")
             for server in servers:
                 kind = server.get("catalog") or server.get("kind") or ""
-                self.source.addItem(f"{printable(server['name'])} ({where(host)})" + (f" - {printable(kind)}"
+                self.source.addItem(f"{printable(server['name'])} ({label(host)})" + (f" - {printable(kind)}"
                                                                                       if kind else ""),
                                     (host, server["name"]))
         if error is not None:
@@ -355,13 +378,19 @@ class McpCopyDialog(QDialog):
                     continue
                 field = PathField()
                 field.set_host(self.target)  # … lists the target's folders (remote_chooser over SSH)
-                field.edit.setPlaceholderText(tr("a folder of {host} (the same path keeps it)", host=where(self.target)))
+                field.edit.setPlaceholderText(tr("a folder on this machine (empty: the same path)")
+                                              if self.target == LOCAL else
+                                              tr("a folder on {host} (empty: the same path)", host=where(self.target)))
                 default = path.get("kind") == "mount" and path.get("to") in FOLDER_DEFAULTS
                 if path.get("to") and not path.get("dropped") and not default:
                     field.set_value(path["to"])
                 if path.get("kind") == "mount":  # (sandbox-ai mcp copy --drop-path: its default folder there)
                     leave = QCheckBox(tr("its default folder there"))
                     leave.setToolTip(safe_tooltip(tr(
+                        "{path} is a folder of the other host, which means nothing on this machine: the server gets "
+                        "its default folder there instead (/work: the workspace of the start that uses it; any other: "
+                        "a folder of its own made there, new and empty)", path=printable(old))
+                        if self.target == LOCAL else tr(
                         "{path} is a folder of the other host, which means nothing on {host}: the server gets its "
                         "default folder there instead (/work: the workspace of the start that uses it; any other: a "
                         "folder of its own made there, new and empty)", path=printable(old), host=where(self.target))))
@@ -373,13 +402,17 @@ class McpCopyDialog(QDialog):
                 row.addWidget(leave)
                 holder = QWidget()
                 holder.setLayout(row)
-                label = tr("{target} in the container (on {host}: {path})", target=printable(str(path.get("target"))),
-                           host=where(source), path=printable(old)) if path.get("kind") == "mount" else \
-                    tr("{path} (on {host})", path=printable(old), host=where(source))
-                field.setToolTip(safe_tooltip(tr("A folder of {host}; the other host's {path} is never mounted there "
+                # (not "label": that is this module's function, which the lines below call)
+                row_label = tr("{target} in the container (on {host}: {path})", host=label(source),
+                               target=printable(str(path.get("target"))), path=printable(old)) \
+                    if path.get("kind") == "mount" else tr("{path} (on {host})", path=printable(old), host=label(source))
+                field.setToolTip(safe_tooltip(tr("A folder of this machine; the other host's {path} is never mounted "
+                                                 "there unasked (you decide: a folder you name is mounted, with the "
+                                                 "usual warnings)", path=printable(old)) if self.target == LOCAL else
+                                              tr("A folder of {host}; the other host's {path} is never mounted there "
                                                  "unasked (you decide: a folder you name is mounted, with the usual "
                                                  "warnings)", host=where(self.target), path=printable(old))))
-                self.folders.addRow(label, holder)
+                self.folders.addRow(row_label, holder)
                 self.folder_fields[old] = (field, leave)
                 field.changed.connect(self.changed)
                 leave.toggled.connect(lambda _=False: self.changed())
@@ -392,8 +425,12 @@ class McpCopyDialog(QDialog):
         missing = sorted({str(name) for plan in result.get("servers") or [] if isinstance(plan, dict)
                           for name in ((plan.get("secrets") or {}).get("missing") or [])})
         for name in missing:
-            button = QPushButton(tr("Keep {name} on {host}…", name=printable(name), host=where(self.target)))
-            button.setToolTip(safe_tooltip(tr("Its value is typed here and kept on {host} only (sandbox-ai secrets "
+            here = self.target == LOCAL
+            button = QPushButton(tr("Keep {name} on this machine…", name=printable(name)) if here else
+                                 tr("Keep {name} on {host}…", name=printable(name), host=where(self.target)))
+            button.setToolTip(safe_tooltip(tr("Its value is typed here and kept on this machine only (sandbox-ai "
+                                              "secrets set); the other host's value is never read") if here else
+                                           tr("Its value is typed here and kept on {host} only (sandbox-ai secrets "
                                               "set there); the other host's value is never read",
                                               host=where(self.target))))
             button.clicked.connect(lambda _=False, n=name: self.keep_secret(n))
@@ -403,14 +440,18 @@ class McpCopyDialog(QDialog):
     def keep_secret(self, name):
         """The secret NAME typed here and kept on the target (its value on standard input there), then checked
         again; one there already is replaced only when asked (secret-replace)."""
-        title = tr("Keep {name} on {host}", name=printable(name), host=where(self.target))
+        here = self.target == LOCAL
+        title = self.keep_title(name)
         # (the app's own dialog for a secret's value: never shown or logged, its text never read as rich text)
-        value = widgets.ask_secret_value(self, title, tr("The value of {name} (kept on {host} only):",
-                                                         name=printable(name), host=where(self.target)), tr("Keep"))
+        value = widgets.ask_secret_value(self, title, tr("The value of {name} (kept on this machine only):",
+                                                         name=printable(name)) if here else
+                                         tr("The value of {name} (kept on {host} only):", name=printable(name),
+                                            host=where(self.target)), tr("Keep"))
         if not value:
             return
         present = set(((self.check_result or {}).get("present_secrets") or []))
         if name in present and not ask_first(self, "secret-replace", title, tr(
+                "This machine has a secret {name} already: replace its value?", name=printable(name)) if here else tr(
                 "{host} has a secret {name} already: replace its value?", host=where(self.target),
                 name=printable(name)), tr("Replace")):
             return
@@ -418,11 +459,15 @@ class McpCopyDialog(QDialog):
         background(lambda: self.sai.set_secret(name, value, host=target), owner=self, work=True, timeout=120,
                    done=lambda result, error: alive(self) and self.secret_kept(name, result, error))
 
+    def keep_title(self, name):
+        return tr("Keep {name} on this machine", name=printable(name)) if self.target == LOCAL else \
+            tr("Keep {name} on {host}", name=printable(name), host=where(self.target))
+
     def secret_kept(self, name, result, error):
         status = result[0] if error is None and isinstance(result, tuple) else None
         if status != 0:
             reason = printable_text(error if error is not None else (result[2] or result[1]))[:600]
-            widgets.warn(self, tr("Keep {name} on {host}", name=printable(name), host=where(self.target)),
+            widgets.warn(self, self.keep_title(name),
                          tr("Not kept: {reason}", reason=reason), modal=False)
             return
         self.check()
@@ -443,8 +488,11 @@ class McpCopyDialog(QDialog):
 
 def copy_question(source, name, target, start, choices):
     """The question asked before the copy (mcp-copy)."""
-    text = tr("Copy the MCP server {name} from {source} to {host}?", name=printable(name), source=where(source),
-              host=where(target))
+    text = tr("Copy the MCP server {name} from this machine to {host}?", name=printable(name), host=where(target)) \
+        if source == LOCAL else tr("Copy the MCP server {name} from {source} to this machine?", name=printable(name),
+                                   source=where(source)) if target == LOCAL else \
+        tr("Copy the MCP server {name} from {source} to {host}?", name=printable(name), source=where(source),
+           host=where(target))
     if choices.get("as_name"):
         text += " " + tr("There it is called {name}.", name=printable(choices["as_name"]))
     text += " " + tr("It is defined there with the folders, variables and network the check showed.")

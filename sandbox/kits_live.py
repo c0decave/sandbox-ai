@@ -3,7 +3,7 @@
 
   sandbox-ai kits attach START (KIT | --skill DIR | --command FILE | --agent-file FILE) [--agent A] [--keep]
                                                        [--restart] [--json]
-  sandbox-ai kits detach START NAME [--kind KIND] [--restart] [--json]
+  sandbox-ai kits detach START NAME [--kind KIND] [--this-run | --whole-kit] [--restart] [--json]
   sandbox-ai kits restart-agent START [--json]
   sandbox-ai plugins attach START NAME@MARKETPLACE [--keep] [--restart] [--json]
   sandbox-ai plugins detach START NAME@MARKETPLACE [--restart] [--json]
@@ -17,7 +17,9 @@ the whole snapshot, nothing hidden or special copied): the sandbox sees it at on
 neither change nor remove it. A kit's hooks, memory and plugins are not given while it runs (hooks are part of the
 agent's managed configuration, set at its start, and run only once approved); --keep adds what was attached to the
 start's kits for its later starts (a kit as --kit KIT in its options; a single skill, subagent or command into the kit
-start-NAME of yours, which its options name).
+start-NAME of yours, which its options name). Taking ONE part of a kit kept so out of the sandbox asks (the user,
+2026-12-01): --this-run takes it out of this run only (the kit stays in the later starts, which give it again),
+--whole-kit takes the kit out of the later starts too; without either, `kits detach` refuses and names both.
 
 Plugins of the plugin store (sandbox-ai plugins): Claude Code's sandbox has the whole store mounted read-only, so a
 plugin installed into it now (the store's own install, in its own sandbox) is there at once; `plugins attach` then
@@ -209,14 +211,18 @@ def listing(start):
 
 # --- what is attached -------------------------------------------------------------------------------------------------
 
-def checker(entry):
+def checker(entry, record=None, notes=None):
     """CHECK(path, label) for the host files given to the start ENTRY: the launcher's kit check with the start's own
-    arguments (its workspaces and other folders the agent can change are refused, as a start refuses them), or without
-    them for a run without a kept start."""
+    arguments - those its run RECORD started with, its project file's as its start read it (mcp.start_arguments) -
+    (its workspaces and other folders the agent can change are refused, as a start refuses them), or without them for
+    a run without a kept start."""
     l = launcher()
     if entry.get("directory"):
         data = mcp().starts_module().module("sessions").load(entry["id"])
-        return l.kit_check(mcp().start_arguments(data))
+        a = mcp().start_arguments(data, run=record)
+        if getattr(a, "project_changed", None) and notes is not None:
+            notes.append(a.project_changed)
+        return l.kit_check(a)
     return l.kit_check()
 
 
@@ -280,6 +286,13 @@ class AtAStartOnly(ValueError):
         return ". ".join(parts) + "."
 
 
+def is_default_kit(kit):
+    """Whether KIT (as `kits attach START KIT` names it) is the default kit, which every start has and no --kit names:
+    "default", unless a kit of yours is called that (then it is that kit, as --kit default would read it)."""
+    k = kits()
+    return kit == "default" and not (k.kits_dir() / kit).is_dir()
+
+
 def wanted(agent, kit=None, skill=None, command=None, agent_file=None):
     """({kind: {name: (label, host path)}}, notes, label) of what is to be attached for AGENT."""
     k = kits()
@@ -287,8 +300,7 @@ def wanted(agent, kit=None, skill=None, command=None, agent_file=None):
     notes = []
     if kit is not None:
         # "default": the default kit (every start has it - what was added to it since the start, say)
-        path = k.default_home(agent) if kit == "default" and not (k.kits_dir() / kit).is_dir() \
-            else k.kit_path(kit, agent)
+        path = k.default_home(agent) if is_default_kit(kit) else k.kit_path(kit, agent)
         if not path.is_dir():
             error = ValueError(f"kit {printable(kit)} has nothing for {agent_title(agent)} (kits for it: "
                                f"{', '.join(k.available_kits(agent)) or 'none'})")
@@ -395,9 +407,19 @@ def advice(agent, kind, on_machine=False, restart_possible=True):
 # --- kits attach / detach --------------------------------------------------------------------------------------------
 
 def start_kit_name(entry):
-    """The kit of yours that keeps what was attached to the start ENTRY one by one (--keep): start-NAME."""
-    name = re.sub(r"[^A-Za-z0-9_.-]", "-", str(entry["name"]))[:64 - len(START_KIT_PREFIX)]
-    return START_KIT_PREFIX + name
+    """The kit of yours that keeps what was attached to the start ENTRY one by one (--keep): start-NAME. The start's
+    saved options name it once something was kept (keep_option), and the start may have been renamed since (also while
+    it runs): the kit they name is the one, else start-NAME of its name now (a rename made detach look for a kit of the
+    new name, find none and say the skill was out of the later starts while the old kit still gave it)."""
+    try:
+        options = list(mcp().starts_module().module("sessions").load(entry["id"])["options"])
+    except (OSError, ValueError, KeyError, TypeError):
+        options = []
+    named = [token for before, token in zip(options, options[1:]) if before in ("--kit", "-k")]
+    named += [token[len("--kit="):] for token in options if token.startswith("--kit=")]
+    own = START_KIT_PREFIX + re.sub(r"[^A-Za-z0-9_.-]", "-", str(entry["name"]))[:64 - len(START_KIT_PREFIX)]
+    named = [kit for kit in named if kit.startswith(START_KIT_PREFIX)]
+    return own if own in named or not named else named[0]
 
 
 def keep_option(entry, kit, add=True):
@@ -479,6 +501,26 @@ def lint():
     return module("lint")
 
 
+def linked(path):
+    """Where the kit entry PATH really is: an entry may be a symlink the user made (a skill in a Git checkout), which the
+    copy follows (kits.copy_tree) and the checker, that follows none, would take for neither a file nor a folder - the
+    one entry that comes from outside the kit was the one never checked (review r3 of 0.2.54)."""
+    try:
+        return kits().link_hops(path)[0]
+    except ValueError:  # (a loop: the copy skips it)
+        return path
+
+
+def is_builtin_entry(path):
+    """Whether the kit entry PATH is a file of a built-in kit (sandbox/builtin/kits/NAME/..., where `kits.kit_path`
+    found it): those are pinned by their kit.json hashes and reviewed (docs/skills-review.md), never put through the
+    hidden-text checker (the user 2026-12-01: bughunter has 166 findings, and `--kit` at a start never linted it).
+    Decided by where the files come from, not by the kit's name: a kit of the user's that shadows a built-in kit's
+    name is the user's folder, and an entry of it that is a link into the built-in kits is the user's entry too."""
+    root = Path(os.path.normpath(kits().BUILTIN_KITS))
+    return Path(os.path.normpath(path)).is_relative_to(root)
+
+
 def attach(start, kit=None, skill=None, command=None, agent_file=None, agent=None, keep=False, restart=False,
            out=print, allow_findings=False):
     """`sandbox-ai kits attach START (KIT | --skill DIR | --command FILE | --agent-file FILE)`: into the running
@@ -506,9 +548,13 @@ def attach(start, kit=None, skill=None, command=None, agent_file=None, agent=Non
             raise ValueError(only.text(shown)) from None
         return keep_for_a_start(entry, record, live, only, out)
     # What the agent would read at once: through the hidden-text checker first (as kits add-skill and host-import).
+    # A built-in kit's entries are not (pinned and reviewed, see is_builtin_entry); the output says so.
     findings = [dict(item, file=f"{kind}/{name}/{item['file']}" if item["file"] else f"{kind}/{name}")
                 for kind, items in entries.items() for name, (_, path) in items.items()
-                for item in lint().check_tree(path)]
+                if not is_builtin_entry(path) for item in lint().check_tree(linked(path))]
+    if any(is_builtin_entry(path) for items in entries.values() for _, path in items.values()):
+        notes.append(f"{label}: a built-in kit: pinned and reviewed (its kit.json hashes, "
+                     "docs/skills-review.md), so not put through the hidden-text check")
     if findings and not allow_findings:
         raise ValueError(lint().refusal(label, findings))
     if findings:
@@ -520,7 +566,7 @@ def attach(start, kit=None, skill=None, command=None, agent_file=None, agent=Non
         raise ValueError(f"{shown} has no read-only folder for {', '.join(missing)} (it was started without any kit "
                          f"for them): put it into a kit of the start and restart it (sandbox-ai resume {shown} --kit "
                          "KIT --restart)")
-    check = checker(entry)
+    check = checker(entry, record, notes)
     added = []
     with run_lock(record):
         state = read_state(record)
@@ -551,19 +597,32 @@ def attach(start, kit=None, skill=None, command=None, agent_file=None, agent=Non
                     if os.path.lexists(incoming / kind / name):
                         os.rename(incoming / kind / name, staging / kind / name)
                         added.append((kind, name))
+            if not added:
+                raise ValueError(f"nothing of {printable(label)} could be copied: " + "; ".join(
+                    printable(note) for note in notes[-3:]))
+            state["entries"] = [e for e in state["entries"] if (e["kind"], e["name"]) not in added] + [
+                {"kind": kind, "name": name, "from": label, "kit": kit, "kept": None} for kind, name in added]
+            write_state(record, state)
+        except OSError as exc:
+            # A move (or the state file) failed midway: what was moved already has no entry in the state, so kits
+            # detach could never take it out again ("comes from the kits of its start"). Out of the sandbox again
+            # (moved back into the incoming folder, which goes below): all or nothing (review r3 of 0.2.54).
+            for kind, name in reversed(added):
+                try:
+                    os.rename(staging / kind / name, incoming / kind / name)
+                except OSError:
+                    shutil.rmtree(staging / kind / name, ignore_errors=True)
+            raise ValueError(f"nothing of {printable(label)} was attached ({printable(exc)})") from exc
         finally:
             shutil.rmtree(incoming, ignore_errors=True)
-        if not added:
-            raise ValueError(f"nothing of {printable(label)} could be copied: " + "; ".join(
-                printable(note) for note in notes[-3:]))
-        state["entries"] = [e for e in state["entries"] if (e["kind"], e["name"]) not in added] + [
-            {"kind": kind, "name": name, "from": label, "kit": kit, "kept": None} for kind, name in added]
-        write_state(record, state)
     kept = None
     if keep:
         try:
             if kit is not None:
-                keep_option(entry, kit)
+                # The default kit is part of every start already: `--kit default` would name a kit that does not exist
+                # and fail each later start of it (found in the review r1 of 0.2.54).
+                if not is_default_kit(kit):
+                    keep_option(entry, kit)
                 kept = f"kit {kit}"
             else:
                 kept = f"kit {keep_entries(entry, run_agent, staging, added, out)}"
@@ -603,7 +662,8 @@ def keep_for_a_start(entry, record, live, only, out=print):
     the running sandbox, the kit into the start's options; recorded as attached (kind "hooks" for its hooks, else
     "kit"), so that kits detach takes it out of the later starts again. The result of attach."""
     shown, kit = printable(entry["name"]), only.kit
-    keep_option(entry, kit)
+    if not is_default_kit(kit):  # (the default kit is every start's: nothing to put into the options)
+        keep_option(entry, kit)
     kept = f"kit {kit}"
     kind = "hooks" if any(what == "hooks" for what, _ in only.brings) else "kit"
     with run_lock(record):
@@ -620,14 +680,30 @@ def keep_for_a_start(entry, record, live, only, out=print):
             "kept": kept, "reload": [reload], "restarted": False, "message": message}
 
 
-def detach(start, name, kind=None, restart=False, out=print):
-    """`sandbox-ai kits detach START NAME [--kind KIND]`: what `kits attach` gave the running START (an entry by its
-    name, or everything a kit NAME gave) out of its sandbox now; out of its later starts too where it was kept.
-    {"start", "run", "agent", "detached": [{"kind", "name"}], "kept_removed", "reload", "restarted", "message"}."""
+def of_a_kept_kit(entries, name):
+    """The entries of ENTRIES (the state's, the ones chosen by NAME) that are one part of a kit kept for the later starts
+    (--keep of `kits attach KIT`) and were chosen by their own name, not by the kit's: taking one out of the running
+    sandbox leaves the kit in the start's options, so it would be given again at the next start - the human decides
+    whether it is for this run only or the whole kit leaves the later starts (the user, 2026-12-01). The default kit is
+    every start's and has no option to take out: not asked."""
+    return [e for e in entries if e.get("kept") and e.get("kit") and e["kind"] in KINDS and e["name"] == name
+            and e.get("kit") != name and not is_default_kit(e["kit"])]
+
+
+def detach(start, name, kind=None, restart=False, out=print, this_run=False, whole_kit=False):
+    """`sandbox-ai kits detach START NAME [--kind KIND] [--this-run | --whole-kit]`: what `kits attach` gave the running
+    START (an entry by its name, or everything a kit NAME gave) out of its sandbox now; out of its later starts too where
+    it was kept. One part of a kit that is kept for the later starts is asked about: THIS_RUN (--this-run) takes it out
+    of this run only (the kit stays in the later starts, which give it again), WHOLE_KIT (--whole-kit) takes the kit out
+    of the later starts too; neither: refused, naming both. {"start", "run", "agent", "detached": [{"kind", "name"}],
+    "kept_removed", "kept_kits_left" (kits kept for the later starts that stay there: other parts of them are still
+    given, or this run only was meant), "reload", "restarted", "message"}."""
     entry, record, live = target(start)
     shown = printable(entry["name"])
     if kind is not None and kind not in KINDS:
         raise ValueError(f"--kind is one of {', '.join(KINDS)}")
+    if this_run and whole_kit:
+        raise ValueError("--this-run and --whole-kit are two answers: choose one")
     if restart and not live.get("restart"):
         raise ValueError(f"{shown} cannot start its agent again inside the sandbox (no detached tmux session)")
     staging = Path(live["staging"])
@@ -642,10 +718,23 @@ def detach(start, name, kind=None, restart=False, out=print):
                 raise ValueError(f"{shown}: the {there[0][:-1]} {printable(name)} comes from the kits of its start, "
                                  "not from kits attach: it stays while the sandbox runs (take it out of the kit for "
                                  "its later starts)")
-            raise ValueError(f"{shown}: nothing named {printable(name)} was attached to it")
+            # (what there is to take out, for the typed name: the Sessions page asks for it as free text)
+            left = ", ".join(printable(n) for n in dict.fromkeys(
+                [e["name"] for e in state["entries"]] + [p["plugin"] for p in state["plugins"]]))
+            raise ValueError(f"{shown}: nothing named {printable(name)} was attached to it"
+                             + (f" (attached: {left})" if left else " (nothing is attached to it)"))
         if len({e["kind"] for e in chosen if e["name"] == name}) > 1 and not any(e.get("kit") == name for e in chosen):
             raise ValueError(f"{shown}: {printable(name)} is a {' and a '.join(e['kind'][:-1] for e in chosen)}: "
                              "choose one with --kind")
+        parts = of_a_kept_kit(chosen, name)
+        if parts and not (this_run or whole_kit):
+            kits_kept = sorted({e["kit"] for e in parts})
+            raise ValueError(
+                f"{shown}: the {parts[0]['kind'][:-1]} {printable(name)} is part of the kit "
+                f"{', '.join(map(printable, kits_kept))}, which is kept for its later starts (--keep): taken out now it "
+                f"would come back at the next start. Say which: --this-run (only in this run: the kit stays in the "
+                f"later starts) or --whole-kit (the whole kit leaves the later starts too; its other parts stay in this "
+                f"run until it ends)")
         trash = Path(tempfile.mkdtemp(prefix=REMOVED, dir=staging))
         try:
             for item in chosen:
@@ -655,9 +744,22 @@ def detach(start, name, kind=None, restart=False, out=print):
         finally:
             shutil.rmtree(trash, ignore_errors=True)
         state["entries"] = [e for e in state["entries"] if e not in chosen]
+        if whole_kit:  # the kit leaves the later starts: what of it the sandbox still has is no longer "kept"
+            gone = {e["kit"] for e in parts}
+            for item in state["entries"]:
+                if item.get("kit") in gone:
+                    item["kept"] = None
         write_state(record, state)
     kept_removed = False
-    kept_kits = {e.get("kit") for e in chosen if e.get("kept") and e.get("kit")}
+    # A kit kept for the later starts leaves them only when none of it is given any more: taking one skill out of it
+    # must not drop the others, which the running sandbox still has (and whose state says "kept"). One part named on
+    # its own is the human's choice: --this-run keeps the kit in the later starts even if it was the last part given,
+    # --whole-kit takes the kit out of them at once.
+    still_given = {e.get("kit") for e in state["entries"] if e.get("kept") and e.get("kit")}
+    chosen_kits = {e.get("kit") for e in chosen if e.get("kept") and e.get("kit")}
+    by_part = {e["kit"] for e in parts}
+    kept_kits = ((chosen_kits - still_given) - by_part) | (by_part if whole_kit else set())
+    kept_kits_left = sorted((chosen_kits & still_given) | (by_part if this_run else set()))
     loose = [(e["kind"], e["name"]) for e in chosen if e.get("kept") and not e.get("kit")]
     try:
         for kit in kept_kits:
@@ -674,7 +776,7 @@ def detach(start, name, kind=None, restart=False, out=print):
         reloads.append({"kind": one, **how})
     result = {"start": entry["name"], "run": record.get("run"), "agent": agent,
               "detached": [{"kind": e["kind"], "name": e["name"]} for e in chosen], "kept_removed": kept_removed,
-              "reload": reloads, "restarted": False}
+              "kept_kits_left": kept_kits_left, "reload": reloads, "restarted": False}
     if restart:
         restart_agent(start, out=out, target_found=(entry, record, live))
         result["restarted"] = True
@@ -689,6 +791,13 @@ def detach(start, name, kind=None, restart=False, out=print):
                                 else " An agent that read it already may still name it until it reads its folders "
                                      "again" + (f" ({', '.join(i['command'] or 'a restart' for i in pending)})."
                                                 if pending else ".")))
+        if kept_kits_left and this_run:
+            result["message"] += (f" Only for this run: the kit {', '.join(map(printable, kept_kits_left))} stays in "
+                                  f"its later starts, which give it again (--whole-kit, or kits detach {shown} KIT, "
+                                  "takes the kit out of them).")
+        elif kept_kits_left:
+            result["message"] += (f" The kit {', '.join(map(printable, kept_kits_left))} stays in its later starts: "
+                                  f"other parts of it are still given (kits detach {shown} KIT takes it all out).")
     mcp().LOG.info("kits", f"detach {name} from {entry['name']}: {names}")
     out(result["message"])
     return result
@@ -822,20 +931,24 @@ def keep_plugin(entry, agent, plugin, add=True):
     known), the kit named in the start's options. The kit's name."""
     kitctl = module("kitctl")
     kit = start_kit_name(entry)
-    said = []
+    said, why = [], []
+    reason = lambda: (": " + " ".join(line.removeprefix("sandbox-ai kits: ") for line in why)[-600:]) if why else ""
     if add:
         if not (kits().kits_dir() / kit / agent).is_dir():
-            if kitctl.main(["new", kit, "--agent", agent], out=said.append) != 0:
-                raise ValueError(f"kit {kit} could not be made")
+            if kitctl.main(["new", kit, "--agent", agent], out=said.append, err=why.append) != 0:
+                raise ValueError(f"kit {kit} could not be made{reason()}")
         source = marketplace_source(plugin.split("@")[1])
         args = ["add-plugin", kit, plugin, "--agent", agent]
         if source is not None and plugin.split("@")[1] != kitctl.MARKETPLACE_NAME:
             args += ["--source", kitctl.source_value(source)]
-        if kitctl.main(args, out=said.append) != 0:
-            raise ValueError(f"{plugin} could not be put into kit {kit}")
+        if kitctl.main(args, out=said.append, err=why.append) != 0:
+            raise ValueError(f"{plugin} could not be put into kit {kit}{reason()}")
         keep_option(entry, kit)
     elif (kits().kits_dir() / kit / agent).is_dir():
-        kitctl.main(["remove-plugin", kit, plugin, "--agent", agent], out=said.append)
+        # (its exit status counts: a kit file that cannot be changed - a symlink, say - leaves the plugin in the later
+        # starts, which must not be said to be off)
+        if kitctl.main(["remove-plugin", kit, plugin, "--agent", agent], out=said.append, err=why.append) != 0:
+            raise ValueError(f"{plugin} could not be taken out of kit {kit}{reason()}")
     return kit
 
 
@@ -909,11 +1022,19 @@ def plugin_attach(start, plugin, keep=False, restart=False, runner=None, out=pri
     attached = "next start"
     if agent == "claude":
         with run_lock(record):
-            claude_enable(record, plugin)
-            state = read_state(record)
-            state["plugins"] = [p for p in state["plugins"] if p["plugin"] != plugin] + [{"plugin": plugin,
-                                                                                          "kept": None}]
+            # Tracked first, enabled after (review r3 of 0.2.54): a state file that could not be written, after the plugin
+            # was enabled, left it on in the sandbox with no entry for `plugins detach` to find. One that cannot be
+            # enabled is untracked again (a failure of its own to write is no worse than before: it is not enabled).
+            before = read_state(record)
+            state = {**before, "plugins": [p for p in before["plugins"] if p["plugin"] != plugin]
+                     + [{"plugin": plugin, "kept": None}]}
             write_state(record, state)
+            try:
+                claude_enable(record, plugin)
+            except BaseException:
+                with contextlib.suppress(OSError, ValueError):
+                    write_state(record, before)
+                raise
         attached = "live"
     kept = None
     if keep:
@@ -979,8 +1100,13 @@ def plugin_detach(start, plugin, restart=False, out=print):
                                   with_disabled=True)[1] \
             if (kits().kits_dir() / start_kit_name(entry) / agent / k.PLUGINS_FILE).is_file() else []
         if plugin in declared:
-            keep_plugin(entry, agent, plugin, add=False)
-            detached = "live" if detached == "live" else "next start"
+            try:
+                keep_plugin(entry, agent, plugin, add=False)
+                detached = "live" if detached == "live" else "next start"
+            except (OSError, ValueError) as exc:
+                if detached != "live":
+                    raise
+                out(f"  still in its kit for later starts: {printable(exc)}")
     if detached == "not attached":
         raise ValueError(f"{shown}: the plugin {printable(plugin)} was not attached to it (a plugin of its own kits "
                          "goes with the kit: sandbox-ai kits disable-plugin)")

@@ -240,7 +240,7 @@ def test_a_run_without_the_proxy_gets_a_git_login_into_the_sandbox_only_after_a_
     assert not registry["tokens"].exists(), "no second yes: nothing in the sandbox"
     assert "was not put into the sandbox" in page.message.text()
     second = [text for action, text in asked if "the agent can read it" in text]
-    assert len(second) == 1 and f"{RUN} ({SESSION})" in second[0] and "session directory" in second[0]
+    assert len(second) == 1 and f"{RUN} ({SESSION})" in second[0] and "session folder" in second[0]
     first = [text for action, text in asked if "Give the secret" in text]
     assert first and "the agent can read" not in first[0], "the first question is about the proxy's way"
     del asked[:]

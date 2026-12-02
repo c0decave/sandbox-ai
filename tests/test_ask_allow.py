@@ -235,7 +235,7 @@ def test_the_timeline_says_who_answered(tmp_path):
     collector.poll()
     collector.finish(status=0)
     approval = next(r for r in records if r["kind"] == "approval")
-    assert approval["summary"] == "allow (run) automatically (--ask allow): look up pypi.org"
+    assert approval["summary"] == "allow (run) automatically (--ask allow): look up pypi.org (allowing opens HTTPS (port 443) of its addresses only)"
     assert approval["details"]["automatic"] is True
 
 

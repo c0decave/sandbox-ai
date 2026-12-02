@@ -25,6 +25,7 @@ import binascii
 import errno
 import fcntl
 import os
+import re
 import signal
 import struct
 import subprocess
@@ -99,6 +100,65 @@ class Frames:
         data = b"".join(self.chunks)
         self.chunks, self.size = [], 0
         return data
+
+
+# What the terminal's program rings or says to get the human's attention (AttentionScan): a bell (BEL outside any string:
+# an OSC or a DCS string ends with BEL or ST, which is no bell), or a notification (OSC 9 "message", OSC 777
+# "notify;title;body" - not OSC 9;4, the progress bar of ConEmu and Windows Terminal that Claude Code draws, nor the
+# other ConEmu commands 9;1 ... 9;12).
+STRINGS = re.compile(rb"\x1b\]([^\x07\x1b\x18\x1a]*)(?:\x07|\x1b\\)|\x1b[PX^_][^\x1b\x18\x1a]*(?:\x1b\\|(\Z))|\x07")
+STRING_START = re.compile(rb"\x1b[\]PX^_]")
+OPEN_STRING = re.compile(rb"\x1b(?:[\]PX^_][^\x07\x1b\x18\x1a]*)?\Z")
+CONEMU = re.compile(rb"9;\d{1,2}(?:;|$)")
+STRING_CARRY = 256 << 10  # bytes of an unfinished string kept for the next read (an OSC 52 clipboard can be long)
+
+
+def notification(payload):
+    """Whether the OSC string PAYLOAD (bytes after "ESC ]") is a notification."""
+    if payload.startswith(b"777;notify;") or payload == b"777;notify":
+        return True
+    return payload.startswith(b"9;") and not CONEMU.match(payload)
+
+
+class AttentionScan:
+    """feed(bytes) -> how many times the output rang the bell or sent a notification (see above). A string that is cut
+    by the end of a read is kept for the next one: its BEL is its end, not a bell."""
+
+    def __init__(self):
+        self.carry = b""
+
+    def feed(self, data):
+        if not data:
+            return 0
+        if not self.carry and b"\x07" not in data and not STRING_START.search(data) and data[-1:] != b"\x1b":
+            return 0  # (the common output: no bell, no string that could hold a notification)
+        window, self.carry = self.carry + data, b""
+        found, end, open_at = 0, 0, None
+        for match in STRINGS.finditer(window):
+            end = match.end()
+            payload = match.group(1)
+            if payload is not None:
+                found += notification(payload)
+            elif match.group(2) is not None:
+                open_at = match.start()  # a DCS string that goes on in the next read (a BEL in it is no bell)
+            elif match.group() == b"\x07":
+                found += 1
+        if open_at is None:
+            rest = OPEN_STRING.search(window, end)
+            open_at = rest.start() if rest is not None else None
+        if open_at is not None and len(window) - open_at <= STRING_CARRY:
+            self.carry = window[open_at:]
+        return found
+
+
+# What the human typed, and what the terminal answers by itself: focus reports and replies to a program's queries
+# (cursor position, device attributes, status, mode reports, OSC and DCS answers) are no typing.
+TERMINAL_REPLY = re.compile(rb"\x1b(?:\[[IO]|\[\??[0-9;:]*[Rcn]|\[[0-9;:?]*\$y|\][^\x07\x1b]*(?:\x07|\x1b\\)|"
+                            rb"P[^\x1b]*\x1b\\)")
+
+
+def is_typing(data):
+    return bool(TERMINAL_REPLY.sub(b"", data))
 
 
 class Pty:
@@ -214,6 +274,8 @@ if QObject is not None:
         slots."""
         output = Signal(str)
         exited = Signal(int)
+        attention = Signal()  # the output rang the bell or sent a notification (AttentionScan)
+        typed = Signal()  # the human typed (not a reply of the page's terminal to the program)
 
         def __init__(self, argv, cols=80, rows=24, env=None, cwd=None, theme="dark", exit_text=None,
                      kill_after=3000, parent=None):
@@ -243,6 +305,7 @@ if QObject is not None:
             self.killer.setSingleShot(True)
             self.killer.timeout.connect(self._kill)
             self.frames = Frames()
+            self.scan = AttentionScan()
             self.framer = QTimer(self)
             self.framer.setSingleShot(True)
             self.framer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -299,6 +362,8 @@ if QObject is not None:
                 return
             if len(data) > INPUT_LIMIT or self.pty.fd is None:
                 return
+            if is_typing(data):
+                self.typed.emit()
             if self.pty.write(data):
                 self.writer.setEnabled(True)
 
@@ -331,6 +396,8 @@ if QObject is not None:
                     return
                 if not data:
                     break
+                if self.scan.feed(data):
+                    self.attention.emit()
                 if self.ready_seen:
                     self.frames.add(data)
                 else:

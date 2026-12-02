@@ -125,8 +125,7 @@ def test_check_refuses_the_setups_it_cannot_serve(options, match):
 
 
 @pytest.mark.parametrize("options, match", [
-    (["--browser", "firefox", "--browser-control", "agent"], "needs Chromium"),
-    (["--browser", "firefox", "--browser-control", "both"], "needs Chromium"),
+    (["--browser", "firefox", "--browser-control", "agent", "--mcp", "sandbox-browser"], "sandbox-browser"),
     (["--browser-control", "agent"], "add --browser"),
     (["--browser-profile", "session"], "add --browser"),
     (["--browser", "--browser-profile", "session"], "keeps none"),
@@ -364,9 +363,14 @@ def test_the_browsers_display_has_no_abstract_socket_and_no_shared_memory(monkey
     monkeypatch.setattr(s.RUNTIME, "wait_for_unix_listener", lambda *args: None)
     monkeypatch.setattr(s.RUNTIME, "inet_listeners", lambda pid: [])
     monkeypatch.setattr(s.RUNTIME, "VNC_DIR", tmp_path / "vnc")
+    # Its X socket's abstract name held before Xvfb, proven before x11vnc (review 2026-11-28: the agent could listen
+    # there for the display's clients; tests/test_review_torbrowser_runtime.py holds the real thing).
+    monkeypatch.setattr(s.RUNTIME, "hold_display_name", lambda display, guards=None: started.append(("hold", display)))
+    monkeypatch.setattr(s.RUNTIME, "prove_display", lambda display, **kw: started.append(("prove", display)))
     s.RUNTIME.start_gui({"display": ":42", "screen": "1280x800x24", "vnc": True, "private": True,
                          "selection": True})
-    xvfb, vnc = started
+    assert started[0] == ("hold", ":42") and started[2] == ("prove", ":42")
+    xvfb, vnc = (argv for argv in started if isinstance(argv, list))
     assert xvfb[xvfb.index("Xvfb"):][:4] == ["Xvfb", ":42", "-screen", "0"]
     assert "-nolisten" in xvfb and "local" in xvfb and "tcp" in xvfb and "MIT-SHM" in xvfb
     assert "-noshm" in vnc and "-nosel" not in vnc and "-rfbport" in vnc and vnc[vnc.index("-rfbport") + 1] == "0"
@@ -374,7 +378,7 @@ def test_the_browsers_display_has_no_abstract_socket_and_no_shared_memory(monkey
     assert str(tmp_path / "vnc" / "vnc.sock") in vnc
     started.clear()
     s.RUNTIME.start_gui({"display": ":99", "screen": "1920x1080x24", "vnc": True})  # the agent's: as before
-    xvfb, vnc = started
+    xvfb, vnc = started  # (nothing held or proven: the agent's own display, its Xvfb's abstract name its own)
     assert "local" not in xvfb and "-nosel" in vnc and "-noshm" not in vnc
 
 
@@ -430,8 +434,9 @@ def test_record_and_starts_listing(tmp_path):
     found = b.record(a, "agent-claude-1234abcd")
     assert found == {"kind": "chromium", "control": "both", "profile": "fresh",
                      "vnc": str(tmp_path / "runs" / "claude-1234abcd.browser-vnc" / "vnc.sock"),
-                     "cdp": "http://127.0.0.1:9222", "container": "agent-claude-1234abcd-service-browser",
-                     "tor": False}
+                     "cdp": "http://127.0.0.1:9222", "bidi": None,
+                     "container": "agent-claude-1234abcd-service-browser",
+                     "tor": False, "opens": None, "host_ports": []}
     assert st.record_browser({"browser": found}) == found
     agent = checked("--browser", "--browser-control", "agent")
     agent.control_dir = a.control_dir
@@ -468,7 +473,7 @@ def test_a_start_with_the_browser(tmp_path, monkeypatch):
     assert seen["config"]["services"] == [{"name": "browser", "ready": 9222, "timeout": 90, "ca": True}]
     assert seen["config"]["env"]["SANDBOX_AI_BROWSER_CDP"] == "http://127.0.0.1:9222"
     assert seen["browser.json"] == {"kind": "chromium", "control": "both", "screen": "1280x800x24", "display": ":42",
-                                    "cdp_port": 9222, "profile": "fresh", "tor": False}
+                                    "screen_max": "2560x1600x24", "cdp_port": 9222, "profile": "fresh", "tor": False}
     assert seen["record"]["browser"]["vnc"] == str(seen["vnc"] / "vnc.sock") and seen["vnc_mode"] == "0o700"
     assert not seen["vnc"].exists()  # gone with the run
     with pytest.raises(ValueError, match="Podman backend"):
@@ -588,6 +593,85 @@ def test_trust_ca(tmp_path):
     assert rt.trust_ca({"kind": "firefox"}, tmp_path, tmp_path / "ca.pem", calls.append) is True and calls == []
 
 
+LISTED = """
+Certificate Nickname                                         Trust Attributes
+                                                             SSL,S/MIME,JAR/XPI
+
+sandbox-ai session CA (this run only)                        CT,C,
+My bank's own CA                                             CT,,
+sandbox-ai session CA (this run only) #2                     CT,C,
+"""
+
+
+def test_a_kept_firefox_profile_keeps_no_ca_of_a_run(tmp_path):
+    """Firefox's policy Certificates.Install adds the run's CA to the profile's own certificate database (cert9.db)
+    for good: a profile kept with the session or in a folder of yours trusted every earlier run's CA (30 days each)
+    at every later start - and in Firefox outside the sandbox, when the folder is one it uses. Before Firefox starts
+    and once the run ends, every CA of sandbox-ai's runs leaves that database (certutil); nothing else of it."""
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    # (the second listing: certutil -D removes one certificate a time - one of that nickname is left, then none)
+    calls, listed = [], [LISTED, LISTED.replace("sandbox-ai session CA (this run only) #2", "x"), "My bank's CA  CT,,"]
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        out = listed.pop(0) if argv[1] == "-L" and listed else ""
+        return subprocess.CompletedProcess(argv, 0, out, "")
+    assert rt.forget_run_cas({"kind": "firefox", "profile": "fresh"}, profile, run) == 0 and calls == []
+    assert rt.forget_run_cas({"kind": "firefox", "profile": "session"}, profile, run) == 0 and calls == []  # no db
+    (profile / "cert9.db").write_bytes(b"")
+    assert rt.forget_run_cas({"kind": "chromium", "profile": "session"}, profile, run) == 0 and calls == []
+    assert rt.forget_run_cas({"kind": "firefox", "profile": "dir"}, profile, run) == 3
+    deleted = [argv[argv.index("-n") + 1] for argv in calls if argv[1] == "-D"]
+    assert deleted == ["sandbox-ai session CA (this run only)", "sandbox-ai session CA (this run only) #2",
+                       "sandbox-ai session CA (this run only)"]
+    assert [argv[1] for argv in calls].count("-L") == 3  # listed until none of them is left
+    assert all(argv[0] == "certutil" and f"sql:{profile}" in argv for argv in calls)
+    assert not any("My bank" in " ".join(argv) for argv in calls)
+
+    def broken(argv, **kwargs):
+        raise OSError("no certutil")
+    assert rt.forget_run_cas({"kind": "firefox", "profile": "dir"}, profile, broken) == 0  # (said, never fatal)
+
+
+def test_the_runtime_forgets_the_run_cas_of_a_kept_firefox_profile_before_and_after(tmp_path, monkeypatch):
+    mount = tmp_path / "mount"
+    (mount / "vnc").mkdir(parents=True)
+    (mount / "profile").mkdir()
+    (mount / "config.json").write_text(json.dumps({"kind": "firefox", "control": "human", "screen": "800x600x24",
+                                                   "display": ":42", "cdp_port": None, "profile": "session"}))
+    events = []
+
+    class Process:
+        def poll(self):
+            return None
+
+    class Runtime:
+        VNC_DIR = None
+
+        @staticmethod
+        def start_gui(cfg):
+            return [Process(), Process()]
+
+        @staticmethod
+        def prove_display(display):  # (runtime.prove_display: the display's name is the runtime's)
+            return True
+
+        @staticmethod
+        def stop_process(process):
+            events.append("stop")
+    handlers = {}
+    monkeypatch.setattr(rt.signal, "signal", lambda number, handler: handlers.__setitem__(number, handler))
+    monkeypatch.setattr(rt.os, "environ", dict(os.environ))
+    monkeypatch.setattr(rt, "forget_run_cas", lambda cfg, profile, *a, **k: events.append(("forget", profile)) or 0)
+
+    def popen(argv, **kwargs):
+        events.append("browser")
+        return Process()
+    assert rt.main(mount, tmp_path / "home", Runtime, popen, lambda _: handlers[signal.SIGTERM]()) == 0
+    assert events == [("forget", mount / "profile"), "browser", "stop", "stop", "stop", ("forget", mount / "profile")]
+
+
 def test_clear_locks_and_restarts(tmp_path):
     profile = tmp_path / "profile"
     profile.mkdir()
@@ -623,6 +707,10 @@ def test_runtime_main_starts_display_then_browser_and_stops_on_sigterm(tmp_path,
         def start_gui(cfg):
             events.append(("gui", cfg["private"], cfg["selection"], str(Runtime.VNC_DIR)))
             return [Process("xvfb"), Process("x11vnc")]
+
+        @staticmethod
+        def prove_display(display):  # (runtime.prove_display: the display's name is the runtime's)
+            return True
 
         @staticmethod
         def stop_process(process):

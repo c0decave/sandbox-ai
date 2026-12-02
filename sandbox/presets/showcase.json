@@ -34,17 +34,23 @@
     "data": {
       "label": "Folder with input to read (/mnt/data, read-only)",
       "kind": "folder",
-      "hint": "e.g. ~/datasets; the agent reads it, never changes it"
+      "default": "~/sandbox-ai/showcase/data",
+      "create": true,
+      "hint": "put the input to read there; made (empty) when it is not there. Another folder of this computer: its path here, not a path inside the sandbox"
     },
     "reference": {
       "label": "A second folder to read (/mnt/reference, read-only)",
       "kind": "folder",
-      "hint": "e.g. another project to compare with"
+      "default": "~/sandbox-ai/showcase/reference",
+      "create": true,
+      "hint": "put a second folder's files to compare with there; made (empty) when it is not there. Another folder of this computer: its path here, not a path inside the sandbox"
     },
     "docs": {
       "label": "A third folder to read (/mnt/docs, read-only)",
       "kind": "folder",
-      "hint": "e.g. documentation or specifications"
+      "default": "~/sandbox-ai/showcase/docs",
+      "create": true,
+      "hint": "put documentation or specifications there; made (empty) when it is not there. Another folder of this computer: its path here, not a path inside the sandbox"
     },
     "port": {
       "label": "Port of a service on this computer (reached at 127.0.0.1:PORT inside)",

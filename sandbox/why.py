@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""sandbox-ai why: why a sandbox ended - when, by what, the last lines of its supervisor and agent, and what to do.
+
+  sandbox-ai why NAME [--json]     one start (its name, id or run id)
+  sandbox-ai why [--json]          every start that ended in the last hour; starts that ended within a few seconds of
+                                   each other are said together, with what this host shows now (a cause outside them)
+  sandbox-ai why --hosts [--json]  also each host of `sandbox-ai hosts` (its own why, over SSH): starts on different
+                                   hosts that ended within a minute of each other are said together
+
+What it reads: the start's exit.json ("ended_by", "evidence": its launcher's word at the end - the agent's exit, a
+signal, the kernel's OOM killer, the memory guard), stopped.json (who stopped it), tmux/ended (the agent's own exit
+status), its supervisor.log; and for starts that ended together: this host's boot time, the user session and
+linger, memory pressure, whether Podman and DNS answer now. What cannot be known after the fact or without root is
+said as unknown, with what was seen.
+
+Standard library only.
+"""
+import argparse
+import importlib.util
+import json
+import os
+from pathlib import Path
+import sys
+import time
+
+HERE = Path(__file__).resolve().parent
+_modules = {}
+WINDOW = 3600  # seconds: without a NAME, the starts that ended this long ago at most
+
+
+def module(name):
+    if name not in _modules:
+        spec = importlib.util.spec_from_file_location(f"sandbox_ai_{name}_for_why", HERE / f"{name}.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        _modules[name] = loaded
+    return _modules[name]
+
+
+def starts():
+    return module("starts")
+
+
+def read_json(path):
+    try:
+        with open(path, "rb") as stream:
+            found = json.loads(stream.read(65536))
+    except (OSError, ValueError, RecursionError):
+        return None
+    return found if isinstance(found, dict) else None
+
+
+def answer(entry, tail_lines=8):
+    """{"name", "state", "ended", "ended_by", "evidence", "words", "help", "supervisor_tail"} of the start ENTRY
+    (starts.entries' row)."""
+    s, cause = starts(), module("endcause")
+    sessions = s.module("sessions")
+    name = str(entry.get("name"))
+    directory = Path(entry["directory"]) if entry.get("directory") else None
+    result = {"name": name, "state": entry.get("state"), "ended": entry.get("ended")}
+    if entry.get("state") not in ("stopped", "orphaned"):
+        return {**result, "ended_by": None, "evidence": f"it has not ended: it is {entry.get('state')}"}
+    data = sessions.load(entry["id"]) if directory else {}
+    run = data.get("run") if isinstance(data, dict) and isinstance(data.get("run"), str) else None
+    facts = cause.read_record(directory, cause.END_FACTS, run=run) if directory and run else None
+    record = read_json(directory / "exit.json") if directory else None
+    if facts and isinstance(record, dict) and record.get("run") not in (None, facts.get("run")):
+        result["ended"] = None  # (exit.json is the run before's: when this one ended was not recorded)
+    found = cause.explain(record,
+                          stop=sessions.stop_reason(entry["id"], data) if directory else None,
+                          tmux=sessions.tmux_ended(entry["id"]) if directory else None, facts=facts,
+                          words=cause.read_record(directory, cause.LAST_WORDS, run=run) if directory and run else None,
+                          boot=cause.boot_time(), look=look)
+    tail = sessions.log_tail(directory, tail_lines) if directory else ""
+    if entry.get("state") == "orphaned":  # its supervisor ended, its sandbox runs on: why the supervisor ended
+        return {**result, "ended_by": None, "evidence": "its sandbox runs on without its supervisor: "
+                + found["evidence"] + f"; save your work in it, then: sandbox-ai stop {name}",
+                "supervisor_tail": tail.splitlines() if tail else []}
+    provider = cause.provider_of(facts, run) if facts else None  # its model API's last answers (its connection log)
+    return {**result, "ended_by": found["ended_by"], "provider": provider,
+            "evidence": found["evidence"] + (f"; {provider}" if provider else ""),
+            "words": cause.WORDS[found["ended_by"]],
+            # (the provider's help where its answers can be why: the agent ended by itself, or nothing else is known -
+            # never over an end of the host's, yours or the memory's)
+            "help": (cause.provider_help(provider, entry.get("agent") or "AGENT", name)
+                     if found["ended_by"] in cause.PROVIDER_ENDS else None)
+            or cause.HELP[found["ended_by"]].format(name=name),
+            "supervisor_tail": tail.splitlines() if tail else []}
+
+
+def look(facts):
+    """What this host still shows of a supervisor that ended without a word (endcause.explain's LOOK): its cgroup's
+    OOM kills, the kernel's journal of its PID (where it is readable without root); nothing asked with
+    SANDBOX_AI_WHY_NO_HOST_CHECKS=1 (the tests)."""
+    if os.environ.get("SANDBOX_AI_WHY_NO_HOST_CHECKS") == "1" or not sys.platform.startswith("linux"):
+        return {}
+    cause = module("endcause")
+    kills = cause.cgroup_oom_kills(facts.get("cgroup"))
+    return {**({"cgroup_oom": (facts["cgroup"], kills)} if kills else {}),
+            "journal": cause.journal_kills(facts.get("pid"), facts.get("started") or time.time() - 86400)}
+
+
+def recent(found, now=None, window=WINDOW):
+    """The stopped starts of FOUND (starts.entries) that ended within WINDOW seconds before NOW."""
+    now = time.time() if now is None else now
+    cause = module("endcause")
+
+    def when(entry):  # its end, else - nobody recorded it - its run's start (END_FACTS)
+        try:
+            data = starts().module("sessions").load(entry["id"])
+        except (OSError, ValueError):
+            data = {}
+        facts = cause.read_record(entry["directory"], cause.END_FACTS, run=data.get("run")) or {}
+        ended = cause.seconds_of(entry.get("ended"))
+        started = facts.get("started") if isinstance(facts.get("started"), (int, float)) else None
+        return started if started is not None and (ended is None or started > ended) else ended
+    return [entry for entry in found if entry.get("state") == "stopped" and entry.get("directory")
+            and when(entry) is not None and now - when(entry) <= window]
+
+
+def podman_answers():
+    import subprocess
+    try:
+        return subprocess.run(["podman", "info", "--format", "{{.Host.Arch}}"], capture_output=True, timeout=10,
+                              stdin=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def dns_answers():
+    lookup = starts().module("agent_sandbox").load_name_lookup_module()
+    return bool(lookup.resolved(lookup.look_up(["api.anthropic.com", "api.openai.com"], budget=4.0, name_time=3.0,
+                                               tries=1)))
+
+
+def together_text(group, evidence):
+    """The line for starts that ended together (GROUP: [(name, time)]), with EVIDENCE (endcause.host_evidence)."""
+    cause = module("endcause")
+    first, last = cause.seconds_of(group[0][1]), cause.seconds_of(group[-1][1])
+    clock = time.strftime("%H:%M:%S", time.localtime(first))
+    head = (f"{len(group)} starts ended at {clock} within {max(1, round(last - first))} s of each other "
+            f"({', '.join(name for name, _ in group)}): a cause outside them - not each one's own")
+    return head + ("; what this host shows now: " + "; ".join(evidence) if evidence else "")
+
+
+def checks():
+    """The host checks for starts that ended together (none when SANDBOX_AI_WHY_NO_HOST_CHECKS=1: the tests)."""
+    if os.environ.get("SANDBOX_AI_WHY_NO_HOST_CHECKS") == "1":
+        return {"podman_answers": None, "dns_answers": None}
+    return {"podman_answers": podman_answers, "dns_answers": dns_answers}
+
+
+def grouped(result):
+    """The cause a group of ends counts RESULT by: an agent's own end after its provider refused it is not its own."""
+    return "provider" if result.get("ended_by") == "agent-exit" and result.get("provider") else result.get("ended_by")
+
+
+def other_hosts(ask=None):
+    """{host: {"ended": [...]} | {"error": text}}: `sandbox-ai why --json` of each host in the hosts list (over SSH;
+    ASK(name) for the tests)."""
+    hosts = starts().module("hosts")
+    found = {}
+    for entry in hosts.entries():
+        if entry.get("kind") == "local":
+            continue
+        try:
+            answer = (ask or (lambda name: hosts.run_json(name, ["why", "--json"], timeout=60)))(entry["name"])
+            found[entry["name"]] = {"ended": [row for row in answer.get("ended") or [] if isinstance(row, dict)]}
+        except Exception as exc:  # noqa: BLE001 - a host that does not answer is said so
+            found[entry["name"]] = {"error": str(exc)[:300]}
+    return found
+
+
+def main(argv, out=print):
+    p = argparse.ArgumentParser(prog="sandbox-ai why", description="Why a sandbox ended: when, by what, its last "
+                                "lines, what to do; without NAME every start that ended in the last hour.")
+    p.add_argument("name", nargs="?", metavar="NAME", help="a start's name, id or run id")
+    p.add_argument("--json", action="store_true", help="the answer as JSON")
+    p.add_argument("--hosts", action="store_true", help="also every host of sandbox-ai hosts (over SSH): starts on "
+                   "different hosts that ended within a minute of each other")
+    args = p.parse_args(argv)
+    s = starts()
+    printable = s.launcher().printable
+    found = s.entries(True)
+    if args.name:
+        entry = s.find(args.name, found)
+        result = answer(entry)
+        if args.json:
+            out(json.dumps(result, indent=2))
+            return 0
+        if result["ended_by"] is None:
+            out(f"{printable(result['name'])}: {printable(result['evidence'])}")
+            return 0
+        out(f"{printable(result['name'])} ended {printable(result.get('ended') or '(when: not recorded)')}: "
+            f"{result['words']} - {printable(result['evidence'])}")
+        if result["supervisor_tail"]:
+            out("Its last lines (supervisor.log):")
+            for line in result["supervisor_tail"]:
+                out(f"  {line}")
+        out(f"What to do: {printable(result['help'])}")
+        return 0
+    ended = recent(found)
+    results = [answer(entry) for entry in ended]
+    cause = module("endcause")
+    groups = cause.together([(r["name"], r["ended"]) for r in results if r["ended_by"] not in cause.OWN])
+    shared = [{"starts": [name for name, _ in group], "ended": group[0][1],
+               "host": cause.host_evidence(cause.seconds_of(group[0][1]), **checks())} for group in groups]
+    remote = other_hosts() if args.hosts else {}
+    rows = [(cause.LOCAL, r["name"], r["ended"], grouped(r)) for r in results] + \
+        [(host, str(r.get("name")), r.get("ended"), grouped(r)) for host, seen in remote.items()
+         for r in seen.get("ended") or []]
+    across = cause.across_hosts(rows) if remote else []
+    if args.json:
+        out(json.dumps({"ended": results, "together": shared,
+                        **({"hosts": remote, "across": [{"hosts": list(dict.fromkeys(row[0] for row in group)),
+                                                          "starts": [{"host": h, "name": n, "ended": t, "ended_by": c}
+                                                                     for h, n, t, c in group]} for group in across]}
+                           if args.hosts else {})}, indent=2))
+        return 0
+    if not results and not any(seen.get("ended") for seen in remote.values()):
+        out("No start ended in the last hour (sandbox-ai why NAME for an older one).")
+        for host, seen in remote.items():
+            if seen.get("error"):
+                out(f"{printable(host)}: no answer: {printable(seen['error'])}")
+        return 0
+    for group in across:
+        out(printable(cause.across_text(group)))
+    for group, entry in zip(groups, shared):
+        out(together_text(group, entry["host"]))
+    for result in results:
+        out(f"{printable(result['name'])} ended {printable(result.get('ended') or '(when: not recorded)')}: "
+            f"{result['words']} - "
+            f"{printable(result['evidence'])}")
+    for host, seen in remote.items():
+        if seen.get("error"):
+            out(f"{printable(host)}: no answer: {printable(seen['error'])}")
+        for result in seen.get("ended") or []:
+            out(f"{printable(host)}: {printable(str(result.get('name')))} ended "
+                f"{printable(str(result.get('ended') or '(when: not recorded)'))}: {printable(str(result.get('words')))}"
+                f" - {printable(str(result.get('evidence')))}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -213,10 +213,13 @@ def test_other_agents_need_their_provider():
         a = s.parse_args(["claude", "--with", "codex", *extra])
         with pytest.raises(ValueError, match="--offline"):
             s.check_companions(a)
+    # With --llm another agent is no refusal of its own (0.2.41: the human says where its model runs, --llm-for):
+    # only the endpoint has to exist.
     a = s.parse_args(["claude", "--with", "codex"])
     a.llm = "local"
-    with pytest.raises(ValueError, match="--llm"):
+    with pytest.raises(ValueError, match="no LLM endpoint local") as refused:
         s.check_companions(a)
+    assert "--with" not in str(refused.value)
 
 
 def test_a_copied_login_of_another_agent_is_kept(tmp_path, monkeypatch):

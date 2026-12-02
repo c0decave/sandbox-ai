@@ -68,7 +68,7 @@ def parse(value):
         raise ValueError(tr("The user is 1-64 letters, digits, _ . -"))
     if not (host.startswith("[") and host.count(":") >= 2) and not HOST.fullmatch(host or ""):
         raise ValueError(tr("Which machine? A name or an address"))
-    if port is not None and (not port.isdigit() or not 1 <= int(port) <= 65535):
+    if port is not None and (not port.isdecimal() or not 1 <= int(port) <= 65535):
         raise ValueError(tr("The port is 1-65535"))
     home = scheme == "sshfs" and (path in ("", "/~") or path.startswith("/~/"))
     rest = path[3:] if home and path.startswith("/~/") else "" if home else path

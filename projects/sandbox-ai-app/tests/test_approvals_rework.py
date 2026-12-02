@@ -128,7 +128,7 @@ def test_allow_answers_at_once_without_a_dialog_and_undo_takes_it_back(env, qapp
     monkeypatch.setattr(pages, "ask_first", lambda *a, **k: asked.append(a) or False)
     monkeypatch.setattr(pages, "confirm", lambda *a, **k: asked.append(a) or False)
     page.open.selectRow(0)
-    assert page.allow_always_button.text() == "Always, also for later sessions", "no … : nothing is asked first"
+    assert page.allow_always_button.text() == "Allow always", "no … : nothing is asked first"
     page.allow_always_button.click()
     assert wait(lambda: calls and not page.answers)
     assert calls == [("1762855200-7-1", "allow", "always")] and asked == [] and widgets.SHOWN == []

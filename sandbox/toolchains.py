@@ -12,6 +12,9 @@
   sandbox-ai toolchain show NAME[@VERSION] [--json]
                                               its manifest: commands, variables, hosts, what it needs, its sources
   sandbox-ai toolchain remove NAME[@VERSION]  out of the store (refused while a running sandbox uses it)
+  sandbox-ai toolchain update [NAME[@LINE]...] [--check] [--yes] [--keep] [--unsigned] [--json]
+                                              the newest version of each installed line (jdk 17.0.20 -> 17.0.21),
+                                              beside the old one, which goes once no sandbox mounts it
   sandbox-ai toolchain attach [RUN] NAME[@VERSION] [--offline]
                                               mount it into the running sandbox, its commands on PATH
   sandbox-ai toolchain detach [RUN] NAME [--force]
@@ -75,6 +78,9 @@ PROC = Path("/proc")
 MOUNT = "/opt/toolchains"          # in the sandbox: the session's folder, read-only
 BIN = MOUNT + "/bin"               # first on the agent's PATH (runtime.py: TOOLCHAINS_BIN)
 ENV_FILE = MOUNT + "/env.sh"       # the toolchains' variables, for a shell to read (BASH_ENV, profile.d)
+# The secrets given while the sandbox runs (`sandbox-ai secrets give RUN NAME --env`: 0600 beside the run's config.json,
+# = runtime.LIVE_SECRET_FILE), read by every shell that reads env.sh after them; out of reach of `sandbox-ai untrusted`.
+SECRET_ENV_FILE = "/sandbox/session/secret-env.sh"
 PROFILE_TARGET = "/etc/profile.d/sandbox-ai-toolchains.sh"  # Podman: a login shell's PATH (/etc/profile resets it)
 SANDBOX_HOME = "/root"             # every sandbox's HOME
 SCHEMA = "sandbox-ai-toolchains"
@@ -366,12 +372,22 @@ def default_catalog(root=None, environ=None):
     return str(local) if (wanted == "1" or os.path.isabs(wanted)) and local.is_file() else CATALOG
 
 
+CATALOG_SECONDS = 60  # seconds a catalog's whole download may take (its socket waits 30 s for each piece)
+
+
+def fetch_catalog(url, seconds=None, opener=None):
+    """The bytes of the catalog at URL (at most CATALOG_LIMIT + 1) under one deadline - a server that drips a byte every
+    few seconds held `toolchain` for as long as it liked, the socket's timeout being that of each read - TimeoutError
+    when it is over; a redirect to plain http is refused (the signature protects a signed catalog only)
+    (mcp_rootfs.read_https, as the MCP catalog)."""
+    return module("mcp_rootfs").read_https(url, CATALOG_LIMIT, timeout=30, opener=opener,
+                                           seconds=CATALOG_SECONDS if seconds is None else seconds)
+
+
 def read_source(source, fetch=None):
     """The bytes of SOURCE: an https URL or a file (at most CATALOG_LIMIT + 1)."""
     if source.startswith("https://"):
-        import urllib.request
-        fetch = fetch or (lambda url: urllib.request.urlopen(url, timeout=30).read(CATALOG_LIMIT + 1))
-        return fetch(source)
+        return (fetch or fetch_catalog)(source)
     if "://" in source and not source.startswith("file://"):
         raise ValueError(f"{shown(source)}: a catalog is an https URL or a file")
     path = source[len("file://"):] if source.startswith("file://") else source
@@ -435,7 +451,278 @@ def read_catalog(source=None, fetch=None, keys=None):
             entries.append({**validated(entry, label), "_signature": signature, "_catalog": source})
         except ValueError as exc:
             problems.append(f"{source}: {exc}: left out")
+    with contextlib.suppress(OSError):
+        remember_catalog(source, entries, signature)
     return entries, signature, problems
+
+
+# --- what the catalog was last read to have (sandbox-ai outdated, toolchain update) ------------------------------------
+#
+# Each read of a catalog keeps what it offers - name, version, architecture, SHA-256, a recipe - with its signature's
+# verdict (a catalog whose signature does not verify is forgotten): `sandbox-ai outdated`, doctor and the app say which
+# installed toolchain has a newer version of its line, or a rebuilt one, without the network.
+
+def catalog_cache_file():
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "sandbox-ai" / "toolchain-catalog.json"
+
+
+def read_cache():
+    try:
+        known = json.loads(catalog_cache_file().read_text())
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return known if isinstance(known, dict) else {}
+
+
+def remember_catalog(source, entries, signature, clock=time.time):
+    """What the catalog SOURCE offers (ENTRIES of read_catalog, its SIGNATURE) kept for cached_catalog; a catalog whose
+    signature does not verify is forgotten."""
+    known = read_cache()
+    if signature.get("state") not in ("good", "unsigned"):
+        if known.pop(source, None) is None:
+            return
+    else:
+        known[source] = {"read": int(clock()), "signature": {key: signature.get(key) for key in ("state", "signer",
+                                                                                                 "reason")},
+                         "entries": [{"name": e["name"], "version": e["version"], "arch": e["arch"],
+                                      "sha256": e["sha256"], "recipe": bool(e.get("recipe"))} for e in entries][:2048]}
+    path = catalog_cache_file()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}")
+    with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w") as stream:
+        json.dump(known, stream)
+    os.replace(temporary, path)
+
+
+def cached_catalog(source=None):
+    """(entries, read): what the catalog SOURCE (default: the published one) offered when it was last read here -
+    each {"name", "version", "arch", "sha256", "recipe", "_signature"} - and when (epoch seconds); ([], None) when it
+    was not read yet."""
+    source = source or default_catalog()
+    found = read_cache().get(source)
+    if not isinstance(found, dict) or not isinstance(found.get("entries"), list):
+        return [], None
+    signature = found.get("signature") if isinstance(found.get("signature"), dict) else {"state": "unsigned"}
+    entries = [{**entry, "_signature": signature, "_catalog": source} for entry in found["entries"]
+               if isinstance(entry, dict) and isinstance(entry.get("name"), str) and
+               isinstance(entry.get("version"), str) and VERSION.fullmatch(entry["version"]) and
+               SHA256.fullmatch(str(entry.get("sha256")))]
+    return entries, found.get("read") if isinstance(found.get("read"), int) else None
+
+
+# --- a newer version of an installed line (toolchain update, sandbox-ai outdated) ---------------------------------------
+#
+# A line is what --toolchain NAME@LINE picks: jdk@17, python@3.12, node@22. The catalog's own versions of a name say
+# how many leading numbers make one (the fewest that tell them apart: jdk 21/17/11 - one, python 3.14/3.13 - two);
+# a name of one version there has its patch level as the line (zig 0.17.x, dotnet 10.0.x). A newer version of the
+# line replaces the one installed (beside it; the old one goes once no sandbox mounts it); another line is never
+# taken by itself (a new major is a choice: sandbox-ai toolchain add NAME@LINE). The same version with another
+# SHA-256 is a rebuild (a recipe changed, an archive built again): taken in place once no sandbox mounts it.
+
+def numbers(version):
+    return [int(part) for part in re.findall(r"[0-9]+", version)]
+
+
+def line_width(versions, installed_version=None):
+    """How many leading numbers make a line among VERSIONS (one name's catalog versions): the fewest that tell them
+    apart; for a single version the numbers of INSTALLED_VERSION but its last and its build (at least one)."""
+    versions = sorted(set(versions))
+    if len(versions) > 1:
+        longest = max(len(numbers(version)) for version in versions)
+        for width in range(1, longest + 1):
+            if len({tuple(numbers(version)[:width]) for version in versions}) == len(versions):
+                return width
+        return longest
+    # (its build or revision after a '+' or '-' is no part of it: jdk 17.0.21+9 is of the line 17.0, cc 0.17.1-1 of 0.17)
+    given = re.split(r"[+-]", installed_version or (versions[0] if versions else ""), maxsplit=1)[0]
+    return max(1, len(numbers(given)) - 1)
+
+
+def same_line(a, b, width):
+    return numbers(a)[:width] == numbers(b)[:width]
+
+
+def line_of(version, width):
+    """The start of VERSION that names its line of WIDTH numbers (17.0.21+9, 1: "17"; 3.12.16, 2: "3.12")."""
+    found = list(re.finditer(r"[0-9]+", version))
+    return version[:found[width - 1].end()] if 0 < width <= len(found) else version
+
+
+def line_target(version, sha256, entries):
+    """The catalog entry of ENTRIES (one name's, this machine's) an installed VERSION (with SHA256) is updated to, and
+    how: ("newer", entry) - the newest of its line that is newer; ("rebuilt", entry) - the same version with another
+    SHA-256; (None, None) - nothing to take."""
+    width = line_width([entry["version"] for entry in entries], version)
+    same = [entry for entry in entries if entry["version"] == version]
+    newer = [entry for entry in entries if same_line(entry["version"], version, width)
+             and version_key(entry["version"]) > version_key(version)]
+    if newer:
+        return "newer", max(newer, key=lambda entry: version_key(entry["version"]))
+    if same and same[0]["sha256"] != sha256:
+        return "rebuilt", same[0]
+    return None, None
+
+
+def update_plan(names=(), entries=None, found=None, unsigned=False, mode=None, arch=None, runs=None):
+    """[{"toolchain", "name", "version", "to", "state" (newer, rebuilt, current, refused, unknown), "why", "signed_by",
+    "entry", "used_by"}]: each installed line (its newest version in the store; NAMES: only these, NAME or NAME@LINE)
+    against the catalog's ENTRIES (read_catalog's; else what it was last read to have, cached_catalog). A signed
+    toolchain takes only an entry signed by a trusted key; one added unsigned an unsigned entry with UNSIGNED, never in
+    the security modes high and paranoid (MODE); a bad signature never."""
+    found = installed() if found is None else found
+    arch = arch or machine()
+    entries = cached_catalog()[0] if entries is None else entries
+    wanted = [spec(value) for value in names]
+    unknown = [name for name, _ in wanted if name not in found]
+    if unknown:
+        raise ValueError(f"no toolchain {', '.join(unknown)} in the store (sandbox-ai toolchain list)")
+    rows = []
+    for name, versions in sorted(found.items()):
+        here = [entry for entry in entries if entry["name"] == name and entry["arch"] == arch]
+        width = line_width([entry["version"] for entry in here] or list(versions), None)
+        heads = {}
+        for version in sorted(versions, key=version_key):
+            if versions[version].get("superseded_by"):
+                continue  # (replaced already; it goes once no sandbox mounts it: remove_superseded)
+            heads[tuple(numbers(version)[:width])] = version
+        for version in sorted(heads.values(), key=version_key):
+            if wanted and not any(name == want and (at is None or selects(at, version)) for want, at in wanted):
+                continue
+            have = versions[version]
+            row = {"toolchain": f"{name}@{version}", "name": name, "version": version, "to": None,
+                   "line": f"{name}@{line_of(version, line_width([e['version'] for e in here], version))}"
+                   if here else f"{name}@{version}",
+                   "state": "unknown", "why": "", "signed_by": have.get("signed_by"), "entry": None, "used_by": []}
+            rows.append(row)
+            if not here:
+                row["why"] = "not in the catalog (as it was last read here)" if entries else                     "the catalog was not read yet (sandbox-ai outdated --refresh)"
+                continue
+            how, entry = line_target(version, have["sha256"], here)
+            if entry is None:
+                row.update(state="current", why="the newest version of its line")
+                continue
+            row.update(to=entry["version"], entry=entry)
+            signature = entry.get("_signature") or {"state": "unsigned", "reason": "no signature was read"}
+            if signature.get("state") == "bad":
+                row.update(state="refused", why="its catalog's signature does not verify: nothing of it is taken")
+                continue
+            if signature.get("state") != "good":
+                if have.get("signed_by"):
+                    row.update(state="refused", why="it was added from a signed catalog, and the catalog read now is "
+                                                    "not signed by a trusted key")
+                    continue
+                if mode in ("high", "paranoid"):
+                    row.update(state="refused", why=f"its catalog is not signed: the security mode {mode} takes "
+                                                    "nothing unsigned")
+                    continue
+                if not unsigned:
+                    row.update(state="refused", why="its catalog is not signed by a trusted key: --unsigned takes it, "
+                                                    "as it was added")
+                    continue
+            row["state"] = how
+            row["why"] = (f"{entry['version']} is the newest of its line" if how == "newer" else
+                          f"the catalog's {version} was built again (another SHA-256)")
+            if how == "rebuilt":
+                row["used_by"] = users_of(have["sha256"], runs)
+    return rows
+
+
+def plan_text(row):
+    """One line of `toolchain update` (--check) for ROW of update_plan."""
+    if row["state"] == "newer":
+        return f"  {row['name']} {row['version']} -> {row['to']} (the newest of its line)"
+    if row["state"] == "rebuilt":
+        return f"  {row['name']} {row['version']}: rebuilt in the catalog (another SHA-256)"
+    return f"  {row['name']} {row['version']}: {row['state']} - {row['why']}"
+
+
+def update(names=(), catalog=None, check=False, yes=False, unsigned=False, keep=False, out=print, ask=None,
+           fetch=None, opener=None, keys=None, mode=None, accepted=False, terminal=None, read=None, runs=None):
+    """`toolchain update [NAME...]`: each installed line whose catalog (read now, its signature checked as add checks
+    it) has a newer version of it gets that version, beside the old one; the old one is removed once no running
+    sandbox mounts it (now, or later by remove_superseded; KEEP: never). A rebuilt version is taken in place, only while
+    no sandbox mounts it. Asked first (ASK(question) -> bool; None: on a terminal, else refused without YES); CHECK:
+    only said. {"toolchains": [rows without their entry], "updated": [NAME@VERSION], "removed": [...], "kept": [...]}"""
+    mode = mode or default_mode()
+    entries, _, problems = read_catalog(catalog, fetch, keys)
+    for problem in problems:
+        out(f"sandbox-ai toolchain: {shown(problem, 500)}")
+    rows = update_plan(names, entries, unsigned=unsigned, mode=mode, runs=runs)
+    result = {"toolchains": [{key: value for key, value in row.items() if key != "entry"} for row in rows],
+              "updated": [], "removed": [], "kept": []}
+    for row in rows:
+        if row["state"] in ("refused", "unknown") or (names and row["state"] == "current"):
+            out(plan_text(row))
+    todo = [row for row in rows if row["state"] in ("newer", "rebuilt")]
+    if not todo:
+        out("sandbox-ai toolchain: every toolchain in the store is the newest of its line")
+        result["removed"] = remove_superseded(out=out, runs=runs)
+        return result
+    out(f"sandbox-ai toolchain: {len(todo)} with a newer version of its line in the catalog:")
+    for row in todo:
+        out(plan_text(row))
+    if check:
+        return result
+    if not yes:
+        if ask is None and not sys.stdin.isatty():
+            raise ValueError("nothing updated: asked first on a terminal; give --yes to update without the question "
+                             "(sandbox-ai toolchain update --check lists what would change)")
+        question = f"Update {', '.join(row['toolchain'] for row in todo)} now (each download checked)?"
+        if not (ask or (lambda text: input(f"{text} [y/N] ").strip().lower() in ("y", "yes", "j", "ja")))(question):
+            out("sandbox-ai toolchain: nothing updated")
+            return result
+    for row in todo:
+        entry, name, version = row["entry"], row["name"], row["version"]
+        if row["state"] == "rebuilt":
+            using = users_of(installed()[name][version]["sha256"], runs)
+            if using:
+                out(f"sandbox-ai toolchain: {name} {version} waits: mounted in {', '.join(map(shown, using))} (taken "
+                    "once no sandbox mounts it)")
+                result["kept"].append(row["toolchain"])
+                continue
+            old_sha = installed()[name][version]["sha256"]
+        before = (installed().get(name, {}).get(version) or {}).get("terms") or {}
+        terms = module("toolchain_recipes").terms_of(entry) if entry.get("recipe") else None
+        agreed = accepted or ("earlier" if terms and before.get("id") == terms.get("id") else False)
+        install(entry, unsigned, out, opener, agreed, mode, terminal, read, given=f"{name}@{entry['version']}")
+        result["updated"].append(f"{name}@{entry['version']}")
+        if row["state"] == "rebuilt":
+            with store_lock():
+                if not any(other["sha256"] == old_sha for vs in installed().values() for other in vs.values()):
+                    module("mcp_rootfs").remove(tree(old_sha))
+            out(f"sandbox-ai toolchain: {name} {version} rebuilt (its new tree in the store)")
+            continue
+        out(f"sandbox-ai toolchain: {name} {version} -> {entry['version']}")
+        if keep:
+            result["kept"].append(row["toolchain"])
+            continue
+        with store_lock():
+            found = installed()
+            if version in found.get(name, {}):
+                found[name][version]["superseded_by"] = entry["version"]
+                save_installed(found)
+        result["removed"] += remove_superseded(out=out, runs=runs, only=[(name, version)])
+        if (name, version) not in [tuple(item.split("@", 1)) for item in result["removed"]]:
+            result["kept"].append(row["toolchain"])
+    return result
+
+
+def remove_superseded(out=print, runs=None, only=None):
+    """The versions an update replaced (their "superseded_by") removed from the store where no running sandbox mounts
+    them (ONLY: these (name, version)); one that is mounted stays and is said. [NAME@VERSION removed]."""
+    removed = []
+    for name, versions in sorted(installed().items()):
+        for version, entry in sorted(versions.items()):
+            if not entry.get("superseded_by") or (only is not None and (name, version) not in only):
+                continue
+            using = users_of(entry["sha256"], runs)
+            if using:
+                out(f"sandbox-ai toolchain: {name} {version} stays while {', '.join(map(shown, using))} mounts it "
+                    f"(replaced by {entry['superseded_by']}; removed by the next update once no sandbox mounts it)")
+                continue
+            remove(f"{name}@{version}", out=out, runs=runs)
+            removed.append(f"{name}@{version}")
+    return removed
 
 
 def version_key(version):
@@ -474,12 +761,18 @@ def newest_first(versions):
     return sorted(versions, key=version_key, reverse=True)
 
 
-def find_entry(entries, name, version=None, arch=None):
+def find_entry(entries, name, version=None, arch=None, problems=()):
     """The entry NAME (VERSION - itself, or the newest it selects: jdk@17 -, else its newest) for ARCH (this machine's)
-    of ENTRIES, or ValueError saying why."""
+    of ENTRIES, or ValueError saying why. PROBLEMS (read_catalog's): an entry of NAME that was left out is in the
+    catalog and this sandbox-ai cannot use it - said as that, with what helps, not as "no toolchain NAME"."""
     arch = arch or machine()
     named = [entry for entry in entries if entry["name"] == name]
     if not named:
+        left = re.compile(r": (?:entry|recipe) \d+: " + re.escape(name) + r": (.*): left out\Z", re.S)
+        why = next((match[1] for match in map(left.search, problems) if match), None)
+        if why:
+            raise ValueError(f"{name} is in the catalog, but this sandbox-ai cannot use its entry ({why}). A newer "
+                             "sandbox-ai may: sandbox-ai update")
         known = ", ".join(sorted({entry["name"] for entry in entries})) or "none"
         raise ValueError(f"no toolchain {name} in the catalog (it has: {known})")
     here = [entry for entry in named if entry["arch"] == arch]
@@ -636,6 +929,9 @@ def installed():
                 # (a toolchain built here: the license that was accepted for it, when and how)
                 **({"terms": {key: str(terms.get(key) or "")[:80] for key in ("id", "how", "accepted")}}
                    if isinstance(terms, dict) else {}),
+                # (replaced by a newer version of its line: removed once no sandbox mounts it, remove_superseded)
+                **({"superseded_by": entry["superseded_by"]} if isinstance(entry.get("superseded_by"), str)
+                   and VERSION.fullmatch(entry["superseded_by"]) else {}),
                 "path": str(tree(checked["sha256"]))}
     return found
 
@@ -688,15 +984,25 @@ def case_sensitive(directory):
         return other.name == Path(probe.name).name or not other.exists()
 
 
-def download(url, sha256, target, opener=None, limit=ARCHIVE_LIMIT, progress=None):
+def open_archive(url, timeout=120):
+    """The response for the https address URL: a redirect goes on only to https, one to plain http is a ValueError before
+    that address is asked (toolchain_recipes.open_download)."""
+    return module("toolchain_recipes").open_download(url, timeout)
+
+
+def archive_seconds(source, limit):
+    """What the whole download from the open SOURCE may take (toolchain_recipes.download_seconds)."""
+    return module("toolchain_recipes").download_seconds(source, limit)
+
+
+def download(url, sha256, target, opener=None, limit=ARCHIVE_LIMIT, progress=None, seconds=None):
     """The archive URL (https, or a local file) written to the file TARGET while it is hashed: never held in
-    memory. ValueError unless its SHA-256 is SHA256 (TARGET is removed then); its size."""
+    memory, within one deadline (SECONDS, else archive_seconds of its declared size): a server that drips a byte every
+    few seconds held `toolchain add` for as long as it liked - TimeoutError (TARGET is removed). ValueError unless its
+    SHA-256 is SHA256 (TARGET is removed then); its size."""
     digest, size = hashlib.sha256(), 0
     if url.startswith("https://"):
-        if opener is None:
-            import urllib.request
-            opener = lambda u: urllib.request.urlopen(u, timeout=120)  # noqa: E731
-        source = opener(url)
+        source = (opener or open_archive)(url)
         final = getattr(source, "geturl", lambda: url)()
         if not str(final).startswith("https://"):
             raise ValueError(f"{url}: redirected to {shown(final)}, which is not https: not downloaded")
@@ -707,8 +1013,10 @@ def download(url, sha256, target, opener=None, limit=ARCHIVE_LIMIT, progress=Non
     try:
         with source, open(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600),
                           "wb") as stream:
+            began = time.monotonic()
+            seconds = archive_seconds(source, limit) if seconds is None else seconds
             while True:
-                chunk = source.read(1 << 20)
+                chunk = module("toolchain_recipes").next_piece(source, began, seconds, url)
                 if not chunk:
                     break
                 size += len(chunk)
@@ -850,7 +1158,7 @@ def add(value, catalog=None, unsigned=False, out=print, fetch=None, opener=None,
         wanted, at = pending.pop(0)
         if wanted in [entry["name"] for entry in done]:
             continue
-        entry = find_entry(entries, wanted, at)
+        entry = find_entry(entries, wanted, at, problems=problems)
         have = installed().get(wanted, {}).get(entry["version"])
         if have and have["sha256"] == entry["sha256"]:
             out(f"{wanted} {entry['version']} is in the store already")
@@ -891,7 +1199,8 @@ def remove(value, out=print, runs=None):
             sorted((at for at in versions if selects(version, at)), key=version_key)
         if not taken:
             have = f" (it has {name} {', '.join(newest_first(versions))})" if versions else ""
-            raise ValueError(f"the toolchain {shown(value)} is not in the store{have}")
+            raise ValueError(f"the toolchain {shown(value)} is not in the store{have}; sandbox-ai toolchain list shows "
+                             "the store")
         for at in taken:
             entry = versions[at]
             using = users_of(entry["sha256"], runs)
@@ -1007,6 +1316,8 @@ def write_session(folder, entries):
              f'case ":${{PATH}}:" in *:{BIN}:*) ;; *) PATH="{BIN}:${{PATH}}"; export PATH ;; esac']
     for entry in entries:
         lines += [f"# {entry['name']} {entry['version']}", *default_lines(entry)]
+    lines += ["# the secrets given while it runs (sandbox-ai secrets give RUN NAME --env), last: they win",
+              f"[ -r {SECRET_ENV_FILE} ] && . {SECRET_ENV_FILE}"]
     write_file(folder / "env.sh", "\n".join(lines) + "\n", 0o644)
     profile = folder / "profile.sh"
     if not profile.is_file() or profile.read_text() != PROFILE_TEXT:
@@ -1130,8 +1441,8 @@ def start_plan(values, backend, own_image=True, strict=False, offline=False, mod
     if not (strict or offline) and (hosts or wanted):
         names = ", ".join(entry["name"] for entry in entries if entry["hosts"] or entry["allow"])
         opened = ", ".join([*hosts, *(f"--allow-{preset}" for preset in wanted)])
-        notes.append(f"note: the registries of {names} are opened: {opened} (--toolchain-offline mounts the "
-                     "toolchains without)")
+        notes.append(f"note: the registries of {names} are opened: {opened} (--toolchain-offline keeps them "
+                     "closed)")
     return {"entries": entries, "hosts": hosts, "presets": wanted, "closed": closed, "notes": notes}
 
 
@@ -1412,7 +1723,8 @@ def open_network(record, hosts, presets, out=print, net_main=None):
     net_main = net_main or module("net").main
     argv = ["allow", str(record.get("run")), *(part for host in hosts for part in ("--allow-host", host)),
             *(f"--allow-{preset}" for preset in presets)]
-    return net_main(argv, out=out, brief=True, prog="toolchain attach") == 0
+    # (its refusal said with OUT too: "the reason above" is there for the app, which shows no standard error)
+    return net_main(argv, out=out, brief=True, prog="toolchain attach", err=lambda line: out(f"  {line}")) == 0
 
 
 def session_of(record):
@@ -1778,9 +2090,9 @@ HELP_EPILOG = """Steps:
   5. sandbox-ai toolchain detach RUN NAME        out of it again (--force while it is in use)
 
 What keeps it safe: only an entry of the signed catalog (--unsigned: one of your own, said at every start), its
-archive checked against the entry's SHA-256 before it is unpacked; in the sandbox read-only at /opt/toolchains/NAME,
-its commands first on the agent's PATH. The registries it names are opened as `sandbox-ai net allow` opens hosts -
-high and paranoid keep them closed (it is mounted all the same), --offline opens none.
+archive checked against the entry's SHA-256 before it is unpacked; read-only at /opt/toolchains/NAME, its commands
+first on the agent's PATH. Its registries are opened as `sandbox-ai net allow` opens hosts (not in high and
+paranoid; --offline: none).
 
 How it works inside (the format, the checks, the threat model): docs/TOOLCHAINS_DESIGN.md."""
 
@@ -1812,6 +2124,24 @@ def parser():
     shower.add_argument("--catalog", metavar="FILE_OR_URL", help="another catalog (for one not in the store)")
     remover = commands.add_parser("remove", help="take a toolchain out of the store")
     remover.add_argument("name", metavar="NAME[@VERSION]")
+    updater = commands.add_parser("update", help="the newest version of each installed line (signature checked)",
+                                  description="Each installed line (jdk@17, python@3.12, node@22) whose catalog - read "
+                                              "now, its signature checked as add checks it - has a newer version of "
+                                              "it gets that version beside the old one; the old one is removed once "
+                                              "no running sandbox mounts it. Another line is never taken by itself "
+                                              "(sandbox-ai toolchain add NAME@LINE). Asked first.")
+    updater.add_argument("names", nargs="*", metavar="NAME[@LINE]", help="these (default: every installed line)")
+    updater.add_argument("--check", action="store_true", help="only say what would change")
+    updater.add_argument("-y", "--yes", action="store_true", help="without the question (scripts)")
+    updater.add_argument("--keep", action="store_true", help="keep the replaced versions in the store")
+    updater.add_argument("--catalog", metavar="FILE_OR_URL", help="another catalog (its signature is checked too)")
+    updater.add_argument("--unsigned", action="store_true",
+                         help="a toolchain added unsigned: take its unsigned catalog's newer version (never in the "
+                              "security modes high and paranoid; never one whose signature is bad)")
+    updater.add_argument("--accept-android-sdk-license", action="store_true",
+                         help="for android-sdk: you accept its license (asked otherwise, unless it was accepted for "
+                              "the version it replaces)")
+    updater.add_argument("--json", action="store_true", help="as JSON")
     attacher = commands.add_parser("attach", help="mount a toolchain into a running sandbox, its commands on PATH")
     attacher.add_argument("args", nargs="+", metavar="[RUN] NAME[@VERSION]")
     attacher.add_argument("--offline", action="store_true", help="do not open its registries")
@@ -1859,12 +2189,20 @@ def main(argv, out=print):
         if args.command == "remove":
             remove(args.name, out=out)
             return 0
+        if args.command == "update":
+            say = (lambda text: print(text, file=sys.stderr)) if args.json else out
+            result = update(args.names, args.catalog, check=args.check, yes=args.yes, unsigned=args.unsigned,
+                            keep=args.keep, out=say, accepted=args.accept_android_sdk_license)
+            if args.json:
+                out(json.dumps(result, indent=2))
+            return 0
         if args.command == "show":
             name, version = spec(args.name)
             try:
                 entry = chosen(installed(), name, version, usable=False)
             except ValueError:
-                entry = find_entry(read_catalog(args.catalog)[0], name, version)
+                listed, _, problems = read_catalog(args.catalog)
+                entry = find_entry(listed, name, version, problems=problems)
             out(json.dumps({key: value for key, value in entry.items() if not key.startswith("_")}, indent=2)
                 if args.json else "\n".join(show_lines(entry)))
             return 0

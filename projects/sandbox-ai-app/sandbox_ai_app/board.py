@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass, field
+import errno
 import ipaddress
 import itertools
 import json
@@ -29,6 +30,7 @@ from pathlib import Path, PurePosixPath
 import posixpath
 import re
 import shlex
+import stat
 import weakref
 
 from . import applog
@@ -93,15 +95,19 @@ KINDS = {kind.key: kind for kind in (
                                 "--no-intro", "--intro"),
          required=True, column=1, help=N_("Which coding agent runs in the sandbox, its model and effort, and "
                                           "whether it asks before it runs a tool")),
-    Kind("approvals", N_("Approvals and rules"), ("--ask", "--rules", "--hide"), column=1,
-         help=N_("Ask before what the options do not allow; rulesets allow, ask or deny each request and MCP "
-                 "tool call; files such as .env hidden from the agent")),
-    Kind("proxy", N_("Connection proxy"), ("--no-inspect", "--allow-http", "--privacy-check", "--privacy-rules"),
+    Kind("approvals", N_("Approvals and rules"), ("--ask", "--decide", "--rules", "--hide"), column=1,
+         help=N_("What happens when the agent wants more than its options allow: you are asked, or it is refused. "
+                 "Rulesets decide each request and MCP tool call; hidden files (.env ...) stay invisible to the "
+                 "agent")),
+    Kind("proxy", N_("Connection proxy"), ("--no-inspect", "--allow-http", "--privacy-check", "--privacy-rules",
+                                            "--privacy-writes", "--address-by-name"),
          required=True, column=2,
-         help=N_("Every connection passes it: TLS opened and logged, pushes checked, requests per host")),
+         help=N_("Every connection of the agent passes the connection proxy: it opens and logs TLS, checks pushes "
+                 "for private data and applies the rules per host")),
     Kind("git", N_("Git"), ("--git-identity", "--git-token-env", "--git-token-file", "--git-token-secret",
                             "--token-proxy", "--git-credentials"), column=1,
-         help=N_("Commit identity and push tokens (with the token proxy the agent never sees them)")),
+         help=N_("The name and email of the agent's commits, and the tokens it pushes with - the token proxy adds "
+                 "them on the wire, so the agent never sees them")),
     Kind("mcp", N_("MCP server"), single=False, column=2,
          help=N_("An MCP server gives the agent more tools (a search, a database, a browser ...). It runs in a "
                  "sandbox of its own with its own network and folders; the agent reaches only its tools")),
@@ -118,7 +124,8 @@ KINDS = {kind.key: kind for kind in (
                                     "--dns",
                                     "--nameserver", "--offline", "--egress-all-allow", "--network", "--ip", "--ip6",
                                     "--subnet", "--subnet6"),
-         required=True, column=3, help=N_("Where connections may go: hosts, presets, addresses, ports, DNS")),
+         required=True, column=3, help=N_("Which hosts, addresses and ports the agent may reach - everything else is "
+                                          "blocked - and which name servers it asks")),
     Kind("vpn", N_("VPN"), ("--vpn", "--vpn-check", "--vpn-bypass-host-ports", "--vpn-bypass-tcp"), column=2,
          help=N_("A VPN profile in front (sandbox-ai vpn): everything leaves through the tunnel, a kill switch "
                  "blocks the rest, addresses and DNS are checked before the start")),
@@ -128,28 +135,29 @@ KINDS = {kind.key: kind for kind in (
     # Build toolchains (--toolchain): from the signed catalog into the host's store (sandbox-ai toolchain add), and
     # from there read-only into the sandbox at /opt/toolchains/NAME. One part with the list of them, as Devices.
     Kind("toolchains", N_("Toolchains"), ("--toolchain", "--toolchain-offline"), column=0,
-         help=N_("A toolchain is a compiler or SDK (Go, Rust, a JDK, Node, Python ...) from the signed catalog. It is "
-                 "mounted read-only at /opt/toolchains/NAME, its commands on the agent's PATH - nothing is installed "
-                 "in the image. The package registries it needs (crates.io for Rust) are opened at the start; the "
-                 "security modes high and paranoid keep them closed")),
+         help=N_("A toolchain brings a compiler or SDK from the signed catalog (Go, Rust, a JDK, Node ...): read-only "
+                 "at /opt/toolchains/NAME, its commands on the agent's PATH. The start opens its package registry "
+                 "(crates.io for Rust); the modes high and paranoid keep it closed")),
     Kind("limits", N_("Limits"), ("--memory", "--cpus", "--pids", "--tmp-size"), column=0,
          help=N_("The most the sandbox may use: memory, CPUs, processes and the size of /tmp")),
     Kind("display", N_("Display"), ("--gui", "--gui-screen", "--gui-vnc", "--gui-wayland"), column=0,
          help=N_("A virtual screen inside the sandbox, so that GUI programs and browsers can run there; a VNC "
                  "socket lets you watch it")),
     # The sandbox's own browser (--browser): a container beside the agent, on its network; the app's Browser button
-    # shows it. For you (human), for the agent (agent: Chrome's DevTools in the pod) or both.
-    Kind("browser", N_("Browser"), ("--browser", "--browser-control", "--browser-profile"), column=2,
+    # shows it. For you (human), for the agent (agent: Chromium's DevTools, Firefox's and Tor Browser's WebDriver BiDi
+    # in the pod) or both.
+    Kind("browser", N_("Browser"), ("--browser", "--browser-control", "--browser-profile", "--browser-tor-security"),
+         column=2,
          help=N_("A browser in its own container beside the agent (Podman), on the agent's network: firewall, proxy, "
-                 "approvals, kill switch, VPN or Tor. For you (the Browser button shows it), for the agent (it drives "
-                 "it through Chrome's DevTools) or both")),
+                 "approvals, kill switch, VPN or Tor. For you, for the agent or both; Tor Browser only behind a Tor "
+                 "profile, not inspected")),
     # Cairn (--cairn): its board in a container beside the agent, opened in the sandbox's browser; the session's agents
     # are its workers (cairn.py, cairn_relay.py).
     Kind("cairn", N_("Cairn"), ("--cairn", "--cairn-workers", "--cairn-origin", "--cairn-goal", "--cairn-hint",
                                 "--cairn-board"), column=2,
-         help=N_("Cairn's board of facts, intents and hints in its own container beside the agent (Podman), on the "
-                 "agent's network, opened in the sandbox's browser; the session's agents (any harness, each with "
-                 "its traffic light) are its workers, with their own logins and models")),
+         help=N_("Cairn, a board of facts, intents and hints that several agents work on together: in its own "
+                 "container beside the agent (Podman), opened in the sandbox's browser. The session's agents are its "
+                 "workers, each with its own login and model")),
     # ARTEX (--artex): an AI pentest platform in its own container beside the agent, built from its reviewed source;
     # its console forwarded to this computer's loopback (artex.py).
     Kind("artex", N_("ARTEX"), ("--artex", "--artex-data", "--artex-port"), column=2,
@@ -173,9 +181,18 @@ KINDS = {kind.key: kind for kind in (
     # host, as the Teams page and the command line start one. Kept with the board's draft, never written into the
     # project file (it names no option of a sandbox).
     Kind("team", N_("Team"), column=2,
-         help=N_("Several agents, a sandbox each with this board's settings, on its project folder: the lead talks to "
-                 "you and hands the others tasks on the team's board (sandbox-ai team). With it the board's Start "
-                 "starts the team; its board is shown here")),
+         help=N_("Several agents, a sandbox each with this board's settings, on its project folder: the lead talks "
+                 "to you and hands the others tasks on the team's task board (sandbox-ai team). With it the board's "
+                 "Start starts the team; its task board is shown here")),
+    # Another agent of the start, one part per agent, connected to the agent: a companion in the same sandbox (--with)
+    # or a helper in a sandbox of its own, an MCP server of the agent (--helper). While the board's project runs,
+    # adding or removing one offers to do it on the running start too (sandbox-ai agents add|remove; board_view).
+    Kind("companion", N_("Companion agent"), single=False, column=1,
+         help=N_("Another agent in the same sandbox (--with): the same rules, network and workspace. While the "
+                 "project runs it can join at once")),
+    Kind("helper", N_("Helper agent"), single=False, column=2,
+         help=N_("Another agent in a sandbox of its own on the same /work (--helper): the agent hands it tasks with "
+                 "its tool ask. While the project runs it can be added at once")),
     Kind("engine", N_("Engine"), ("--backend", "--image", "--image-variant", "--nested-containers", "--podman-url",
                                   "--binary", "--runtime"),
          column=0,
@@ -197,14 +214,16 @@ EDGES = {("workspace", "agent"), ("mount", "agent"), ("home", "agent"), ("kits",
          ("limits", "agent"), ("display", "agent"), ("session", "agent"), ("logs", "proxy"), ("engine", "agent"),
          ("vpn", "network"), ("agent", "llm"), ("agent", "service"), ("service", "proxy"), ("browser", "proxy"),
          ("agent", "bridge"), ("agent", "cairn"), ("cairn", "proxy"), ("agent", "artex"), ("artex", "proxy"),
-         ("agent", "team"), ("other", "agent")}
-CONNECTED_ONLY = {"workspace", "mount", "mcp", "service", "bridge", "team"}
+         ("agent", "team"), ("other", "agent"), ("agent", "companion"), ("agent", "helper")}
+CONNECTED_ONLY = {"workspace", "mount", "mcp", "service", "bridge", "team", "companion", "helper"}
 OWNER = {option: kind.key for kind in KINDS.values() for option in kind.options}
 # Options shown as a property of their own: proxy "enabled" (--no-proxy), workspace "readonly" (--workspace-ro),
 # the workspace, mount and MCP nodes themselves.
 OWNER.update({"--no-proxy": "proxy", "--workspace-ro": "workspace", "--workspace": "workspace", "--mount": "mount",
-              "--mcp": "mcp", "--mcp-limits": "mcp", "--mcp-env": "mcp", "--service": "service",
-              "--llm-param": "llm"})
+              "--mcp": "mcp", "--mcp-limits": "mcp", "--mcp-env": "mcp", "--mcp-service": "mcp", "--service": "service",
+              "--llm-param": "llm", "--with": "companion", "--helper": "helper"})
+# The parts that stand for one more agent each: their kind and the launcher option that names their agent.
+AGENT_PART_OPTIONS = {"companion": "--with", "helper": "--helper"}
 # A part's own settings (no launcher options) that are texts wherever a part has them: its name, path or choice.
 TEXT_PROPS = frozenset(("name", "path", "source", "dest", "mode", "agent", "model", "effort", "thinking", "arguments",
                         "peer", "direction", "lead", "image", "raw", "entry"))
@@ -212,9 +231,10 @@ TEXT_PROPS = frozenset(("name", "path", "source", "dest", "mode", "agent", "mode
 # (with_start) replaces these and the options, and keeps everything else a part holds (a project's own MCP
 # definition, its ruleset, what a preset noted).
 LINE_PROPS = {"agent": ("agent", "model", "arguments", "effort", "thinking"), "workspace": ("path", "readonly"),
-              "mount": ("source", "dest", "mode"), "mcp": ("name", "limits", "variables"), "proxy": ("enabled",),
-              "llm": ("params",), "other": ("tokens",)}
-LINE_KINDS = ("workspace", "mount", "mcp", "service")  # the parts a command line names one by one (CONNECTED_ONLY)
+              "mount": ("source", "dest", "mode"), "mcp": ("name", "limits", "variables", "service_link"),
+              "proxy": ("enabled",),
+              "llm": ("params",), "other": ("tokens",), "companion": ("agent",), "helper": ("agent",)}
+LINE_KINDS = ("workspace", "mount", "mcp", "service", "companion", "helper")  # the parts a command line names one by one (CONNECTED_ONLY)
 LIMIT_KEYS = ("memory", "cpus", "pids", "tmp")  # an MCP node's own limits (props "limits"), --mcp-limits NAME:KEY=VALUE,...
 
 
@@ -232,13 +252,14 @@ class Node:
         detail = {"workspace": self.props.get("path"), "mount": self.props.get("source"),
                   "mcp": self.props.get("name"), "service": self.props.get("name"), "agent": self.props.get("agent"),
                   "llm": self.props.get("--llm"), "bridge": self.props.get("peer"),
-                  "team": self.props.get("name")}.get(self.kind)
+                  "team": self.props.get("name"), "companion": self.props.get("agent"),
+                  "helper": self.props.get("agent")}.get(self.kind)
         return f"{name}: {printable(detail)}" if detail else name
 
     def key(self):
         """A stable name for the layout file (positions survive a reload of the options)."""
         detail = {"workspace": "path", "mount": "source", "mcp": "name", "service": "name",
-                  "bridge": "peer"}.get(self.kind)
+                  "bridge": "peer", "companion": "agent", "helper": "agent"}.get(self.kind)
         return f"{self.kind}:{self.props.get(detail, '')}" if detail else self.kind
 
 
@@ -285,6 +306,9 @@ class Board:
         # A number no other board of this process has had (id() is handed to the next board once one is gone): what
         # a start being prepared is about (BoardPage.prerequisite_context).
         self.serial = next(BOARD_SERIALS)
+        # Which board it is across its edits (BoardPage.restore makes a board anew for each step of Undo, keeping
+        # this): a start prepared for it goes on after a part was moved (BoardPage.identity_of).
+        self.lineage = self.serial
 
     # -- what no other part owns: the tokens of the part Other options --
 
@@ -337,7 +361,31 @@ class Board:
             raise ValueError(f"the {node.kind} node cannot be removed")
         self.nodes.remove(node)
         self.edges = {(a, b) for a, b in self.edges if node_id not in (a, b)}
+        if node.kind == "service" and not any(n.kind == "service" and n.props.get("name") == node.props.get("name")
+                                              for n in self.nodes):
+            self.drop_links_to(node.props.get("name"))
         return node
+
+    def drop_links_to(self, service):
+        """An MCP part's link to the service SERVICE that went (--mcp-service, on the part or kept in extra for a
+        server added later - a preset's) goes with it: never left to be refused."""
+        for other in self.nodes:
+            target = link_target(other.props.get("service_link")) if other.kind == "mcp" else None
+            if target and target[0] == service:
+                other.props.pop("service_link")
+        kept, index = [], 0
+        while index < len(self.extra):
+            token = str(self.extra[index])
+            value = str(self.extra[index + 1]) if token == "--mcp-service" and index + 1 < len(self.extra) else \
+                token[len("--mcp-service="):] if token.startswith("--mcp-service=") else None
+            target = link_target(parse_mcp_service(value)[1]) if value is not None else None
+            step = 2 if token == "--mcp-service" else 1
+            if target and target[0] == service:
+                index += step
+                continue
+            kept += self.extra[index:index + step]
+            index += step
+        self.extra = kept
 
     def node(self, node_id):
         return next((n for n in self.nodes if n.id == node_id), None)
@@ -360,15 +408,19 @@ class Board:
     def disconnect(self, source, target):
         self.edges.discard((source, target))
 
-    def connected(self, node):
-        """True if NODE takes part: always, except a workspace, mount or MCP server without its edge."""
+    def connected(self, node, agent=...):
+        """True if NODE takes part: always, except a workspace, mount or MCP server without its edge. AGENT: the
+        board's agent part (or None) when the caller has it already - asked for each of a board's parts, it was one
+        more walk through all of them each."""
         if node.kind not in CONNECTED_ONLY:
             return True
-        agent = self.first("agent")
+        if agent is ...:
+            agent = self.first("agent")
         return agent is not None and ((node.id, agent.id) in self.edges or (agent.id, node.id) in self.edges)
 
     def included(self):
-        return [n for n in self.nodes if self.connected(n)]
+        agent = self.first("agent")
+        return [n for n in self.nodes if self.connected(n, agent)]
 
     # -- snapshots (undo and redo keep whole states: simple, and never out of step with the model) --
 
@@ -594,8 +646,25 @@ def from_argv(sai, agent, argv, agent_args=(), workspaces=()):
             board.extra += ["--mcp-env", str(value)]  # (for a server the board does not use: kept as it was)
         else:
             node.props["variables"] = with_variable(node.props.get("variables"), spec)
+    for value in values.pop("--mcp-service", []) or []:
+        name, spec = parse_mcp_service(value)
+        node = next((n for n in board.of_kind("mcp") if n.props.get("name") == name), None) if spec else None
+        if node is None:
+            board.extra += ["--mcp-service", str(value)]  # (for a server the board does not use: kept as it was)
+        else:
+            node.props["service_link"] = spec  # (one link per server: the later one, as the launcher refuses two)
     for spec in values.pop("--service", []) or []:
         board.add("service", **service_props(sai, spec))
+    for kind, option in AGENT_PART_OPTIONS.items():  # one part per agent named (--with a,b: two); others kept
+        named = []
+        for value in values.pop(option, []) or []:
+            names = [name.strip() for name in str(value).split(",")] if kind == "companion" else [str(value)]
+            others = [name for name in names if name and name not in AGENTS]
+            named += [name for name in names if name in AGENTS]
+            if others:
+                board.extra += [option, ",".join(others)]  # (no agent of this version: kept, not dropped)
+        for name in dict.fromkeys(named):
+            board.add(kind, agent=name)
     # The LLM node's own parameters for this board's starts (--llm-param KEY=VALUE): props "params" {key: text}.
     llm_params, other_params = LP.parse_start(values.pop("--llm-param", []) or [])
     proxy_on = not values.pop("--no-proxy", False)
@@ -752,6 +821,43 @@ def parse_mcp_env(value):
     return name, spec if colon and MCP_ENV_SPEC.fullmatch(spec) else ""
 
 
+MCP_SERVICE_VALUE = re.compile(r"(.+):([A-Za-z_][A-Za-z0-9_]{0,63}=[^=:]+:[0-9]{1,5})")
+
+
+def parse_mcp_service(value):
+    """(server name, "VAR=SERVICE:PORT") of one --mcp-service NAME:VAR=SERVICE:PORT - NAME may be a preset's marker
+    (<text:frida>); (value, "") for one not of that form (the launcher's check says what is wrong with it)."""
+    match = MCP_SERVICE_VALUE.fullmatch(str(value))
+    return (match[1], match[2]) if match else (str(value), "")
+
+
+def adopt_links(board):
+    """The --mcp-service values kept in BOARD.extra for a server that had no part yet (a preset's servers come after
+    its options) put onto the MCP part of that server."""
+    kept, index = [], 0
+    while index < len(board.extra):
+        token = str(board.extra[index])
+        if token == "--mcp-service" and index + 1 < len(board.extra):
+            name, spec = parse_mcp_service(board.extra[index + 1])
+            node = next((n for n in board.of_kind("mcp") if n.props.get("name") == name), None) if spec else None
+            if node is not None:
+                node.props["service_link"] = spec
+            else:
+                kept += board.extra[index:index + 2]
+            index += 2
+            continue
+        kept.append(board.extra[index])
+        index += 1
+    board.extra = kept
+    return board
+
+
+def link_target(spec):
+    """(SERVICE, PORT) of an MCP node's "service_link" (VAR=SERVICE:PORT), or None."""
+    service, _, port = str(spec or "").partition("=")[2].rpartition(":")
+    return (service, port) if service and port else None
+
+
 def variable_of(spec):
     """VAR of "VAR=VALUE" or "VAR@SECRET"."""
     return re.split(r"[=@]", str(spec), maxsplit=1)[0]
@@ -820,7 +926,7 @@ def service_spec(props):
         return str(props["raw"])
     name = str(props.get("name", ""))
     items = [f"image={props.get('image') or name}"]
-    ports = [int(p) for p in props.get("ports") or [] if str(p).isdigit()]
+    ports = [int(p) for p in props.get("ports") or [] if str(p).isdecimal()]  # (isdecimal: int() takes what it says; "²" is a digit)
     items += [f"port={port}" for port in ports]
     ready = props.get("ready")
     if ready not in (None, "") and not (ports and str(ready) == str(ports[0])):
@@ -957,6 +1063,13 @@ def service_problems(sai, board, user_images=None, templates=()):
     return found
 
 
+def agent_parts(board, kind, connected=True):
+    """The agents of BOARD's parts of KIND ("companion" or "helper"), in the board's order: of those connected to the
+    agent (CONNECTED), else of all."""
+    nodes = board.included() if connected else board.nodes
+    return [str(n.props.get("agent")) for n in nodes if n.kind == kind and n.props.get("agent") in AGENTS]
+
+
 def launcher_knows(sai, option):
     """Whether this sandbox-ai's launcher has OPTION (an older one has no --model or --effort)."""
     try:
@@ -1005,6 +1118,15 @@ def values(board, sai=None):
                  for value in mcp_env_values(n.props["name"], n.props.get("variables"))]
     if variables:
         found["--mcp-env"] = variables
+    # An MCP node's link to one port of a service of the start: --mcp-service NAME:VAR=SERVICE:PORT
+    links = [f"{n.props['name']}:{n.props['service_link']}" for n in board.included()
+             if n.kind == "mcp" and n.props.get("name") and n.props.get("service_link")]
+    if links:
+        found["--mcp-service"] = links
+    for kind, option in AGENT_PART_OPTIONS.items():
+        named = list(dict.fromkeys(agent_parts(board, kind)))
+        if named:
+            found[option] = named
     services = [service_spec(n.props) for n in board.included() if n.kind == "service" and n.props.get("name")]
     if services:
         found["--service"] = services
@@ -1069,6 +1191,22 @@ def document_argv(board):
     return argv
 
 
+WORKSPACE_NOT_MADE = re.compile(r"Workspace (/.+?) does not exist and cannot be created")
+
+
+def folder_of_this_machine(message, host):
+    """A sentence for the launcher's refusal MESSAGE of a start on HOST (not this machine) whose workspace cannot be
+    made there while it is a folder of this machine: the board names a folder of this machine for a start elsewhere.
+    "" otherwise. (User report 2026-11-29: "/mnt is not writable for you - stimmt nicht, ab home ist /mnt writeable":
+    the check ran on the board's host, which has no /mnt/ext.)"""
+    match = WORKSPACE_NOT_MADE.search(str(message or ""))
+    if host in (None, "local") or match is None or not os.path.isdir(match.group(1)):
+        return ""
+    return tr("{path} is a folder of this machine, and the board starts on {host}, where it is not there: choose a "
+              "folder of {host} as the workspace, or start on this machine.", path=printable(match.group(1)),
+              host=printable(host))
+
+
 def project_rules(board):
     """The project's own ruleset (.sandbox-ai.json "rules", on the approvals node), or None."""
     approvals = board.first("approvals")
@@ -1088,14 +1226,32 @@ def rules_copy(rules):
     return target
 
 
-def launcher_argv(sai, board, local=True):
+def rules_argv(board, local=True, rules_there=None):
+    """["--rules", FILE] of the project's ruleset (project_rules) for a board start: on this machine (LOCAL) a copy
+    outside every workspace (rules_copy), on another host the file it was copied to there (RULES_THERE:
+    backend.host_receive_rules, which board_view does first); [] without one, or while it is not copied there yet."""
+    rules = project_rules(board)
+    if rules is None:
+        return []
+    if local:
+        return ["--rules", str(rules_copy(rules))]
+    return ["--rules", str(rules_there)] if rules_there else []
+
+
+def rules_digest(rules):
+    """The sha256 of the ruleset RULES as it is sent and kept (rules_copy, rules receive): which copy on a host is
+    of the board's ruleset as it is now."""
+    import hashlib
+    return hashlib.sha256((json.dumps(rules, indent=2, sort_keys=True) + "\n").encode()).hexdigest()
+
+
+def launcher_argv(sai, board, local=True, rules_there=None):
     """What the launcher checks in a dry run and what a board start runs: the board alone (--no-config: a trusted
     project file in the workspace would be merged in otherwise), with the project file's own keys as options
-    (document_argv) and, on this machine (LOCAL), its ruleset as --rules (a copy outside every workspace). Nothing
-    of the project file is left out silently: a ruleset on another host is refused at the start (board_view)."""
-    rules = project_rules(board)
-    copy = ["--rules", str(rules_copy(rules))] if rules is not None and local else []
-    return document_argv(board) + to_argv(sai, board) + copy + ["--no-config"]
+    (document_argv) and its ruleset as --rules (rules_argv: on this machine a copy outside every workspace, on another
+    host RULES_THERE, the file it was copied to there). Nothing of the project file is left out silently: a start on
+    another host copies the ruleset there first (board_view)."""
+    return document_argv(board) + to_argv(sai, board) + rules_argv(board, local, rules_there) + ["--no-config"]
 
 
 def toolchain_registries(value, found):
@@ -1127,7 +1283,8 @@ def toolchain_registries(value, found):
 
 def security_mode(board, plan=None):
     """The security mode of BOARD's start: as the launcher's PLAN of it says (its dry run: the option, the project
-    file's, your default), else the board's own option (--mode among Other options), else None (not known yet)."""
+    file's, your default), else the board's own option (--mode among Other options), else the project file's
+    ("mode"), else None (not known yet)."""
     mode = (plan or {}).get("mode")
     if isinstance(mode, dict) and isinstance(mode.get("name"), str):
         return mode["name"]
@@ -1139,6 +1296,8 @@ def security_mode(board, plan=None):
             found = tokens[index + 1]
         elif token.startswith("--mode="):
             found = token.partition("=")[2]
+    if found is None and isinstance(board.document_extra.get("mode"), str) and board.document_extra["mode"]:
+        found = board.document_extra["mode"]  # (the project file's own key: document_argv gives it as --mode first)
     return found
 
 
@@ -1243,18 +1402,18 @@ def toolchain_needs_lines(rows):
     return lines
 
 
-def check_argv(sai, board, local=True):
+def check_argv(sai, board, local=True, rules_there=None):
     """launcher_argv for a dry run: without the MCP servers the project itself defines (project_servers). The
     launcher knows them only from the trusted project file, which a board start with them uses (Apply writes it);
     with --no-config the dry run refused them as unknown although the start finds them. The board checks them."""
-    own, argv, result, index = set(project_servers(board)), launcher_argv(sai, board, local), [], 0
+    own, argv, result, index = set(project_servers(board)), launcher_argv(sai, board, local, rules_there), [], 0
     while index < len(argv):
         item = argv[index]
-        if item in ("--mcp", "--mcp-limits", "--mcp-env") and index + 1 < len(argv) and \
+        if item in ("--mcp", "--mcp-limits", "--mcp-env", "--mcp-service") and index + 1 < len(argv) and \
                 (argv[index + 1] if item == "--mcp" else argv[index + 1].partition(":")[0]) in own:
             index += 2
             continue
-        if item.startswith(("--mcp=", "--mcp-limits=", "--mcp-env=")) and \
+        if item.startswith(("--mcp=", "--mcp-limits=", "--mcp-env=", "--mcp-service=")) and \
                 item.partition("=")[2].partition(":")[0] in own:
             index += 1
             continue
@@ -1269,6 +1428,53 @@ def project_servers(board):
     a start with --no-config would refuse them ("Unknown MCP server")."""
     return [n.props["name"] for n in board.included() if n.kind == "mcp" and n.props.get("name")
             and n.props.get("project") and isinstance(n.props.get("definition"), dict)]
+
+
+UNKNOWN_SERVERS = re.compile(r"^(?:(?:agent-sandbox|sandbox-ai): )?Unknown MCP server: ([^;.]+)[;.]")
+
+
+def unknown_servers(texts):
+    """The names of the MCP servers the launcher's refusals TEXTS call unknown ("Unknown MCP server: search, fetch;
+    defined: ..."), each once, in their order."""
+    found = []
+    for text in texts:
+        match = UNKNOWN_SERVERS.match(str(text).strip())
+        for name in (match.group(1).split(",") if match else []):
+            if name.strip() and name.strip() not in found:
+                found.append(name.strip())
+    return found
+
+
+def adopt_project_servers(sai, board, directory, names=None):
+    """The MCP parts of BOARD that the trusted project file of DIRECTORY (this machine's .sandbox-ai.json) defines
+    itself, marked as the project's own - "project" and "definition", as from_project makes them - where they are
+    not: a board made from the options a session was started with (its active board, a start seeded from it) names
+    `--mcp search` like any registered server, and its start with --no-config was refused ("Unknown MCP server:
+    search, fetch ... this start reads no project file there"; the user 2026-11-29). NAMES: only those (the ones
+    the launcher refused as unknown); None: every one the file defines. Nothing of a file that is not trusted (or
+    changed since) is taken: its board says so itself. [name] of those marked."""
+    if not directory or sai is None:
+        return []
+    try:
+        review = sai.review_project(directory)
+    except (OSError, ValueError):
+        return []
+    servers = review.document.get("mcp_servers") if isinstance(review.document, dict) else None
+    if not review.trusted or review.problems or not isinstance(servers, dict):
+        return []
+    marked = []
+    for node in board.of_kind("mcp"):
+        name = node.props.get("name")
+        if name in servers and isinstance(servers[name], dict) and not is_project_server(node) and \
+                (names is None or name in names):
+            node.props.update(definition=json.loads(json.dumps(servers[name])), project=True)
+            marked.append(name)
+    return marked
+
+
+def is_project_server(node):
+    """Whether the MCP part NODE is one the project defines itself (project_servers)."""
+    return bool(node.props.get("project")) and isinstance(node.props.get("definition"), dict)
 
 
 def file_start_argv(sai, board):
@@ -1567,6 +1773,22 @@ def _unset(node):
     return {"enabled": True} if node.kind == "proxy" else {"tokens": []} if node.kind == "other" else {}
 
 
+def left_out_of_file(sai, board):
+    """[option words] of the board that project_document leaves out of the project file because a file may not hold
+    them (--auth-from-session, --rules FILE, an option of Board.extra such as --name, a value such as --llm-traffic all):
+    they stay on the board and in its own starts (file_start_argv). Those that are a key of the file (--mode,
+    --project-name) are written as it and not among them."""
+    _, found, _ = values(board, sai)
+    forbidden = set(sai.launcher.CONFIG_FORBIDDEN) - {"--workspace", "--config", "--no-config", "--"}
+    left = [shlex.join(backend.argv_from_values(list(_options(sai).values()), {name: value}))
+            for name, value in found.items() if name in forbidden or backend.project_refused(name, value)]
+    refused, rest = _refused_extra(board.extra)
+    left += [shlex.join(group) for group in extra_groups(sai, refused)]
+    left += [shlex.join(group) for group in extra_groups(sai, rest)
+             if group[0].partition("=")[0] in forbidden and group[0].partition("=")[0] not in EXTRA_KEYS]
+    return [words for words in left if words]
+
+
 def project_document(sai, board):
     """(.sandbox-ai.json document, main workspace) of the board: the first workspace is where the file lives,
     further ones are listed; options a project file may not set are left out (and kept in nothing: the
@@ -1667,12 +1889,14 @@ def placeholder_text(board, marker, node_id=None):
     kind, name = match[1], match[2]
     label, hint = placeholder_label(board, marker), (list(board.labels.get(marker) or []) + ["", ""])[1]
     node = board.node(node_id) if node_id is not None else None
-    where = node.title() if node is not None else tr("the start's options")
-    if node is not None and node.kind == "agent" and \
-            marker in str(node.props.get("arguments", "")):
-        where = tr("the agent's task (Agent arguments)")
-    text = tr("Fill in \u201c{label}\u201d in {where}: {what}.", label=label, where=where,
-              what=tr(PLACEHOLDER_KINDS[kind]))
+    what = tr(PLACEHOLDER_KINDS[kind])
+    # (one whole text per place: a part's title is a name; "the start's options" slotted in could not be inflected)
+    if node is None:
+        text = tr("Fill in \u201c{label}\u201d in the start's options: {what}.", label=label, what=what)
+    elif node.kind == "agent" and marker in str(node.props.get("arguments", "")):
+        text = tr("Fill in \u201c{label}\u201d in the agent's task (Agent arguments): {what}.", label=label, what=what)
+    else:
+        text = tr("Fill in \u201c{label}\u201d in the part {where}: {what}.", label=label, where=node.title(), what=what)
     if hint:
         text += " " + hint
     return printable(text) + f" ({marker})"
@@ -1728,7 +1952,7 @@ def fill(board, values, sai=None):
 def drop(board, markers):
     """Leave out what holds one of MARKERS (optional placeholders not filled in): an MCP server, mount,
     workspace or service, an option value (of a list: that entry; a part left with no option goes too), a token of
-    Board.extra with the option before it."""
+    Board.extra with the option before it (the other tokens of the part Other options stay)."""
     markers = set(markers)
     if not markers:
         return board
@@ -1736,14 +1960,34 @@ def drop(board, markers):
     def holds(value):
         return any(m in text for text in _strings(value) for m in markers)
     for node in list(board.nodes):
+        if node.kind == "other":
+            continue  # (its tokens: below, each with its own option - never the whole list for one of them)
         # (a service: its --service value as given - one of its keys holds the placeholder: its image, or the device
         # the preset gives it, android-development's emulator and adb server - goes whole, as the launcher leaves the
         # option out; before, the part stayed with its name alone and started an image of that name)
         defining = {"mcp": "name", "mount": "source", "workspace": "path", "service": "raw"}.get(node.kind)
         if defining and holds(node.props.get(defining, "")):
-            board.remove(node.id)
+            board.remove(node.id)  # (a service's: an MCP part's link to it with it - Board.remove)
             continue
         dropped = False
+        if node.kind == "agent" and isinstance(node.props.get("arguments"), str) and holds(node.props["arguments"]):
+            # (the agent's arguments are one shell-quoted text: only the argument that holds a placeholder goes, with the
+            # option before it that takes it - the others stay)
+            try:
+                words = shlex.split(node.props["arguments"])
+            except ValueError:
+                words = None
+            if words is not None:
+                kept, index = [], 0
+                while index < len(words):
+                    if holds(words[index]):
+                        index += 1
+                    elif words[index].startswith("-") and index + 1 < len(words) and holds(words[index + 1]):
+                        index += 2
+                    else:
+                        kept.append(words[index])
+                        index += 1
+                node.props["arguments"] = shlex.join(kept)
         for key, value in list(node.props.items()):
             if isinstance(value, list) and key.startswith("--"):
                 kept = [v for v in value if not holds(v)]
@@ -1769,7 +2013,11 @@ def drop(board, markers):
         else:
             extra.append(board.extra[index])
             index += 1
+    emptied = bool(board.extra) and not extra
     board.extra = extra
+    other = board.first("other")
+    if emptied and other is not None and not any(k.startswith("--") for k in other.props):
+        board.remove(other.id)  # (the part whose last option went says nothing)
     return board
 
 
@@ -1805,17 +2053,27 @@ def workspace_overlaps(board):
     paths as written (normalized, ~ kept as it is: the board may be another host's, whose HOME is not this one's; links
     are the launcher's dry run's): nothing is read from the disk."""
     found, seen = [], []
+    # Each folder seen before by its path text (first place) and each folder above one of them (first place of the one
+    # below it): a look at a new folder is a few lookups, not a comparison with every folder before it (a board of 120
+    # workspaces: 125 ms of every step of the board, from the pathlib comparisons of n * n pairs).
+    place, above = {}, {}
     for node in board.included():
         path = str(node.props.get("path", "")).strip() if node.kind == "workspace" else ""
         if not path or remote_source.is_remote(path) or PLACEHOLDER.search(path) or \
                 not os.path.isabs(os.path.expanduser(path)):
             continue
         here = PurePosixPath(posixpath.normpath(path))
-        for other in seen:
-            if here == other or other in here.parents or here in other.parents:
-                found.append(Problem("error", tr("Workspaces must not overlap: {first} and {second}",
-                                                 first=printable(str(other)), second=printable(str(here))), node.id))
-                break
+        text, parents = str(here), [str(parent) for parent in here.parents]
+        hits = [place[name] for name in (text, *parents) if name in place]
+        if text in above:
+            hits.append(above[text])
+        if hits:  # (the first of the folders before that matches, as the comparison one by one found it)
+            other = seen[min(hits)]
+            found.append(Problem("error", tr("Workspaces must not overlap: {first} and {second}",
+                                             first=printable(str(other)), second=printable(str(here))), node.id))
+        place.setdefault(text, len(seen))
+        for name in parents:
+            above.setdefault(name, len(seen))
         seen.append(here)
     return found
 
@@ -1838,7 +2096,7 @@ def mount_dest_problem(dest):
     return None
 
 
-def problems(sai, board, policy=None, user_images=None, session_logins=None, templates=()):
+def problems(sai, board, policy=None, user_images=None, session_logins=None, templates=(), vpn_types=None):
     """What the launcher or the administrator's POLICY would refuse ("error"), and what has no effect or
     contradicts itself ("warning"). The launcher's dry run has the last word; this is what can be said at
     once, node by node. USER_IMAGES: the names of your images (sandbox-ai images list), when known; TEMPLATES: the
@@ -1858,6 +2116,11 @@ def problems(sai, board, policy=None, user_images=None, session_logins=None, tem
     if agent not in known:
         add("error", tr("Unknown agent {agent}: this sandbox-ai has {list}.", agent=printable(agent) or "?",
                         list=", ".join(known)), agent_node)
+    if agent_node is not None:
+        try:
+            shlex.split(str(agent_node.props.get("arguments") or ""))
+        except ValueError:  # (values() leaves them out of the start: it would go without them)
+            add("error", tr("The agent's arguments cannot be read: a quotation mark is not closed."), agent_node)
     if agent_node is not None and agent in known and agent_node.props.get("thinking") in thinking.VALUES \
             and not thinking.available(agent):
         # (a command line or project file said it: kept, not dropped; the launcher refuses the start with it)
@@ -1917,6 +2180,14 @@ def problems(sai, board, policy=None, user_images=None, session_logins=None, tem
             add("error", dest_problem, node)
         elif any(c in str(node.props.get("source", "")) + str(node.props.get("dest", "")) for c in ",\n\r\0"):
             add("error", tr("Mount paths cannot contain commas or control characters."), node)
+    from .decide_field import read as read_decision
+    allows = ["=".join(one) for one in map(read_decision, values_.get("--decide") or []) if one and one[1] == "allow"]
+    if allows and security_mode(board) in ("high", "paranoid"):
+        # (the launcher says the same at the start: you chose both, so both hold - never refused)
+        add("warning", tr("{options} in the security mode {mode}: this run passes without a question what that mode "
+                          "would have you answer one by one. What it refuses stays refused; every pass is recorded.",
+                          options=" ".join(f"--decide {item}" for item in allows), mode=security_mode(board)),
+            board.first("approvals"))
     offline = values_.get("--offline") or "offline" in values_.get("--profile", [])
     widening = [o for o in ("--allow", "--allow-host", "--allow-domain", "--allow-shared-wildcard", "--allow-tcp",
                             "--allow-host-port",
@@ -1960,6 +2231,18 @@ def problems(sai, board, policy=None, user_images=None, session_logins=None, tem
     engine = values_.get("--backend", "podman")
     if values_.get("--allow-host-port") and (engine != "podman" or values_.get("--network")):
         add("error", tr("Host ports need the Podman backend with its default network."), network)
+    browser_node = board.first("browser")
+    if values_.get("--browser") == "torbrowser":
+        if not values_.get("--vpn"):
+            add("error", tr("Tor Browser runs only with a Tor profile as the VPN: it starts no tor of its own and "
+                            "reaches the internet only through the Tor container's SocksPort."), browser_node)
+        elif vpn_types and vpn_types.get(values_["--vpn"]) not in (None, "tor"):
+            add("error", tr("Tor Browser runs only with a Tor profile as the VPN; {profile} is a {kind} profile.",
+                            profile=printable(values_["--vpn"]), kind=printable(vpn_types[values_["--vpn"]])),
+                browser_node)
+    elif values_.get("--browser-tor-security"):
+        add("error", tr("The security level is Tor Browser's: choose Tor Browser as the browser, or leave it empty."),
+            browser_node)
     vpn = board.first("vpn")
     if values_.get("--vpn"):
         if engine != "podman":
@@ -1988,6 +2271,10 @@ def problems(sai, board, policy=None, user_images=None, session_logins=None, tem
         add("error", tr("--opencode2-enable is for OpenCode 2 only."), agent_node)
     if values_.get("--pi-enable") and agent != "pi":
         add("error", tr("--pi-enable is for Pi only."), agent_node)
+    extra_words = [str(t).partition("=")[0] for t in board.extra]
+    if "--no-dns-lists" in extra_words and "--dns-lists" in extra_words:  # (no part owns them: Other options)
+        add("warning", tr("--dns-lists and --no-dns-lists together: --no-dns-lists wins, no DNS blocklist is "
+                          "enforced in this run."), board.first("other"))
     if values_.get("--tmux") and values_.get("--no-tmux"):
         add("error", tr("tmux cannot be both required and switched off."), board.first("session"))
     if values_.get("--copy-auth") and values_.get("--no-auth"):
@@ -2003,7 +2290,7 @@ def problems(sai, board, policy=None, user_images=None, session_logins=None, tem
         except ValueError:
             add("error", tr("Not an address or network: {value}", value=printable(value)), network)
     for value in values_.get("--allow-host-port", []):
-        if not str(value).isdigit() or not 1 <= int(value) <= 65535:
+        if not str(value).isdecimal() or not 1 <= int(value) <= 65535:  # (isdecimal: "²" is a digit, int() refuses it)
             add("error", tr("Not a port: {value}", value=printable(value)), network)
     approvals = board.first("approvals")
     rules = approvals.props.get("rules") if approvals is not None else None
@@ -2217,12 +2504,11 @@ def _member_map(props, key, members):
         if isinstance(value, dict) else {}
 
 
-def team_options(sai, board, local=True):
+def team_options(sai, board, local=True, rules_there=None):
     """The launcher options of every member of a team made from BOARD: the board's own (launcher_argv) without what
     team start chooses itself (the workspace, the project's name) and without the agent's --model (the board's agent
     is one member: its model is that member's, team_values); --no-config, as a board start has it."""
-    rules = project_rules(board)
-    copy = ["--rules", str(rules_copy(rules))] if rules is not None and local else []
+    copy = rules_argv(board, local, rules_there)
     argv, kept, index = document_argv(board) + to_argv(sai, board, workspaces=False) + copy, [], 0
     while index < len(argv):
         token = argv[index]
@@ -2235,7 +2521,7 @@ def team_options(sai, board, local=True):
     return kept + ["--no-config"]
 
 
-def team_values(sai, board, local=True):
+def team_values(sai, board, local=True, rules_there=None):
     """{name, agents, workspace, options, roles, member_options, shared_openvpn} of the board's Team part - the
     arguments of backend.team_start_args - or None without one. The board's agent, when it is a member, takes the
     Agent part's model unless the Team part gives it another."""
@@ -2254,7 +2540,8 @@ def team_values(sai, board, local=True):
     if model and chosen in members and "--model" not in own.get(chosen, {}):
         own.setdefault(chosen, {})["--model"] = model
     return {"name": str(props.get("name") or "").strip(), "agents": members,
-            "workspace": next((w for w in workspaces if w), ""), "options": team_options(sai, board, local),
+            "workspace": next((w for w in workspaces if w), ""),
+            "options": team_options(sai, board, local, rules_there),
             "roles": _member_map(props, "roles", members), "member_options": own,
             "shared_openvpn": bool(props.get("shared_openvpn"))}
 
@@ -2341,9 +2628,10 @@ def missing_workspaces(board):
     machine: made at Start or Apply after a yes, or at once with Create now (a start used to end in "[Errno 2] No such
     file or directory" for a project folder not made yet)."""
     found = []
+    used = {id(n) for n in board.included()}  # (once: asked for each workspace, every one of the parts was walked again)
     for node in board.of_kind("workspace"):
         path = str(node.props.get("path") or "").strip()
-        if not path or node not in board.included():
+        if not path or id(node) not in used:
             continue
         folder = os.path.expanduser(path)
         if not os.path.isabs(folder):  # (an error of its own: never made below the app's own folder)
@@ -2584,13 +2872,26 @@ def sensitive(path, launcher=None):
         return "warn", tr("a folder of another machine, mounted with sshfs: its files are that machine's, its traffic "
                           "does not pass the sandbox's proxy")
     try:
-        resolved = Path(os.path.expanduser(str(path))).absolute().resolve(strict=False)
+        # (os.path only: the pathlib objects of every step cost more than the disk look itself - one realpath, one
+        # stat; nothing is remembered between calls, so a link or a mode that changed is seen at once)
+        given = os.path.expanduser(str(path))
+        resolved = os.path.realpath(given if os.path.isabs(given) else os.path.join(os.getcwd(), given))
+        try:
+            mode = os.stat(resolved).st_mode
+        except OSError as _exc:  # (a loop of links is no path; a folder that is not there is judged by its name)
+            if _exc.errno == errno.ELOOP:
+                raise RuntimeError("Symlink loop") from _exc
+            mode = 0
     except (OSError, RuntimeError, ValueError):
         return "warn", tr("a path that cannot be resolved")
-    home = Path.home().resolve()
-    if resolved == Path("/"):
+    home_text = os.path.expanduser("~")
+    if home_text.startswith("~"):
+        raise RuntimeError("Could not determine home directory.")  # (as Path.home() says it)
+    home = os.path.realpath(home_text)
+    if resolved == "/":
         return "bad", tr("the whole file system")
-    if resolved == home or resolved in home.parents:
+    under_home = home != "/" and resolved.startswith(home + "/")  # (HOME among the folders above it)
+    if resolved == home or (home + "/").startswith(resolved.rstrip("/") + "/"):
         return "bad", tr("your HOME: keys, shell start files, every other project")
     private = []
     if launcher is not None and hasattr(launcher, "private_locations"):
@@ -2600,25 +2901,24 @@ def sensitive(path, launcher=None):
         except Exception as _exc:  # noqa: BLE001 - the parts below still say enough
             applog.swallowed("board", "sensitive: the parts below still say enough", _exc)
             private = []
+    here = Path(resolved) if private else None
     for location in private:
         location = Path(location)
-        if resolved == location or location in resolved.parents:
+        if here == location or location in here.parents:
             return "bad", tr("settings, keys or programs of the host ({path})", path=printable(location))
-        if resolved in location.parents:
+        if here in location.parents:
             return "bad", tr("contains {path} (settings, keys or programs of the host)", path=printable(location))
-    hit = next((part for part in resolved.parts if part in SENSITIVE_PARTS), None)
+    parts = resolved.split("/")[1:]
+    hit = next((part for part in parts if part in SENSITIVE_PARTS), None)
     if hit:
         return "bad", tr("holds {name}: keys or settings", name=printable(hit))
     # A system directory, as whole path components (not /rootfs), and never inside your HOME: root's projects live
     # under /root, a HOME may be under /var (/var/home/USER).
-    if resolved.parts[1:2] and resolved.parts[1] in SYSTEM_TOPS and home not in resolved.parents:
-        return "warn", tr("a system directory")
-    try:
-        world = resolved.is_dir() and resolved.stat().st_mode & 0o002
-    except OSError:
-        world = False
-    if world or str(resolved) in ("/tmp", "/var/tmp", "/dev/shm"):
-        return "warn", tr("a directory every user can write")
+    if parts and parts[0] in SYSTEM_TOPS and not (home == "/" or under_home):
+        return "warn", tr("a system folder")
+    world = stat.S_ISDIR(mode) and mode & 0o002
+    if world or resolved in ("/tmp", "/var/tmp", "/dev/shm"):
+        return "warn", tr("a folder every user can write")
     return None
 
 
@@ -2630,7 +2930,10 @@ def _network_level(value):
         return "warn", tr("not an address")
     if net.is_loopback:
         return "bad", tr("this host's loopback")
-    if net.is_private or net.is_link_local or net.is_reserved:
+    # (100.64.0.0/10, the shared address space of carrier-grade NAT and Tailscale: neither private nor global in Python -
+    # a VPN's address was "a public address", its whole /10 "a large part of the internet")
+    shared = net.version == 4 and net.subnet_of(ipaddress.ip_network("100.64.0.0/10"))
+    if net.is_private or net.is_link_local or net.is_reserved or shared:
         return "bad", tr("an internal network (LAN, VPN, containers)")
     if net.prefixlen < (16 if net.version == 4 else 32):
         return "bad", tr("a large part of the internet")
@@ -2785,7 +3088,7 @@ def capabilities(board, launcher=None, definitions=None, bases=None):
     if values_.get("--auth-file"):
         add("secrets", "warn", tr("Login file {path}", path=printable(values_["--auth-file"])), home, 8)
     if values_.get("--auth-from-session"):
-        add("secrets", "warn", tr("The login of the session {name} is copied in",
+        add("secrets", "warn", tr("The login of the session {name} is copied into the sandbox",
                                   name=printable(values_["--auth-from-session"])), home, 5)
     if values_.get("--import-codex-auth"):
         add("secrets", "warn", tr("Codex login imported from {path}", path=printable(values_["--import-codex-auth"])),
@@ -2838,12 +3141,19 @@ def capabilities(board, launcher=None, definitions=None, bases=None):
     if values_.get("--gui-wayland"):
         add("read", "bad", tr("The host's Wayland socket weakens the isolation"), display, 15)
     browser = board.first("browser")
+    if browser is not None and values_.get("--browser") == "torbrowser":
+        # Its own way past the connection proxy, said where the risks are listed (as --no-proxy is).
+        add("reach", "warn", tr("Tor Browser goes straight to Tor's SocksPort, past the connection proxy: what passes "
+                               "it is not inspected, and the privacy check of uploads does not see it"), browser, 5)
     if browser is not None and values_.get("--browser"):
         control = values_.get("--browser-control") or "human"
         if control in ("agent", "both"):
-            add("code", "warn", tr("The agent drives the browser (Chrome's DevTools at 127.0.0.1:9222 in the pod)") +
+            add("code", "warn", tr("The agent drives the browser (its control port 127.0.0.1:9222 in the pod)") +
                 ("; " + tr("whatever you sign in to there, the agent can use") if control == "both" else ""),
                 browser, 8 if control == "both" else 5)
+            if values_.get("--browser") == "torbrowser":  # (a note, no gate: the user's rule)
+                add("reach", "warn", tr("The agent drives Tor Browser: what it sends there is not inspected either, it "
+                                        "can change its settings, and sites can tell it is driven"), browser, 8)
         profile = str(values_.get("--browser-profile") or "fresh")
         if profile not in ("fresh", "session"):
             add("write", "warn", tr("The browser keeps its profile (logins, cookies) in {path}", path=printable(profile)),
@@ -3033,7 +3343,8 @@ def mcp_summary(definition):
     if not isinstance(definition, dict):
         return [(tr("Definition"), tr("not defined: add it on the MCP servers page"))]
     runs = definition.get("image") or " ".join(map(str, definition.get("command", []))) or "?"
-    mounts = [f"{tr('the start’s workspace') if m.get('host') == WORKSPACE_FOLDER else m.get('host', '?')} → "
+    workspace = tr("the start's workspace")
+    mounts = [f"{workspace if m.get('host') == WORKSPACE_FOLDER else m.get('host', '?')} → "
               f"{m.get('target', '?')} ({m.get('mode', 'ro')})" for m in definition.get("mounts", []) if isinstance(m, dict)]
     network = backend.mcp_network_word(definition.get("network", "none"))  # (offline, egress-all, allowlist, lan)
     if "image" not in definition:
@@ -3046,6 +3357,11 @@ def mcp_summary(definition):
         if "endpoint" in definition:
             rows[1] = (tr("Runs"), tr("your Burp on this host, reached at {endpoint}",
                                       endpoint=printable(str(definition["endpoint"]))))
+    elif backend.is_endpoint_server(definition):
+        # x64dbg in your Windows VM (an endpoint entry): reached by the relay at its address there
+        rows.insert(0, (tr("MCP server"), backend.endpoint_text(definition)))
+        rows[1] = (tr("Runs"), tr("on a machine of yours, reached at {endpoint}",
+                                  endpoint=printable(str(definition["endpoint"]))))
     if server_network(definition)[2]:
         rows.append((tr("VPN"), printable(server_network(definition)[2])))
     if definition.get("hosts"):
@@ -3199,3 +3515,42 @@ def imported_board(sai, document):
                 board.connect(agent.id, added.id)
     workspace = board.first("workspace")
     return board, (str(workspace.props.get("path")) if workspace is not None and workspace.props.get("path") else None)
+
+
+def refusal_ways(fixes):
+    """The ways out of a launcher's refusal a Board offers (FIXES: backend.Refusal's): its ways to start - a change of
+    the start's options the page applies (offered, with "options") - and the ways that are yours to take beside them
+    (manual answers of the same question: the hosts named one by one), in the launcher's order."""
+    # (not the launcher's "start without --no-config" for a server of the project file: a board start reads that
+    # file itself where the board's MCP parts are the project's own - adopt_project_servers, Apply)
+    offered = [way for way in fixes if way.get("verdict") == "offered" and way.get("options")
+               and way.get("kind") != "project"]
+    choices = {way.get("choice") for way in offered if way.get("choice")}
+    return [way for way in fixes if way in offered or (way.get("verdict") == "manual" and way.get("choice")
+                                                        and way.get("choice") in choices)]
+
+
+def way_options(way):
+    """The launcher options a way out WAY is about: those it adds, takes out, or (a way that is yours to take) the
+    options its words name."""
+    options = way.get("options") or {}
+    named = [*options.get("flags", []), *options.get("remove", []),
+             *[word for word in options.get("add", []) if str(word).startswith("--")]]
+    if not named:
+        named = re.findall(r"--[a-z][a-z0-9-]+", str(way.get("why") or way.get("text") or ""))
+    return list(dict.fromkeys(named))
+
+
+def parts_of_options(board, options):
+    """The titles of the parts of BOARD's kinds that hold OPTIONS, with those options: ["Network (--dns)", ...] - what
+    a refusal is about, named as the Board shows it."""
+    found = {}
+    for option in options:
+        for kind in KINDS.values():
+            if option in kind.options:
+                found.setdefault(kind.key, []).append(option)
+                break
+    return [tr("{part} ({options})", part=tr(KINDS[name].title),
+               options=", ".join(sorted(set(names), key=KINDS[name].options.index)))
+            for name, names in found.items()]
+

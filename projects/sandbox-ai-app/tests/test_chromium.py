@@ -182,10 +182,12 @@ def main_env_after_start(settings):
 class FakeView(QWidget):
     """Stands in for TerminalView (a real one makes a QWebEngineView)."""
     exited = Signal(int)
+    attention, typed, quiet = Signal(str), Signal(), Signal()  # (the tab's "(?)": TerminalsPage.set_asks)
     made = []
 
     def __init__(self, argv, web, cwd, parent, env=None):  # (env: the tab tag of a start, make_tab)
         super().__init__(parent)
+        self.asks, self.asks_tip, self.watch_screen, self.started_agent = False, None, False, None
         self.argv, self.running, self.view = list(argv), True, self
         FakeView.made.append(self)
 

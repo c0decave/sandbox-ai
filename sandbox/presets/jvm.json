@@ -3,11 +3,11 @@
   "version": 1,
   "id": "jvm",
   "title": "Java and Kotlin",
-  "description": "JVM projects with Maven or Gradle: the JDK with Maven, Gradle and Kotlin mounted in; Maven Central, the Gradle plugin portal and distributions, and GitHub open, everything else closed.",
+  "description": "JVM projects with Maven or Gradle: the JDK with Maven, Gradle and Kotlin mounted in; Maven Central, the Gradle plugin portal and distributions, and GitHub open, everything else closed. Pushes and what the agent publishes through an API are checked against your privacy rules.",
   "translations": {
     "de": {
       "title": "Java und Kotlin",
-      "description": "JVM-Projekte mit Maven oder Gradle: das JDK mit Maven, Gradle und Kotlin eingehängt; Maven Central, das Gradle-Plugin-Portal und die Gradle-Distributionen und GitHub offen, alles andere zu."
+      "description": "JVM-Projekte mit Maven oder Gradle: das JDK mit Maven, Gradle und Kotlin eingehängt; Maven Central, das Gradle-Plugin-Portal und die Gradle-Distributionen und GitHub offen, alles andere zu. Pushes und was der Agent über eine API veröffentlicht, werden mit Ihren Datenschutzregeln geprüft."
     }
   },
   "category": "development",

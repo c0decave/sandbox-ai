@@ -1,0 +1,21 @@
+"""The read of `sandbox-ai tor status` for tor_view.py and the Sessions page: it asks the start's host (a process, over
+SSH for another host), so it runs in a background thread only (tests/test_references.py: a helper module, its slow
+function declared in BLOCKING_HELPERS)."""
+from __future__ import annotations
+
+from . import backend
+from .files import printable_text
+
+
+def read(sai, host, start, circuits=False):
+    """(status, error): `sandbox-ai tor status` for START on HOST - its document, or None with the words that say why
+    there is none (a start that does not run behind Tor, one of an older sandbox-ai, a host without the command).
+    In the background only: it asks the host."""
+    try:
+        return sai.tor_status(host, start, circuits), None
+    except backend.HostTooOld as exc:
+        return None, printable_text(str(exc))
+    except backend.AgentsRefused as exc:
+        return None, printable_text(str(exc))
+    except (ValueError, OSError) as exc:
+        return None, printable_text(str(exc))

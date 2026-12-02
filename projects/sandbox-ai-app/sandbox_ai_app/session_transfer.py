@@ -77,12 +77,11 @@ class SessionTransferDialog(QDialog):
         layout.addWidget(self.replace)
         self.replace.setVisible(_replace_supported(sai))  # (in the dialog first: no window of its own for a moment)
         # What goes along: its state (on by default), or only its configuration.
-        self.state = QCheckBox(tr("Its state along: HOME, the agent's conversation, memory, checkpoints"))
+        self.state = QCheckBox(tr("With its state: HOME, the agent's conversation, memory, checkpoints"))
         self.state.setToolTip(safe_tooltip(tr(
-            "Its HOME with the agent's session files (it continues its conversation there), the project's agent "
-            "memory, the workspace's checkpoints and its network approvals go along, checked there before anything "
-            "is kept; a running session is paused for the moment of the snapshot. Off: only its configuration, "
-            "started afresh there (--config-only)")))
+            "Its HOME with the agent's conversation, the project's agent memory, the checkpoints and its network "
+            "approvals go along, checked there before anything is kept; a running session pauses for the snapshot. "
+            "Off: only its configuration, started afresh there (--config-only)")))
         self.state.setChecked(True)
         self.with_workspace = QCheckBox(tr("Its workspace's files too"))
         self.with_workspace.setToolTip(safe_tooltip(tr(
@@ -201,7 +200,7 @@ class SessionTransferDialog(QDialog):
             self.edits[path] = edit
         lines = [tr("No folder or file of this machine is named.") if not self.paths else
                  tr("Folders and files: {count}", count=len(self.paths))]
-        lines += [tr("Cannot go along: {problem}", problem=printable_text(problem)[:400]) for problem in self.problems]
+        lines += [tr("Cannot be taken along: {problem}", problem=printable_text(problem)[:400]) for problem in self.problems]
         self.status.setText("\n".join(lines))
 
     def browse(self, local, edit):

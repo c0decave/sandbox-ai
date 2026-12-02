@@ -3,11 +3,11 @@
   "version": 1,
   "id": "dotnet",
   "title": ".NET",
-  "description": ".NET projects: the .NET SDK mounted in; NuGet, the .NET downloads and GitHub open, everything else closed.",
+  "description": ".NET projects: the .NET SDK mounted in; NuGet, the .NET downloads and GitHub open, everything else closed. Pushes and what the agent publishes through an API are checked against your privacy rules.",
   "translations": {
     "de": {
       "title": ".NET",
-      "description": ".NET-Projekte: das .NET-SDK eingehängt; NuGet, die .NET-Downloads und GitHub offen, alles andere zu."
+      "description": ".NET-Projekte: das .NET-SDK eingehängt; NuGet, die .NET-Downloads und GitHub offen, alles andere zu. Pushes und was der Agent über eine API veröffentlicht, werden mit Ihren Datenschutzregeln geprüft."
     }
   },
   "category": "development",

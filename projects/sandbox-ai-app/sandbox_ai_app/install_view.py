@@ -13,6 +13,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout, QPushButton, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout)
 
+from . import l10n
 from .files import printable, printable_text
 from .host_choice import LOCAL, HostChooser, host_label
 from .i18n import N_, tr
@@ -39,7 +40,7 @@ def size_text(size):
         return ""
     for unit in ("B", "KB", "MB", "GB"):
         if size < 1000 or unit == "GB":
-            return f"{size} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+            return f"{size} {unit}" if unit == "B" else f"{l10n.decimal(size, 1)} {unit}"
         size /= 1000
     return ""
 

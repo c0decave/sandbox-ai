@@ -2,7 +2,7 @@
   "version": 1,
   "about": "The tools each server of the MCP catalogs lists (its servers/NAME/tools.json), by catalog entry id; made by scripts/catalog_tools.py. The launcher counts a start's MCP tools from a server's pin first, from this for a catalog server never started in the project.",
   "sources": {
-    "mcp": "sandbox-ai-mcp ff53b5211421",
+    "mcp": "sandbox-ai-mcp bb6a55fa0edd",
     "hub": "axross-mcp-hub b6f417ddb15e"
   },
   "servers": {
@@ -206,6 +206,32 @@
       "news_search",
       "web_search"
     ],
+    "mcp:burp": [
+      "base64_decode",
+      "base64_encode",
+      "create_repeater_tab",
+      "create_repeater_tab_http2",
+      "generate_random_string",
+      "get_active_editor_contents",
+      "get_organizer_items",
+      "get_organizer_items_regex",
+      "get_proxy_http_history",
+      "get_proxy_http_history_regex",
+      "get_proxy_websocket_history",
+      "get_proxy_websocket_history_regex",
+      "output_project_options",
+      "output_user_options",
+      "send_http1_request",
+      "send_http2_request",
+      "send_to_intruder",
+      "set_active_editor_contents",
+      "set_project_options",
+      "set_proxy_intercept_state",
+      "set_task_execution_engine_state",
+      "set_user_options",
+      "url_decode",
+      "url_encode"
+    ],
     "mcp:calculator": [
       "calculate",
       "convert_units",
@@ -268,9 +294,23 @@
       "project_map",
       "read_symbol"
     ],
+    "mcp:codec": [
+      "detect",
+      "run_recipe"
+    ],
     "mcp:context7": [
       "query-docs",
       "resolve-library-id"
+    ],
+    "mcp:dbhub": [
+      "execute_sql",
+      "search_objects"
+    ],
+    "mcp:duckdb": [
+      "execute_query",
+      "list_columns",
+      "list_databases",
+      "list_tables"
     ],
     "mcp:duckduckgo": [
       "web_search"
@@ -363,9 +403,83 @@
       "run_script",
       "spawn"
     ],
+    "mcp:ghidra": [
+      "decompile_function",
+      "disassemble_function",
+      "find_references",
+      "function_calls",
+      "list_exports",
+      "list_files",
+      "list_functions",
+      "list_imports",
+      "list_strings",
+      "open_file"
+    ],
+    "mcp:gitea": [
+      "actions_config_read",
+      "actions_run_read",
+      "branch_read",
+      "commit_read",
+      "get_dir_contents",
+      "get_file_contents",
+      "get_gitea_mcp_server_version",
+      "get_me",
+      "get_repository_tree",
+      "get_user_orgs",
+      "issue_read",
+      "label_read",
+      "list_issues",
+      "list_pull_requests",
+      "milestone_read",
+      "notification_read",
+      "package_read",
+      "project_read",
+      "pull_request_read",
+      "release_read",
+      "repo_read",
+      "search_issues",
+      "search_org_teams",
+      "search_repos",
+      "search_users",
+      "tag_read",
+      "timetracking_read",
+      "wiki_read"
+    ],
+    "mcp:github": [
+      "get_commit",
+      "get_file_contents",
+      "get_issue",
+      "get_pull_request",
+      "get_repository",
+      "get_workflow_run_logs",
+      "list_commits",
+      "list_issues",
+      "list_pull_requests",
+      "list_releases",
+      "list_workflow_runs",
+      "search_code",
+      "search_repositories"
+    ],
     "mcp:gowitness": [
       "screenshot",
       "screenshot_many"
+    ],
+    "mcp:grafana": [
+      "get_dashboard_summary",
+      "list_alert_rules",
+      "list_datasources",
+      "list_loki_label_values",
+      "list_prometheus_label_values",
+      "list_prometheus_metric_names",
+      "query_loki_logs",
+      "query_prometheus",
+      "search_dashboards"
+    ],
+    "mcp:imap": [
+      "list_attachments",
+      "list_folders",
+      "read_message",
+      "search_messages"
     ],
     "mcp:jadx": [
       "class_outline",
@@ -383,6 +497,40 @@
       "search_code",
       "search_names"
     ],
+    "mcp:kubernetes": [
+      "api_resources_list",
+      "cluster_info",
+      "events_list",
+      "namespaces_list",
+      "pods_log",
+      "resources_get",
+      "resources_list"
+    ],
+    "mcp:lsp-go": [
+      "definition",
+      "diagnostics",
+      "document_symbols",
+      "hover",
+      "references",
+      "workspace_symbols"
+    ],
+    "mcp:lsp-python": [
+      "definition",
+      "diagnostics",
+      "document_symbols",
+      "hover",
+      "references",
+      "workspace_symbols"
+    ],
+    "mcp:maigret": [
+      "check_site",
+      "list_sites",
+      "list_tags",
+      "search_username"
+    ],
+    "mcp:markitdown": [
+      "convert_to_markdown"
+    ],
     "mcp:memory": [
       "add_observations",
       "create_entities",
@@ -393,6 +541,10 @@
       "open_nodes",
       "read_graph",
       "search_nodes"
+    ],
+    "mcp:onion-search": [
+      "onion_status",
+      "search_onion"
     ],
     "mcp:openosint": [
       "generate_dorks",
@@ -493,6 +645,12 @@
       "use_decompiler",
       "xrefs_to"
     ],
+    "mcp:reddit": [
+      "browse_subreddit",
+      "get_post_details",
+      "search_reddit",
+      "user_analysis"
+    ],
     "mcp:searxng": [
       "web_search"
     ],
@@ -566,6 +724,17 @@
       "search_global",
       "search_messages"
     ],
+    "mcp:terraform": [
+      "get_latest_module_version",
+      "get_latest_provider_version",
+      "get_module_details",
+      "get_policy_details",
+      "get_provider_capabilities",
+      "get_provider_details",
+      "search_modules",
+      "search_policies",
+      "search_provider_docs"
+    ],
     "mcp:time": [
       "convert_time",
       "get_current_time"
@@ -608,6 +777,12 @@
       "get_timed_transcript",
       "get_transcript",
       "get_video_info"
+    ],
+    "mcp:yt-dlp": [
+      "get_subtitles",
+      "get_video_info",
+      "list_subtitles",
+      "search_videos"
     ]
   }
 }

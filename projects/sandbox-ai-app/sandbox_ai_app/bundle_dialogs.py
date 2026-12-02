@@ -54,8 +54,8 @@ class ExportDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(explanation(
             tr("One file with everything its start needs that exists only here: its options, the board, the MCP and "
-               "LLM servers, rulesets, kits, presets and image recipes it uses. Folders become placeholders, asked "
-               "for where it is imported (their contents are not in it).")))
+               "LLM servers, rulesets, kits, presets and image recipes it uses. Folders become placeholders that "
+               "the import asks for (their contents are not in it).")))
         self.privacy = plain_label(tr(PRIVACY), role="secondary")
         layout.addWidget(self.privacy)
         form = QFormLayout()
@@ -173,7 +173,7 @@ class ExportDialog(QDialog):
             for text in summary.get("withheld") or []:
                 lines.append(tr("Not in it: {what}", what=printable(text)))
             if summary.get("folders"):
-                lines.append(tr("Folders asked for where it is imported: {count}", count=len(summary["folders"])))
+                lines.append(tr("Folders the import asks for: {count}", count=len(summary["folders"])))
         except (ValueError, TypeError, AttributeError, RecursionError):
             pass
         self.status.setText(tr("Exported."))
@@ -219,7 +219,7 @@ class ImportDialog(QDialog):
         form.addRow(tr("Bundle file"), row)
         self.name = QLineEdit()
         self.name.setAccessibleName(tr("Board's name"))
-        self.name.setPlaceholderText(tr("the bundle's"))
+        self.name.setPlaceholderText(tr("the name in the bundle"))
         self.name.setToolTip(safe_tooltip(tr("The board's name here (--as; lower-case letters, digits, _ and -)")))
         self.name.setMaxLength(40)
         self.name.textChanged.connect(lambda _text: self.forget_plan())
@@ -453,6 +453,7 @@ def plan_text(plan):
     if problems:
         lines.append(tr("Problems:"))
         for item in problems:
-            lines.append("  - " + printable(item.get("text")) + (f" ({tr('resolve')}: {printable(item['fix'])})"
-                                                                 if item.get("fix") else ""))
+            text = printable(item.get("text"))
+            lines.append("  - " + (tr("{text} (fix: {fix})", text=text, fix=printable(item["fix"])) if item.get("fix")
+                                   else text))
     return "\n".join(lines)

@@ -79,3 +79,59 @@ def test_a_host_that_left_nothing_passes_at_once(tmp_path):
 def test_naming_needs_a_folder(text):
     with pytest.raises(ValueError):
         live_fakes.naming(text)
+
+
+def test_end_everything_ends_what_the_ending_starts_again(tmp_path):
+    """A server that starts a new one when it is ended (a supervisor) is gone after the rounds, not only its first
+    PID: test_presets_out_of_the_box.py ends each journey's servers with it."""
+    folder = tmp_path / "journey"
+    code = ("import subprocess, sys, signal, time\n"
+            "signal.signal(signal.SIGTERM, lambda *_: subprocess.Popen([sys.executable, '-c', 'import time; "
+            "time.sleep(120)', sys.argv[1]], start_new_session=True))\n"
+            "time.sleep(120)\n")
+    parent = subprocess.Popen([sys.executable, "-c", code, str(folder / "x")], start_new_session=True,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        time.sleep(0.5)
+        assert live_fakes.naming(folder)
+        assert live_fakes.end_everything(folder, grace=1.0)
+        assert live_fakes.naming(folder) == {}
+    finally:
+        parent.kill()
+        parent.wait(10)
+        live_fakes.end_everything(folder, grace=1.0)
+
+
+@pytest.mark.parametrize("how", ["exit", "exception", "sigterm"])
+def test_a_run_that_ends_or_is_terminated_ends_the_servers_of_its_hosts(tmp_path, how):
+    """The leak of 2026-11-29: the run was ended (SIGTERM, out of memory) with the servers its hosts started still
+    running. A process that made a Host and started a detached server naming its folder leaves none behind - when it
+    ends normally, by an exception and when it is terminated."""
+    folder = tmp_path / "host"
+    script = tmp_path / "run.py"
+    script.write_text(
+        "import os, signal, subprocess, sys, time\n"
+        f"sys.path.insert(0, {str(Path(live_fakes.__file__).parent)!r})\n"
+        "import live_fakes\n"
+        f"host = live_fakes.Host({str(folder)!r})\n"
+        "server = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)', str(host.home / 'x.sock')],"
+        " start_new_session=True)\n"
+        "print(server.pid, flush=True)\n"
+        f"how = {how!r}\n"
+        "if how == 'exception':\n    raise RuntimeError('a test died')\n"
+        "if how == 'sigterm':\n    time.sleep(120)\n")
+    runner = subprocess.Popen([sys.executable, str(script)], stdout=subprocess.PIPE, text=True)
+    server = int(runner.stdout.readline())
+    try:
+        if how == "sigterm":
+            time.sleep(0.3)
+            runner.terminate()
+        runner.wait(30)
+        deadline = time.monotonic() + 10
+        while Path(f"/proc/{server}").exists() and not live_fakes._zombie(server) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert not Path(f"/proc/{server}").exists() or live_fakes._zombie(server), "the server outlived its run"
+    finally:
+        live_fakes.end_everything(folder, grace=1.0)
+        runner.kill()
+        runner.wait(10)

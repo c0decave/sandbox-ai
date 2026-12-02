@@ -17,6 +17,9 @@
         secret-files; NAME prints one (--audit: with "mode": "audit", to save and try first)
   sandbox-ai rules audit [--project DIR | --log-dir DIR] [--run RUN] [--json]
         what the rulesets with "mode": "audit" would have decided in the project's runs (nothing of it was enforced)
+  sandbox-ai rules receive [--json] < RULESET
+        keep the ruleset given on standard input (checked) as a file of yours outside every workspace and print its
+        path, for --rules: how the desktop app gives a board's project ruleset to a start on another host
 
 Each ruleset decides on its own and the strictest decision wins: a reload can loosen your own rules, never what
 the policy or the security mode decide. MCP, tool and device rules are read at a start only (they are named when a
@@ -36,6 +39,7 @@ HERE = Path(__file__).resolve().parent
 LOADING = threading.RLock()
 SECTIONS = ("http", "mcp", "devices", "tool")
 RELOAD_BYTES = 3 << 20  # what one reload may send (the control socket takes up to runtime.CONTROL_LIMIT)
+RECEIVED = "received-rules"  # XDG_CONFIG_HOME/sandbox-ai/received-rules/SHA256.json: rules receive
 _modules = {}
 
 
@@ -350,6 +354,45 @@ def reload(name, out, as_json):
     return show_held(record, answer, out, as_json, said)
 
 
+# --- receive: a ruleset sent from another machine -----------------------------------------------------------------
+
+def received_dir():
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "sandbox-ai" / RECEIVED
+
+
+def receive(stream, out, as_json):
+    """The ruleset on STREAM (JSON, at most the launcher's CONFIG_LIMIT bytes), checked as --rules checks a file and
+    kept as received-rules/SHA256.json (0600, its folder 0700; the digest of its normal form: the same ruleset is the
+    same file). What the app sends to a host of `sandbox-ai hosts` for a board with the project's own ruleset (a board
+    start passes --no-config: the project file there is not read) - over the SSH connection it has already, as
+    --rules PATH of that start (user report 2026-11-29: "warum kann das auf einem anderen host nicht gestartet
+    werden")."""
+    l = launcher()
+    data = stream.read(l.CONFIG_LIMIT + 1)
+    data = data.encode() if isinstance(data, str) else data
+    if len(data) > l.CONFIG_LIMIT:
+        raise ValueError(f"the ruleset is larger than {l.CONFIG_LIMIT} bytes")
+    try:
+        document = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise ValueError(f"not a ruleset: not valid JSON ({exc})") from None
+    source = l.RUNTIME.Ruleset.validated(document, "the ruleset received")
+    text = (json.dumps(document, indent=2, sort_keys=True) + "\n").encode()
+    folder = received_dir()
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if folder.is_symlink() or not folder.is_dir():
+        raise ValueError(f"{printable(folder)} is no folder of yours")
+    folder.chmod(0o700)
+    path = folder / f"{hashlib.sha256(text).hexdigest()}.json"
+    if not (path.is_file() and not path.is_symlink() and path.read_bytes() == text):
+        l.write_private_file(path, text)
+    if as_json:
+        out(json.dumps({"path": str(path), "summary": summary(source), "counts": counts(source)}, indent=2))
+    else:
+        out(str(path))
+    return 0
+
+
 # --- builtin: sandbox-ai's own rulesets --------------------------------------------------------------------------
 
 def builtin(name=None, audit=False, out=print, as_json=False):
@@ -523,6 +566,9 @@ def parser():
     auditing.add_argument("-l", "--log-dir", metavar="DIR", help="this log directory instead")
     auditing.add_argument("--run", metavar="RUN", help="only this run (its id)")
     auditing.add_argument("-j", "--json", action="store_true", help="as JSON")
+    receiving = commands.add_parser("receive", help="keep a ruleset given on standard input, for --rules (its path)",
+                                    allow_abbrev=False)
+    receiving.add_argument("-j", "--json", action="store_true", help="as JSON (its path, summary and counts)")
     return p
 
 
@@ -551,6 +597,8 @@ def main(argv, out=print):
             return builtin(args.name, args.audit, out, args.json)
         if args.command == "audit":
             return show_audit(audit_report(audit_log_dir(args.project, args.log_dir), args.run), out, args.json)
+        if args.command == "receive":
+            return receive(getattr(sys.stdin, "buffer", sys.stdin), out, args.json)
         if args.name is not None:
             if options or args.agent or args.project:
                 raise ValueError("NAME shows a running start's rules: it goes without --agent, --project and options")

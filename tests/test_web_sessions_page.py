@@ -84,7 +84,8 @@ def test_the_rows_actions_are_icon_buttons_with_tooltips(tmp_path):
     assert result["tip"] == "Pause\nfreeze it as it is (sandbox-ai pause)"
     old = {key: rest for key, *rest in result["old"]}
     assert list(old)[:2] == ["resume", "delete"] and old["delete"][2] == "Delete old on local"
-    assert result["plain"][:2] == ["Stop", "Rename…"], "Stop, Rename… and History keep their words, as in the app"
+    assert result["plain"][:3] == ["Stop", "Security mode…", "Rename…"], \
+        "Stop, Security mode…, Rename… and History keep their words, as in the app"
     assert result["optimize"] == ["Optimize…"]
 
 

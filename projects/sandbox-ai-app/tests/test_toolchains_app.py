@@ -150,7 +150,7 @@ def test_a_toolchain_under_a_license_is_added_only_after_its_own_question(ui, sa
     monkeypatch.setattr(ui.widgets, "accept_license",
                         lambda parent, what, terms=None, text=None: licenses.append((what, terms)) or False)
     page.add_toolchain()
-    assert "a license to accept" in picked.seen[0][1][0] and "downloaded from the signed catalog" not in \
+    assert "a licence to accept" in picked.seen[0][1][0] and "downloaded from the signed catalog" not in \
         picked.seen[0][1][0]
     assert "built in the store first from Google's downloads (1064 MiB" in ui.asked[-1][1]
     assert licenses == [("The toolchain android-sdk", ANDROID["terms"])]
@@ -175,7 +175,7 @@ def test_the_boards_field_says_which_toolchain_is_built_on_the_host_under_a_lice
     assert backend.license_terms(by_name["android-sdk"]["row"])["option"] == "--accept-android-sdk-license"
     assert backend.license_terms(by_name["jdk"]["row"]) is None
     assert i18n.TEXTS["{name} {version} (built on the host first, from its publisher's downloads: the start offers "
-                      "it and asks for its license)"]["de"].startswith("{name} {version} (wird zuerst auf dem Host")
+                      "it and asks for its licence)"]["de"].startswith("{name} {version} (wird zuerst auf dem Host")
 
 
 def test_what_is_attached_or_not_signed_is_not_offered(ui, sai, picked, monkeypatch):

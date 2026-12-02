@@ -187,12 +187,46 @@ SECRET_KEY = re.compile(r"^(?:.*(?:token|secret|password|passwd|api_?key|apikey|
                         r"|cookie|private_?key).*)$", re.I)
 
 
+LIVE_SECRETS_FILE = "secret-env.json"  # = secret_env_live.RECORD_FILE
+
+
 class Redactor:
     """Text without the secrets we know of: the exact VALUES (--env, --secret-env), the token formats and
-    credential patterns of the connection log, and EXTRA_SECRETS."""
+    credential patterns of the connection log, and EXTRA_SECRETS. LIVE: the run's record of the secrets given as
+    variables while it runs (secret_env_live.RECORD_FILE, in its directory: yours), read again by refresh() when it
+    changed - the Collector refreshes before every batch it writes, after it read the batch's events, so a value the
+    agent could have had in them is known by then; LEARN(value): told of each value learnt so (launcher.log's
+    redaction list). A value once known stays."""
 
-    def __init__(self, values=()):
+    def __init__(self, values=(), live=None, learn=None):
         self.values = sorted({v for v in values if isinstance(v, str) and len(v) >= 6}, key=len, reverse=True)
+        self.live, self.learn, self.stamp = (os.fspath(live) if live else None), learn, None
+
+    def refresh(self):
+        if self.live is None:
+            return
+        try:
+            info = os.stat(self.live)
+        except OSError:
+            return
+        stamp = (info.st_ino, info.st_mtime_ns, info.st_size)
+        if stamp == self.stamp:
+            return
+        try:
+            with open(self.live, encoding="utf-8") as stream:
+                document = json.loads(stream.read(1 << 22))
+        except (OSError, ValueError, RecursionError):
+            return  # (read again at the next batch: the stamp is not taken)
+        self.stamp = stamp
+        found = [entry.get("value") for entry in (document.get("given") if isinstance(document, dict) else None) or []
+                 if isinstance(entry, dict)]
+        new = [v for v in found if isinstance(v, str) and len(v) >= 6 and v not in self.values]
+        if new:
+            self.values = sorted(set(self.values) | set(new), key=len, reverse=True)
+            for value in new:
+                if self.learn is not None:
+                    with contextlib.suppress(Exception):
+                        self.learn(value)
 
     def __call__(self, text, limit=VALUE_LIMIT):
         # Cut with a margin first (bounded work), redact, then cut: a secret across the cut is still found.
@@ -1818,6 +1852,42 @@ class EgressDenied:
 
 
 REFUSED_EVENTS = ("denied", "tls-refused", "tls-upstream-failed", "error")
+# A connection the sandbox allowed that the HOST could not make (its destination refused it, did not answer, reset
+# it, was unreachable; the record's "failure", or a "connect: ..." error of a record before it had one): verdict
+# "failed", never "denied" - the user (2026-11-25) hunted a sandbox rule for an address the host could not reach.
+NETWORK_FAILURES = ("refused", "timed out", "reset", "unreachable", "other")
+
+
+def upstream_failed(record):
+    """The failure of the connection RECORD to its destination from the host (refused, timed out, reset, unreachable,
+    other), or None when it is none (a refusal of the sandbox, a TLS certificate the proxy did not trust)."""
+    event, failure = record.get("event"), record.get("failure")
+    if event not in ("error", "tls-upstream-failed"):
+        return None
+    if failure in NETWORK_FAILURES:
+        return failure
+    error = record.get("error")
+    if event == "error" and failure is None and isinstance(error, str) and error.startswith("connect: "):
+        lowered = error.lower()
+        return next((word for word, needle in (("refused", "refused"), ("timed out", "timed out"),
+                                               ("reset", "reset"), ("unreachable", "unreachable"),
+                                               ("unreachable", "no route")) if needle in lowered), "other")
+    return None
+
+
+def named_target(target, record):
+    """TARGET (an address:port) with the run's pinned names of that address the record carries: "18.190.81.45:443
+    (upload.pypi.org)"."""
+    names = [str(name)[:120] for name in record.get("names") or [] if isinstance(name, str)][:5] \
+        if isinstance(record.get("names"), list) else []
+    return f"{target} ({', '.join(names)})" if names and not any(name in target for name in names) else target
+
+
+def failure_text(record, failure):
+    """What a failed connection says: that the host could not make it, how, and that the sandbox did not refuse it."""
+    why = record.get("errno") or one_line(str(record.get("error") or ""), 120)
+    return f"did not answer from the host (connection {failure}{': ' + why if why else ''}) - not refused by the " \
+           "sandbox"
 
 
 def attribution(record):
@@ -1854,6 +1924,7 @@ class Connections:
     def __init__(self, directory, name, from_start=True):
         self.log = LogFile(directory, name, from_start) if name else None
         self.repeats = {}  # (verdict, target): {"count", "since", "methods"}
+        self.probes = 0  # the agent's pre-checks of a text (sandbox-ai-privacy-check) read so far
 
     def target(self, record):
         host = record.get("host")
@@ -1883,18 +1954,72 @@ class Connections:
                 continue
             target = self.target(record)
             extra, attributed = attribution(record)
+            privacy = record.get("privacy")
+            if isinstance(privacy, dict) and event in ("http", "denied"):
+                # the publish check: a text published through an API with findings, refused, or not checked
+                verdict = "denied" if event == "denied" else "allowed"
+                found = [f for f in privacy.get("findings") or [] if isinstance(f, dict)]
+                rules = ", ".join(dict.fromkeys(str(f.get("id")) for f in found))
+                what = f"{one_line(str(privacy.get('kind') or 'text'), 40)} to {one_line(str(privacy.get('host')), 200)}"
+                said = ("REFUSED (writes paused)" if privacy.get("decision") == "paused" else
+                        "REFUSED by the privacy check" if verdict == "denied" else "published unchecked" if
+                        privacy.get("unchecked") else "published with privacy warnings")
+                events.append(raw("network", f"{said}: {what}" + (f" ({one_line(rules, 120)})" if rules else "")
+                                  + attributed, at,
+                                  {"verdict": verdict, "event": "publish", "url": record.get("url"),
+                                   "method": record.get("method"), "privacy": privacy, **extra},
+                                  key=f"proxy:{offset}", source=self.source))
+                continue
+            if event in ("privacy-pause", "privacy-resume"):
+                # the throttle: refused writes paused the run's checked writes, or the pause ended
+                summary = (f"PAUSED by the privacy check: the run's checked writes and pushes until "
+                           f"{one_line(str(record.get('until', '?')), 40)} ({record.get('refused', '?')} refused within "
+                           f"{int(record.get('window') or 300) // 60} minutes, the last: "
+                           f"{one_line(str(record.get('kind') or 'write'), 40)} to "
+                           f"{one_line(str(record.get('host') or '?'), 120)})" if event == "privacy-pause" else
+                           f"writes checked again: the pause ended ({one_line(str(record.get('by', '?')), 80)})")
+                events.append(raw("network", summary, at, {"verdict": "denied" if event == "privacy-pause" else
+                                                           "allowed", "event": event, "target": "privacy rules",
+                                                           **{k: record[k] for k in ("until", "refused", "by")
+                                                              if k in record}},
+                                  key=f"proxy:{offset}", source=self.source))
+                continue
+            if event == "privacy-precheck":
+                # the agent's own pre-check of a text: an oracle for the rules, so every call is counted and said
+                self.probes += 1
+                key = ("asked", "privacy-precheck", "privacy rules")
+                entry = self.repeats.get(key)
+                if entry is not None and not record.get("refused"):
+                    entry["count"] += 1
+                    continue
+                self.repeats.setdefault(key, {"count": 0, "since": now, "methods": {}, "event": event})
+                summary = (f"the agent asked the privacy pre-check (call {record.get('calls', self.probes)} of the "
+                           f"run, {record.get('bytes', 0)} bytes, {record.get('found', 0)} finding(s))")
+                if record.get("refused"):
+                    summary += f" - refused: {one_line(str(record['refused']), 160)}"
+                events.append(raw("network", summary + attributed, at,
+                                  {"verdict": "denied" if record.get("refused") else "allowed", "event": event,
+                                   "target": "privacy rules", **{k: record[k] for k in ("calls", "bytes", "found",
+                                                                                       "refused") if k in record},
+                                   **extra}, key=f"proxy:{offset}", source=self.source))
+                continue
             push = record.get("push")
             if isinstance(push, dict):
                 verdict = "allowed" if push.get("ok") else "denied"
                 refs = ", ".join(str(r) for r in (push.get("refs") or [])[:5] if isinstance(r, str))
-                events.append(raw("network", f"push {'checked' if verdict == 'allowed' else 'REFUSED'}: "
+                said = "checked" if verdict == "allowed" else "REFUSED (writes paused)" if push.get("paused") else \
+                    "REFUSED"
+                events.append(raw("network", f"push {said}: "
                                              f"{one_line(refs or record.get('url') or target, 200)}{attributed}", at,
                                   {"verdict": verdict, "event": "push", "url": record.get("url"), "refs": refs,
                                    "findings": push.get("findings") if isinstance(push.get("findings"), list) else None,
                                    **extra}, key=f"proxy:{offset}", source=self.source))
                 continue
-            verdict = "denied" if event in REFUSED_EVENTS and not record.get("abandoned") else "allowed"
-            key = (verdict, event if verdict == "denied" else "", target)
+            failure = upstream_failed(record)
+            verdict = "failed" if failure else \
+                "denied" if event in REFUSED_EVENTS and not record.get("abandoned") else "allowed"
+            target = named_target(target, record)
+            key = (verdict, event if verdict != "allowed" else "", target)
             entry = self.repeats.get(key)
             if entry is not None:
                 entry["count"] += 1
@@ -1905,14 +2030,19 @@ class Connections:
             why = record.get("reason") or record.get("error")
             what = f"{record.get('method')} {record.get('url')}" if record.get("method") and record.get("url") else \
                 target if event in ("denied", "http") else f"{event} {target}"
+            if verdict == "failed" and not (record.get("method") and record.get("url")):
+                what = f"connection to {target}"
             summary = f"{verdict}: {one_line(what, 200)}"
-            if verdict == "denied" and why:
+            if verdict == "failed":
+                summary += f" - {failure_text(record, failure)}"
+            elif verdict == "denied" and why:
                 summary += f" ({one_line(why, 120)})"
             elif record.get("status"):
                 summary += f" → {record.get('status')}"
             details = {"verdict": verdict, "event": event, "target": target,
                        **{k: record[k] for k in ("destination", "method", "url", "status", "reason", "error",
-                                                 "protocol", "bytes_in", "bytes_out", "approval") if k in record},
+                                                 "protocol", "bytes_in", "bytes_out", "approval", "failure", "errno",
+                                                 "names", "stage") if k in record},
                        **extra}
             events.append(raw("network", summary + attributed, at, details, key=f"proxy:{offset}", source=self.source))
         for key, entry in list(self.repeats.items()):
@@ -1934,9 +2064,16 @@ class Connections:
     def repeated(self, key, entry, now):
         """The event of what was counted for KEY (ENTRY of repeats) since it was last said."""
         verdict, _, target = key
+        if entry.get("event") == "privacy-precheck":
+            return raw("network", f"the agent asked the privacy pre-check {entry['count']} more time(s) ({self.probes} "
+                                  "in this run)", stamp(now), {"verdict": "allowed", "event": entry["event"],
+                                                               "target": target, "count": entry["count"],
+                                                               "calls": self.probes, "repeats": True},
+                       source=self.source)
         methods = ", ".join(f"{m} {n}" for m, n in sorted(entry["methods"].items()))
         return raw("network", f"{verdict}: {entry['count']} more {'request' if methods else 'connection'}"
-                              f"(s) to {one_line(target, 200)}" + (f" ({methods})" if methods else ""),
+                              f"(s) to {one_line(target, 200)}" + (f" ({methods})" if methods else "")
+                   + (" - did not answer from the host, not refused by the sandbox" if verdict == "failed" else ""),
                    stamp(now), {"verdict": verdict, "event": entry["event"], "target": target,
                                 "count": entry["count"], "methods": entry["methods"], "repeats": True},
                    source=self.source)
@@ -2025,10 +2162,13 @@ class Collector:
     appends the timeline to LOG_DIR/activity.jsonl (or hands it to SINK)."""
 
     def __init__(self, log_dir=None, home=None, run=None, agent=None, session=None, control_dir=None,
-                 connection_log=None, secrets=(), sink=None, from_start=False, interval=INTERVAL, clock=time.time):
+                 connection_log=None, secrets=(), sink=None, from_start=False, interval=INTERVAL, clock=time.time,
+                 learn=None):
         self.path = Path(log_dir) / ACTIVITY_FILE if log_dir else None
         self.run, self.agent, self.session, self.sink, self.clock = run, agent, session, sink, clock
-        self.redact, self.interval, self.numbers = Redactor(secrets), interval, counter()
+        # (the secrets given as variables while it runs: in the run's directory, secret_env_live.RECORD_FILE)
+        live = Path(control_dir) / LIVE_SECRETS_FILE if control_dir else None
+        self.redact, self.interval, self.numbers = Redactor(secrets, live, learn), interval, counter()
         self.sources = transcript_sources(home, from_start) if home else []
         if log_dir:
             self.sources += [FileChanges(log_dir, from_start), EgressDenied(log_dir, from_start),
@@ -2079,6 +2219,7 @@ class Collector:
     def emit(self, events):
         if not events:
             return
+        self.redact.refresh()  # (after the events were read: see Redactor)
         records = [finalize(event, self.run, self.session, self.agent, self.redact, self.numbers) for event in events]
         records.sort(key=lambda r: r["time"])
         if self.sink is not None:
@@ -2137,7 +2278,7 @@ def session_name(a):
     return getattr(a, "session", None)
 
 
-def start(a, home, connection_log=None, env=None, secret_names=(), workspaces=None):
+def start(a, home, connection_log=None, env=None, secret_names=(), workspaces=None, learn=None):
     """The collector of a launch (agent_sandbox.launch), started; None without a log directory. ENV: the
     agent's environment (the values of secret variables are redacted wherever they appear); WORKSPACES:
     [{"host", "sandbox"}] (the app maps paths with it). Never fails the launch: a problem is reported and
@@ -2152,7 +2293,7 @@ def start(a, home, connection_log=None, env=None, secret_names=(), workspaces=No
         workspaces = list(workspaces or [])
         collector = Collector(log_dir, home, a.run_id, a.agent, session=session_name(a),
                               control_dir=getattr(a, "control_dir", None), connection_log=connection_log,
-                              secrets=values)
+                              secrets=values, learn=learn)
         place = workspaces[0]["host"] if workspaces else "?"
         collector.start({"summary": f"{a.agent} started in {place} ({a.backend})", "agent": a.agent,
                          "backend": a.backend, "workspaces": workspaces, "log_dir": str(log_dir),
@@ -2175,12 +2316,18 @@ def finish(collector, status=None):
 
 
 SESSION_EVENTS = {"pause": "paused", "resume": "resumed", "attach": "terminal attached", "detach": "terminal detached",
-                  "stop": "stop requested", "shell": "shell opened by the human", "shell-end": "shell closed"}
+                  "stop": "stop requested", "shell": "shell opened by the human", "shell-end": "shell closed",
+                  "mode": "security mode changed by the human",
+                  "component-add": "given by the human while it runs", "component-remove": "taken out by the human",
+                  "component-change": "changed by the human while it runs"}
 
 
-def session_summary(name, event, command=None, status=None):
-    """The timeline's line of EVENT of the session NAME: a shell's COMMAND and exit STATUS said."""
+def session_summary(name, event, command=None, status=None, note=None):
+    """The timeline's line of EVENT of the session NAME: a shell's COMMAND and exit STATUS said, a change of the
+    security mode with its NOTE (medium -> high (while it runs))."""
     text = f"session {name} {SESSION_EVENTS.get(event, event)}"
+    if event in ("mode", "component-add", "component-remove", "component-change") and note:
+        return f"{text}: {note}"
     if event == "shell" and command:
         text = f"session {name}: the human ran in its sandbox: {shlex.join(command)}"
     elif event == "shell-end" and status is not None:
@@ -2188,10 +2335,11 @@ def session_summary(name, event, command=None, status=None):
     return text
 
 
-def session_event(name, event, runs_dir=None, command=None, status=None):
-    """Note EVENT (pause, resume, attach, detach, stop, shell, shell-end) of the running session NAME in its activity
-    log (found through the run registry RUNS_DIR); True if written. A shell's COMMAND (sandbox-ai shell NAME --
-    COMMAND; none: an interactive shell) and its exit STATUS go into the details. Never raises."""
+def session_event(name, event, runs_dir=None, command=None, status=None, note=None):
+    """Note EVENT (pause, resume, attach, detach, stop, shell, shell-end, mode) of the running session NAME in its
+    activity log (found through the run registry RUNS_DIR); True if written. A shell's COMMAND (sandbox-ai shell
+    NAME -- COMMAND; none: an interactive shell) and its exit STATUS go into the details, a change of the security
+    mode (sandbox-ai mode) with its NOTE. Never raises."""
     try:
         try:
             sessions = module("sessions")
@@ -2208,11 +2356,30 @@ def session_event(name, event, runs_dir=None, command=None, status=None):
             details.update({"command": shlex.join(command) if command else "", "by": "human"})
         if event == "shell-end" and status is not None:
             details["exit_code"] = status
-        event_record = finalize(raw("session", session_summary(name, event, command, status),
+        if event == "mode" and note:
+            details.update({"change": str(note)[:200], "by": "human"})
+        event_record = finalize(raw("session", session_summary(name, event, command, status, note),
                                     stamp(time.time()), details, source="sandbox-ai"),
                                 run, name, record.get("agent"), Redactor())
         return append(Path(log_dir) / ACTIVITY_FILE, [event_record])
     except Exception:  # noqa: BLE001 - a session command must not fail over its timeline
+        return False
+
+
+def component_event(record, event, note):
+    """Note EVENT (component-add, component-remove: `sandbox-ai browser start|stop`) of the running sandbox RECORD
+    (run.json with "directory") in its activity log, NOTE saying what (browser: Chromium, control human). True if
+    written; never raises."""
+    try:
+        log_dir = record.get("log_dir")
+        if not isinstance(log_dir, str) or not log_dir:
+            return False
+        name = record.get("name") or record.get("run")
+        details = {"event": event, "component": str(note)[:200], "by": "human"}
+        event_record = finalize(raw("session", session_summary(name, event, note=note), stamp(time.time()), details,
+                                    source="sandbox-ai"), record.get("run"), name, record.get("agent"), Redactor())
+        return append(Path(log_dir) / ACTIVITY_FILE, [event_record])
+    except Exception:  # noqa: BLE001 - the command matters more than its timeline
         return False
 
 
@@ -2443,7 +2610,7 @@ def parts_with(directory, parts, run):
             chosen.append(part)
     if new:
         present = {key(part) for part in older_parts(directory)}
-        temporary = index.with_name(f"{index.name}.{os.getpid()}.tmp")
+        temporary = index.with_name(f"{index.name}.{os.getpid()}-{os.urandom(4).hex()}.tmp")
         with contextlib.suppress(OSError):
             before = os.stat(directory)
             fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
@@ -2651,6 +2818,8 @@ def safe(value):
 
 def record_style(record):
     details = record.get("details") if isinstance(record.get("details"), dict) else {}
+    if details.get("verdict") == "failed":  # (the host could not reach it: not the sandbox's refusal)
+        return "warn"
     if details.get("verdict") == "denied" or details.get("status") in ("error", "denied") or \
             details.get("answer") in ("deny", "denied"):
         return "bad"

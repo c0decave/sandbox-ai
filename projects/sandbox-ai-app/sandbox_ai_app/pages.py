@@ -7,11 +7,12 @@ import os
 from pathlib import Path
 import time
 
-from PySide6.QtCore import QEvent, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont
+from PySide6.QtCore import QByteArray, QEvent, QObject, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QCursor, QDesktopServices, QFont
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
-    QPlainTextEdit, QPushButton, QScrollArea, QTabWidget, QToolButton, QVBoxLayout, QWidget,
+    QApplication, QComboBox, QDialog, QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+    QMenu, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QTabWidget, QToolButton, QToolTip, QVBoxLayout,
+    QWidget,
 )
 
 from . import applog
@@ -55,6 +56,17 @@ class BlockedRow(dict):
                          question_id=item.get("question"))
 
 
+def ended(question):
+    """QUESTION is an answer of a run that ended (backend.SandboxAI.ended_questions, or another host's "ended": true):
+    it is listed to be read, greyed out, and nothing of it can be changed - its sandbox is gone."""
+    return isinstance(question, dict) and question.get("ended") is True
+
+
+def ENDED_WHY():  # noqa: N802 - a text, translated when said
+    return tr("The sandbox of this answer has ended: it is listed to be read, and nothing can be changed any more. "
+              "What was allowed always is under Inspection › Remembered.")
+
+
 def entry_state(question):
     """open, timeout, allowed or refused (backend.question_state); a refusal without a question is refused."""
     return "refused" if isinstance(question, BlockedRow) else backend.question_state(question)
@@ -68,11 +80,12 @@ def state_text(question):
         return tr("refused: {why}", why=kind_label(question["blocked"].get("kind")))
     result = question.get("result") if isinstance(question.get("result"), dict) else {}
     scope = {"once": tr("once"), "run": tr("for this run"), "always": tr("always")}.get(result.get("scope"), "")
+    over = ", " + tr("sandbox ended") if ended(question) else ""
     if state == "timeout":
-        return tr("timed out - still answerable") if backend.answerable(question) else tr("timed out")
+        return (tr("timed out - still answerable") if backend.answerable(question) else tr("timed out")) + over
     if state in ("allowed", "refused"):
         text = (tr("allowed") if state == "allowed" else tr("refused")) + (f" ({scope})" if scope else "")
-        return text + (", " + tr("asked again") if question.get("asked_again") or result.get("forgotten") else "")
+        return text + (", " + tr("asked again") if question.get("asked_again") or result.get("forgotten") else "") + over
     return ""
 
 
@@ -133,7 +146,7 @@ def package_rich(package, url):
     return R.Rich([parts])
 
 
-SECRET_PLACES = {"url": N_("the URL"), "header": N_("a header"), "body": N_("the body")}
+SECRET_PLACES = {"url": N_("in the URL"), "header": N_("in a header"), "body": N_("in the body")}  # (whole phrases)
 
 
 def secret_of(question):
@@ -176,7 +189,7 @@ def secret_rich(secret, method, url):
                        host=R.address(shown(secret.get("host", "?"), 253))).lines[0])
     parts.append(("text", " ("))
     parts += R.fmt("{method} {url}", method=R.code(shown(method, 20)), url=R.address(shown(url, 500))).lines[0]
-    parts.append(("text", ", " + tr("in {places}", places=places) + (f", {encodings}" if encodings else "") + ")"))
+    parts.append(("text", ", " + places + (f", {encodings}" if encodings else "") + ")"))
     return R.Rich([parts])
 
 
@@ -202,9 +215,27 @@ def describe_rich(question):
         if question.get("host"):
             parts += [("text", " "), *R.fmt(tr("(named {host} by the agent, not verified)"),
                                              host=R.address(question["host"])).lines[0]]
+        again = backend.again_of(question)
+        if again:  # the same name at another address: why it comes again, and what ends it
+            name, count, released = again
+            parts += [("text", " "), *R.fmt(tr("({name} again, at an address that did not prove to be it: the name "
+                                               "is released)") if released else
+                                            tr("({name} again, at another address: release the name to end these "
+                                               "questions)"), name=R.address(name)).lines[0]]
+            if count >= 2:
+                parts.append(("text", " " + tr("(the {nth} question for this name)", nth=ordinal(count))))
+        released = question.get("https_only")
+        if isinstance(released, str) and released:  # another port of a released name: why it asks
+            parts += [("text", " "), *R.fmt(tr("({name} is released for HTTPS (port 443) only: this port asks)"),
+                                             name=R.address(released)).lines[0]]
+        offer = backend.name_offer(question)
+        if offer:  # its NAME can be allowed (it would be proven): every address that proves to be it
+            parts += [("text", " "), *R.fmt(tr("(Allow the name: every address that proves to be {host})"),
+                                             host=R.address(offer[0])).lines[0]]
         return R.Rich([parts])
-    if kind == "dns":
-        return R.fmt(tr("look up the name {name}"), name=R.address(question.get("name", "?")))
+    if kind == "dns":  # what an answer opens is said: HTTPS of its addresses, never another port
+        return R.fmt(tr("look up the name {name} (allowing opens HTTPS (port 443) of its addresses; another port "
+                        "asks again)"), name=R.address(question.get("name", "?")))
     if kind == "push":
         refs = question.get("refs") if isinstance(question.get("refs"), list) else []
         return R.fmt(tr("push {refs} to {url} despite privacy warnings"),
@@ -220,6 +251,13 @@ def describe_rich(question):
     # Rules of the project ask for these: which call it is must be seen before it is allowed.
     rule = tr("rule {rule} of {ruleset}", rule=shown(question.get("rule", "?"), 80),
               ruleset=shown(question.get("ruleset", "?"), 120))
+    if kind == "mcp" and question.get("server_request"):
+        # What an MCP server asks of the agent's side (a form, a web page, the model, the agent's folders, an upload):
+        # the relay's reason says what in plain words; its parameters in full below the list.
+        return R.fmt(tr("let the agent answer {tool} of the MCP server {server}: {reason} ({rule})"),
+                     tool=R.code(shown(question.get("tool", "?"), 128)),
+                     server=R.code(shown(question.get("server", "?"), 40)),
+                     reason=shown(question.get("reason", ""), 600), rule=rule)
     if kind == "mcp":
         # Its arguments in full are below the list (ArgumentsBox): the line says it shortened them, before them (a
         # table's cell is cut after 300 characters).
@@ -314,31 +352,393 @@ def openable_url(text):
 
 # One button per scope of an allow (user 2026-11-19: "'immer erlauben', 'immer auch für Folgesessions' ebenfalls als
 # eigene Buttons"): (action of the buttons and keys, scope sandbox-ai is sent, label).
-ALLOW_SCOPES = (("allow", "once", N_("Allow once")), ("allow-for-run", "run", N_("Always allow")),
-                ("allow-always", "always", N_("Always, also for later sessions")))
+ALLOW_SCOPES = (("allow", "once", N_("Allow once")), ("allow-for-run", "run", N_("Allow for this run")),
+                ("allow-always", "always", N_("Allow always")))
 SCOPE_OF = {action: scope for action, scope, _ in ALLOW_SCOPES}
 ONCE_ONLY = ("canary", "browser")  # a canary's alarm (Continue) and a page to open: answered this once, nothing kept
 
 
+class SteadyButton(QPushButton):
+    """A button as wide as the longest of its texts (TEXTS: callables, translated when asked): Allow once says "Open
+    here and allow" for another host's page - its new text never makes it wider and moves the buttons after it (user
+    2026-11-28: the Approvals window jumped when a question came). Measured with each text in turn once it has its
+    style (shown), and again when its font or style changes."""
+
+    def __init__(self, text, texts=()):
+        super().__init__(text)
+        self.texts, self.fitting = tuple(texts), False
+
+    def fit(self):
+        if self.fitting or not self.texts:
+            return
+        self.fitting = True
+        try:
+            now, widest = self.text(), 0
+            for said in (now, *(text() for text in self.texts)):
+                self.setText(said)
+                widest = max(widest, QPushButton.sizeHint(self).width())
+            self.setText(now)
+        finally:
+            self.fitting = False
+        if self.minimumWidth() != widest:
+            self.setMinimumWidth(widest)
+
+    def showEvent(self, event):  # noqa: N802
+        self.fit()
+        super().showEvent(event)
+
+    def changeEvent(self, event):  # noqa: N802
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange) and self.isVisible():
+            self.fit()
+
+
+# A click whose mouse press came less than FRESH_CLICK seconds after the question its button answers appeared or
+# changed (or before it) answers nothing: it was aimed at what was there before (user 2026-11-28: the window jumped
+# when a question came - a click a moment later must never land on another answer). A key or a click made by the
+# program has no press: never held back (the keys of the list only answer in a list the human chose: arm_keys).
+FRESH_CLICK = 0.6
+PRESS_LIFE = 5.0  # seconds a press counts (a press released elsewhere clicked nothing)
+
+
+class PressClock(QObject):
+    """When the mouse was last pressed on one of OWNER's answer buttons (OWNER.answers_pressed_at)."""
+
+    def __init__(self, owner, buttons):
+        super().__init__(owner)
+        self.owner = owner
+        for button in buttons:
+            button.installEventFilter(self)
+
+    def eventFilter(self, watched, event):  # noqa: N802
+        if event.type() == QEvent.Type.MouseButtonPress:
+            self.owner.answers_pressed_at = time.monotonic()
+        return False
+
+
+def answers_for(owner, key):
+    """OWNER's answer buttons answer KEY now (the question highlighted, or the keys of those selected): when it
+    changes, the time is noted - a click pressed just after it answers nothing (fresh_click)."""
+    if key != getattr(owner, "answers_key", None):
+        owner.answers_key = key
+        owner.answers_changed_at = time.monotonic()
+
+
+def fresh_click(owner, note=None):
+    """True (and said at the pointer, and in NOTE: a label) when the click being handled was pressed less than
+    FRESH_CLICK seconds after OWNER's buttons came to answer another question, or before: nothing is answered."""
+    pressed, owner.answers_pressed_at = getattr(owner, "answers_pressed_at", None), None
+    changed = getattr(owner, "answers_changed_at", None)
+    if pressed is None or changed is None or time.monotonic() - pressed > PRESS_LIFE or \
+            pressed - changed >= FRESH_CLICK:
+        return False
+    said_changed(note, "a click pressed as its question appeared or changed: nothing answered")
+    return True
+
+
+def said_changed(note, logged):
+    """Say at the pointer (and in NOTE, a label) that the question changed before the click: nothing answered."""
+    said = tr("The question changed just before the click: nothing was answered. Click again to answer it.")
+    if note is not None:
+        note.setText(said)
+    QToolTip.showText(QCursor.pos(), said)
+    applog.log("INFO", "approvals", logged)
+
+
+def guard_menu(owner, view, note=None):
+    """VIEW's right-click menu answers the question (or those selected) it was opened for only: one that went or
+    changed while the menu was open - answered elsewhere, timed out, another selected by itself - is not answered by
+    it (widgets.context_menu's subject: OWNER's answers_key, answers_for), said as for a fresh click (review 24h 6)."""
+    view.menu_subject = lambda: getattr(owner, "answers_key", None)
+    view.menu_subject_changed = lambda: said_changed(note, "a menu's entry chosen after its question changed: "
+                                                           "nothing answered")
+    return view
+
+
 def allow_buttons(owner, keys):
     """The three Allow buttons of OWNER (the Approvals page, the Questions window), each answering with its scope at
-    once: Allow once, Always allow (every same request of this run), Always, also for later sessions (remembered for
-    the project: its next starts and resumed sessions too). KEYS: the keys each tooltip names."""
+    once: Allow once, Allow for this run (every same request until this sandbox stops), Allow always (remembered for
+    the project: its next starts and resumed sessions too). KEYS: the keys each tooltip names. Allow once is as wide
+    as "Open here and allow" too (its text for another host's page)."""
     tips = {"once": tr("Allowed this time only: the next same request is asked again ({keys})", keys=keys["once"]),
-            "run": tr("Every same request of this run (this session) is allowed without a question ({keys})",
-                      keys=keys["run"]),
+            "run": tr("Every same request is allowed without a question until this sandbox stops; a resumed session "
+                      "asks once whether to release its destinations again ({keys})", keys=keys["run"]),
             "always": tr("Allowed now and remembered for the project: also at its later starts and resumed "
                          "sessions, without a question (Forget… under Inspection › Remembered lifts it; {keys})",
                          keys=keys["always"])}
     made = []
     for action, scope, label in ALLOW_SCOPES:
-        button = QPushButton(tr(label))
+        button = SteadyButton(tr(label), (lambda: tr("Open here and allow"),) if scope == "once" else ())
         button.setAccessibleName(tr(label))
         button.setToolTip(safe_tooltip(tips[scope]))  # (the app's own words: escaped all the same)
+        button.setProperty("base_tip", tips[scope])  # (scope_tips adds what a question's answer opens)
         button.clicked.connect(lambda _=False, a=action: owner.act(a))
         made.append(button)
     owner.allow_button, owner.allow_run_button, owner.allow_always_button = made
     return made
+
+
+def HTTPS_ONLY_NOTE():  # noqa: N802 - a text, translated when said
+    """What allowing a name opens (a lookup question's buttons and the note after its answer)."""
+    return tr("A name opens HTTPS (port 443) of its addresses; another port asks again.")
+
+
+def scope_tips(owner, entry):
+    """OWNER's Allow buttons' tooltips for the question ENTRY: a lookup's say what a name opens (HTTPS only)."""
+    dns = entry is not None and hasattr(entry[1], "get") and entry[1].get("kind") == "dns"
+    for button in (owner.allow_button, owner.allow_run_button, owner.allow_always_button):
+        base = button.property("base_tip")
+        if not base:
+            continue
+        tip = safe_tooltip(f"{base} {HTTPS_ONLY_NOTE()}" if dns else base)
+        button._tooltip = tip  # (set_enabled shows it while the button is on, its why while off)
+        if button.isEnabled():
+            button.setToolTip(tip)
+
+
+# Allow the NAME of a connection question, not only its address (approvals allow ID --name): every address that
+# proves to be it passes without a question - once (this connection), for the run (pinned like --allow-host), always.
+NAME_SCOPES = (("once", N_("Allow the name once")), ("run", N_("Allow the name for this run")),
+               ("always", N_("Allow the name always")))
+NAME_PROOF_WORDS = {"certificate": N_("its certificate, checked on this connection"),
+                    "resolver": N_("this host's resolver, asked when you answer")}
+
+
+def release_prefill(entry):
+    """What the Allow… dialog is filled in with for ENTRY: {"hosts": [NAME]} for a connection to port 443 that names
+    a host, else {"tcp": [ADDRESS:PORT]}; a Blocked row's connection its address; {} for anything else (the domain
+    field stays empty: a domain is the menu's own entry)."""
+    question = entry[1] if entry is not None else None
+    if isinstance(question, BlockedRow):
+        target = (question.get("blocked") or {}).get("target") if isinstance(question.get("blocked"), dict) else None
+        tcp = target.get("tcp") if isinstance(target, dict) else None
+        return {"tcp": [str(tcp)]} if isinstance(tcp, str) and tcp else {}
+    if not isinstance(question, dict) or question.get("kind") != "connect":
+        return {}
+    name = backend.claimed_name(question)
+    port = question.get("port")
+    if name and port == 443:
+        return {"hosts": [name]}
+    destination = question.get("destination")
+    return {"tcp": [str(destination)]} if isinstance(destination, str) and destination else {}
+
+
+def name_button(owner):
+    """The Allow the name button of OWNER (the Approvals page, the Questions window): a menu of its scopes, each one
+    click (OWNER.act_name(scope))."""
+    button = QPushButton(tr("Allow the name"))
+    button.setAccessibleName(tr("Allow the name"))
+    menu = QMenu(button)
+    menu.setToolTipsVisible(True)
+    owner.name_actions = {}
+    for scope, label in NAME_SCOPES:
+        action = menu.addAction(tr(label))
+        action.triggered.connect(lambda _=False, chosen=scope: owner.act_name(chosen))
+        owner.name_actions[scope] = action
+    button.setMenu(menu)
+    owner.allow_name_button = button
+    return button
+
+
+def name_refused(page, entry, scope):
+    """Why ENTRY's NAME cannot be allowed with SCOPE, or None (the caps of the same scope for its address). A name the
+    connection only claims (no offer: it cannot be proven for this connection now) for the run or always, never
+    once; an answered question's name for the run or always too (released as net allow does)."""
+    if entry is None:
+        return tr("Select a question first.")
+    question = entry[1]
+    if isinstance(question, BlockedRow):
+        return tr("Offered on a question only.")
+    if ended(question):
+        return ENDED_WHY()
+    if backend.claimed_name(question) is None:
+        return NO_NAME_WHY()
+    if not backend.answerable(question):
+        if scope == "once":
+            return tr("Answered already: nothing waits for it. Release the name for this run or always.")
+        return page.release_refused(entry, scope)
+    if backend.name_offer(question) is None and scope == "once":
+        return tr("Only the agent names it for this connection: released for this run or always, never once.")
+    return page.answer_rules(entry)["allow"] or page.scope_refused(entry, scope)
+
+
+def NO_NAME_WHY():  # noqa: N802 - a text, translated when said
+    return tr("The connection names no host name: only its address can be released (Allow, or Add a release…).")
+
+
+def CLAIM_ONLY_TIP(name):  # noqa: N802 - a text, translated when said
+    """What releasing a name only the agent claims does and does not do."""
+    return tr("Only the agent names {name} for this connection. Releasing it opens HTTPS (port 443) of the addresses "
+              "this computer's resolver gives it; this and every later connection passes only where it proves the "
+              "name (its certificate or this computer's resolver).", name=printable(name))
+
+
+def update_name_button(page, owner, entry):
+    """OWNER's Allow the name button and its scopes for ENTRY: each enabled where it may be given, its tooltip the
+    name and how it is proven (else why not)."""
+    question = entry[1] if entry is not None and not isinstance(entry[1], BlockedRow) else None
+    offer = backend.name_offer(question) if question is not None else None
+    claimed = backend.claimed_name(question) if question is not None else None
+    reasons = {scope: name_refused(page, entry, scope) for scope in owner.name_actions}
+    for scope, action in owner.name_actions.items():
+        action.setEnabled(reasons[scope] is None)
+        action.setToolTip(safe_tooltip(reasons[scope] or (tr(
+            "Every address that proves to be the name passes until this sandbox stops; a resumed session asks once "
+            "whether to release it again") if scope == "run" else "")))
+    first = next(iter(reasons.values()))
+    possible = any(why is None for why in reasons.values())
+    tip = tr("{name} at every address that proves to be it ({proof})", name=printable(offer[0]),
+             proof=tr(NAME_PROOF_WORDS[offer[1]])) if offer else CLAIM_ONLY_TIP(claimed) if claimed else None
+    set_enabled(owner.allow_name_button, possible, tip if possible else first)
+    if possible:
+        owner.allow_name_button.setToolTip(safe_tooltip(tip))
+
+
+# One answer for a whole kind (approvals allow|deny ID --all-of-kind; user 2026-11-30): a young package version, a
+# brand-new package or a push with warnings - the open questions of its kind now and the rest of the run, without a
+# question, each one recorded. (action, decision, label).
+KIND_ACTIONS = (("kind-allow", "allow", N_("Allow all of this kind in this run")),
+                ("kind-deny", "deny", N_("Deny all of this kind in this run")))
+KIND_OF_ACTION = {action: decision for action, decision, _ in KIND_ACTIONS}
+
+
+def KIND_TIP():  # noqa: N802 - a text, translated when said
+    return tr("Every question of this kind, now and for the rest of this run, without a question; each one is recorded. "
+              "sandbox-ai approvals kinds takes it back.")
+
+
+def kind_refused(page, entry, decision):
+    """Why ENTRY's whole kind cannot be answered with DECISION (allow, deny), or None: a question of a kind (a young
+    package version, a new package, a push with warnings) that still waits - never a known malicious package, never
+    one answered already; another host's as that host listed it; an allow not under a policy that approves once."""
+    if entry is None:
+        return tr("Select a question first.")
+    question = entry[1]
+    if isinstance(question, BlockedRow):
+        return tr("Offered on a question only.")
+    if ended(question):
+        return ENDED_WHY()
+    if not isinstance(question, backend.RemoteQuestion) and malicious_package(question):
+        return tr("A known malicious package is always its own question.")
+    if question.get("category") not in backend.KIND_CATEGORIES:
+        return tr("Only a young package version, a new package or a push with warnings is answered by kind.")
+    if not backend.answerable(question):
+        return tr("Answered already: answer a question of its kind that is still open.")
+    if page.key_of(entry) in page.answers:
+        return tr("The answer is on its way.")
+    if isinstance(question, backend.RemoteQuestion):
+        choice = next((c for c in question.get("kind_choices") or [] if c["decision"] == decision), None)
+        if choice is None:
+            return tr("That host's sandbox-ai offers no answer for a whole kind: update it.")
+        if not choice["enabled"]:
+            return printable(choice["why"]) or tr("Not offered by that host.")
+    if decision == "allow":
+        if page.max_scope == "once":
+            return tr("The administrator's policy approves at most once: an allow for the whole run is not given.")
+        return page.answer_rules(entry)["allow"]
+    return page.answer_rules(entry)["deny"]
+
+
+def kind_button(owner):
+    """The All of this kind button of OWNER (the Approvals page): a menu of its two answers, each one click
+    (OWNER.act(action))."""
+    button = QPushButton(tr("All of this kind"))
+    button.setAccessibleName(tr("All of this kind"))
+    menu = QMenu(button)
+    menu.setToolTipsVisible(True)
+    owner.kind_actions = {}
+    for action_name, _, label in KIND_ACTIONS:
+        action = menu.addAction(tr(label))
+        action.triggered.connect(lambda _=False, chosen=action_name: owner.act(chosen))
+        owner.kind_actions[action_name] = action
+    button.setMenu(menu)
+    owner.kind_button = button
+    return button
+
+
+def update_kind_button(page, owner, entry):
+    """OWNER's All of this kind button and its two answers for ENTRY (None: none or several rows chosen): each enabled
+    where it may be given, else its tooltip says why."""
+    reasons = {name: kind_refused(page, entry, decision) for name, decision, _ in KIND_ACTIONS}
+    for name, action in owner.kind_actions.items():
+        action.setEnabled(reasons[name] is None)
+        action.setToolTip(safe_tooltip(reasons[name] or KIND_TIP()))
+    possible = any(why is None for why in reasons.values())
+    set_enabled(owner.kind_button, possible, KIND_TIP() if possible else next(iter(reasons.values())))
+    if possible:
+        owner.kind_button.setToolTip(safe_tooltip(KIND_TIP()))
+
+
+def ordinal(number):
+    """NUMBER as an ordinal in the language shown: 4th (English), 4. (German, Polish, Finnish)."""
+    from .i18n import language
+    if language() != "en":
+        return f"{number}."
+    end = "th" if 10 <= number % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(number % 10, "th")
+    return f"{number}{end}"
+
+
+# Release more (user 2026-11-28: "rechte maustaste auf die anfrage: alle ips zu namen freigeben, alle ips zu domain /
+# subdomain freigeben, freigabe hinzufuegen"): a question's right-click menu releases every address of its NAME (the
+# Allow the name button's scopes: one entry, not two), its DOMAIN and every name below it (one entry per level,
+# approvals.domain_levels), or anything else through the Sessions page's Allow… dialog, prefilled.
+RELEASE_SCOPES = (("once", N_("Once (this connection)")), ("run", N_("For this run")), ("always", N_("Always")))
+
+
+def question_of(page, entry):
+    """The question behind ENTRY: itself, or a Blocked row's question while the page lists it; else None."""
+    if entry is None:
+        return None
+    if isinstance(entry[1], BlockedRow):
+        ident = entry[1].get("question_id")
+        return next((one for one in page.questions.values() if one[2] == entry[2] and one[0] == entry[0]
+                     and not isinstance(one[1], BlockedRow) and one[1].get("id") == ident), None) if ident else None
+    return entry
+
+
+def release_group(owner, page, entry):
+    """The group Release more of the right-click menu for ENTRY (a question, an answered one, a Blocked row): All
+    addresses of NAME ▸ once, for this run, always (OWNER.act_name: what the Allow the name button does), The domain
+    DOMAIN and every name below it ▸ for this run, always (each level the name has), Add a release… (OWNER.add_release:
+    the Allow… dialog for its run, prefilled). Without a name (a bare address): the first two disabled, saying why."""
+    question = question_of(page, entry)
+    name = backend.claimed_name(question[1]) if question is not None else None
+    entries = []
+    if name is None:
+        why = NO_NAME_WHY() if question is not None or entry is None or not isinstance(entry[1], BlockedRow) else \
+            tr("Released from its question: this refusal names none that is still listed.")
+        why = tr("Select a question first.") if entry is None else why
+        entries += [(tr("All addresses of the name"), False, why, None),
+                    (tr("The domain and every name below it"), False, why, None)]
+    else:
+        offer = backend.name_offer(question[1])
+        tip = tr("{name} at every address that proves to be it ({proof})", name=printable(name),
+                 proof=tr(NAME_PROOF_WORDS[offer[1]])) if offer else CLAIM_ONLY_TIP(name)
+        entries.append(widgets.MenuGroup(tr("All addresses of {name}", name=printable(name)), [
+            (tr(label), why is None, why, (lambda chosen=scope: owner.act_name(chosen, question)), tip)
+            for scope, label in RELEASE_SCOPES for why in [name_refused(page, question, scope)]]))
+        levels = page.sai.domain_levels(question[1])
+        if not levels:
+            entries.append((tr("The domain and every name below it"), False, tr(
+                "No domain to release: {name} lies at or below a public suffix, where anyone can have a name.",
+                name=printable(name)), None))
+        for domain, shared in levels:
+            tip = tr("Every name below {domain}, as its connection proves it (HTTPS, port 443); asked first.",
+                     domain=printable(domain))
+            if shared:
+                tip += " " + tr("{domain} lies below {suffix}, a shared service where anyone can rent a name.",
+                                domain=printable(domain), suffix=printable(shared))
+            entries.append(widgets.MenuGroup(
+                tr("The domain {domain} and every name below it", domain=printable(domain)), [
+                    (tr(label), why is None, why,
+                     (lambda chosen=scope, d=domain, risky=shared: page.release_domain(question, d, chosen, risky,
+                                                                                       parent=owner)), tip)
+                    for scope, label in RELEASE_SCOPES[1:] for why in [page.release_refused(question, scope)]]))
+    why = page.add_release_refused(entry)
+    entries.append((tr("Add a release…"), why is None, why, lambda: page.add_release(entry, parent=owner), tr(
+        "The Allow… dialog for this question's run, filled in with what it asks for: another port, a network, a port "
+        "on this computer, DNS")))
+    return widgets.MenuGroup(tr("Release more"), entries)
 
 
 # The kinds sandbox-ai approves at most for the run (approvals.widest_answer): a push, a request, a tool call, a device.
@@ -348,7 +748,7 @@ RUN_AT_MOST = ("push", "http", "mcp", "tool", "device")
 # icons); they are taken while the focus is in the open questions, before any shortcut of the window.
 SHORTCUTS = {(Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier): "allow",
              (Qt.Key.Key_Enter, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.KeypadModifier): "allow",
-             # Always allow (this run) and Always, also for later sessions: Ctrl+Shift+Return, Ctrl+Shift+A.
+             # Allow for this run and Allow always: Ctrl+Shift+Return, Ctrl+Shift+A.
              (Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier): "always",
              (Qt.Key.Key_Enter, Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
               | Qt.KeyboardModifier.KeypadModifier): "always",
@@ -362,6 +762,82 @@ SHORTCUTS = {(Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier): "allow",
 PLAIN_KEYS = ("allow-run", "deny-key")  # taken only where the focus is in a list of questions
 MODIFIERS = (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.AltModifier
              | Qt.KeyboardModifier.MetaModifier | Qt.KeyboardModifier.KeypadModifier)
+
+
+# The kinds whose main (emphasised) answer is Allow for this run (user 2026-11-27,
+# docs/reviews/released-holds-2026-11-27.md proposal 2): a page's tenth connection is not asked again. Everything else
+# keeps Allow once the main one: a request, a tool call, a push or a device is allowed once where the human is unsure.
+MAIN_RUN_KINDS = ("connect", "dns")
+
+
+def main_scope(page, entry):
+    """The scope of the main (primary, emphasised in its place) Allow button for the question ENTRY: "run" for a
+    connection or a lookup that may be allowed for the run, else "once"."""
+    if entry is None or isinstance(entry[1], BlockedRow) or not hasattr(entry[1], "get") or \
+            entry[1].get("kind") not in MAIN_RUN_KINDS:
+        return "once"
+    if page.answer_rules(entry)["allow"] or page.scope_refused(entry, "run"):
+        return "once"
+    return "run"
+
+
+def arrange_answers(owner, page, entry, before=None):
+    """OWNER's Allow buttons for ENTRY: the main one (main_scope) primary - its emphasis changes with the kind, never
+    its place: the order stays once, run, always (user 2026-11-28: the buttons changed places under the mouse when a
+    question of another kind came); the tooltips of a lookup say what a name opens (scope_tips). BEFORE: the widget
+    the Tab key comes from (the list). Never a default button: Enter answers nothing by itself (QuestionsWindow)."""
+    scope_tips(owner, entry)
+    buttons = {"once": owner.allow_button, "run": owner.allow_run_button, "always": owner.allow_always_button}
+    main = main_scope(page, entry)
+    owner.main_scope = main
+    for scope, button in buttons.items():
+        role = "primary" if scope == main else None
+        if button.property("role") != role:
+            button.setProperty("role", role)
+            button.style().unpolish(button)
+            button.style().polish(button)
+    if getattr(owner, "answers_chained", False):
+        return
+    owner.answers_chained = True
+    chain = [before, *buttons.values(), getattr(owner, "allow_name_button", None) or owner.deny_button]
+    chain = [widget for widget in chain if widget is not None]
+    for first, second in zip(chain, chain[1:]):
+        QWidget.setTabOrder(first, second)
+
+
+def question_list_of(widget):
+    """The list of questions WIDGET is (or is a part of: its viewport), else None."""
+    from PySide6.QtWidgets import QAbstractItemView
+    while widget is not None:
+        if isinstance(widget, QAbstractItemView):
+            return widget if widget.accessibleName() in (tr("Open questions"), tr("Questions")) else None
+        widget = widget.parentWidget()
+    return None
+
+
+def arm_keys(watched, event):
+    """A list of questions takes Enter and Delete (PLAIN_KEYS) only once the human chose it: a click into it, Tab,
+    the questions' key or the app giving it the focus on purpose - never the focus a window gets when it opens or is
+    activated (the Questions window opens by itself over a dialog: a stray Enter there allowed once). Called for
+    every event the answer keys' filters see."""
+    kind = event.type()
+    if kind not in (QEvent.Type.FocusIn, QEvent.Type.MouseButtonPress):
+        return
+    found = question_list_of(watched)
+    if found is None:
+        return
+    if kind == QEvent.Type.MouseButtonPress:
+        found.setProperty("keysArmed", True)
+    elif event.reason() in (Qt.FocusReason.ActiveWindowFocusReason, Qt.FocusReason.PopupFocusReason):
+        found.setProperty("keysArmed", False)
+    else:
+        found.setProperty("keysArmed", True)
+
+
+def plain_keys_armed(watched):
+    """Enter and Delete may answer in WATCHED's list of questions (arm_keys)."""
+    found = question_list_of(watched)
+    return found is not None and bool(found.property("keysArmed"))
 
 
 def in_question_list(widget):
@@ -513,6 +989,41 @@ class ArgumentsBox(QWidget):
         self.text.setVisible(on)
 
 
+def answers_of(owner):
+    """OWNER's answer buttons (those it has of: Allow once, for this run, always, the name, Deny for this run, once,
+    Block always, Ask again)."""
+    names = ("allow_button", "allow_run_button", "allow_always_button", "allow_name_button", "kind_button",
+             "deny_button", "deny_once_button", "block_button", "ask_again_button")
+    return [getattr(owner, name) for name in names if getattr(owner, name, None) is not None]
+
+
+def steady_room(widget):
+    """WIDGET in a room of its own below the answers: it scrolls when what it shows is higher than the room, and
+    what it shows never asks the page for more - the room's height is its share of the page (steady_list)."""
+    room = QScrollArea()
+    room.setObjectName("steadyRoom")
+    room.setFrameShape(QFrame.Shape.NoFrame)
+    room.setWidgetResizable(True)
+    room.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+    room.setWidget(widget)
+    for part in (room, room.viewport(), widget):
+        part.setAutoFillBackground(False)
+    room.viewport().setStyleSheet("background: transparent")
+    policy = room.sizePolicy()
+    policy.setVerticalPolicy(QSizePolicy.Policy.Ignored)
+    room.setSizePolicy(policy)
+    room.setMinimumHeight(room.fontMetrics().height() * 5)  # (the note, Details, a line of them at the least)
+    return room
+
+
+def steady_list(view):
+    """VIEW (the list of questions) as high as its share of the page, whatever is shown below it (steady_room)."""
+    policy = view.sizePolicy()
+    policy.setVerticalPolicy(QSizePolicy.Policy.Ignored)
+    view.setSizePolicy(policy)
+    view.setMinimumHeight(max(view.minimumSizeHint().height(), view.fontMetrics().height() * 8))
+
+
 class QuestionsWindow(QDialog):
     """The open questions while another dialog is open. A modal dialog (the wizard, Settings, the gallery) blocks the
     main window, and with it the Approvals page, while a question is refused without an answer after a while. This
@@ -523,7 +1034,7 @@ class QuestionsWindow(QDialog):
     def __init__(self, page):
         super().__init__(page)
         self.page = page
-        self.setWindowTitle(tr("Questions of the running sandboxes"))
+        self.setWindowTitle(tr("Questions from the running sandboxes"))
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
         widgets.emergency_shortcut(self)  # (it blocks the window's Ctrl+Shift+X)
         layout = QVBoxLayout(self)
@@ -538,9 +1049,8 @@ class QuestionsWindow(QDialog):
         layout.addWidget(self.arguments)
         row = QHBoxLayout()
         self.table.setAccessibleName(tr("Open questions"))
-        # Allow once (Enter in the list does what it says), Always allow, Always, also for later sessions.
-        allow_buttons(self, {"once": tr("Ctrl+Return; Enter in the list"), "run": tr("Ctrl+Shift+Return"),
-                             "always": tr("Ctrl+Shift+A")})
+        # Allow once, Allow for this run, Allow always; Enter in the list does what the first of them says.
+        allow_buttons(self, {"once": tr("Ctrl+Enter"), "run": tr("Ctrl+Shift+Enter"), "always": tr("Ctrl+Shift+A")})
         self.deny_button = QPushButton(tr("Deny for this run"))
         self.deny_button.setAccessibleName(tr("Deny for this run"))
         self.deny_button.setToolTip(tr("Refused; not asked again in this run (Ctrl+Shift+D)"))
@@ -551,20 +1061,47 @@ class QuestionsWindow(QDialog):
         self.block_button.setToolTip(tr("Refused now and at every later start of this project, without a question "
                                         "(Ctrl+Shift+K)"))
         self.block_button.clicked.connect(lambda: self.answer("block"))
+        name_button(self)
         close = QPushButton(tr("Close"))
         close.clicked.connect(self.reject)
-        # (a row that wraps when the window is narrow: six buttons, longer in German)
-        row.addWidget(flow(self.allow_button, self.allow_run_button, self.allow_always_button, self.deny_button,
-                           self.block_button), 1)
+        # No answer is this dialog's default: an Enter the list does not take (it opened by itself, over a dialog the
+        # human was typing in) closes it at most - QDialog makes its first auto-default button the default.
+        for button in (self.allow_button, self.allow_run_button, self.allow_always_button, self.deny_button,
+                       self.block_button, self.allow_name_button):
+            button.setAutoDefault(False)
+            button.setDefault(False)
+        close.setDefault(True)
+        # (a row that wraps when the window is narrow: seven buttons, longer in German)
+        row.addWidget(flow(self.allow_button, self.allow_run_button, self.allow_always_button, self.allow_name_button,
+                           self.deny_button, self.block_button), 1)
         row.addWidget(close, 0, Qt.AlignmentFlag.AlignBottom)
         layout.addLayout(row)
-        order = (self.table, self.allow_button, self.allow_run_button, self.allow_always_button, self.deny_button,
-                 self.block_button, close)
+        order = (self.table, self.allow_button, self.allow_run_button, self.allow_always_button,
+                 self.allow_name_button, self.deny_button, self.block_button, close)
         for first, second in zip(order, order[1:]):
             QWidget.setTabOrder(first, second)
+        # (Release more stands where the Allow the name button's entry stood: its first entry is that button's)
         widgets.list_menu(self.table, lambda: [self.allow_button, self.allow_run_button, self.allow_always_button,
-                                               self.deny_button, None, self.block_button])
-        self.resize(720, 300)
+                                               release_group(self, self.page, self.current()), self.deny_button,
+                                               None, self.block_button])
+        PressClock(self, answers_of(self))
+        guard_menu(self, self.table)
+        # Its place and size as the human left them, while the app runs and at the next start (the window's State):
+        # hidden when no question is left and shown at the next one, it comes back there - never placed anew.
+        if not self.restore_place():
+            self.resize(720, 300)
+
+    def restore_place(self):
+        kept = self.page.questions_place()
+        return kept is not None and self.restoreGeometry(kept)
+
+    def showEvent(self, event):  # noqa: N802
+        self.restore_place()
+        super().showEvent(event)
+
+    def hideEvent(self, event):  # noqa: N802
+        self.page.keep_questions_place(self.saveGeometry())
+        super().hideEvent(event)
 
     def show_questions(self):
         page = self.page
@@ -590,12 +1127,23 @@ class QuestionsWindow(QDialog):
             set_enabled(button, why is None, why)
         set_enabled(self.deny_button, rules["deny"] is None, rules["deny"])
         set_enabled(self.block_button, rules["block"] is None, rules["block"])
+        update_name_button(self.page, self, entry)
+        arrange_answers(self, self.page, entry, self.table)
+        answers_for(self, self.page.key_of(entry) if entry is not None else None)
+
+    def act_name(self, scope, entry=None):
+        """Allow the name (its menu, the right-click menu's All addresses of NAME): the question highlighted (ENTRY),
+        its NAME allowed with SCOPE."""
+        entry = entry or self.current()
+        if entry is not None and not fresh_click(self) and name_refused(self.page, entry, scope) is None:
+            self.page.release_name(entry, scope, parent=self)
 
     def shortcut(self, action):
-        # Enter in the list does what the window's Allow button says (Allow once, or Open here and allow): this window
-        # has no scope box, and Enter allowed for the whole run here while the button beside it said "once" - with
-        # the confirmation's default Allow, Enter twice allowed for the run.
-        button = {"allow": self.allow_button, "allow-run": self.allow_button, "always": self.allow_run_button,
+        # Enter in the list does what the main (emphasised) button says (Allow for this run on a connection or a
+        # lookup, else Allow once or Open here and allow): Enter once allowed for the whole run here while the
+        # button beside it said "once" - with the confirmation's default Allow, Enter twice allowed for the run.
+        main = self.allow_run_button if getattr(self, "main_scope", "once") == "run" else self.allow_button
+        button = {"allow": self.allow_button, "allow-run": main, "always": self.allow_run_button,
                   "always-later": self.allow_always_button, "deny": self.deny_button, "deny-key": self.deny_button,
                   "block": self.block_button}[action]
         if button.isEnabled():
@@ -604,7 +1152,7 @@ class QuestionsWindow(QDialog):
     def act(self, action):
         """An Allow button: the question highlighted allowed with its scope (once, for the run, always)."""
         entry = self.current()
-        if entry is None:
+        if entry is None or fresh_click(self):
             return
         scope = SCOPE_OF[action]
         self.page.answer("allow", scope, entry=entry, parent=self,
@@ -612,7 +1160,7 @@ class QuestionsWindow(QDialog):
 
     def answer(self, decision):
         entry = self.current()
-        if entry is None:
+        if entry is None or fresh_click(self):
             return
         if decision == "block":
             self.page.answer("deny", "always", entry=entry, parent=self)
@@ -630,12 +1178,15 @@ class ApprovalsPage(QWidget):
     hosts are read every REMOTE_POLL ms in threads, one look per host at a time, whether the page is shown or not
     (their questions are refused after a minute too)."""
     pending_changed = Signal(int, list)  # number of open questions (all hosts), the new ones [(sandbox, question)]
+    # Add a release… of a question: (host, run, {"hosts": [...], "tcp": [...]}) - the Sessions page's Allow… dialog
+    # for that run, filled in (the window links it).
+    release_wanted = Signal(str, str, dict)
 
     def __init__(self, sai, interval=1000, remote_interval=None):
         super().__init__()
         self.sai = sai
         layout = QVBoxLayout(self)
-        open_box = QGroupBox(tr("Questions of every host"))
+        open_box = QGroupBox(tr("Questions from every host"))
         open_layout = QVBoxLayout(open_box)
         self.url = plain_label()
         font = QFont()
@@ -643,17 +1194,16 @@ class ApprovalsPage(QWidget):
         font.setBold(True)
         self.url.setFont(font)
         self.url.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.url.hide()
-        open_layout.addWidget(self.url)
+        self.url.hide()  # (in the room below the answers: info_area)
         # Whose questions are listed: every host's, this machine's or one host's (Hosts › Show questions).
         filter_row = QHBoxLayout()
         self.host_filter = QComboBox()
-        self.host_filter.setAccessibleName(tr("Questions of"))
+        self.host_filter.setAccessibleName(tr("Questions from:"))
         self.host_filter.setToolTip(tr("Whose questions are listed: every host's, this machine's or one host's"))
         self.host_filter.addItem(tr("All hosts"), None)
         self.host_filter.addItem(tr("This machine"), LOCAL)
         self.host_filter.currentIndexChanged.connect(lambda _=0: self.show_all())
-        questions_of = QLabel(tr("Questions of"))
+        questions_of = QLabel(tr("Questions from:"))
         questions_of.setBuddy(self.host_filter)
         filter_row.addWidget(questions_of)
         filter_row.addWidget(self.host_filter)
@@ -676,8 +1226,12 @@ class ApprovalsPage(QWidget):
                           stretch=2, compact=(1, 3, 4, 5), multi=True)  # several at once: their answers together
         self.open.setAccessibleName(tr("Questions"))
         self.open.itemSelectionChanged.connect(self.selection_changed)
-        open_layout.addWidget(self.open)
+        # The list and the room below the answers share the height in a fixed proportion (steady_room): what comes
+        # and goes there - a page's URL, the note after an answer and Undo, Details opening by itself - never moves
+        # the list or the answers (user 2026-11-28: "verrutscht das Fenster immer von oben nach unten").
+        open_layout.addWidget(self.open, 2)
         self.none_waiting = plain_label(tr("Nothing is waiting for an answer."), role="secondary")
+        widgets.keep_room(self.none_waiting)  # (hidden while questions are listed: its line stays, empty)
         open_layout.addWidget(self.none_waiting)
         # What the selected question's line does not say - why it is asked, a call's arguments in full, what the
         # run's log knows of it - in one Details box below the answers, folded at first and as the human left it
@@ -719,13 +1273,12 @@ class ApprovalsPage(QWidget):
         self.details_wanted = False  # the human's choice, opened or folded (state.json: keep_details)
         self.details_store = None
         self.details_key = None  # the question the box was opened or folded for (the same one again keeps it)
-        # One button per scope of an allow (user 2026-11-19), each one click: Allow once, Always allow (every same
-        # request of this run), Always, also for later sessions (remembered for the project); a scope the caps forbid
+        # One button per scope of an allow (user 2026-11-19), each one click: Allow once, Allow for this run (every
+        # same request until this sandbox stops), Allow always (remembered for the project); a scope the caps forbid
         # is a disabled button that says why. Deny is for the run (as the web interface's and the command line's),
         # Deny once only this time; Block always is a deny remembered for the project. Each acts at once, on every
         # row selected it fits (no question first: Undo beside the note takes it back for a few seconds).
-        allow_buttons(self, {"once": tr("Ctrl+Return"), "run": tr("Ctrl+Shift+Return; Enter in the list"),
-                             "always": tr("Ctrl+Shift+A")})
+        allow_buttons(self, {"once": tr("Ctrl+Enter"), "run": tr("Ctrl+Shift+Enter"), "always": tr("Ctrl+Shift+A")})
         self.deny_button = QPushButton(tr("Deny for this run"))
         self.deny_button.setAccessibleName(tr("Deny for this run"))
         self.deny_button.setToolTip(tr("Refused; not asked again in this run (Delete, Ctrl+Shift+D)"))
@@ -747,20 +1300,30 @@ class ApprovalsPage(QWidget):
         # The administrator's max_approval_scope caps the allows (sandbox-ai refuses wider ones anyway); read again
         # at every scan, so a policy changed meanwhile counts.
         self.max_scope = sai.max_scope()
+        # Allow the name (a connection whose name can be proven): every address that proves to be it, one answer.
+        name_button(self)
+        kind_button(self)  # one answer for every question of its kind in this run
         # A row that wraps when the window is narrow (in German it made the window 1100 px wide).
         open_layout.addWidget(flow(self.allow_button, self.allow_run_button, self.allow_always_button,
-                                   self.deny_button, self.deny_once_button, self.block_button, self.ask_again_button))
+                                   self.allow_name_button, self.deny_button, self.deny_once_button, self.block_button,
+                                   self.ask_again_button, self.kind_button))
+        PressClock(self, answers_of(self))  # (a click pressed as its question appeared answers nothing: fresh_click)
+        # (the right click in the buttons' own order: the allows, the name, the denials)
+        # (Release more stands where the Allow the name button's entry stood, after the three allows: its first entry,
+        # All addresses of NAME, is what that button does - one entry, not two)
         widgets.list_menu(self.open, lambda: [self.allow_button, self.allow_run_button, self.allow_always_button,
-                                              self.deny_button, self.deny_once_button, None, self.block_button,
+                                              release_group(self, self, self.menu_entry()), self.deny_button,
+                                              self.deny_once_button, None, self.kind_button, None, self.block_button,
                                               self.ask_again_button])
         # Tab goes from whose questions to the questions and the answers, in the order they are read.
         order = (self.host_filter, self.state_tabs, self.open, self.allow_button, self.allow_run_button,
-                 self.allow_always_button, self.deny_button, self.deny_once_button, self.block_button,
-                 self.ask_again_button)
+                 self.allow_always_button, self.allow_name_button, self.deny_button, self.deny_once_button,
+                 self.block_button, self.ask_again_button, self.kind_button)
         for first, second in zip(order, order[1:]):
             QWidget.setTabOrder(first, second)
         # What was done (with Undo for a few seconds) and what failed (also a short notice that goes by itself).
         self.message = plain_label(selectable=True, log="approvals")
+        guard_menu(self, self.open, self.message)  # (its menu: the question it was opened for, or nothing)
         self.undo_button = QPushButton(tr("Undo"))
         self.undo_button.setAccessibleName(tr("Undo"))
         self.undo_button.setToolTip(tr("Take back the answer just given"))
@@ -770,12 +1333,21 @@ class ApprovalsPage(QWidget):
         self.undo_timer.setSingleShot(True)
         self.undo_timer.timeout.connect(lambda: self.undo_button.hide())
         self.undoable = []  # [(entry, action, scope)] of the last answers, as Undo takes them back
+        widgets.keep_room(self.undo_button)  # (its row as high with Undo as without)
         message_row = QHBoxLayout()
         message_row.addWidget(self.message, 1)
-        message_row.addWidget(self.undo_button)
-        open_layout.addLayout(message_row)
-        open_layout.addWidget(self.details, 0, Qt.AlignmentFlag.AlignLeft)
-        open_layout.addWidget(self.details_box)
+        message_row.addWidget(self.undo_button, 0, Qt.AlignmentFlag.AlignTop)
+        # Below the answers, in a room of its own that scrolls (info_area): the page's URL, the note, Details.
+        info = QWidget()
+        info_layout = QVBoxLayout(info)
+        info_layout.setContentsMargins(0, 0, 0, 0)
+        info_layout.addWidget(self.url)
+        info_layout.addLayout(message_row)
+        info_layout.addWidget(self.details, 0, Qt.AlignmentFlag.AlignLeft)
+        info_layout.addWidget(self.details_box)
+        self.info_area = steady_room(info)
+        open_layout.addWidget(self.info_area, 1)
+        steady_list(self.open)
         self.details.hide()  # (in the box first: never a window of its own for a moment)
         self.details_box.hide()
         self.details.toggled.connect(lambda on: self.details_box.setVisible(on))
@@ -783,28 +1355,28 @@ class ApprovalsPage(QWidget):
         QWidget.setTabOrder(self.ask_again_button, self.details)  # (after the answers: in the box now)
         self.remote_note = plain_label(role="secondary")  # hosts that did not answer
         self.remote_note.hide()
-        open_layout.addWidget(self.remote_note)
+        info_layout.addWidget(self.remote_note)
         self.seconds = sai.approval_seconds
-        open_layout.addWidget(explanation(tr(
-            "A request waits up to {seconds} seconds for your answer. Unanswered by then it fails, and its question "
-            "stays open under Timed out: allowed later, the request's next try goes through. A page to open waits "
-            "until it is answered. A click answers at once (Undo takes it back); every answer can be changed under "
-            "Allowed and Refused. A deny lasts at most for the run; “always” is remembered for the project.",
+        info_layout.addWidget(explanation(tr(
+            "A request waits up to {seconds} seconds for your answer (a page to open: until answered), then fails; "
+            "allowed later under Timed out, its next try goes through. A click answers at once (Undo takes it back), "
+            "Allowed and Refused change it. A deny holds for the run, “always” for the project.",
             seconds=self.seconds)))
+        info_layout.addStretch(1)
         history_box = QGroupBox(tr("History"))
         history_layout = QVBoxLayout(history_box)
         # Whose history: this machine's (read at every scan) or a host's (`sandbox-ai approvals history` there, as
         # its table says it, when chosen or refreshed).
         history_row = QHBoxLayout()
         self.history_host = QComboBox()
-        self.history_host.setAccessibleName(tr("History of"))
+        self.history_host.setAccessibleName(tr("Answers from:"))
         self.history_host.setToolTip(tr("Whose answers: this machine's or a host's"))
         self.history_host.addItem(tr("This machine"), LOCAL)
         self.history_host.activated.connect(lambda _=0: self.load_history())
         history_refresh = QPushButton(tr("Refresh"))
         history_refresh.setAccessibleName(tr("Refresh the history"))
         history_refresh.clicked.connect(lambda: self.load_history())
-        history_of = QLabel(tr("History of"))
+        history_of = QLabel(tr("Answers from:"))
         history_of.setBuddy(self.history_host)
         for widget in (history_of, self.history_host, history_refresh):
             history_row.addWidget(widget)
@@ -920,6 +1492,12 @@ class ApprovalsPage(QWidget):
         # to REMOTE_ANSWER_WAIT) never holds up the others, whose time runs.
         self.answers = {}
         self.answered_recently = set()  # questions answered from here, until they are no longer listed (the log)
+        # Questions sandbox-ai had no open question of when answered from here (answered elsewhere, withdrawn, its
+        # sandbox ended: question_gone): {key: time.monotonic()} until they are no longer listed - done, never sent
+        # again (the user, 2026-11-29: the same ten answers went out again a second later, each an error notice).
+        self.gone = {}
+        # The answers of one click on several rows (act): counted, and said once when the last is back (batch_said).
+        self.batch_report = None
         # Questions asked while a modal dialog blocks this page are offered in a window above it; the questions
         # open when it was closed are not offered again.
         self.questions_window, self.dismissed = None, set()
@@ -950,6 +1528,21 @@ class ApprovalsPage(QWidget):
         if not interval:
             self.poll()
 
+    def questions_place(self):
+        """The Questions window's place and size (QWidget.saveGeometry) as it was left: while the app runs, else as
+        the window's State kept it from the last run; None at first."""
+        kept = getattr(self, "questions_geometry", None)
+        if kept is None and self.details_store is not None:
+            text = self.details_store.get("questions-window")
+            if isinstance(text, str) and 0 < len(text) < 4096:
+                kept = self.questions_geometry = QByteArray.fromBase64(text.encode())
+        return kept
+
+    def keep_questions_place(self, geometry):
+        self.questions_geometry = geometry
+        if self.details_store is not None:
+            self.details_store.set("questions-window", bytes(geometry.toBase64()).decode())
+
     def first_scan(self):
         """The window has painted itself: the first scan (in a thread), unless the timer did it already."""
         if self.first_scan_due:
@@ -972,10 +1565,14 @@ class ApprovalsPage(QWidget):
         runs = self.sai.live_runs()
         self.last_runs = runs  # (read by update_context on the GUI thread: one assignment)
         if not runs:
-            return self.sai.approvals_snapshot(runs={}, wait=wait), getattr(self, "max_scope", "once")
+            return self.with_ended(self.sai.approvals_snapshot(runs={}, wait=wait)), getattr(self, "max_scope", "once")
         # A session bridge (sandbox-ai bridge) asks from its own folder: its questions are answered here as well.
-        bridges = self.sai.bridge_runs() if hasattr(self.sai, "bridge_runs") else {}
-        snapshot = self.sai.approvals_snapshot(runs={**runs, **bridges}, wait=wait)
+        # (and an MCP server's state directory: its gateway's tool-call questions)
+        if hasattr(self.sai, "asking_runs"):
+            asking = self.sai.asking_runs(runs)
+        else:
+            asking = {**runs, **(self.sai.bridge_runs() if hasattr(self.sai, "bridge_runs") else {})}
+        snapshot = self.with_ended(self.sai.approvals_snapshot(runs=asking, wait=wait))
         try:
             widest = self.sai.max_scope()
         except Exception as _exc:  # noqa: BLE001
@@ -983,6 +1580,13 @@ class ApprovalsPage(QWidget):
             applog.swallowed("pages", "ApprovalsPage.scan: a policy that cannot be read: the narrowest, sandbox…", _exc)
             widest = "once"
         return snapshot, widest
+
+    def with_ended(self, snapshot):
+        """SNAPSHOT (open, answered) with the answers of this machine's ended runs among the answered: their run
+        directories are gone, sandbox-ai kept what they asked and what was answered (backend.ended_questions)."""
+        pending, answered = snapshot
+        ended = self.sai.ended_questions() if hasattr(self.sai, "ended_questions") else []
+        return pending, [*answered, *ended] if ended else answered
 
     def polled(self, token, result, error):
         self.polling = None
@@ -1090,6 +1694,7 @@ class ApprovalsPage(QWidget):
                        + (" (answered here)" if mine else " (answered elsewhere, its time ran out - sandbox-ai refused "
                                                          "it - or its start ended)"))
             self.answered_recently.discard(key)
+            self.gone.pop(key, None)
 
     def label_of(self, host, run, record, question):
         """Which sandbox asks, and on which host when it is not this machine."""
@@ -1309,6 +1914,11 @@ class ApprovalsPage(QWidget):
         return False
 
     def show_remote_note(self):
+        # A read of the hosts can end while the page is taken down: the page still valid, its note deleted already
+        # (test_layout, 2026-12-02) - nothing to show then.
+        from shiboken6 import isValid
+        if not isValid(self.remote_note):
+            return
         problems = sorted(self.remote_problems.items())
         self.remote_note.setVisible(bool(problems))
         self.remote_note.setText("\n".join(tr("{host}: no answer", host=printable(host)) + f" ({text})"
@@ -1448,7 +2058,7 @@ class ApprovalsPage(QWidget):
         waiting = [entry for entry in pending if entry_state(entry[3]) == "open"]
         self.project_pending = sum(1 for host, _, record, _ in waiting if host == LOCAL and self.of_project(record))
         elsewhere = sum(1 for host, *_ in waiting if host != LOCAL)
-        title = tr("Questions of every host")
+        title = tr("Questions from every host")
         if elsewhere:
             title += "  " + tr("({count} waiting on other hosts)", count=elsewhere)
         if self.project_pending:
@@ -1473,8 +2083,12 @@ class ApprovalsPage(QWidget):
                 self.state_tabs.setTabText(index, text)
         tab = self.state_tab()
         pending = [entry for entry in pending if tab == "all" or entry_state(entry[3]) == tab]
-        if tab != "open":  # the newest first (the open ones keep the order they were asked in)
-            pending.sort(key=lambda entry: str(entry[3].get("time") or ""), reverse=True)
+        if tab != "open":
+            # The newest ANSWER first, the same for every run, host and look (backend.answer_order): not by when the
+            # question was asked - one that waited a minute for its answer sat among those asked a minute later, and
+            # the answers of one second came oldest first, so the list looked shuffled (user 2026-12-01, the Allowed
+            # tab). The open ones keep the order they were asked in: the oldest, nearest its time out, stays on top.
+            pending.sort(key=lambda entry: backend.answer_order(entry[3]), reverse=True)
         if hasattr(self, "none_waiting"):
             self.none_waiting.setVisible(not pending)
             self.none_waiting.setText(tr("Nothing is waiting for an answer.") if tab == "open" else
@@ -1488,12 +2102,15 @@ class ApprovalsPage(QWidget):
             self.entries = [(run, q, host) for host, run, _, q in pending]
             self.contexts = {key: text for key, text in self.contexts.items() if key in self.questions}
             # fill() selects the highlighted questions again where they now are, or nothing when they are gone.
-            fill(self.open, [[asker(run, record) if host == LOCAL else printable(q.get("sandbox") or run),
+            # (an answer of an ended run: no record is left, its "sandbox" says which one it was, with the session's
+            # name; greyed out - the status colour of what is over - and its first cell says why)
+            fill(self.open, [[asker(run, record) if host == LOCAL and not ended(q) else printable(q.get("sandbox") or run),
                               kind_name(q.get("kind")), describe(q), "", state_text(q),
                               tr("this machine") if host == LOCAL else printable(host)]
                              for host, run, record, q in pending],
-                 colors=[{"allowed": "ok", "refused": "bad", "timeout": "warn"}.get(entry_state(q))
-                         for _, _, _, q in pending], keys=keys)
+                 colors=["muted" if ended(q) else {"allowed": "ok", "refused": "bad", "timeout": "warn"}.get(
+                     entry_state(q)) for _, _, _, q in pending],
+                 tooltips=[ENDED_WHY() if ended(q) else None for _, _, _, q in pending], keys=keys)
             if not had_selection and self.current() is None and len(self.entries) == 1 and tab == "open":
                 # The one open question (e.g. after its notification) is ready to answer; a selection that
                 # just lost its question never moves to another one.
@@ -1522,6 +2139,12 @@ class ApprovalsPage(QWidget):
             age, left = self.timing(entry, now)
             asked.setText(ago(age) if age is not None else "?")
             asked.setData(SORT_ROLE, age if age is not None else -1)
+            # The tabs of the answered questions are in the order of the answers, this column says when it was ASKED:
+            # when it was answered is its tooltip.
+            answered_at = backend.parse_time(entry[1].get("answered")) if entry_state(entry[1]) != "open" else None
+            asked.setToolTip(safe_tooltip(tr("Answered {when}", when=ago(max(0, (time.time() if now is None else now)
+                                                                              - answered_at))))
+                             if answered_at is not None else "")
             if entry_state(entry[1]) != "open":
                 continue  # (said once by state_text: answered, refused or timed out)
             if self.key_of(entry) in self.answered_there:
@@ -1547,7 +2170,7 @@ class ApprovalsPage(QWidget):
     def timing(self, entry, now=None):
         """(age, seconds left) of ENTRY (run, question, host); another host's counts down from its own time left."""
         question = entry[1]
-        if isinstance(question, backend.RemoteQuestion):
+        if isinstance(question, backend.RemoteQuestion) and not ended(question):
             return question.timing(now)
         return backend.question_timing(question, now, default=self.seconds)
 
@@ -1582,7 +2205,7 @@ class ApprovalsPage(QWidget):
         answered): allow, deny, ask-again - as its host's sandbox-ai says (approvals.entry_actions; another host
         lists them with the question)."""
         run, question, host = entry
-        if isinstance(question, BlockedRow):
+        if isinstance(question, BlockedRow) or ended(question):
             return []
         if host != LOCAL:
             return list(question.get("actions") or [])
@@ -1601,9 +2224,13 @@ class ApprovalsPage(QWidget):
         done on ENTRY, else why not."""
         run, question, host = entry
         scope = SCOPE_OF.get(action)
+        if ended(question):
+            return ENDED_WHY()
+        if action in KIND_OF_ACTION:
+            return kind_refused(self, entry, KIND_OF_ACTION[action])
         if isinstance(question, BlockedRow):
             if scope == "once":
-                return tr("Refused without a question: Always allow allows it for the rest of this run.")
+                return tr("Refused without a question: “Allow for this run” allows it until this sandbox stops.")
             wanted = {"allow-for-run": "allow-run", "allow-always": "allow-always", "deny": "deny-run",
                       "ask-again": "ask-again"}.get(action)
             return None if wanted and wanted in (question["blocked"].get("actions") or []) else \
@@ -1617,7 +2244,7 @@ class ApprovalsPage(QWidget):
         if self.key_of(entry) in self.answers:
             return tr("The answer is on its way.")
         if scope == "once":
-            return tr("Answered already: Always allow allows it for the rest of this run.")
+            return tr("Answered already: “Allow for this run” allows it until this sandbox stops.")
         if scope is not None and "allow" in self.past_actions(entry):
             return self.scope_refused(entry, scope)
         if action in self.past_actions(entry):
@@ -1657,10 +2284,14 @@ class ApprovalsPage(QWidget):
         """{"allow", "deny", "block"}: None where the button may answer ENTRY, else why not."""
         if entry is None:
             why = tr("Select a question first.")
+        elif ended(entry[1]):
+            why = ENDED_WHY()
         elif self.key_of(entry) in self.answers:
             why = tr("The answer is on its way.")
         elif self.key_of(entry) in self.answered_there:
             why = tr("Answered: {host} lists it until it has read the answer.", host=printable(entry[2]))
+        elif self.key_of(entry) in self.gone:
+            why = GONE_TEXT()
         elif self.expired(entry):
             why = tr("Its time is up: sandbox-ai refused it already.")
         else:
@@ -1707,8 +2338,154 @@ class ApprovalsPage(QWidget):
             why = [self.fits(one, action) for one in chosen]
             possible = any(reason is None for reason in why)
             set_enabled(button, possible, None if possible else (why[0] if why else tr("Select a question first.")))
+        update_name_button(self, self, entry if len(chosen) == 1 else None)
+        update_kind_button(self, self, entry if len(chosen) == 1 else None)
+        arrange_answers(self, self, entry, self.open)
+        answers_for(self, tuple(self.key_of(one) for one in chosen))
         if self.questions_window is not None:
             self.questions_window.update_buttons()
+
+    def act_name(self, scope, entry=None):
+        """Allow the name (its menu, the right-click menu's All addresses of NAME): the question highlighted (one;
+        ENTRY: the menu's), its NAME allowed with SCOPE - every address that proves to be it passes without a question
+        (approvals allow ID --name)."""
+        if entry is None:
+            chosen = self.chosen()
+            entry = chosen[0] if len(chosen) == 1 else None
+        if fresh_click(self, self.message):
+            return
+        why = name_refused(self, entry, scope)
+        if why:
+            self.message.setText(why)
+            return
+        self.release_name(entry, scope)
+
+    def menu_entry(self):
+        """The row the right-click menu is for: the one highlighted (one of several: none)."""
+        chosen = self.chosen()
+        return chosen[0] if len(chosen) == 1 else None
+
+    def release_name(self, entry, scope, parent=None):
+        """Every address of ENTRY's NAME with SCOPE: an open question that offers its name is answered with it (as
+        the Allow the name button did); a name only claimed, or one of an answered question, is released as net
+        allow releases it (approvals allow ID --name: the connection goes on where it proves the name)."""
+        question = entry[1]
+        if backend.answerable(question) and backend.name_offer(question) is not None:
+            self.answer("allow", scope, entry=entry, parent=parent, name=True)
+        else:
+            self.release(entry, scope, name=True)
+
+    def release_refused(self, entry, scope):
+        """Why a name or a domain of ENTRY cannot be released with SCOPE (run or always), or None: its answer on its
+        way, the administrator's policy, the run's security mode."""
+        if entry is None:
+            return tr("Select a question first.")
+        if ended(entry[1]):
+            return ENDED_WHY()
+        if self.key_of(entry) in self.answers:
+            return tr("The answer is on its way.")
+        if scope == "once":
+            return tr("A domain is released for this run or always.")
+        if backend.SCOPES.index(scope) > backend.SCOPES.index(self.max_scope if self.max_scope in backend.SCOPES
+                                                              else "always"):
+            return tr("Allowed at most {scope} here: the administrator's policy (max_approval_scope).",
+                      scope=tr("for this run") if self.max_scope == "run" else tr("once"))
+        record = self.records.get(self.key_of(entry)) or {}
+        mode = record.get("mode") if isinstance(record.get("mode"), dict) else {}
+        cap = mode.get("approval_scope")
+        if cap in backend.SCOPES and backend.SCOPES.index(scope) > backend.SCOPES.index(cap):
+            return tr("Allowed at most {scope} here: the run's security mode.",
+                      scope=tr("for this run") if cap == "run" else tr("once"))
+        return None
+
+    def release_domain(self, entry, domain, scope, shared=None, parent=None):
+        """The domain DOMAIN of ENTRY and every name below it with SCOPE, asked first with what it opens (and, below
+        a SHARED service, its risk by itself): approvals allow ID --domain DOMAIN [--yes]."""
+        run = printable(entry[0])
+        title = tr("Release {domain} for {run}", domain=printable(domain), run=run)
+        text = tr("Release {domain} and every name below it for {run}? Every name below {domain} is reached, as its "
+                  "connection proves it (HTTPS, port 443); other ports and plain HTTP still ask.",
+                  domain=printable(domain), run=run)
+        if scope == "always":
+            text += "\n\n" + tr("Also for its later starts: written into the project's trusted .sandbox-ai.json "
+                                 "(--allow-domain {domain}). Revoke (Inspection › Allowed now) takes it back for this "
+                                 "run, Forget… (Inspection › Remembered) for later starts.", domain=printable(domain))
+        if not ask_first(parent or self, "net-allow", title, text, tr("Release")):
+            return
+        if shared and not ask_first(parent or self, "shared-wildcard", title, tr(
+                "{domain} lies below {suffix}, a shared service where anyone can rent a name: the agent could open any "
+                "server anyone rents below {suffix}, and send data there.\n\nRelease it anyway?",
+                domain=printable(domain), suffix=printable(shared)), tr("Release anyway")):
+            return
+        self.release(entry, scope, domain=domain, yes=bool(shared))
+
+    def release(self, entry, scope, name=False, domain=None, yes=False):
+        """Send the release of ENTRY's NAME or DOMAIN (approvals allow ID --name | --domain DOMAIN [--yes] --scope
+        SCOPE; on another host through it) in the background; the note says what it released and whether the
+        waiting connection went on."""
+        key = self.key_of(entry)
+        if key in self.answers:
+            return
+        run, question, host = entry
+        ident = str(question.get("id", ""))
+        if not self.sai.question_id.fullmatch(ident):
+            self.message.setText(tr("Not a question of sandbox-ai: {ident}", ident=printable(ident)[:60]))
+            return
+        self.message.setText(tr("Sending the answer…"))
+        applog.log("INFO", "approvals", f"release {'the domain ' + printable(domain) if domain else 'the name'} "
+                                        f"(scope {scope}) of question {printable(ident)[:60]} of {printable(run)} on "
+                                        f"{printable(host)}")
+        done = lambda result, error: self.released(result, error, key, host)  # noqa: E731
+        if host == LOCAL:
+            self.answers[key] = background(lambda: self.sai.answer(ident, "allow", scope, name=name, domain=domain,
+                                                                   yes=yes), timeout=ANSWER_WAIT, work=True, done=done)
+        else:
+            argv = ["approvals", "allow", ident, "--scope", scope] + (["--name"] if name else []) + \
+                (["--domain", domain] if domain else []) + (["--yes"] if domain and yes else [])
+            self.answers[key] = background(lambda: self.sai.host_answer(host, argv, timeout=REMOTE_ANSWER_WAIT - 30),
+                                           timeout=REMOTE_ANSWER_WAIT, done=done)
+        self.update_buttons()
+
+    def released(self, result, error, key, host):
+        """What a release said (its first line and how its connection went on), or why it was refused."""
+        self.answers.pop(key, None)
+        status, out, err = outcome(result, error)
+        text = printable_text((out + err).strip())
+        applog.log("INFO" if status == 0 else "WARNING", "approvals", f"release on {printable(host)}: exit status "
+                   f"{status}" + (f"\n{applog.tail(out + err)}" if status != 0 else ""))
+        if status != 0:
+            why = text or tr("sandbox-ai refused the answer.")
+            self.message.setText(tr("Not released: {why}", why=why))
+            from .short_notices import short_notice
+            short_notice(self, tr("Not released"), why, error=True)
+        else:
+            went_on = "its connection went on" in out or "the question is closed" in out
+            self.message.setText(tr("Released: {what}", what=text.splitlines()[0][:400] if text else "") + " " + (
+                tr("Its connection went on.") if went_on else tr("The question stays open where nothing proves the "
+                                                                  "name for this connection.")))
+        if host == LOCAL:
+            self.poll()
+        else:
+            self.poll_remote([host])
+            self.update_buttons()
+
+    def add_release_refused(self, entry):
+        """Why Add a release… cannot be offered for ENTRY, or None."""
+        if entry is None:
+            return tr("Select a question first.")
+        if ended(entry[1]):
+            return ENDED_WHY()
+        if not release_prefill(entry):
+            return tr("Offered for a connection: this question asks for something else.")
+        return None
+
+    def add_release(self, entry, parent=None):
+        """Add a release…: the Sessions page's Allow… dialog for ENTRY's run, filled in with what it asks for (the
+        window shows it); what it releases lets a waiting connection go on where it covers it."""
+        prefill = release_prefill(entry) if entry is not None else None
+        if prefill:
+            applog.log("INFO", "approvals", f"add a release for {printable(entry[0])} on {printable(entry[2])}")
+            self.release_wanted.emit(str(entry[2]), str(entry[0]), prefill)
 
     def show_allow_text(self, entry=None):
         """Allow once says what it does (another host's page: Open here and allow - opened here, allowed there)."""
@@ -1741,11 +2518,16 @@ class ApprovalsPage(QWidget):
         if kind == QEvent.Type.ChildPolished and isinstance(event.child(), QWidget):
             self.watch_keys(event.child())  # (a widget put in later: ready by now, unlike at ChildAdded)
             return False
+        if isinstance(watched, QWidget):
+            arm_keys(watched, event)
         if kind in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress) and self.keys_on \
                 and isinstance(watched, QWidget):
             action = shortcut_of(event)
             if action in PLAIN_KEYS and not in_question_list(watched):
                 action = None  # Enter and Delete answer only in a list of questions (a box takes them otherwise)
+            elif action in PLAIN_KEYS and not plain_keys_armed(watched):
+                event.accept()  # a list the human did not choose (a window that just opened): the key answers nothing
+                return True
             target = self.key_target(watched) if action else None
             if target is not None:
                 event.accept()
@@ -1773,10 +2555,11 @@ class ApprovalsPage(QWidget):
 
     def shortcut(self, action):
         if action == "allow-run":
-            # Enter in the list: Always allow (for the rest of this run) where the question may get it, else Allow
-            # once (a canary's alarm, a page to open, a policy or mode that approves only once).
+            # Enter in the list: what the main (emphasised) button says - Allow for this run on a connection or a
+            # lookup that may get it (main_scope), else Allow once (a request, a tool call, a canary's alarm, a page to
+            # open, a policy or mode that approves only once).
             entry = self.current()
-            if entry is not None and self.fits(entry, "allow-for-run") is None:
+            if entry is not None and main_scope(self, entry) == "run" and self.fits(entry, "allow-for-run") is None:
                 self.act("allow-for-run")
             elif entry is not None and self.allow_button.isEnabled():
                 self.act("allow")
@@ -1936,6 +2719,9 @@ class ApprovalsPage(QWidget):
         else:
             self.always_message.setText(note or ("" if rows else tr("Nothing is allowed always.")))
         kinds = {"host": tr("allowed: host name"), "tcp": tr("allowed: address and port"),
+                 "mcp-request": tr("allowed: an MCP server's request"),
+                 "privacy-warning": tr("allowed: a privacy warning to one host"),
+                 "domain": tr("allowed: a domain and every name below it (project file)"),
                  "blocked-host": tr("blocked: host name"), "blocked-tcp": tr("blocked: address and port")}
         fill(self.always, [[printable(project), printable(entry), kinds.get(kind, printable(kind))]
                            for project, entry, kind in rows], [("bad" if kind.startswith("blocked") else None)
@@ -2002,28 +2788,53 @@ class ApprovalsPage(QWidget):
         an answered one changed (sandbox-ai approvals allow|deny|ask-again ID), what was refused without a question
         allowed as its entry offers (Allowed now's net allow, an exception rule). Undo takes the answers back for a
         few seconds."""
+        if fresh_click(self, self.message):
+            return
         chosen = [entry for entry in self.chosen() if self.fits(entry, action) is None]
         if not chosen:
             entry = self.current()
             self.message.setText(self.fits(entry, action) if entry else tr("Select a question first."))
             return
+        if action in KIND_OF_ACTION:
+            # The whole kind of each question chosen, once per kind (the first of its rows asks for it).
+            self.undoable, self.undo_batch = [], getattr(self, "undo_batch", 0) + 1
+            self.undo_button.hide()
+            self.batch_report = None
+            for kind in dict.fromkeys(entry[1].get("category") for entry in chosen):
+                entry = next(one for one in chosen if one[1].get("category") == kind)
+                self.answer(KIND_OF_ACTION[action], "run", entry=entry, all_of_kind=True)
+            return
         self.undoable, self.undo_batch = [], getattr(self, "undo_batch", 0) + 1
         self.undo_button.hide()
         scope = SCOPE_OF.get(action)  # an Allow button's scope
         blocked = []
+        # Several rows: their answers are counted and said once, when the last is back (batch_said) - not one note
+        # and one notice per row (ten "Not answered" notices for one click, the user 2026-11-29).
+        report = {"batch": self.undo_batch, "sending": True, "sent": 0, "finished": 0, "ok": 0, "gone": 0,
+                  "failed": [], "said": None} if len(chosen) > 1 else None
+        self.batch_report = report
         for entry in chosen:
             question = entry[1]
             if isinstance(question, BlockedRow):
                 blocked.append(question["blocked"])
-            elif backend.answerable(question):
+                continue
+            if backend.answerable(question):
                 if scope is not None:
-                    self.answer("allow", scope, entry=entry)
+                    decision, given = "allow", scope
                 elif action == "block":
-                    self.answer("deny", "always", entry=entry)
+                    decision, given = "deny", "always"
                 else:
-                    self.answer("deny", "once" if action == "deny-once" else "run", entry=entry)
+                    decision, given = "deny", "once" if action == "deny-once" else "run"
+                sent = self.answer(decision, given, entry=entry)
             else:
-                self.change(entry, "allow" if scope is not None else action, scope)
+                decision, given = "allow" if scope is not None else action, scope
+                sent = self.change(entry, decision, scope)
+            if sent and report is not None:
+                report["sent"] += 1
+                report["said"] = report["said"] or (decision, given, question.get("kind"))
+        if report is not None:
+            report["sending"] = False
+            self.batch_said()
         if blocked:
             wanted = {"allow-for-run": "allow-run", "allow-always": "allow-always", "deny": "deny-run",
                       "ask-again": "ask-again"}[action]
@@ -2035,8 +2846,8 @@ class ApprovalsPage(QWidget):
         background."""
         run, question, host = entry
         key, ident = self.key_of(entry), question.get("id", "")
-        if key in self.answers or not self.sai.question_id.fullmatch(str(ident)):
-            return
+        if key in self.answers or key in self.gone or not self.sai.question_id.fullmatch(str(ident)):
+            return False
         scope = None if action != "allow" or scope in (None, "once") else scope
         applog.log("INFO", "approvals", f"{'undo: ' if undoing else ''}{action}"
                    f"{f' (scope {scope})' if scope else ''} on the answered question {printable(ident)[:60]} "
@@ -2052,6 +2863,7 @@ class ApprovalsPage(QWidget):
                                            timeout=REMOTE_ANSWER_WAIT, done=done)
         self.message.setText(tr("Sending the answer…"))
         self.update_buttons()
+        return True
 
     def undo(self):
         """Take back the answers just given (Undo): a question answered from open is asked again (the run forgets
@@ -2077,7 +2889,8 @@ class ApprovalsPage(QWidget):
                             "under Inspection › Remembered.") if any(scope == "always" for _, _, scope, _ in items) else tr("Undone.")
         self.message.setText(tr("Undoing…"))
 
-    def answer(self, decision, scope=None, entry=None, parent=None, open_here=False, asked=False):
+    def answer(self, decision, scope=None, entry=None, parent=None, open_here=False, asked=False, name=False,
+               all_of_kind=False):
         """Send the answer in the background (`sandbox-ai approvals` may take up to a minute; on another host through
         `sandbox-ai hosts run HOST --`), one per question: a slow host's answer holds up no other question. It goes
         at once, as clicked - no question first, also not for "always" (Undo beside the note takes it back): Allow
@@ -2087,12 +2900,21 @@ class ApprovalsPage(QWidget):
         A question that timed out is still answered: its answer counts for the request's next try. ENTRY: the (run,
         question, host) to answer (default: the one highlighted); PARENT: the window asking; OPEN_HERE (a browser
         question of another host, always so for Allow): allowed there with --no-open, the page opened here once that
-        host took the answer. ASKED: given from the question's notification."""
+        host took the answer. ASKED: given from the question's notification. NAME: a connection's NAME allowed, not
+        only its address (--name). ALL_OF_KIND: the answer for every question of its kind in this run, the open ones and
+        the rest of it (--all-of-kind; scope run)."""
         entry = entry or self.current()
         if not entry or self.key_of(entry) in self.answers or self.key_of(entry) in self.answered_there:
-            return
+            return False
+        if all_of_kind:
+            refused = kind_refused(self, entry, decision)
+            if refused:
+                self.message.setText(refused)
+                return False
         run, question, host = entry
         key = self.key_of(entry)
+        if key in self.gone:  # sandbox-ai had no open question of it: done, never sent again
+            return False
         if decision == "deny":
             refused = self.answer_rules(entry)["deny"]  # (its time is up where its sandbox-ai keeps nothing open)
             if refused:
@@ -2136,8 +2958,15 @@ class ApprovalsPage(QWidget):
                                         + (" - the page is opened here" if url is not None else ""))
         batch = getattr(self, "undo_batch", 0)
         done = lambda result, error: self.answered(result, error, decision, scope, host, url, key,  # noqa: E731
-                                                  entry=entry, batch=batch, was_open=True)
-        if host == LOCAL:
+                                                  entry=entry, batch=batch, was_open=True, all_of_kind=all_of_kind)
+        name = bool(name) and decision == "allow" and backend.name_offer(question) is not None
+        if host == LOCAL and all_of_kind:
+            self.answers[key] = background(lambda: self.sai.answer(ident, decision, "run", all_of_kind=True),
+                                           timeout=ANSWER_WAIT, work=True, done=done)
+        elif host == LOCAL and name:
+            self.answers[key] = background(lambda: self.sai.answer(ident, decision, scope, name=True),
+                                           timeout=ANSWER_WAIT, work=True, done=done)
+        elif host == LOCAL:
             # sandbox-ai answers within 60 s; a call that hangs past that (e.g. on a stuck pipe) frees the buttons.
             self.answers[key] = background(self.sai.answer, ident, decision, scope, timeout=ANSWER_WAIT, work=True,
                                            done=done)
@@ -2145,7 +2974,8 @@ class ApprovalsPage(QWidget):
             self.message.setText(tr("Not a question of sandbox-ai: {ident}", ident=printable(ident)[:60]))
             return
         else:
-            argv = ["approvals", decision, ident, "--scope", scope] + (["--no-open"] if url is not None else [])
+            argv = ["approvals", decision, ident, "--scope", scope] + (["--no-open"] if url is not None else []) + \
+                (["--name"] if name else []) + (["--all-of-kind"] if all_of_kind else [])
             if url is not None and decision == "allow" and isinstance(question.get("callback"), dict):
                 # A login's callback to the sandbox's loopback: this machine's catcher relays it (oauth_relay.py).
                 self.answers[key] = background(
@@ -2158,6 +2988,7 @@ class ApprovalsPage(QWidget):
                                                timeout=REMOTE_ANSWER_WAIT, done=done)
         self.update_buttons()
         self.offer_questions()  # the Questions window lists it no more
+        return True
 
     def scope_refused(self, entry, scope):
         """Why ENTRY cannot be allowed with SCOPE (once, run, always), or None - its button's tooltip while disabled,
@@ -2231,22 +3062,76 @@ class ApprovalsPage(QWidget):
         """A browser question of another host: allowed there without opening it (--no-open), opened here."""
         self.answer("allow", "once", open_here=True)
 
+    def batch_said(self):
+        """The answers of one click on several rows (act's batch_report), once the last is back: one line - what
+        all of them were given ("Allowed once."), else how many were answered, how many were no longer open and
+        how many failed (the first reason) - and one notice in the error colour only when some failed."""
+        report = self.batch_report
+        if report is None or report["sending"] or report["finished"] < report["sent"]:
+            return
+        self.batch_report = None
+        if not report["sent"]:
+            return
+        total, failed = report["sent"], report["failed"]
+        applog.log("INFO", "approvals", f"{total} answers of one click: {report['ok']} answered, {report['gone']} no "
+                                        f"longer open, {len(failed)} not answered")
+        if not report["gone"] and not failed:
+            decision, scope, kind = report["said"] or ("allow", "once", None)
+            self.message.setText(answered_note(decision, scope, kind))
+            return
+        said = [tr("Answered: {done} of {total}.", done=report["ok"], total=total)]
+        if report["gone"]:
+            said.append(tr("No longer open (answered elsewhere, withdrawn or ended), nothing to answer: {count}.",
+                           count=report["gone"]))
+        if failed:
+            said.append(tr("Not answered: {count} ({why})", count=len(failed), why=failed[0]))
+        self.message.setText(" ".join(said))
+        if failed:
+            from .short_notices import short_notice
+            short_notice(self, tr("Not answered"), " ".join(said), error=True)
+
     def answered(self, result, error, decision="deny", scope="once", host=LOCAL, url=None, key=None, entry=None,
-                 undoing=False, batch=None, was_open=False):
+                 undoing=False, batch=None, was_open=False, all_of_kind=False):
         self.answers.pop(key, None)
         if key is not None and len(self.answered_recently) < 1000:
             self.answered_recently.add(key)
         status, out, err = outcome(result, error)
         text = printable_text((out + err).strip())
-        applog.log("INFO" if status == 0 else "WARNING", "approvals", f"answer {decision} (scope {scope}) on "
-                   f"{printable(host)}: exit status {status}" + (f"\n{applog.tail(out + err)}" if status != 0 else ""))
-        if status != 0:
+        # sandbox-ai had no open question of that ID: it was answered elsewhere, withdrawn or its sandbox ended - the
+        # question is done, said in one quiet line, never in the error colour, and not sent again (self.gone).
+        gone = status != 0 and question_gone(out + err)
+        if gone and key is not None and len(self.gone) < 1000:
+            self.gone[key] = time.monotonic()
+        report = self.batch_report if batch is not None and self.batch_report is not None and \
+            self.batch_report["batch"] == batch else None
+        ident = entry[1].get("id", "?") if entry is not None and hasattr(entry[1], "get") else "?"
+        if gone:
+            applog.log("INFO", "approvals", f"answer {decision} (scope {scope}) on {printable(host)}: question "
+                       f"{printable(ident)[:60]} is no longer open there (answered elsewhere, withdrawn or its sandbox "
+                       "ended): done, not sent again")
+        else:
+            applog.log("INFO" if status == 0 else "WARNING", "approvals", f"answer {decision} (scope {scope}) on "
+                       f"{printable(host)}: exit status {status}" + (f"\n{applog.tail(out + err)}" if status != 0
+                                                                     else ""))
+        if report is not None:
+            report["finished"] += 1
+            if gone:
+                report["gone"] += 1
+            elif status != 0:
+                report["failed"].append(text or tr("sandbox-ai refused the answer."))
+            else:
+                report["ok"] += 1
+        if gone:
+            if report is None:
+                self.message.setText(GONE_TEXT())
+        elif status != 0:
             # No box with OK to click: a short notice in the error colour that goes by itself, and the same in the
-            # note line below the table (to read it again; the log has it too).
+            # note line below the table (to read it again; the log has it too). Several rows: said once (batch_said).
             why = text or tr("sandbox-ai refused the answer.")
-            self.message.setText(tr("Not answered: {why}", why=why))
-            from .short_notices import short_notice
-            short_notice(self, tr("Not answered"), why, error=True)
+            if report is None:
+                self.message.setText(tr("Not answered: {why}", why=why))
+                from .short_notices import short_notice
+                short_notice(self, tr("Not answered"), why, error=True)
         elif decision == "allow" and not undoing and closed_note(out):
             # Allowed, but its name does not exist: sandbox-ai closed the question (denied for the run, nothing
             # opened) - said in one line and a notice that goes by itself, no error and nothing to undo.
@@ -2257,16 +3142,21 @@ class ApprovalsPage(QWidget):
         else:
             # (only what was done, in a few words: the table shows the question and its answer - the whole question
             # once more below it, a login's long address and all, said nothing new; the log keeps sandbox-ai's text)
-            self.message.setText(getattr(self, "undo_note", tr("Undone.")) if undoing else answered_note(decision, scope))
+            kind = entry[1].get("kind") if entry is not None and hasattr(entry[1], "get") else None
+            if report is None:
+                self.message.setText(getattr(self, "undo_note", tr("Undone.")) if undoing else
+                                     kind_note(decision) if all_of_kind else answered_note(decision, scope, kind))
             if url is not None and decision == "allow":
                 QDesktopServices.openUrl(url)
             if host != LOCAL and key is not None:
                 self.answered_there[key] = time.monotonic()  # until a read begun from now on no longer lists it
             if entry is not None and not undoing and batch == getattr(self, "undo_batch", 0) and \
-                    entry[1].get("kind") != "browser":
+                    entry[1].get("kind") != "browser" and not all_of_kind:
                 self.undoable.append((entry, decision, scope, was_open))
                 self.undo_button.show()
                 self.undo_timer.start(UNDO_MS)
+        if report is not None:
+            self.batch_said()
         if host == LOCAL:
             self.poll()
             if status == 0 and scope == "always" and self.always_host.currentData() == LOCAL:
@@ -2276,6 +3166,20 @@ class ApprovalsPage(QWidget):
             self.update_buttons()
             if status == 0 and scope == "always" and self.always_host.currentData() == host:
                 self.load_always()
+
+
+# How sandbox-ai refuses an answer to a question it has no open question of (approvals.NO_OPEN_QUESTION, the same on
+# every host's sandbox-ai: a test keeps them equal): answered elsewhere, withdrawn, or its sandbox ended.
+NO_OPEN_QUESTION = "no open question "
+
+
+def question_gone(output):
+    """True when sandbox-ai's OUTPUT of an answer says it has no open question of that ID (NO_OPEN_QUESTION)."""
+    return NO_OPEN_QUESTION in str(output or "")
+
+
+def GONE_TEXT():  # noqa: N802 - a text, translated when it is said
+    return tr("No longer open: it was answered elsewhere, withdrawn or its sandbox ended. Nothing to answer.")
 
 
 # How sandbox-ai's answer begins the line that says it closed a question instead of allowing it (the name does not
@@ -2291,12 +3195,23 @@ def closed_note(output):
     return None
 
 
-def answered_note(decision, scope):
-    """The note line after an answer, naming its scope: "Allowed once." / "Always allowed in this run (this session)." /
-    "Always allowed, also for later sessions." / "Blocked always." - the question itself is in the table."""
+def kind_note(decision):
+    """The note line after an answer for a whole kind: what the run does with the rest of its kind from now on."""
+    return tr("Allowed: every question of this kind in this run, the open ones and the rest of it, passes without a "
+              "question.") if decision == "allow" else \
+        tr("Refused: every question of this kind in this run, the open ones and the rest of it, is refused without a "
+           "question.")
+
+
+def answered_note(decision, scope, kind=None):
+    """The note line after an answer, naming its scope: "Allowed once." / "Allowed for this run (until this sandbox
+    stops)." / "Allowed always (this project, later starts too)." / "Blocked always." - the question itself is in
+    the table. A name allowed (KIND dns) says what it opened: HTTPS (port 443) of its addresses."""
+    if decision == "allow" and kind == "dns":
+        return answered_note(decision, "run" if scope == "once" else scope) + " " + HTTPS_ONLY_NOTE()
     if decision == "allow":
-        return {"once": tr("Allowed once."), "run": tr("Always allowed in this run (this session)."),
-                "always": tr("Always allowed, also for later sessions.")}.get(
+        return {"once": tr("Allowed once."), "run": tr("Allowed for this run (until this sandbox stops)."),
+                "always": tr("Allowed always (this project, later starts too).")}.get(
             scope, tr("Allowed ({scope}).", scope=printable(str(scope or ""))))
     if decision == "deny":
         return {"once": tr("Refused once."), "run": tr("Refused for this run."), "always": tr("Blocked always.")}.get(
@@ -2336,8 +3251,8 @@ class StatisticsPage(QWidget):
         self.report_button.clicked.connect(lambda _=False: self.report())
         from PySide6.QtWidgets import QCheckBox
         self.project_folder = QCheckBox(tr("a project folder (its default log folder)"))
-        self.project_folder.setToolTip(tr("sandbox-ai logs --project PATH: the log folder the wizard gives that "
-                                          "project"))
+        self.project_folder.setToolTip(tr("The folder chosen is a project: its log folder, as the wizard gave it, is "
+                                          "read (sandbox-ai logs --project PATH)"))
         self.project_folder.setVisible(False)
         self.project_folder.toggled.connect(lambda _=False: self.load())
         for widget in (QLabel(tr("Logs")), self.directory, browse, refresh, self.report_button, self.project_folder):
@@ -2358,9 +3273,9 @@ class StatisticsPage(QWidget):
             ("models", tr("Model calls"), [tr("Model"), tr("Calls"), ""]),
             ("tokens", tr("Tokens"), [tr("Kind"), tr("Tokens"), ""]),
             ("hosts", tr("HTTP requests per host"), [tr("Host"), tr("Requests"), ""]),
-            ("credentials", tr("Credentials sent (header names only)"), [tr("Header"), tr("Host"), tr("Times")]),
-            ("refused", tr("Refused connections"), [tr("What"), tr("Times")]),
-            ("programs", tr("Programs started"), [tr("Program"), tr("Times"), ""]),
+            ("credentials", tr("Credentials sent (header names only)"), [tr("Header"), tr("Host"), tr("Count")]),
+            ("refused", tr("Refused connections"), [tr("What"), tr("Count")]),
+            ("programs", tr("Programs started"), [tr("Program"), tr("Count"), ""]),
             ("tools", tr("MCP tool calls (all servers)"), [tr("Server"), tr("Tool"), tr("Calls"), tr("Refused")]),
             ("spend", tr("Model spend (sandbox-ai spend)"), [tr("Model"), tr("Cost"), tr("Requests"), ""]),
         )
@@ -2555,5 +3470,9 @@ class StatisticsPage(QWidget):
                 spend["total"].get("cost") or "-")))
 
 
-from .credentials_page import CredentialsPage  # noqa: E402,F401 - the Credentials page lives in its own module
-from .images_page import ImagesPage  # noqa: E402,F401 - the Images page lives in its own module
+# The Credentials and Images pages live in their own modules, imported when first used (lazy.py: the app's start
+# does not wait for them).
+from .lazy import lazy  # noqa: E402
+
+lazy(globals(), "CredentialsPage", ".credentials_page")
+lazy(globals(), "ImagesPage", ".images_page")

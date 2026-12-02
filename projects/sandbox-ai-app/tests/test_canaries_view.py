@@ -69,7 +69,7 @@ def test_events_are_shown_in_the_bad_colour_with_their_links(qapp, wait):
     assert first.child(3).foreground(0).color() == bad
     assert lines[4] == "Also held open by: python3 (pid 42)"
     assert texts(newest) == ["Nothing of the agent's in that time window."]
-    assert view.status.text() == "2 canary event(s) in 1 run(s)"
+    assert view.status.text() == "Canary events: 2; runs: 1"
     view.tree.setCurrentItem(first.child(0))
     assert '"tool_calls"' in view.detail.toPlainText() and "t2" in view.detail.toPlainText()
 
@@ -90,7 +90,8 @@ def test_errors_an_old_sandbox_ai_and_nothing_touched(qapp, wait):
 def test_the_activity_page_has_a_canaries_tab_that_counts_them(qapp):
     page = ActivityPage(FakeSai([LOG]))
     assert [page.tabs.tabText(i) for i in range(page.tabs.count())] == ["Timeline", "Canaries", "Safeguards",
-                                                                                 "Workspace review", "MCP tool pins"]
+                                                                                 "Workspace review", "MCP tool pins",
+                                                                                 "DNS blocklists"]
     page.canaries.show_events(canaries_view.events_of([LOG]))
     index = page.tabs.indexOf(page.canaries)
     assert page.tabs.tabText(index) == "Canaries (2)"
@@ -103,7 +104,7 @@ def test_the_tab_in_german(qapp):
         view = CanariesView(FakeSai([LOG]))
         view.show_events(canaries_view.events_of([LOG]))
         first = view.tree.topLevelItem(1)
-        assert texts(first)[0].startswith("Tool-Aufruf (nennt die Datei)")
+        assert texts(first)[0].startswith("Werkzeugaufruf (nennt die Datei)")
         assert texts(first)[3].startswith("Modellanfrage (trug das Token)")
         assert view.tree.topLevelItem(0).text(3).startswith("unbekannt (")
         assert view.tree.headerItem().text(3) == "Prozess"

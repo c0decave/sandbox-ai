@@ -115,8 +115,10 @@ class SandboxTests(unittest.TestCase):
             workspace = locked / "ext" / "home" / "project"
             writable = lambda path, mode: Path(path) != locked  # noqa: E731 - (root may write anything: patched)
             with patch.object(s.os, "access", side_effect=writable):
-                with self.assertRaisesRegex(ValueError, f"{workspace} does not exist and cannot be created: "
-                                                        f"{locked} is not writable for you"):
+                with self.assertRaisesRegex(ValueError, f"{workspace} does not exist and cannot be created on this "
+                                                        rf"machine \(.*\): {locked / 'ext'} is not there, and "
+                                                        f"{locked} \\(the nearest folder that is there\\) is not "
+                                                        "writable for you"):
                     s.validate(s.parse_args(["codex", "--workspace", str(workspace), "--dry-run"]))
                 s.validate(s.parse_args(["codex", "--workspace", str(Path(d) / "elsewhere" / "p")]))
                 locked_existing = locked / "there"
@@ -230,8 +232,10 @@ class SandboxTests(unittest.TestCase):
             with self.subTest(agent=agent):
                 a = s.parse_args([agent, "--dangerously-skip-permissions", "--", "exec", "task"])
                 self.assertEqual(s.agent_command(a, agent), command)
-        # The Git helper for logins added during the run is there in every start (sandbox-ai net allow --git-token-*).
-        helper = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": s.RUNTIME_GIT_HELPER}
+        # The Git helper for logins added during the run is there in every start (sandbox-ai net allow --git-token-*),
+        # and the session's bin/ on PATH (sandbox-ai-privacy-check, which says itself where the check is off).
+        helper = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": s.RUNTIME_GIT_HELPER,
+                  "PATH": "/sandbox/session/bin:" + s.RUNTIME.base_env()["PATH"]}
         self.assertEqual(s.agent_environment(s.parse_args(["claude", "--dangerously-skip-permissions", "--privacy-check", "off",
                                                            "--no-proxy"])),
                          {**s.TELEMETRY_ENV["claude"]["off"], **helper, "IS_SANDBOX": "1"})
@@ -448,6 +452,8 @@ class SandboxTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as logs, patch.object(sr, "LOG_DIR", Path(logs)), \
                 patch.object(s.RUNTIME, "SESSION_CONFIG", Path(logs) / "absent.json"), \
                 patch.object(s.RUNTIME, "CONTROL_DIR", Path(logs) / "absent-control"), \
+                patch.object(s.RUNTIME, "GUI_CONFIG", Path(logs) / "absent-gui.json"), \
+                patch.object(s.RUNTIME, "AUDIO_CONFIG", Path(logs) / "absent-audio.json"), \
                 patch.object(s.os, "getpid", return_value=1), patch.object(s.RUNTIME.ctypes, "CDLL", return_value=Mock(prctl=Mock(return_value=0))), \
                 patch.object(s.subprocess, "run"), patch.object(s.subprocess, "Popen"), patch.object(sr, "namespace_state", return_value={}), \
                 patch.object(sr, "firejail_command", return_value=["fj"]), patch.object(sr, "wait_child", return_value=7), \
@@ -832,10 +838,12 @@ class SandboxTests(unittest.TestCase):
 
     def test_session_option_validation_and_delegation(self):
         with tempfile.TemporaryDirectory() as d:
-            for options in [["--session", "bad name"], ["--session", "x" * 41], ["--session", "ok", "--state-dir", d],
-                            ["--session", "ok", "--probe"], ["--session", "../x"]]:
+            for options in [["--session", "bad name"], ["--session", "x" * 41], ["--session", "ok", "--probe"],
+                            ["--session", "../x"]]:
                 with self.subTest(options=options), self.assertRaises(ValueError):
                     s.validate(s.parse_args(["codex", "--workspace", d + "/w", *options]))
+            # A HOME folder of yours is the session's HOME (user report 2026-11-29: it refused every app start).
+            s.validate(s.parse_args(["codex", "--workspace", d + "/w", "--session", "ok", "--state-dir", d + "/home"]))
             with patch.object(s, "load_sessions_module") as load:
                 load.return_value.start.return_value = 0
                 self.assertEqual(s.main(["codex", "--workspace", d + "/w", "--session", "demo-1", "--", "exec", "x"]), 0)

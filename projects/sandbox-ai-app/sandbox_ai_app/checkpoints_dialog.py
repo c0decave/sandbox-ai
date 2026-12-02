@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QAbstractButton, QDialog, QDialogButtonBox, QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QVBoxLayout,
 )
 
+from . import l10n
 from . import applog
 from . import widgets
 from .files import printable, printable_text
@@ -26,12 +27,8 @@ SHOWN = 400  # paths per kind of change shown in the dialog (the counts are comp
 
 
 def size_text(value):
-    size = float(value or 0)
-    for unit in ("B", "KiB", "MiB", "GiB"):
-        if size < 1024 or unit == "GiB":
-            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
-        size /= 1024
-    return f"{size:.1f} GiB"
+    """VALUE in bytes as the language writes it: "12 B", "1.5 KiB", "1,5 KiB" (l10n.size)."""
+    return l10n.size(float(value or 0))
 
 
 def when(text):
@@ -101,8 +98,9 @@ class CheckpointsDialog(QDialog):
                                                       "({command})", command="sandbox-ai checkpoint delete")))
         self.delete_button.clicked.connect(lambda _=False: self.delete())
         self.take_button = QPushButton(tr("Take one now"))
-        self.take_button.setToolTip(safe_tooltip(tr("A checkpoint of the workspaces now, with the label given "
-                                                    "({command})", command="sandbox-ai checkpoint NAME")))
+        self.take_button.setToolTip(safe_tooltip(tr("Take a checkpoint of the "
+                                                    "workspaces now, with the "
+                                                    "label given ({command})", command="sandbox-ai checkpoint NAME")))
         self.take_button.clicked.connect(lambda _=False: self.take())
         self.refresh_button = QPushButton(tr("Refresh"))
         self.refresh_button.clicked.connect(lambda _=False: self.load())

@@ -45,6 +45,22 @@ def missing_qt_network(importer=None):
 NO_GPU = ("--disable-gpu", "--disable-gpu-compositing", "--disable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE")
 
 
+def skip_source_scan():
+    """PySide6 reads the source of every module the app imports once (an import hook, shibokensupport.feature: it looks
+    for the text "PySide6" to know whether the module may switch on `from __feature__ import snake_case`): ~30 ms of
+    the app's start, for modules (ours, the standard library's) that never use __feature__. Without the scan every
+    module gets the answer "does not use it", which is the one every module that does not mention PySide6 gets anyway. A PySide6
+    without that hook is left as it is."""
+    try:
+        from shibokensupport import feature
+    except ImportError:
+        return False
+    if not callable(getattr(feature, "_mod_uses_pyside", None)):
+        return False
+    feature._mod_uses_pyside = lambda module: False
+    return True
+
+
 def chromium_flags(environ):
     """QTWEBENGINE_CHROMIUM_FLAGS for the terminal tabs: without the GPU and Vulkan (xterm.js needs neither, and a
     machine without usable acceleration filled the log with Vulkan, GLX and command-buffer errors), Chromium's own
@@ -86,14 +102,24 @@ def qt_translations(app):
     return translator
 
 
+def qt_languages():
+    """The app's languages besides English whose Qt words come with this PySide6 (qtbase_LL.qm loads): every package
+    form ships them (scripts/e2e_package.sh checks the self-test's line)."""
+    from PySide6.QtCore import QLibraryInfo, QTranslator
+    from . import i18n
+    where = QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)
+    return [code for code in i18n.LANGUAGES if code != "en" and QTranslator().load(f"qtbase_{code}", where)]
+
+
 def self_test_report(sai, window, app):
-    """The line --self-test prints: what was built and which sandbox-ai it loaded."""
+    """The line --self-test prints: what was built and which sandbox-ai it loaded, and the languages Qt's own words
+    come in."""
     from PySide6 import __version__ as pyside_version
     from . import __version__ as app_version
     pages = window.pages.count() if hasattr(window, "pages") else 0
     return (f"sandbox-ai-app self-test: ok (app {app_version}, sandbox-ai {sai.version()} in {sai.directory}, "
             f"PySide6 {pyside_version}, Python {sys.version.split()[0]}, platform {app.platformName()}"
-            + (f", {pages} pages" if pages else "") + ")")
+            + (f", {pages} pages" if pages else "") + f", Qt's words in: {' '.join(qt_languages()) or 'none'})")
 
 
 def version_text(directory=None):
@@ -123,19 +149,20 @@ def tell_about_the_running_app(app, instance):
     print(f"sandbox-ai-app: {printable_text(text)}", file=sys.stderr)
     if not instance.alert or app.platformName() in ("offscreen", "minimal"):
         return
-    from PySide6.QtWidgets import QMessageBox
-    from . import i18n
-    from .widgets import shown_as_text
+    from . import i18n, widgets
     try:
         i18n.set_language(backend.setting("language") or "system")
     except Exception:  # noqa: BLE001 - the system's language then
         i18n.set_language("system")
-    QMessageBox.warning(None, i18n.tr("sandbox-ai-app is still running"),
-                        shown_as_text(printable_text(instance.notice_text())))
+    # (before the app's window: it waits for OK, else the app would end with the message unread)
+    widgets.warn(None, i18n.tr("sandbox-ai-app is still running"), printable_text(instance.notice_text()), wait=True)
 
 
 def main(argv=None):
     arguments = sys.argv if argv is None else argv
+    if "--help" in arguments[1:] or "-h" in arguments[1:]:  # before Qt: no display needed
+        option_parser().print_help()
+        return 0
     if "--version" in arguments[1:] or "-V" in arguments[1:]:  # before Qt: no display needed
         print(version_text())
         return 0
@@ -149,20 +176,28 @@ def main(argv=None):
     arguments = [arg for arg in arguments if not arg.startswith(backend.WAIT_FOR_PID)]
     if waited and waited[-1][len(backend.WAIT_FOR_PID):].isdigit():
         backend.wait_for_exit(int(waited[-1][len(backend.WAIT_FOR_PID):]))  # before any window: nothing to paint yet
+    # --operator NAME[@HOST] (or --operator=...): that sandbox's operator window (operator_window.py), here or - when
+    # the app runs already - in the app that runs.
+    operator, arguments = operator_target(arguments)
+    if operator is False:
+        print("sandbox-ai-app: --operator takes NAME or NAME@HOST (a start of sandbox-ai list)", file=sys.stderr)
+        return 2
     # Set by the AppImage's or the macOS app's start for this process only (see backend.installed_launcher).
     backend.PACKAGE_LAUNCHER = os.environ.pop("SANDBOX_AI_APP_PACKAGE_LAUNCHER", None) or backend.PACKAGE_LAUNCHER
     problem = broken_pyside() or missing_qt_network()
     if problem:
         print(problem, file=sys.stderr)
         return 1
+    skip_source_scan()  # (before anything else is imported with the hook on)
     no_sandbox = prepare_chromium()
     try:  # QtWebEngine must be loaded before the QApplication exists (terminal tabs)
         import PySide6.QtWebEngineWidgets  # noqa: F401
     except ImportError:
         pass
-    from PySide6.QtWidgets import QApplication, QMessageBox
+    from PySide6.QtWidgets import QApplication
 
-    from . import applog, i18n, terminal, theme
+    from . import applog, board_icons, i18n, terminal, theme
+    board_icons.warm()  # (the Board's drawings are read while the window is made, not at its first paint)
     applog.install()  # every later entry of the log says when, where and in which versions
     from .widgets import track_worker_processes
     track_worker_processes()  # what the background reads start ends with the app (MainWindow.shutdown)
@@ -181,6 +216,7 @@ def main(argv=None):
     if not self_test and not os.environ.get("SANDBOX_AI_APP_ANOTHER"):
         from .single_instance import Instance
         instance = Instance()
+        instance.operator = operator
         if not instance.claim(hidden="--hidden" in arguments[1:]):
             tell_about_the_running_app(app, instance)
             return 0
@@ -203,8 +239,8 @@ def main(argv=None):
         if self_test:
             print(f"sandbox-ai-app self-test: {title}: {exc}", file=sys.stderr)
             return 1
-        from .widgets import shown_as_text
-        QMessageBox.critical(None, title, shown_as_text(str(exc)))
+        from . import widgets
+        widgets.warn(None, title, str(exc), wait=True)  # (no window yet: it waits for OK)
         return 1
     try:
         applog.set_sandbox_ai(sai.version(), sai.directory)
@@ -288,8 +324,13 @@ def main(argv=None):
     # loop ends and Python's exit handlers run (they remove what unfinished copies created). The approvals
     # timer gives Python a moment every second to handle the signal.
     signal.signal(signal.SIGTERM, lambda *_: window.terminate())
+    if operator:  # --operator: that sandbox's window once the Sessions page has read what runs
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(0, lambda: window.open_operator_target(operator))
     if instance is not None:  # a later start of the app: this window, to the front (a start for the tray: nothing)
         instance.asked.connect(lambda word: word == "show" and bring_to_front(window))
+        # (a later start with --operator: that sandbox's operator window)
+        instance.asked.connect(lambda word: word.startswith("operator ") and window.open_operator_target(word[9:]))
         instance.quit_handler = window.quit_for_another_start  # a newer start: this app makes way
     if guard is not None:
         from PySide6.QtCore import QTimer
@@ -308,6 +349,62 @@ def main(argv=None):
     if instance is not None:
         instance.release()
     return code
+
+
+OPERATOR_TARGET = r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}(?:@[A-Za-z0-9][A-Za-z0-9._-]{0,63})?"
+
+
+def operator_value(text):
+    """--operator's value: NAME or NAME@HOST (a start of sandbox-ai list), else argparse's error."""
+    import argparse
+    import re
+    if not re.fullmatch(OPERATOR_TARGET, text or ""):
+        raise argparse.ArgumentTypeError("NAME or NAME@HOST (a start of sandbox-ai list)")
+    return text
+
+
+def option_parser():
+    """The app's own options (what --help says). Qt's own (-platform, -style ...) pass on to Qt; the launcher script
+    sandbox-ai-app takes --foreground and --debug itself."""
+    import argparse
+    parser = argparse.ArgumentParser(
+        prog="sandbox-ai-app", allow_abbrev=False,
+        description="The desktop app of sandbox-ai: start, watch and change sandboxes, answer their questions.")
+    parser.add_argument("--operator", metavar="NAME[@HOST]", type=operator_value,
+                        help="open the operator window of the sandbox NAME (on HOST, a host of sandbox-ai hosts): "
+                             "here, or in the app that runs already")
+    parser.add_argument("--hidden", action="store_true", help="start in the tray (a start at login)")
+    parser.add_argument("--self-test", action="store_true",
+                        help="build the main window against the sandbox-ai found and quit (0: it works)")
+    parser.add_argument("-V", "--version", action="store_true",
+                        help="the app's version and folder, and the sandbox-ai it loads")
+    parser.add_argument(backend.WAIT_FOR_PID.rstrip("="), metavar="PID", help=argparse.SUPPRESS)
+    return parser
+
+
+def operator_target(arguments):
+    """(NAME[@HOST] of --operator, ARGUMENTS without it): (None, ARGUMENTS) without one, (False, ...) for one that is
+    no sandbox's name (option_parser checks it)."""
+    import contextlib
+    import io
+    rest, index, given = [arguments[0]] if arguments else [], 1, False
+    while index < len(arguments):
+        arg = arguments[index]
+        if arg == "--operator":
+            given, index = True, index + 2
+            continue
+        given = given or arg.startswith("--operator=")
+        if not arg.startswith("--operator="):
+            rest.append(arg)
+        index += 1
+    if not given:
+        return None, rest
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):  # (main says what is wrong in its own words)
+            found, _ = option_parser().parse_known_args(arguments[1:])
+    except SystemExit:
+        return False, rest
+    return found.operator or False, rest
 
 
 def bring_to_front(window):

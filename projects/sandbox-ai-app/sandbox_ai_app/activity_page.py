@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QPushButton, QSplitter, QTableView, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
+from . import l10n
 from . import applog
 from . import backend, theme, widgets
 from . import bridges as BR
@@ -50,6 +51,8 @@ SINCE = re.compile(r"[0-9]{1,6}[smhd]|[0-9]{1,2}:[0-9]{2}|[0-9]{4}-[0-9]{2}-[0-9
 def kind_color(record):
     """The colour of RECORD's kind in the current theme; refusals and errors in the theme's "bad" colour."""
     details = record.get("details") if isinstance(record.get("details"), dict) else {}
+    if details.get("verdict") == "failed":  # the host could not reach an allowed destination: not a refusal
+        return theme.color("warn")
     if details.get("verdict") == "denied" or details.get("status") in ("error", "denied") or \
             details.get("answer") in ("deny", "denied"):
         return theme.color("bad")
@@ -78,11 +81,10 @@ def short_time(text, today=None):
     if moment is None:
         return printable(text or "")
     today = today or time.strftime("%Y-%m-%d")
-    day = time.strftime("%Y-%m-%d", time.localtime(moment))
-    clock = time.strftime("%H:%M:%S", time.localtime(moment))
+    day = time.strftime("%Y-%m-%d", time.localtime(moment))  # (compared only)
     if day == today:
-        return clock
-    return time.strftime("%d.%m. " if widgets.i18n.language() == "de" else "%m-%d ", time.localtime(moment)) + clock
+        return l10n.clock(moment, seconds=True)
+    return l10n.day_time(moment, seconds=True)
 
 
 SANDBOX_SOURCES = {"files", "egress", "proxy", "approvals", "sandbox-ai"}
@@ -419,7 +421,7 @@ class ActivityPage(QWidget):
         bottom = QHBoxLayout()
         self.connections_button = QPushButton(tr("Show in Connections"))
         self.connections_button.clicked.connect(self.show_connections)
-        self.files_button = QPushButton(tr("Show in Files"))
+        self.files_button = QPushButton(tr("Show in the File manager"))
         self.files_button.clicked.connect(self.show_file)
         self.status = plain_label(selectable=True, log="activity")  # wraps: a long status never widens the window
         self.status.setAccessibleName(tr("Status"))
@@ -445,11 +447,16 @@ class ActivityPage(QWidget):
         self.reviews = WorkspaceReviewView(sai)
         self.reviews.counted.connect(self.reviews_counted)
         self.pins = McpPinsView(sai)
+        # The DNS blocklists you tick (sandbox-ai dns-lists): the lists, their sync, the names a run asked for that one
+        # refused, your exceptions.
+        from .dns_lists_view import DnsListsView
+        self.dns_lists = DnsListsView(sai)
         self.tabs.addTab(timeline, tr("Timeline"))
         self.tabs.addTab(self.canaries, tr("Canaries"))
         self.tabs.addTab(self.safeguards, tr("Safeguards"))
         self.tabs.addTab(self.reviews, tr("Workspace review"))
         self.tabs.addTab(self.pins, tr("MCP tool pins"))
+        self.tabs.addTab(self.dns_lists, tr("tab|DNS blocklists"))  # (the short title of a narrow tab bar)
         outer.addWidget(self.tabs)
         self.update_buttons()
         self.started = False
@@ -502,6 +509,7 @@ class ActivityPage(QWidget):
         self.safeguards.set_host(host)
         self.reviews.set_host(host)
         self.pins.set_host(host)
+        self.dns_lists.set_host(host)
         if self.started:
             self.refresh_sources()
 
@@ -952,7 +960,8 @@ class ActivityPage(QWidget):
             return False
         root, relative = found
         page = window.files
-        real = os.path.realpath(root)
+        from .files_page import real_folder
+        real = real_folder(root)  # (read in a thread, waited for a moment: a folder on a file system that hangs held up the window)
         parts = [p for p in relative.split("/") if p]
         details = record.get("details") if isinstance(record.get("details"), dict) else {}
         if details.get("path"):
@@ -961,7 +970,13 @@ class ActivityPage(QWidget):
             folder, name = parts, None
 
         def go():
-            page.roots.setCurrentIndex(page.roots.findData(real))
+            index = page.roots.findData(real)
+            if index < 0:
+                # (the folder is gone - a workspace removed, a HOME packed or deleted -: it is not among the roots read
+                # again; index -1 chose nothing and the pane went blank without a word)
+                page.message.setText(tr("{path} is no longer in the list of folders.", path=printable(real)))
+                return
+            page.roots.setCurrentIndex(index)
             selected = name if name and Path(real, *folder, name).exists() else None
             page.go("/".join(folder), then=lambda _listed: selected and widgets.select_keys(page.table, [selected]))
         if page.roots.findData(real) < 0:  # its folder is listed once the roots are read again (in the background)
@@ -978,3 +993,4 @@ class ActivityPage(QWidget):
             self.model.recolor()
             self.canaries.recolor()
             self.safeguards.recolor()
+            self.dns_lists.recolor()

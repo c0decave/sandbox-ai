@@ -365,11 +365,22 @@ def test_buttons_follow_the_kind_and_say_why_not(window, env, sleepers, monkeypa
     read_now(page)
     page.table.selectRow(widgets.find_row(page.table, "run:claude-abc"))
     live_mcp = [page.run_named[key] for key in ("add-mcp", "remove-mcp", "add-kits", "remove-kits")]
+    # (0.2.8) more agents and a team made of it: kept starts only too, said in their own words (no "server")
+    live_agents = [page.run_named[key] for key in ("agents-add", "agents-team", "agents-member-add",
+                                                   "agents-member-remove", "agents-swap")]
     browser = page.run_named["browser"]  # a start without --browser: nothing to show
     assert not browser.isEnabled() and "no browser of its own" in browser.toolTip()
-    assert all(b.isEnabled() for b in page.run_buttons if b not in live_mcp and b is not browser)
+    # (0.2.26, 0.2.30) a service beside it while it runs, and what only a restart gives: kept starts only too
+    live_more = [page.run_named[key] for key in ("add-service", "remove-service", "restart-with")]
+    assert all(b.isEnabled() for b in page.run_buttons
+               if b not in live_mcp + live_agents + live_more and b is not browser)
+    for button in live_more:
+        assert not button.isEnabled() and "Only for kept starts" in button.toolTip(), button.toolTip()
     assert not any(b.isEnabled() for b in live_mcp) and "Only for kept starts" in live_mcp[0].toolTip(), \
         "a run without a kept start takes no MCP server while it runs"
+    for button in live_agents:
+        assert not button.isEnabled() and "Only for kept starts" in button.toolTip(), button.toolTip()
+        assert "server" not in button.toolTip(), "an agent's reason names no MCP server"
     assert not page.session_buttons["attach"].isEnabled() and "Only for sessions" in page.session_buttons["attach"].toolTip()
     assert page.stop_button.isEnabled() == page.stoppable
     page.table.selectRow(widgets.find_row(page.table, "session:work"))

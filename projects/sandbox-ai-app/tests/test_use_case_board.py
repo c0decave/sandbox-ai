@@ -116,7 +116,7 @@ def test_choosing_a_use_case_puts_its_choice_on_the_board_as_one_undo_step(page)
     shown = page.use_case_text.text()
     assert f"Choice: studio:{MID} in OpenCode (rank 2)" in shown and "solved it 2 of 2 in OpenCode" in shown
     assert "Measured: round 4: debug 2/2, 2026-11-17" in shown and "fits: about 46 GB of 48 GB" in shown
-    assert "Settings over the model profile: temperature 0.5" in shown
+    assert "Settings overriding the model profile: temperature 0.5" in shown
     box = page.use_case_box
     assert box.title() == "What we know: use case Coding and debugging"
     text = box.text()

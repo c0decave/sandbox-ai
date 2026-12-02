@@ -17,6 +17,7 @@ them is [docs/skills-review.md](docs/skills-review.md).
 | design-system | https://github.com/anthropics/knowledge-work-plugins (`design/skills/design-system`) | `2574e29377c7173d0cecffef29a6ecbd7f8ccb5d` | Apache-2.0 | Anthropic; no NOTICE file upstream |
 | ffuf | https://github.com/jthack/ffuf_claude_skill (`ffuf-skill`) | `50fd4af4d8bd60cfc48fd84eda1720fbd718857d` | MIT, as stated in the upstream README (no LICENSE file upstream; the README is kept as `UPSTREAM-README.md`) | jthack |
 | tdd | https://github.com/mattpocock/skills (`skills/engineering/tdd`) | `59db609eb1e18aaf59b63284d0e52255aff0c63c` | MIT | Copyright (c) 2026 Matt Pocock |
+| bughunter | https://github.com/elementalsouls/Claude-BugHunter (`skills/`, `commands/`, licence files, `docs/credits.md`) | `64410edb7f445e1837665e2fd713d47958a51094`; four files from the fix commits `18670ab9dc9c171e2b198a2b7d3dadbc5e1d4af5` and `396cf485af6d26986b349d891a9190e87f4147b2` | MIT (code), CC BY 4.0 (documentation and skill content: attribution to Sachin Sharma, https://github.com/elementalsouls/Claude-BugHunter, unchanged) | Copyright (c) 2026 Sachin Sharma; parts derive from shuvonsec/claude-bug-bounty (MIT), see `UPSTREAM-credits.md`; the font `archivo-black.woff2` is SIL OFL 1.1 (Omnibus-Type) |
 
 Not shipped: https://github.com/chrisvoncsefalvay/claude-d3js-skill has no licence, so it may not be redistributed.
 
@@ -55,6 +56,22 @@ Software Development Kit License Agreement before anything is fetched; its secti
 SDK, so sandbox-ai publishes no archive and no image with any part of it. The service image `adb`
 (`sandbox/service-images/adb`) holds Debian's own `adb` and `fastboot` (android-platform-tools, Apache-2.0), built
 by Debian from the Android Open Source Project: nothing of Google's SDK downloads.
+## Tor Browser (sandbox/Containerfile.torbrowser)
+
+None of Tor Browser is part of sandbox-ai: `sandbox-ai build torbrowser` downloads the Tor Project's own build for
+Linux (x86_64 or aarch64) from archive.torproject.org (dist.torproject.org second) at the version
+`sandbox/torbrowser_fetch.py` pins (16.0.1 of 2026-11-10; its SHA-256s written on 2026-11-28 from the archives
+whose signatures verified), and installs it into that image only when its
+SHA-256 is the pinned one and its signature verifies against the Tor Browser Developers' signing key. Tor Browser is
+Mozilla Public License 2.0 (Firefox ESR and the Tor Project's changes) with the licences of its bundled parts (its
+`Browser/TorBrowser/Docs/Licenses`); its own tor and pluggable transports are removed from the image.
+
+- `sandbox/torbrowser-signing-key.asc`: the public key "Tor Browser Developers (signing key)
+  <torbrowser@torproject.org>", primary key `EF6E286DDA85EA2A4BA7DE684E2C6E8793298290`, as the Tor Project's
+  torbrowser-launcher repository has it (`share/torbrowser-launcher/tor-browser-developers.asc`, commit
+  `1ade0acb7a` of 2026-08-26; SHA-256 `dec5a4df...ae418`). Its fingerprint was checked against Debian's
+  torbrowser-launcher 0.3.9-2 (deb.debian.org, signed by Debian's archive key) and Kicksecure's tb-updater
+  (`usr/share/torbrowser-updater-keys.d/tbb-team.asc`, commit `afdee2f424`).
 
 ## Fonts (projects/sandbox-ai-app/sandbox_ai_app/typefaces, sandbox/web/fonts)
 
@@ -81,3 +98,11 @@ interface woff2 of the same commits.
   OSV database (https://osv.dev, its dumps at `osv-vulnerabilities.storage.googleapis.com`), which come from the
   OpenSSF Malicious Packages repository (https://github.com/ossf/malicious-packages, Apache-2.0). A list holds each
   advisory's id, the package's name and its versions; the advisory itself is at `https://osv.dev/vulnerability/ID`.
+- The DNS blocklists (`sandbox-ai dns-lists`, kept in `~/.local/share/sandbox-ai/dns-lists`, never part of a release
+  file): only the catalog `sandbox/dns_lists.json` - the name, project, address, format, licence and a note of each list -
+  is sandbox-ai's own. Each list is fetched by you, on your machine, from its project when you tick it and run
+  `sandbox-ai dns-lists sync`; its licence is the project's: HaGeZi, OISD and AdGuard GPL-3.0; EasyList (through the Firebog)
+  GPL-3.0 or CC BY-SA 3.0; Dandelion Sprout's Dandelicence; StevenBlack, hBlock, ShadowWhisperer, AnudeepND, WindowsSpyBlocker,
+  Perflyst, AssoEchap and NoCoin MIT; 1Hosts MPL-2.0; Blocklist Project Unlicense; URLhaus CC0; KADhosts CC BY-SA 4.0;
+  AdAway CC BY 3.0; Phishing Army CC BY-NC 4.0 (non-commercial); the others (RPiList, Frogeye, Dan Pollock, Peter Lowe,
+  malware-filter) say "see the project" in the catalog. Nothing of a list is stored in the repository or in a release.

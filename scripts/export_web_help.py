@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The web page's help (sandbox/web/help.json) from the desktop app's (projects/sandbox-ai-app/sandbox_ai_app/
-help_content.py): its sections about sandbox-ai itself ("concepts"), in English and German, as the page shows them
-next to each page's (?) link. The app's own pages ("app") describe the desktop app's controls and stay out.
+help_content.py): its sections about sandbox-ai itself ("concepts"), in English and German - and in Polish and
+Finnish where their files (sandbox_ai_app/lang/pl_help.py ...) have a text - as the page shows them next to each
+page's (?) link. The app's own pages ("app") describe the desktop app's controls and stay out.
 
   python3 scripts/export_web_help.py           write sandbox/web/help.json
   python3 scripts/export_web_help.py --check   exit 1 when help.json is not what the app's help gives now
@@ -19,19 +20,31 @@ TARGET = ROOT / "sandbox" / "web" / "help.json"
 GROUP = "concepts"
 
 
-def sections():
-    """The app's help sections (help_content.SECTIONS), imported from its package without the rest of the app."""
+def app_module(name):
+    """A module of the app's package (help_content, i18n), imported without the rest of the app."""
     sys.path.insert(0, str(APP))
     sys.dont_write_bytecode = True  # nothing written into the app's tree
     try:
-        from sandbox_ai_app import help_content  # noqa: PLC0415 - only here: the app is not on the path otherwise
+        return __import__(f"sandbox_ai_app.{name}", fromlist=[name])
     finally:
         sys.path.remove(str(APP))
-    return help_content.SECTIONS
+
+
+def sections():
+    """The app's help sections (help_content.SECTIONS)."""
+    return app_module("help_content").SECTIONS
 
 
 def both(text):
-    return {"en": text.en, "de": text.de}
+    """{en, de} of TEXT, and each added language (pl, fi) whose files have some of it (the rest English, as in the
+    app: i18n.say)."""
+    i18n = app_module("i18n")
+    found = {"en": text.en, "de": text.de}
+    for code in i18n.ADDED:
+        shown = i18n.say(text, code)
+        if shown != text.en:
+            found[code] = shown
+    return found
 
 
 def export(found=None):

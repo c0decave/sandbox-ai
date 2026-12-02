@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QToolTip, QVBoxLayout, QWidget,
 )
 
+from . import l10n
 from . import applog
 from . import package_search, registry_browser, theme, widgets
 from .files import printable, printable_text
@@ -50,12 +51,13 @@ def status_text(entry):
     if not entry.get("extended") and entry.get("status") in (None, "current"):
         return tr("no extension")
     return {"current": tr("current"), "outdated": tr("changed: rebuild"), "base-changed": tr("new base: rebuild"),
+            "rebuild": tr("sandbox-ai's Containerfile changed: rebuild"),
             "invalid": tr("has errors"), "not-built": tr("not built")}.get(entry.get("status"),
                                                                          printable(entry.get("status") or ""))
 
 
 def status_color(entry):
-    return {"current": None, "outdated": "warn", "base-changed": "warn", "invalid": "bad",
+    return {"current": None, "outdated": "warn", "base-changed": "warn", "rebuild": "warn", "invalid": "bad",
             "not-built": "warn"}.get(entry.get("status"), None)
 
 
@@ -72,7 +74,7 @@ def image_entries(document):
             "target": printable(image.get("target") or agent), "agent": agent, "variant": bool(image.get("variant")),
             "present": bool(image.get("present")), "version": printable(image.get("agent_version") or ""),
             "created": printable(str(image.get("created") or "").replace("T", " ")),
-            "size": f"{size / 1e9:.2f} GB" if isinstance(size, (int, float)) and size else "",
+            "size": f"{l10n.decimal(size / 1e9, 2)} GB" if isinstance(size, (int, float)) and size else "",
             "image": printable(image.get("image", "")), "extended": bool(image.get("extended")),
             "base_image": printable(image["base_image"]) if isinstance(image.get("base_image"), str) else None,
             "status": image.get("status") if isinstance(image.get("status"), str) else None})
@@ -435,7 +437,7 @@ class BuildDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(tr("Build {name}", name=printable(target)))
         layout = QFormLayout(self)
-        self.extension_only = QCheckBox(tr("Only the extension layers, on the base image there is"))
+        self.extension_only = QCheckBox(tr("Only the extension layers, on the existing base image"))
         self.pin = QLineEdit()
         self.pin.setPlaceholderText(tr("newest; e.g. {example}", example=PIN_EXAMPLE))
         self.pin.setToolTip(tr("Install exactly this agent version (one agent only)"))
@@ -472,7 +474,7 @@ class RecipeDialog(QDialog):
                            (ANDROID, tr("android: Android debugging (adb, apktool, smali, jadx, Frida)")),
                            (ANDROID_DEV, tr("android-dev: Android development (everything of android, the SDK for "
                                             "API 37, 36 and 35, NDK, emulator, Gradle, Kotlin; about 4.1 GB; building "
-                                            "it accepts Google's Android SDK license)"))):
+                                            "it accepts Google's Android SDK licence)"))):
             self.recipe.addItem(label, key)
         self.agent = QComboBox()
         for name in agents:
@@ -833,9 +835,10 @@ class ImagesPage(QWidget):
         self.images.itemSelectionChanged.connect(self.selection_changed)
         self.asking = False  # selection_changed's question is open
         images_layout.addWidget(self.images)
-        self.refresh_button = button(tr("Refresh"), tr("Ask Podman again"), self.refresh)
-        self.build_button = button(tr("Build"), tr("sandbox-ai build: the base image, then the extension layer "
-                                                   "(where commands run is set on the System page)"), self.build)
+        self.refresh_button = button(tr("Refresh"), tr("Read the images from Podman again"), self.refresh)
+        self.build_button = button(tr("Build"), tr("Build the base image, then the extension layer "
+                                                   "(sandbox-ai build; where commands run is set on the "
+                                                   "System page)"), self.build)
         self.more_builds = QPushButton(tr("Other builds"))
         self.more_builds.setToolTip(safe_tooltip(tr("Build in the app or in a window, only the extension layer, "
                                                     "or every image")))
@@ -846,14 +849,14 @@ class ImagesPage(QWidget):
         menu.addAction(tr("Build with options…"), self.build_with_options)
         menu.addAction(tr("Build all"), self.build_all)
         self.more_builds.setMenu(menu)
-        self.new_button = button(tr("New variant…"), tr("A variant of an agent's image with its own extension: "
-                                                         "sandbox-ai images new"), self.new_variant)
+        self.new_button = button(tr("New variant…"), tr("Make a variant of an agent's image with "
+                                                        "its own extension (sandbox-ai images new)"), self.new_variant)
         self.delete_button = button(tr("Delete variant…"), tr("Remove the selected variant and its image: "
                                                                "sandbox-ai images remove"), self.delete_variant,
                                     role="danger")
         self.more_button = QPushButton(tr("More"))
-        self.more_button.setToolTip(safe_tooltip(tr("A variant from a recipe, the history, a check by sandbox-ai, "
-                                                    "dropping an extension")))
+        self.more_button.setToolTip(safe_tooltip(tr("More for variants: make one from a recipe, see the extensions' "
+                                                    "history, have sandbox-ai check the extension, drop an extension")))
         more = QMenu(self.more_button)
         more.addAction(tr("Variant from a recipe…"), self.new_from_recipe)
         more.addAction(tr("History of the extensions"), self.show_history)
@@ -1077,7 +1080,7 @@ class ImagesPage(QWidget):
         try:
             fill(self.images, [[e["target"], e["agent"], tr("yes") if e["present"] else tr("not built"),
                                 status_text(e), e["version"], e["created"], e["size"],
-                                e["image"] + (" · " + tr("on your image {name} (UNCHECKED)", name=e["base_image"])
+                                e["image"] + (" · " + tr("based on your image {name} (UNCHECKED)", name=e["base_image"])
                                               if e.get("base_image") else "")]
                                for e in self.entries],
                  ["bad" if e.get("base_image") else status_color(e) if e["present"] else "warn" for e in self.entries],
@@ -1094,9 +1097,12 @@ class ImagesPage(QWidget):
         self.show_shown_for()
         built = sum(1 for e in self.entries if e["present"])
         stale = sum(1 for e in self.entries if e["present"] and e["status"] in ("outdated", "base-changed"))
+        own = sum(1 for e in self.entries if e["present"] and e["status"] == "rebuild")
         text = tr("{count} of {total} images built", count=built, total=len(self.entries))
         if stale:
             text += " · " + tr("{count} to rebuild for their extension", count=stale)
+        if own:
+            text += " · " + tr("{count} to rebuild for this sandbox-ai version", count=own)
         self.status.setText(text)
         self.update_buttons()
 
@@ -1385,7 +1391,7 @@ class ImagesPage(QWidget):
         dirty = self.dirty()
         self.save_button.setEnabled(dirty and not errors)
         self.revert_button.setEnabled(dirty)
-        verdict = tr("{errors} error(s), {warnings} warning(s)", errors=errors, warnings=len(findings) - errors)
+        verdict = tr("Errors: {errors}, warnings: {warnings}", errors=errors, warnings=len(findings) - errors)
         if dirty:
             verdict += " · " + (tr("errors must be fixed before saving") if errors else tr("not saved"))
         self.verdict.setText(verdict)
@@ -1465,7 +1471,7 @@ class ImagesPage(QWidget):
                                         "Containerfile: for services beside the agent (Service on the board, "
                                         "--service) and as the base of a variant. Each is pinned when it is added "
                                         "and never pulled at a start; nobody reviewed them (UNCHECKED).")))
-        self.user_table = table([tr("Name"), tr("Review"), tr("From"), tr("Pinned as"), tr("ID"), tr("User"),
+        self.user_table = table([tr("Name"), tr("column|Review"), tr("From"), tr("Pinned as"), tr("ID"), tr("User"),
                                  tr("Ports"), tr("System"), tr("Used by")], stretch=3, compact=(1, 4, 5, 6))
         self.user_table.setAccessibleName(tr("Your images"))
         self.user_table.itemSelectionChanged.connect(self.update_user_buttons)
@@ -1479,12 +1485,17 @@ class ImagesPage(QWidget):
                                                             "sandbox-ai images remove"), self.remove_user_image,
                                           role="danger")
         user_refresh = button(tr("Refresh"), tr("Read your images again"), self.refresh_user_images)
-        self.browse_button = button(tr("Browse registries…"), tr("Docker Hub, GitHub, Quay, Google, Amazon, "
-                                                                 "Microsoft, GitLab, Red Hat and your own: search, "
-                                                                 "tags, then the pinned pull"), self.browse_registries)
-        self.derive_button = button(tr("Add OS packages…"), tr("A new image of yours: the selected one with packages "
-                                                               "of its own distribution (apk, dnf, apt-get …): "
-                                                               "sandbox-ai images derive"), self.derive_image)
+        self.browse_button = button(tr("Browse registries…"), tr("Search Docker Hub, GitHub, "
+                                                                 "Quay, Google, Amazon, "
+                                                                 "Microsoft, GitLab, Red Hat "
+                                                                 "or your own registry, "
+                                                                 "choose a tag, then pull it "
+                                                                 "pinned"), self.browse_registries)
+        self.derive_button = button(tr("Add OS packages…"), tr("Make a new image of yours: the "
+                                                               "selected one with packages of its "
+                                                               "own distribution - apk, dnf, "
+                                                               "apt-get … (sandbox-ai images "
+                                                               "derive)"), self.derive_image)
         widgets.list_menu(self.user_table, lambda: [self.remove_image_button, self.derive_button, None,
                                                     self.pull_button, self.browse_button, self.build_image_button,
                                                     None, user_refresh])

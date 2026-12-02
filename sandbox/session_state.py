@@ -16,7 +16,8 @@ conversation at the other end (`sandbox-ai resume NAME`) -, the project's agent 
 Claude's auto memory: the live copy in the HOME while it runs, else the project's memory store), the checkpoints of
 its workspaces (`sandbox-ai checkpoint`; --no-checkpoints leaves them out), and the network approvals it was given:
 what you allowed with `sandbox-ai net allow` and the approvals answered for its run, and what was allowed "always" for
-its project. Never in it unless asked each time: logins, keys and files with a placeholder of a secret
+its project, and what its run released "for the run" and nothing saved (kept with the session; the next resume there asks
+about it: release these again for this run?). Never in it unless asked each time: logins, keys and files with a placeholder of a secret
 (--include-secrets, asked: whoever has the archive can log in as you). Never at all: the canaries planted in its HOME
 (the sandbox at the other end gets its own), its supervisor's sockets and records of this machine.
 
@@ -296,10 +297,39 @@ def collect_approvals(found):
     return result
 
 
+def collect_released(key, found):
+    """The items its runs released "for the run" and nothing saved (keep.RELEASED, in the session's own folder, which an
+    export does not copy): what a stop would keep - for a session that runs or is paused (the snapshot pauses it) its
+    run's, kept first as the stop does (keep.remember_running; a paused run's approvals are read from its run folder) -
+    and what its earlier stops kept. They go into the manifest, and the new session's next resume asks about them.
+    Never fails the export: what cannot be read is left out."""
+    keep = module("keep")
+    if found.get("state") in ("running", "paused"):
+        with contextlib.suppress(Exception):  # noqa: BLE001 - a run that cannot be read keeps what was kept before
+            keep.remember_running(found["id"])
+    try:
+        return keep.read_released(key)
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def released_from(parts):
+    """The items of an archive's "released" part that a stop could have kept (keep.released_item: a network item given
+    for the run, each value plain), [] for the rest: an archive is data of another machine, never an option to hand to
+    a start unchecked."""
+    items = parts.get("released") if isinstance(parts, dict) else None
+    if not isinstance(items, list):
+        return []
+    keep = module("keep")
+    return [kept for kept in (keep.released_item(item) for item in items) if kept]
+
+
 def parts_for(s, key, with_workspace=False, checkpoints=True):
-    """EXTRA of session_inspect.export: the session's start plan, memory, checkpoints, workspace and approvals."""
+    """EXTRA of session_inspect.export: the session's start plan, memory, checkpoints, workspace, approvals and what
+    its runs released for the run."""
     def extra(exporter, prefix, found):
-        parts = {"start": start_plan(s, key), "approvals": collect_approvals(found)}
+        parts = {"start": start_plan(s, key), "approvals": collect_approvals(found),
+                 "released": collect_released(key, found)}
         parts["memory"] = add_memory(exporter, prefix, found)
         parts["checkpoints"] = add_checkpoints(exporter, prefix, found) if checkpoints else None
         parts["workspace"] = add_workspace(exporter, prefix, found) if with_workspace else None
@@ -365,6 +395,10 @@ def export_lines(result):
     shown = approval_words(approvals)
     if shown:
         lines.append(f"network approvals (granted again at the import only when asked): {' '.join(shown)}")
+    released = released_from(parts)
+    if released:
+        lines.append(f"released for the run (not saved; its next resume there asks): "
+                     f"{', '.join(printable(item['id']) for item in released)}")
     for problem in (parts.get("start") or {}).get("problems") or []:
         lines.append(f"note: {printable(problem)}")
     if result.get("snapshot") == "running":
@@ -856,7 +890,8 @@ def import_archive(s, source, new_name=None, maps=(), check=False, replace=False
                   "include_secrets": bool(manifest.get("include_secrets")), "approvals": offered,
                   "not_carried": [printable(t) for t in approvals.get("not_carried") or []][:50], "granted": [],
                   "asked": asked, "warnings": warnings, "checked": False, "imported": False,
-                  "workspace_files": bool(with_files), "replaces": existing is not None}
+                  "workspace_files": bool(with_files), "replaces": existing is not None,
+                  "released": released_from(parts)}
         if offered and grant and not check:
             if not yes:
                 said = ask_yes("Grant these network approvals again, as options of this session? "
@@ -932,6 +967,9 @@ def import_archive(s, source, new_name=None, maps=(), check=False, replace=False
             if existing is not None:
                 s.delete(existing, yes=True)
             s.save(key, data)
+            # What its last run released for the run: kept with the session (its own folder), so that the next resume
+            # here asks about it as it would have there. Never at a check (that returned above).
+            module("keep").write_released(key, result["released"])
         made_key = None  # kept
         s.starts().record(name, "import", key, None, agent=agent, workspace=workspace_here)
         result.update(id=key, imported=True, home=str(directory / "home"))
@@ -974,6 +1012,9 @@ def import_lines(result):
         else:
             lines.append(f"  network approvals not granted (--grant-approvals grants them, asked): "
                          f"{' '.join(result['approvals'])}")
+    if result.get("released"):
+        lines.append(f"  released for the run on the other machine (kept for its next resume, which asks): "
+                     f"{', '.join(printable(item['id']) for item in result['released'])}")
     for item in result.get("not_carried") or []:
         lines.append(f"  not carried: {printable(item)}")
     memory = result.get("memory")
@@ -1125,6 +1166,12 @@ def transfer(s, name, host, new_name=None, maps=(), move=False, check=False, rep
             f"({human(exported['bytes'])})" + (", paused for the snapshot" if held.get("paused") else "")
             + (f"; logins and keys left out: {len(exported['secrets_left_out'])}" if exported["secrets_left_out"]
                else ""))
+        released = released_from(exported.get("parts") or {})
+        if released and not check:
+            # (the resume below has no terminal to ask on: they stay kept there, and the next resume asks)
+            out(f"sandbox-ai session {command}: {len(released)} item{'s' if len(released) != 1 else ''} its run released "
+                f"for the run (not saved) go along: its next resume there asks (sandbox-ai hosts run {there} -- "
+                f"resume {printable(target)}, --again releases them for that run)")
         if offered and not granted:
             out(f"sandbox-ai session {command}: network approvals not granted there (--grant-approvals, asked): "
                 f"{' '.join(offered)}")

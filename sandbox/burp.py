@@ -32,8 +32,8 @@ Standard library only.
 import contextlib
 import hashlib
 import importlib.util
-import io
 import ipaddress
+import json
 import os
 from pathlib import Path
 import re
@@ -62,20 +62,25 @@ JAR_KEYS = ("name", "sha256", "size", "from")
 JAR_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,120}\.jar")
 LOOPBACK_V4 = "127."
 
-_http = None
+_endpoints = None
+
+
+def endpoints_module():
+    """endpoints.py (what the servers reached at their endpoint share: the check, the files of the image), once."""
+    global _endpoints
+    if _endpoints is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_endpoints_for_burp", HERE / "endpoints.py")
+        with LOADING:
+            if _endpoints is None:
+                loaded = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(loaded)
+                _endpoints = loaded
+    return _endpoints
 
 
 def http_module():
-    """mcp_http.py (its URL check and its client), loaded once."""
-    global _http
-    if _http is None:
-        spec = importlib.util.spec_from_file_location("sandbox_ai_mcp_http_for_burp", HERE / "mcp_http.py")
-        with LOADING:
-            if _http is None:
-                loaded = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(loaded)
-                _http = loaded
-    return _http
+    """mcp_http.py (its URL check and its client), loaded once (endpoints.py's)."""
+    return endpoints_module().http_module()
 
 
 def is_burp(definition):
@@ -174,35 +179,11 @@ def bind_warning(port, proc=Path("/proc")):
 
 def probe(url, timeout=10.0):
     """{"ok", "tools" (names), "edition" (from the tools: Professional has the scanner and Collaborator ones),
-    "server" (its name and version), "error"} of the MCP endpoint URL: initialize, tools/list, the session closed."""
-    http = http_module()
-    try:
-        client = http.Bridge(url, out=io.StringIO(), timeout=timeout)
-        messages, session = client.post({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-            "protocolVersion": "2025-06-18", "capabilities": {},
-            "clientInfo": {"name": "sandbox-ai-burp-check", "version": "1"}}})
-        result = next((m.get("result") for m in messages if isinstance(m, dict) and m.get("id") == 1), None)
-        if not isinstance(result, dict):
-            raise ValueError("no answer to initialize")
-        client.session = session
-        if isinstance(result.get("protocolVersion"), str):
-            client.protocol = result["protocolVersion"][:40]
-        client.post({"jsonrpc": "2.0", "method": "notifications/initialized"})
-        messages, _ = client.post({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-        listed = next((m.get("result") for m in messages if isinstance(m, dict) and m.get("id") == 2), None)
-        tools = [str(t.get("name")) for t in (listed or {}).get("tools") or [] if isinstance(t, dict)]
-        if not tools:
-            raise ValueError("it lists no tools")
-        try:
-            client.post(None, method="DELETE")
-        except Exception:  # noqa: BLE001 - the extension ends an idle session itself
-            pass
-        info = result.get("serverInfo") if isinstance(result.get("serverInfo"), dict) else {}
-        return {"ok": True, "tools": sorted(tools), "edition": edition_of(tools),
-                "server": f"{str(info.get('name') or '?')[:60]} {str(info.get('version') or '')[:20]}".strip(),
-                "error": None}
-    except Exception as exc:  # noqa: BLE001 - said, never raised: a check
-        return {"ok": False, "tools": [], "edition": None, "server": None, "error": str(exc)[:600]}
+    "server" (its name and version), "error"} of the MCP endpoint URL: initialize, tools/list, the session closed
+    (endpoints.probe)."""
+    found = endpoints_module().probe(url, timeout=timeout, close=True)
+    return {"ok": found["ok"], "tools": found["tools"], "edition": edition_of(found["tools"]) if found["ok"] else None,
+            "server": found["server"], "error": found["error"]}
 
 
 def edition_of(tools):
@@ -309,12 +290,12 @@ def shaped(local, definition, options, entry, out=print, secret_exists=None, is_
         raise ValueError("--burp-edition must be community or professional")
     base = {key: value for key, value in definition.items()
             if key not in ("mounts", "env", "env_optional", "env_values", "env_secrets", "network", "hosts",
-                           "allow_private", "allow_tcp", "vpn", "memory", "cpus", "pids", "tmp")}
+                           "allow_private", "allow_tcp", "allow_hosts", "vpn", "memory", "cpus", "pids", "tmp")}
     if mode == "host":
         if options.get("jar"):
             raise ValueError("--burp-jar is for container mode: in host mode your own Burp runs (--burp-mode "
                              "container --burp-jar PATH runs your jar in the server's container)")
-        for key in ("vpn", "allow_private", "allow_tcp"):
+        for key in ("vpn", "allow_private", "allow_tcp", "allow_hosts"):
             if definition.get(key):
                 raise ValueError("host mode reaches only your Burp on this host: no --vpn, --allow-private or "
                                  "--allow-tcp (Burp itself uses your network as you set it up)")
@@ -423,40 +404,44 @@ def extension(definition, destination=None, run=subprocess.run):
     carries beside it. ValueError when the image has none or it does not match."""
     destination = Path(destination) if destination else data_folder() / "burp-mcp-all.jar"
     destination.parent.mkdir(parents=True, exist_ok=True)
+    E = endpoints_module()
     with tempfile.TemporaryDirectory(prefix=".burp-extension-", dir=str(destination.parent)) as scratch:
-        jar, checksum = Path(scratch) / "burp-mcp-all.jar", Path(scratch) / "burp-mcp-all.jar.sha256"
-        rootfs = (definition.get("rootfs") or {}).get("path") if isinstance(definition.get("rootfs"), dict) else None
-        source = definition.get("image") or (f"rootfs {definition['rootfs'].get('sha256', '')[:12]}"
-                                             if rootfs else None)
-        if definition.get("image"):
-            created = run(["podman", "create", "--pull=never", definition["image"]], capture_output=True, text=True,
-                          timeout=120, check=False)
-            container = (created.stdout or "").strip().splitlines()[-1:] if created.returncode == 0 else []
-            if not container:
-                raise ValueError(f"the image {definition['image']} is not there (sandbox-ai mcp add burp pulls it): "
-                                 f"{(created.stderr or '').strip()[-300:]}")
-            try:
-                for path, target in ((JAR_IN_IMAGE, jar), (JAR_IN_IMAGE + ".sha256", checksum)):
-                    copied = run(["podman", "cp", f"{container[0]}:{path}", str(target)], capture_output=True,
-                                 text=True, timeout=120, check=False)
-                    if copied.returncode != 0:
-                        raise ValueError(f"the image has no {path}: {(copied.stderr or '').strip()[-300:]}")
-            finally:
-                run(["podman", "rm", "-f", container[0]], capture_output=True, text=True, timeout=60, check=False)
-        elif rootfs:
-            for path, target in ((JAR_IN_IMAGE, jar), (JAR_IN_IMAGE + ".sha256", checksum)):
-                found = Path(rootfs) / path.lstrip("/")
-                if found.is_symlink() or not found.is_file():
-                    raise ValueError(f"the rootfs has no {path}")
-                shutil.copyfile(found, target)
-        else:
-            raise ValueError("the server has neither its image nor its rootfs")
-        words = checksum.read_text(errors="replace").split()
-        wanted = words[0].lower() if words else ""
-        found_sha = sha256_of(jar)
-        if not re.fullmatch(r"[0-9a-f]{64}", wanted) or found_sha != wanted:
-            raise ValueError(f"the extension jar of {source} does not match its SHA-256 ({found_sha} against "
-                             f"{wanted or 'none'})")
+        jar = Path(scratch) / "burp-mcp-all.jar"
+        source = source_of(definition)
+        E.copy_out(definition, [JAR_IN_IMAGE], scratch, run)  # (the image's files: endpoints.py, as x64dbg's plugin)
+        try:
+            found_sha = E.checked_copy(scratch, JAR_IN_IMAGE)
+        except ValueError as exc:
+            raise ValueError(f"the extension jar of {source}: {exc}") from None
         os.chmod(jar, 0o644)
         os.replace(jar, destination)
+    # Which image it came from, beside it (written_from): sandbox-ai outdated says when the server's image is another
+    # now (after mcp update) - your Burp still runs the old extension until the new jar is loaded there.
+    with contextlib.suppress(OSError):
+        record = destination.with_name(destination.name + ".json")
+        temporary = record.with_name(f".{record.name}.{os.getpid()}")
+        temporary.write_text(json.dumps({"image": source, "sha256": found_sha,
+                                         "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}))
+        os.replace(temporary, record)
     return {"path": str(destination), "sha256": found_sha, "image": source}
+
+
+def source_of(definition):
+    """What extension() names as the source of DEFINITION's jar: its image, else its rootfs ("rootfs HEX12")."""
+    if definition.get("image"):
+        return definition["image"]
+    rootfs = definition.get("rootfs") if isinstance(definition.get("rootfs"), dict) else {}
+    return f"rootfs {str(rootfs.get('sha256', ''))[:12]}" if rootfs.get("path") else None
+
+
+def written_from(destination=None):
+    """{"image", "sha256", "written"} of the extension jar written last (extension()), or None: none written, or one
+    written before 0.2.2 (no record beside it)."""
+    destination = Path(destination) if destination else data_folder() / "burp-mcp-all.jar"
+    try:
+        record = json.loads(destination.with_name(destination.name + ".json").read_text())
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(record, dict) or not isinstance(record.get("image"), str) or not destination.is_file():
+        return None
+    return {key: str(record.get(key) or "")[:400] for key in ("image", "sha256", "written")}

@@ -5,7 +5,8 @@ asks it to show its window (a start for the tray, --hidden, asks nothing) and en
 
 The socket lies in $XDG_RUNTIME_DIR (0700, the user's own), else beside app.log (~/.local/state/sandbox-ai, 0700);
 only the user can reach it. What is sent is one word per connection (instance_probe.py): "show" or "hidden" (every
-app), "info" and "quit" (since 0.1.99); anything else is ignored.
+app), "info" and "quit" (since 0.1.99), "operator NAME[@HOST]" (a start with --operator: that sandbox's operator window,
+operator_window.py); anything else is ignored.
 
 After an update the app that runs is the older one (its window left open, in the tray, the login's autostart): a start
 used to show it, and the human kept seeing the old version (2026-11-18). Now a start first asks what runs ("info"): the
@@ -23,6 +24,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import time
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -33,6 +35,9 @@ from .i18n import tr
 
 NAME = instance_probe.NAME
 MESSAGES = (b"show", b"hidden")  # what is passed on (asked); "info" and "quit" are answered here
+OPERATOR = b"operator "  # + NAME[@HOST]: passed on as "operator NAME[@HOST]" (asked) when it is one
+OPERATOR_TARGET = re.compile(rb"[A-Za-z0-9][A-Za-z0-9._-]{0,127}(?:@[A-Za-z0-9][A-Za-z0-9._-]{0,63})?")
+READ_LIMIT = 256  # bytes of a word read at most
 ASK_FOR = 5.0  # seconds a second start tries to reach the first (which may not listen yet: it started a moment ago)
 QUIT_WAIT = 15.0  # seconds a start waits for an older app to quit (its questions answered) and end
 # Seconds a start keeps asking an app that said nothing in time (instance_probe.ANSWER each): its GUI thread is busy - it
@@ -65,6 +70,7 @@ class Instance(QObject):
         self.location = str(location or instance_probe.HERE)
         self.details = {}  # what "info" also says (main: sandbox-ai's version)
         self.quit_handler = None
+        self.operator = None  # NAME[@HOST] of --operator: the app that runs is asked for that window (meet)
         self.notice = None  # claim() False: (kind, the Running app) the human is told about, else None
         self.alert = False  # the notice is a problem (an older app stays): shown in a message box too
 
@@ -91,6 +97,8 @@ class Instance(QObject):
                                        f"{instance_probe.where_of(running)}, {running.protocol}; this start: {action}")
         if action != "takeover":
             self.tell(b"hidden" if hidden else b"show")
+            if self.operator and OPERATOR_TARGET.fullmatch(self.operator.encode("ascii", "replace")):
+                self.tell(OPERATOR + self.operator.encode("ascii"))  # (an older app ignores it)
             if action in ("newer", "old"):
                 self.notice, self.alert = (action, running), action == "old"
             return False
@@ -204,8 +212,11 @@ class Instance(QObject):
             client.disconnected.connect(client.deleteLater)
 
     def read(self, client):
-        word = bytes(client.readAll().data()).strip()[:16]
-        if word in MESSAGES:
+        word = bytes(client.readAll().data())[:READ_LIMIT].strip()
+        if word.startswith(OPERATOR) and OPERATOR_TARGET.fullmatch(word[len(OPERATOR):]):
+            applog.log("INFO", "instance", "a second start of the app asked this one for an operator window")
+            self.asked.emit(word.decode("ascii"))
+        elif word[:16] in MESSAGES and word == word[:16]:
             applog.log("INFO", "instance", f"a second start of the app asked this one: {word.decode()}")
             self.asked.emit(word.decode())
         elif word == b"info":  # what this app is: a later start decides with it (instance_probe.verdict)

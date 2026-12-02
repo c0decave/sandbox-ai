@@ -177,12 +177,14 @@ automation database), kept with the session's HOME. Conversations run their tool
 
 ### Not (yet) for OpenHands
 
-- `--with` (OpenHands is not in the team image): use `--helper` in either direction (`sandbox-ai openhands --helper
-  claude`, `sandbox-ai claude --helper openhands`, which runs `openhands task --text=...`).
+(`--with` works since OpenHands is a layer of the team image: `sandbox-ai build team --with openhands`, then
+`sandbox-ai claude --with openhands` or `sandbox-ai openhands --with claude`; `--helper` works in either direction
+too, `sandbox-ai claude --helper openhands` runs `openhands task --text=...`; a team may have it as a member.)
+
 - Rules for the agent's own tools and kit hooks: they cannot be enforced (see above); refused.
 - A login of its own: none (`sandbox-ai login openhands` does not exist); the model's key comes with `--api-key`,
   `--llm` or the settings page.
-- Teams, the activity feed of its turns, `mcp attach --live`.
+- The activity feed of its turns, `mcp attach --live`.
 
 ## Rules for its own tools (2026-11-16): cannot be enforced
 

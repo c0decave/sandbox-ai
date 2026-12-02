@@ -16,7 +16,53 @@ import socket
 import sys
 
 VERSION = "1.0.0"
-PROTOCOL = "2025-06-18"
+SERVER_INFO = {"name": "sandbox-ai-demo", "version": VERSION}
+# The MCP revisions this server answers (docs/design/mcp-protocol-2026.md): the handshake era (initialize: the
+# client's version when it is one of these, else the newest) and 2026-07-28, stateless (the version and the client's
+# capabilities in each request's params._meta; server/discover). The same lines in mcp_demo.py, agent_mcp.py,
+# team_board.py, bridge.py and browser_mcp.py (each runs alone; tests/test_mcp_own_servers_revisions.py holds them
+# equal).
+LEGACY = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+MODERN = ("2026-07-28",)
+PROTOCOL = LEGACY[0]
+META = "io.modelcontextprotocol/"
+
+
+def negotiated(params):
+    """The version of an initialize with PARAMS: the client's when this server knows it, else its newest."""
+    asked = params.get("protocolVersion")
+    return asked if asked in LEGACY else PROTOCOL
+
+
+def modern_request(method, params):
+    """Whether a request is of 2026-07-28 or later: its version in params._meta (server/discover always is)."""
+    meta = params.get("_meta")
+    return method == "server/discover" or (method != "initialize" and isinstance(meta, dict)
+                                           and META + "protocolVersion" in meta)
+
+
+def modern_error(params):
+    """The JSON-RPC error for a 2026-07-28 request this server cannot serve, or None: its _meta must name the version
+    and the client's capabilities (-32602), the version one this server speaks (-32022, with the versions it does)."""
+    meta = params.get("_meta") if isinstance(params.get("_meta"), dict) else {}
+    version = meta.get(META + "protocolVersion")
+    if not isinstance(version, str) or not isinstance(meta.get(META + "clientCapabilities"), dict):
+        return {"code": -32602, "message": "Invalid params: a request of MCP 2026-07-28 names its protocolVersion and "
+                                           "clientCapabilities in params._meta"}
+    if version not in MODERN:
+        return {"code": -32022, "message": "Unsupported protocol version",
+                "data": {"supported": [*MODERN, *LEGACY], "requested": version[:40]}}
+    return None
+
+
+def modern_result(method, result, server_info, ttl_ms):
+    """RESULT of a 2026-07-28 request: its resultType, the server's identity in _meta, the caching hints of a list."""
+    result = {"resultType": "complete", **result, "_meta": {META + "serverInfo": server_info}}
+    if method in ("tools/list", "server/discover"):
+        result.update(ttlMs=ttl_ms, cacheScope="private")
+    return result
+
+
 TOOLS = [
     {"name": "list_directory", "description": "List a directory inside the MCP server's sandbox.",
      "inputSchema": {"type": "object", "properties": {"path": {"type": "string", "description": "Default: /work"}}}},
@@ -47,7 +93,7 @@ def status_field(name):
 
 
 def version():
-    return {"server": "sandbox-ai-demo", "version": VERSION, "protocol": PROTOCOL,
+    return {"server": "sandbox-ai-demo", "version": VERSION, "protocol": PROTOCOL, "protocols": [*MODERN, *LEGACY],
             "python": platform.python_version(), "hostname": socket.gethostname(),
             "kernel": platform.release(), "pid_namespace": os.readlink("/proc/self/ns/pid"),
             "uid": os.getuid(), "container": Path("/run/.containerenv").exists(),
@@ -74,9 +120,13 @@ def handle(message):
         return None
     params = message.get("params")
     params = params if isinstance(params, dict) else {}
+    modern = modern_request(method, params)
+    if modern and modern_error(params):
+        return {"jsonrpc": "2.0", "id": ident, "error": modern_error(params)}
     if method == "initialize":
-        result = {"protocolVersion": params.get("protocolVersion", PROTOCOL),
-                  "capabilities": {"tools": {}}, "serverInfo": {"name": "sandbox-ai-demo", "version": VERSION}}
+        result = {"protocolVersion": negotiated(params), "capabilities": {"tools": {}}, "serverInfo": SERVER_INFO}
+    elif method == "server/discover":
+        result = {"supportedVersions": [*MODERN, *LEGACY], "capabilities": {"tools": {}}}
     elif method == "ping":
         result = {}
     elif method == "tools/list":
@@ -89,7 +139,8 @@ def handle(message):
         result = {"content": [{"type": "text", "text": text}], "isError": failed}
     else:
         return {"jsonrpc": "2.0", "id": ident, "error": {"code": -32601, "message": f"Method not found: {method}"}}
-    return {"jsonrpc": "2.0", "id": ident, "result": result}
+    return {"jsonrpc": "2.0", "id": ident, "result": modern_result(method, result, SERVER_INFO, 3600000)
+            if modern else result}
 
 
 def serve(stdin=sys.stdin, stdout=sys.stdout):

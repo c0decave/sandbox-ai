@@ -10,7 +10,8 @@ The launcher writes one JSON line to stdin: the profile with its secrets, the na
 checks. Secrets arrive that way only, never as arguments, environment or files outside this container's
 private /run. Events go to stdout as JSON lines ({"event": "progress" | "login" | "ready" | "error" | "down"}).
 `serve` keeps the tunnel until stdin closes; `check` exits after the checks. `killswitch` (podman exec in a serving
-container) says whether the kill switch is in place: MCP servers start in its namespace only when it is.
+container) says whether the kill switch is in place: MCP servers start in its namespace only when it is. In a Tor
+container `tor-status`, `tor-newnym` and `tor-log` (podman exec) read what tor itself says through its control socket.
 
 Order: the endpoints are resolved first (the only lookups outside the tunnel), then the kill switch is
 loaded, and only then is the tunnel brought up: nothing leaves unencrypted while it is being set up, and a
@@ -67,6 +68,12 @@ TOR_UID = 950
 TOR_USER = "debian-tor"
 TOR_TRANS_PORT = 9040
 TOR_SOCKS_PORT = 9050
+# Tor Browser's own SocksPort (--browser torbrowser, browser.py): opened only for a start with it, on its default
+# port, with Tor Browser's own flags (its torrc-defaults: circuits isolated by the SOCKS credentials it sends per
+# site, kept while a connection lives). The agent's firewall lets only TOR_BROWSER_GID - the group of Tor Browser's
+# container - reach it (vpn.tor_browser_rules).
+TOR_BROWSER_SOCKS_PORT = 9150
+TOR_BROWSER_GID = 951
 # The resolver behind Tor, on a loopback address of its own (the agent's DNS stub has 127.0.0.1:53): port 53 there is
 # TorDnsFront's, which answers with IPv4 only and hands every question to tor's own DNSPort on TOR_DNS_PORT (asked by
 # nothing else; tor answers an AAAA question with an IPv6 address whatever its flags say: see TorDnsFront).
@@ -96,6 +103,8 @@ ECHO_LIMIT = 64 << 10
 # checks.recheck, 0: never): a provider's exit that moved, a tunnel that stalls, show during the run, not only at
 # its start.
 RECHECK = 600
+LOG_LIMIT = 2 << 20  # bytes of a daemon's log in RUN (wireguard-go.log, openvpn.log, tailscaled.log, tor.log) before it is cut
+DAEMON_LOGS = ("wireguard-go.log", "openvpn.log", "tailscaled.log", "tor.log")
 # With a Tor profile the first check during the run comes this soon after the start (seconds): it sees the namespace
 # with the agent's own firewall in place, not only as it was before the agent started.
 FIRST_RECHECK = 60
@@ -797,17 +806,26 @@ def exit_countries(values):
     return codes
 
 
-def tor_config(tor, bridges=()):
+def tor_config(tor, bridges=(), browser=False):
     """The torrc: a client only, TransPort and DNSPort (behind TorDnsFront) for the whole namespace, .onion names
-    mapped into TOR_VIRTUAL_NET, a SocksPort only when the profile asks for one, IPv4 only, the exit countries, the
-    bridges."""
+    mapped into TOR_VIRTUAL_NET, a SocksPort only when the profile asks for one, Tor Browser's own (BROWSER: a start
+    with --browser torbrowser) only for it, IPv4 only, the exit countries, the bridges."""
     lines = ["# sandbox-ai: written for this start from the profile; nothing else is read",
              f"User {TOR_USER}", "DataDirectory /var/lib/tor", "RunAsDaemon 0", "Log notice stdout", "SafeLogging 1",
              "AvoidDiskWrites 1", "ClientOnly 1", "ControlPort 0", "ClientUseIPv4 1", "ClientUseIPv6 0",
              "ClientPreferIPv6ORPort 0",
+             # No ControlPort (a TCP port would be the agent's too: the pod shares loopback). A Unix socket in this
+             # container's own folder: what `sandbox-ai tor status` reads (see "what tor itself says").
+             f"ControlSocket {TOR_CONTROL_SOCKET}", "ControlSocketsGroupWritable 0",
              # (NoPreferIPv6Automap: a SOCKS RESOLVE of an .onion name is mapped into TOR_VIRTUAL_NET, not IPv6.)
-             f"SocksPort 127.0.0.1:{TOR_SOCKS_PORT} IsolateDestAddr NoPreferIPv6Automap" if tor.get("socks")
-             else "SocksPort 0",
+             *([f"SocksPort 127.0.0.1:{TOR_SOCKS_PORT} IsolateDestAddr NoPreferIPv6Automap"] if tor.get("socks")
+               # (never "SocksPort 0" beside Tor Browser's: tor refuses a nonzero SocksPort along with "SocksPort 0"
+               # in one configuration - and opens no SocksPort but the lines given, so 9050 stays closed)
+               else [] if browser else ["SocksPort 0"]),
+             # Tor Browser's: the flags of its own torrc-defaults (it sends per-site SOCKS credentials: isolated by
+             # them, IsolateSOCKSAuth being tor's default, kept alive with them).
+             *([f"SocksPort 127.0.0.1:{TOR_BROWSER_SOCKS_PORT} IPv6Traffic PreferIPv6 KeepAliveIsolateSOCKSAuth"]
+               if browser else []),
              # Only TorDnsFront asks it (on TOR_DNS:53, where every lookup of the namespace goes).
              f"TransPort 127.0.0.1:{TOR_TRANS_PORT} IsolateDestAddr", f"DNSPort {TOR_DNS}:{TOR_DNS_PORT}",
              "AutomapHostsOnResolve 1", "AutomapHostsSuffixes .onion", f"VirtualAddrNetworkIPv4 {TOR_VIRTUAL_NET}"]
@@ -927,6 +945,90 @@ def dns_question_end(query):
     return None
 
 
+DNS_LISTS_DIR = "/vpn/dns-lists"  # the host's DNS blocklists the start ticked (read-only; the launcher mounts them)
+DNS_LIST_FILE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}\.list")
+
+
+class DnsBlock:
+    """The DNS blocklists of a Tor start, for the resolver in front of tor (payload "dns_lists": {"lists": [{"id",
+    "name", "category", "file"}], "allow": [names], "asker"}), the same search as runtime.DnsBlocklists makes in
+    the agent's container (a test keeps them alike): the sorted files mapped and searched in place - a name on one
+    or below one gets no answer, whatever tor would say. A hit is told to the launcher at its 1st, 10th, 100th ...
+    time (the event "dns-list"), which records it with the run's other refusals."""
+
+    def __init__(self, config, directory=DNS_LISTS_DIR, tell=None):
+        import mmap
+        directory = Path(directory)
+        self.lists, self.counts, self.lock = [], {}, threading.Lock()
+        self.tell = tell or (lambda **fields: emit("dns-list", **fields))
+        for entry in (config.get("lists") if isinstance(config.get("lists"), list) else [])[:64]:
+            if not isinstance(entry, dict) or entry.get("kind") == "ip" or \
+                    not DNS_LIST_FILE.fullmatch(str(entry.get("file", ""))):
+                continue
+            try:
+                with open(directory / entry["file"], "rb") as stream:
+                    data = mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ)
+            except (OSError, ValueError):
+                continue
+            self.lists.append(({"list": str(entry.get("id", ""))[:64], "list_name": str(entry.get("name", ""))[:80],
+                                "category": str(entry.get("category", ""))[:40]}, data))
+        self.allowed = {str(name).lower().rstrip(".") for name in config.get("allow") or [] if isinstance(name, str)}
+        self.asker = str(config.get("asker") or "agent")[:80]
+
+    @staticmethod
+    def has(data, key):
+        low, high = 0, len(data)
+        while low < high:
+            middle = (low + high) // 2
+            start = data.rfind(b"\n", 0, middle) + 1
+            end = data.find(b"\n", start)
+            end = len(data) if end < 0 else end
+            if data[start:end] < key:
+                low = end + 1
+            else:
+                high = start
+        end = data.find(b"\n", low)
+        return data[low:len(data) if end < 0 else end] == key
+
+    def find(self, name):
+        """{"list", "list_name", "category", "matched"} of the first list that holds NAME or a name above it."""
+        name = name.lower().rstrip(".")
+        parts = name.split(".")[-24:]
+        parents = [".".join(parts[index:]) for index in range(max(1, len(parts) - 1))]
+        if not self.lists or not name or "\n" in name or any(parent in self.allowed for parent in parents) \
+                or name in self.allowed:
+            return None
+        if not name.isascii():
+            return None
+        for meta, data in self.lists:
+            for parent in parents:
+                if self.has(data, parent.encode("ascii")):
+                    return {**meta, "matched": parent}
+        return None
+
+    def refuse(self, name, found):
+        """Count the refusal of NAME by FOUND; tell the launcher at the 1st, 10th, 100th ... time."""
+        with self.lock:
+            key = (name, found["list"])
+            if key not in self.counts and len(self.counts) >= 4096:
+                key = ("(other names)", found["list"])
+            count = self.counts[key] = self.counts.get(key, 0) + 1
+        if count == 10 ** (len(str(count)) - 1):
+            self.tell(host=name[:253], hits=count, asker=self.asker, via="dns", **found)
+
+
+def dns_question_name(query):
+    """The name of the DNS QUERY's only question, lower case, or None."""
+    end = dns_question_end(query)
+    if end is None:
+        return None
+    labels, offset = [], 12
+    while offset < end - 4 and query[offset]:
+        labels.append(query[offset + 1:offset + 1 + query[offset]].decode("ascii", "replace"))
+        offset += 1 + query[offset]
+    return ".".join(labels).lower() if labels else None
+
+
 class TorDnsFront:
     """The resolver behind Tor (TOR_DNS:53, where the kill switch hands every lookup of the namespace, and the
     agent's resolver): every question goes to tor's DNSPort (TOR_DNS:TOR_DNS_PORT), an AAAA question asked as A and
@@ -942,8 +1044,9 @@ class TorDnsFront:
     uid) did when tor answered there itself: the container's own checks, which pass a cut, get their answers."""
 
     def __init__(self, address=TOR_DNS, port=53, tor=(TOR_DNS, TOR_DNS_PORT), wait=TOR_DNS_FRONT_WAIT,
-                 limit=TOR_DNS_FRONT_LIMIT, ask=None):
+                 limit=TOR_DNS_FRONT_LIMIT, ask=None, blocked=None):
         self.address, self.port, self.tor, self.wait = str(address), int(port), tuple(tor), float(wait)
+        self.blocked = blocked  # DnsBlock: a name on a DNS blocklist of the human's gets NXDOMAIN, tor is not asked
         self.ask = ask or self.ask_tor
         self.sockets = []
         self.limit = int(limit)
@@ -978,6 +1081,13 @@ class TorDnsFront:
         if len(query) < 12:
             return None
         end = dns_question_end(query)
+        if self.blocked is not None and end is not None:
+            name = dns_question_name(query)
+            found = self.blocked.find(name) if name else None
+            if found:
+                self.blocked.refuse(name, found)
+                flags = 0x8183 | (struct.unpack("!H", query[2:4])[0] & 0x0100)  # NXDOMAIN, recursion as asked
+                return query[:2] + struct.pack("!HHHHH", flags, 1, 0, 0, 0) + query[12:end]
         if end is None or struct.unpack("!HH", query[end - 4:end]) != (DNS_AAAA, DNS_IN):
             return self.ask(query)
         answer = self.ask(query[:end - 4] + struct.pack("!H", DNS_A) + query[end - 2:])
@@ -1249,6 +1359,17 @@ def own_data_directory(uid, path=None):
     os.chown(path, uid, uid, follow_symlinks=False)
 
 
+def make_control_directory(path=None):
+    """The folder of tor's control socket: sticky and open to every user of this container (tor creates the socket
+    in it as root or as debian-tor, whichever its version does first), which only tor and the launcher's exec -
+    both in this container - ever see. Nothing of the agent's container reaches this tmpfs."""
+    path = Path(path or TOR_CONTROL_DIR)
+    # (not fatal: without the folder tor says so in its log and runs on; only the status of it is missing then)
+    with contextlib.suppress(OSError):
+        path.mkdir(mode=0o1777, exist_ok=True)
+        os.chmod(path, 0o1777)
+
+
 def up_tor(payload, runner, out=None, uid_of=None, clock=time.monotonic, sleep=time.sleep, front=None):
     """tor behind its kill switch: the rules first, then the resolver in front of tor's DNSPort (FRONT: a
     TorDnsFront's, IPv4 only), the torrc (private, with the bridges), then tor, which binds its ports as root and
@@ -1265,13 +1386,16 @@ def up_tor(payload, runner, out=None, uid_of=None, clock=time.monotonic, sleep=t
                            "sandbox-ai build tor")
     load_killswitch(runner, tor_rules(uid, bridges, payload.get("bypass") or ()))
     global TOR_FRONT
-    front = front or TorDnsFront()
+    front = front or TorDnsFront(blocked=DnsBlock(payload["dns_lists"]) if isinstance(payload.get("dns_lists"), dict)
+                                 else None)
     front.start()
     TOR_FRONT = front
     own_data_directory(uid)
     RUN.mkdir(mode=0o700, exist_ok=True)
+    make_control_directory()
     config, defaults = RUN / "torrc", RUN / "torrc-defaults"
-    write_private(config, tor_config(tor, bridges))
+    browser = payload.get("tor_browser") is True
+    write_private(config, tor_config(tor, bridges, browser))
     write_private(defaults, "")
     log_path = RUN / "tor.log"
 
@@ -1286,7 +1410,354 @@ def up_tor(payload, runner, out=None, uid_of=None, clock=time.monotonic, sleep=t
             "dns": [TOR_DNS],
             "tor": {"uid": uid, "bridges": count, "exit_country": exit_countries(tor.get("exit_country")),
                     "socks": f"127.0.0.1:{TOR_SOCKS_PORT}" if tor.get("socks") else None,
+                    "browser_socks": f"127.0.0.1:{TOR_BROWSER_SOCKS_PORT}" if browser else None,
                     "trans_port": f"127.0.0.1:{TOR_TRANS_PORT}"}}
+
+
+# --- what tor itself says: its control socket (sandbox-ai tor status|newnym|log) ---------------------------------
+#
+# The state of a Tor start is read from the tor of its own container, never from a service on the internet: its
+# bootstrap phase, its circuits (the relays of each), its streams, its version and its own warnings. A check that
+# asked an outside service (check.torproject.org from the launcher or the app) would show that traffic to it as
+# coming from this program; this asks nothing outside.
+#
+# tor's ControlPort stays 0 (a TCP port in the pod's namespace would be the agent's too: it shares loopback). Its
+# ControlSocket is a Unix socket in a folder of this container's own tmpfs, which the agent's container does not see:
+# only a process in this container reaches it - `podman exec ... vpn_runtime.py tor-status` of the launcher on this
+# host, which takes tor's own user for it (CAP_SETUID and CAP_SETGID, which this container has for tor). Tor lets a
+# connection to a ControlSocket in without a password while none is configured: the socket's file mode (0600, tor's
+# user) is the lock.
+TOR_CONTROL_DIR = Path("/run/tor-control")
+TOR_CONTROL_SOCKET = TOR_CONTROL_DIR / "control.sock"
+CONTROL_LINE = 1 << 16        # the longest line of tor's reply that is read
+CONTROL_BLOCK = 4000          # the most lines of one data block (circuit-status of a busy client, a relay's entry)
+LOG_LOOK = 64 << 10           # bytes of tor's log one look reads at most (the newest)
+LOG_LINES = 200
+WARNING_LINES = 8
+
+
+class TorControlError(OSError):
+    """tor's control socket is not there, does not answer or refuses: CODE says which (no-control: the socket does
+    not exist - an older start; unreachable; auth; error)."""
+
+    def __init__(self, message, code="error"):
+        super().__init__(message)
+        self.code = code
+
+
+def tor_log_path():
+    return RUN / "tor.log"
+
+
+class TorControl:
+    """A connection to tor's control socket (tor's control protocol: a command a line, a reply a line or more:
+    "250-key=value" more follows, "250 OK" the last, "250+key=" a data block that ends with a line of one dot)."""
+
+    def __init__(self, path=None, timeout=5.0, connect=None):
+        path = str(path or TOR_CONTROL_SOCKET)
+        if not os.path.exists(path):
+            raise TorControlError("tor has no control socket here (this Tor start is from an older sandbox-ai)",
+                                  "no-control")
+        sock = (connect or socket.socket)(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(timeout)
+        try:
+            sock.connect(path)
+        except OSError as exc:
+            sock.close()
+            raise TorControlError(f"tor's control socket is not reachable: {exc.strerror or exc}",
+                                  "unreachable") from None
+        self.sock, self.reader = sock, sock.makefile("rb")
+        code, lines = self.command("AUTHENTICATE")
+        if code != 250:
+            self.close()
+            raise TorControlError(f"tor did not accept the control connection ({code} {lines[0][0][:80]})", "auth")
+
+    def close(self):
+        for part in (self.reader, self.sock):
+            with contextlib.suppress(OSError):
+                part.close()
+
+    def line(self):
+        raw = self.reader.readline(CONTROL_LINE + 1)
+        if not raw:
+            raise TorControlError("tor closed the control connection", "unreachable")
+        if len(raw) > CONTROL_LINE:
+            raise TorControlError("a line of tor's reply is too long", "error")
+        return raw.decode("utf-8", "replace").rstrip("\r\n")
+
+    def command(self, text):
+        """(code, [(line, data block or None)]) of tor's reply to one command. A command is one line: no newline."""
+        if "\n" in text or "\r" in text:
+            raise ValueError("one control command is one line")
+        try:
+            self.sock.sendall(text.encode() + b"\r\n")
+            lines = []
+            while True:
+                reply = self.line()
+                if len(reply) < 4 or not reply[:3].isdigit() or reply[3] not in " -+":
+                    raise TorControlError("tor's reply is no control reply", "error")
+                code, mark, body = int(reply[:3]), reply[3], reply[4:]
+                if mark == "+":
+                    block = []
+                    while True:
+                        more = self.line()
+                        if more == ".":
+                            break
+                        block.append(more[1:] if more.startswith("..") else more)
+                        if len(block) > CONTROL_BLOCK:
+                            raise TorControlError("a data block of tor's reply is too long", "error")
+                    lines.append((body, "\n".join(block)))
+                else:
+                    lines.append((body, None))
+                    if mark == " ":
+                        return code, lines
+        except TorControlError:
+            raise
+        except TimeoutError:
+            raise TorControlError("tor did not answer on its control socket", "unreachable") from None
+        except OSError as exc:
+            raise TorControlError(f"tor's control socket: {exc.strerror or exc}", "unreachable") from None
+
+    def getinfo(self, key):
+        """The value of GETINFO KEY (its data block's text when it has one); TorControlError for tor's refusal."""
+        code, lines = self.command(f"GETINFO {key}")
+        if code != 250:
+            raise TorControlError(f"tor refused GETINFO {key.split('/')[0]} ({code} {lines[0][0][:80]})", "error")
+        body, block = lines[0]
+        return block if block is not None else body.partition("=")[2]
+
+
+CONTROL_PAIR = re.compile(r'([A-Z_]+)=("(?:[^"\\]|\\.)*"|\S*)')
+
+
+def control_pairs(text):
+    """{KEY: value} of the KEY=VALUE and KEY="quoted value" words of a line of tor's reply."""
+    found = {}
+    for key, value in CONTROL_PAIR.findall(text):
+        found[key] = re.sub(r"\\(.)", r"\1", value[1:-1]) if value.startswith('"') else value
+    return found
+
+
+def parse_bootstrap(text):
+    """{"percent", "tag", "summary", "warning"} of GETINFO status/bootstrap-phase (NOTICE BOOTSTRAP PROGRESS=100
+    TAG=done SUMMARY="Done"); percent 0 for what cannot be read."""
+    pairs = control_pairs(str(text))
+    try:
+        percent = min(max(int(pairs.get("PROGRESS", "0")), 0), 100)
+    except ValueError:
+        percent = 0
+    return {"percent": percent, "tag": pairs.get("TAG", "")[:60], "summary": pairs.get("SUMMARY", "")[:160],
+            "warning": pairs.get("WARNING", "")[:200] or None}
+
+
+FINGERPRINT = re.compile(r"[0-9A-Fa-f]{40}")
+
+
+def parse_circuits(text):
+    """[{"id", "status", "purpose", "flags", "created", "hops": [{"fingerprint", "nickname"}]}] of GETINFO
+    circuit-status (a line each: ID STATUS [PATH] KEY=VALUE ...; a path is $FINGERPRINT~nickname,...)."""
+    found = []
+    for line in str(text).splitlines():
+        words = line.split()
+        if len(words) < 2:
+            continue
+        hops = []
+        if len(words) > 2 and words[2].startswith("$"):
+            for hop in words[2].split(","):
+                fingerprint, _, nickname = hop[1:].replace("=", "~", 1).partition("~")
+                if FINGERPRINT.fullmatch(fingerprint):
+                    hops.append({"fingerprint": fingerprint.upper(),
+                                 "nickname": re.sub(r"[^A-Za-z0-9]", "", nickname)[:19]})
+        pairs = control_pairs(" ".join(words[2:]))
+        found.append({"id": words[0][:20], "status": words[1][:20], "purpose": pairs.get("PURPOSE", "")[:30],
+                      "flags": [flag[:24] for flag in pairs.get("BUILD_FLAGS", "").split(",") if flag][:8],
+                      "created": pairs.get("TIME_CREATED", "")[:32], "hops": hops[:8]})
+    return found
+
+
+def parse_streams(text):
+    """{circuit id: number of streams on it} of GETINFO stream-status (ID STATUS CIRCUIT TARGET): only how many,
+    never where they go."""
+    counts = {}
+    for line in str(text).splitlines():
+        words = line.split()
+        if len(words) >= 3:
+            counts[words[2][:20]] = counts.get(words[2][:20], 0) + 1
+    return counts
+
+
+def relay_info(control, fingerprint, cache):
+    """{"address", "country", "flags"} of the relay FINGERPRINT as tor knows it (its consensus entry, its GeoIP file);
+    the keys None where tor does not know (a bridge is no relay of the consensus; no GeoIP file)."""
+    if fingerprint in cache:
+        return cache[fingerprint]
+    info = {"address": None, "country": None, "flags": []}
+    cache[fingerprint] = info
+    try:
+        entry = control.getinfo(f"ns/id/{fingerprint}")
+    except TorControlError:
+        return info
+    for line in entry.splitlines():
+        words = line.split()
+        if words[:1] == ["r"] and len(words) >= 7:
+            with contextlib.suppress(ValueError):
+                info["address"] = str(ipaddress.IPv4Address(words[6]))
+        elif words[:1] == ["s"]:
+            info["flags"] = [flag[:20] for flag in words[1:12]]
+    if info["address"]:
+        with contextlib.suppress(TorControlError):
+            country = control.getinfo(f"ip-to-country/{info['address']}").strip().lower()
+            info["country"] = country if re.fullmatch(r"[a-z]{2}", country) else None
+    return info
+
+
+def tor_state(bootstrap, established, built):
+    """ready: bootstrapped, tor says a circuit can be built and one is; bootstrapping; no-circuits: bootstrapped
+    without one (the network went away, or tor is idle)."""
+    if bootstrap["percent"] < 100:
+        return "bootstrapping"
+    return "ready" if established and built else "no-circuits"
+
+
+def read_log_tail(path=None, since=None):
+    """(text, {"size", "end", "skipped_bytes", "restarted"}) of tor's log: its newest LOG_LOOK bytes, or - SINCE
+    (the "end" of an earlier look) - what came after it. A log shorter than SINCE began anew. An unfinished last
+    line is left for the next look when SINCE is given."""
+    path = Path(path or tor_log_path())
+    meta = {"size": 0, "end": 0, "skipped_bytes": 0, "restarted": False}
+    try:
+        with open(path, "rb") as stream:
+            size = os.fstat(stream.fileno()).st_size
+            start = max(0, size - LOG_LOOK)
+            if isinstance(since, int):
+                if since > size:
+                    meta["restarted"] = True
+                else:
+                    start = max(since, start)
+            stream.seek(start)
+            data = stream.read(LOG_LOOK)
+    except OSError:
+        return "", meta
+    end, skipped = start + len(data), 0
+    if isinstance(since, int) and not meta["restarted"]:
+        data = data[:data.rfind(b"\n") + 1]  # (an unfinished last line comes with the next look)
+        end = start + len(data)
+    else:
+        skipped = start
+        if start and b"\n" in data:  # the newest part begins inside a line: that one is left out
+            cut = data.index(b"\n") + 1
+            data, skipped = data[cut:], start + cut
+    meta.update(size=size, end=end, skipped_bytes=skipped)
+    return data.decode("utf-8", "replace"), meta
+
+
+def log_warnings(path=None, limit=WARNING_LINES):
+    """The newest warnings and errors in tor's own log ([warn], [err]), secrets masked."""
+    text, _ = read_log_tail(path)
+    found = [redact(line)[:400] for line in text.splitlines() if re.search(r"\[(?:warn|err)\]", line)]
+    return found[-limit:]
+
+
+def tor_status(control, circuits=False, warnings=()):
+    """The state of the tor CONTROL talks to, from what tor says: {"ok", "state" (ready, bootstrapping, no-circuits),
+    "version", "bootstrap", "circuit_established", "circuits_built", "streams", "traffic", "warnings", "circuits"
+    (only when asked: each with its hops - nickname, fingerprint, address, country, flags - and its number of
+    streams)}."""
+    bootstrap = parse_bootstrap(control.getinfo("status/bootstrap-phase"))
+    established = control.getinfo("status/circuit-established").strip() == "1"
+    found = parse_circuits(control.getinfo("circuit-status"))
+    on = parse_streams(control.getinfo("stream-status"))
+    built = [circuit for circuit in found if circuit["status"] == "BUILT"]
+    status = {"ok": True, "state": tor_state(bootstrap, established, built),
+              "version": (control.getinfo("version").split() or [""])[0][:40],
+              "bootstrap": bootstrap, "circuit_established": established, "circuits_built": len(built),
+              "streams": sum(on.values()), "traffic": {}, "warnings": list(warnings)}
+    for key in ("read", "written"):
+        with contextlib.suppress(TorControlError, ValueError):
+            status["traffic"][key] = int(control.getinfo(f"traffic/{key}"))
+    if circuits:
+        cache, listed = {}, []
+        for circuit in found[:64]:
+            hops = [{**hop, **relay_info(control, hop["fingerprint"], cache)} for hop in circuit["hops"]]
+            listed.append({**circuit, "hops": hops, "streams": on.get(circuit["id"], 0)})
+        status["circuits"] = listed
+    return status
+
+
+def drop_to_owner(path):
+    """The process becomes the owner of the control socket (tor's own user): root in this container has no
+    CAP_DAC_OVERRIDE for tor's socket. TorControlError when it cannot."""
+    if os.getuid() != 0:
+        return
+    try:
+        owner = os.stat(path)
+        if owner.st_uid != 0:
+            os.setgroups([])
+            os.setgid(owner.st_gid)
+            os.setuid(owner.st_uid)
+    except FileNotFoundError:
+        raise TorControlError("tor has no control socket here (this Tor start is from an older sandbox-ai)",
+                              "no-control") from None
+    except OSError as exc:
+        raise TorControlError(f"cannot become tor's user to reach its control socket: {exc.strerror or exc}") from None
+
+
+def tor_log_command(options, out, log=None):
+    """`tor-log [--since N] [--lines N]`: a look at tor's own log (the shape of `sandbox-ai logs --json`)."""
+    since, lines = None, LOG_LINES
+    for index, word in enumerate(options):
+        if word in ("--since", "--lines") and index + 1 < len(options):
+            value = int(options[index + 1])
+            if value < 0:
+                raise ValueError("negative number")
+            if word == "--since":
+                since = value
+            else:
+                lines = min(max(value, 1), 10000)
+    text, meta = read_log_tail(log or tor_log_path(), since)
+    shown = [redact(line)[:600] for line in text.splitlines()][-lines:]
+    out.write(json.dumps({"ok": True, "path": f"{RUN}/tor.log (in the Tor container)", "limit": LOG_LOOK,
+                          "lines": shown, **meta}) + "\n")
+    return 0
+
+
+def tor_command(argv, out, path=None, log=None, drop=True):
+    """`vpn_runtime.py tor-status [--circuits]`, `tor-newnym` and `tor-log [--since N] [--lines N]`, run by the launcher
+    with podman exec in the running Tor container: one JSON line on stdout, {"ok": true, ...} or {"ok": false,
+    "code", "error", "warnings"}. Exit status 0 when it answered."""
+    what, options = argv[0], argv[1:]
+    log = log or tor_log_path()
+    warnings = []
+    try:
+        if what == "tor-log":
+            return tor_log_command(options, out, log)
+        warnings = log_warnings(log)  # (read first: root's, before the process becomes tor's user, who cannot read it)
+        socket_path = path or TOR_CONTROL_SOCKET
+        if drop:  # (not in the tests: they are no root and own their socket)
+            drop_to_owner(socket_path)
+        control = TorControl(socket_path)
+        try:
+            if what == "tor-newnym":
+                try:
+                    wait = int(control.getinfo("newnym-wait"))
+                except (TorControlError, ValueError):
+                    wait = 0
+                code, answer = control.command("SIGNAL NEWNYM")
+                if code != 250:
+                    raise TorControlError(f"tor refused NEWNYM ({code} {answer[0][0][:80]})")
+                result = {"ok": True, "wait": wait, "warnings": warnings}
+            else:
+                result = tor_status(control, "--circuits" in options, warnings)
+        finally:
+            control.close()
+        out.write(json.dumps(result) + "\n")
+        return 0
+    except TorControlError as exc:
+        out.write(json.dumps({"ok": False, "code": exc.code, "error": redact(exc), "warnings": warnings}) + "\n")
+        return 1
+    except (ValueError, OSError) as exc:
+        out.write(json.dumps({"ok": False, "code": "error", "error": redact(exc)}) + "\n")
+        return 1
 
 
 def probe_ipv6(timeout, connect=None):
@@ -1468,13 +1939,24 @@ def mcp_dns_rules(resolver, interface, mark=CHECK_MARK, source=None):
 #   hosts     ("allowlist") only the addresses its catalog entry's hosts had when the server's connection began
 #                           (pinned, public ones only), on their ports; no DNS at all - the names are in its /etc/hosts
 #   lan       ("lan")       everything but the clouds' metadata services (you chose it, with a warning)
-# ALLOW_PRIVATE (networks) and ALLOW_TCP (address, port) open parts of your network to an internet or hosts server.
+#   targets   ("targets")   only what you released for it: ALLOW_TCP, ALLOW_PRIVATE and the names you released with a
+#                           port (pinned when its connection begins, as a hosts server's, its answers in your network
+#                           too - you named them; never the metadata services); no DNS at all, nothing else
+# ALLOW_PRIVATE (networks) and ALLOW_TCP (address, port) open parts of your network to a server of any kind.
+# Every kind adds what it refuses (TCP and UDP: address, protocol, port) to the sets EGRESS_REFUSED_SETS before the
+# refusal, which the launcher's watch of each connection reads (egress_watch: the log of refused connections) - and
+# through which it opens a target you release while the server runs (egress-watch's "release").
 # Without a VPN the launcher loads the table into each connection's namespace before the server runs (mcp_egress.py);
 # behind a VPN the VPN container loads it into its namespace, which the server's containers join (payload
 # "mcp_egress"): before the VPN's own redirects (its lookups to the tunnel's resolver, Tor's TransPort), so that the
 # original destination is judged; the VPN's own packets (marked; tor's user) pass it.
 EGRESS_TABLE = "sandbox_ai_mcp_egress"
-EGRESS_KINDS = ("internet", "hosts", "lan")
+EGRESS_KINDS = ("internet", "hosts", "lan", "targets")
+# Kinds with no DNS of their own and their names pinned in /etc/hosts; "targets" pins answers in your network too.
+EGRESS_PINNED_KINDS = ("hosts", "targets")
+EGRESS_REFUSED_SETS = ("refused4", "refused6")
+EGRESS_REFUSED_SIZE = 4096  # destinations a connection's sets keep (a full set refuses on, unrecorded)
+EGRESS_RELEASED_CHAIN = "released"
 EGRESS_PRIORITY = -150  # before every NAT redirect of this namespace (-100 and later)
 EGRESS_REFUSED = tuple(ipaddress.ip_network(n) for n in (
     "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24",
@@ -1542,22 +2024,36 @@ def egress_rules(kind, own=(), resolvers=(), pins=(), allow_private=(), allow_tc
     if dns not in ("direct", "redirected"):
         raise ValueError(f"not a DNS mode of MCP egress: {dns!r}")
     lines = [f"table inet {EGRESS_TABLE} {{",
+             *[f" set {name} {{ type ipv{name[-1]}_addr . inet_proto . inet_service; flags dynamic; "
+               f"size {EGRESS_REFUSED_SIZE}; }}" for name in EGRESS_REFUSED_SETS],
+             # What you release while the server runs (egress-watch): its rules come after the metadata services'
+             # refusal, never before it.
+             f" chain {EGRESS_RELEASED_CHAIN} {{", " }",
              f" chain output {{ type filter hook output priority {EGRESS_PRIORITY}; policy accept;",
              '  oifname "lo" accept', "  meta mark != 0x0 accept", f"  {EGRESS_ND}"]
     lines += [f"  meta skuid {int(uid)} accept" for uid in exempt_uids]
+    # The clouds' metadata services first: whatever is opened after this (a network of yours, an address, a release)
+    # never reaches them.
+    for version in (4, 6):
+        family = [net for net in EGRESS_METADATA if net.version == version]
+        match = f"{'ip' if version == 4 else 'ip6'} daddr {egress_set(family)}"
+        lines += [*egress_log_rules(match, version), f"  {match} {EGRESS_REJECT}"]
+    lines.append(f"  jump {EGRESS_RELEASED_CHAIN}")
     for address, port in sorted({egress_endpoint(value) for value in allow_tcp}):
         ip = ipaddress.ip_address(address)
         lines.append(f"  {'ip' if ip.version == 4 else 'ip6'} daddr {ip} tcp dport {port} accept")
     for raw in sorted({str(ipaddress.ip_network(str(value), strict=False)) for value in allow_private}):
         net = ipaddress.ip_network(raw)
         lines.append(f"  {egress_family(net)} daddr {egress_set([net])} accept")
-    if kind == "hosts":
+    if kind in EGRESS_PINNED_KINDS:
         for address, port in sorted({egress_endpoint(value) for value in pins}):
             ip = ipaddress.ip_address(address)
-            if egress_refused(ip):
+            if kind == "hosts" and egress_refused(ip):
                 raise ValueError(f"{ip} is no public address: a server's host is never pinned to it")
+            if egress_metadata(ip):
+                raise ValueError(f"{ip} is a cloud's metadata service: a server's target is never pinned to it")
             lines.append(f"  {'ip' if ip.version == 4 else 'ip6'} daddr {ip} tcp dport {port} accept")
-        lines += [f"  {EGRESS_REJECT}", " }", "}", ""]
+        lines += [*egress_log_rules(), f"  {EGRESS_REJECT}", " }", "}", ""]
         return "\n".join(lines)
     if dns == "redirected":
         lines += ["  udp dport 53 accept", "  tcp dport 53 accept"]
@@ -1571,9 +2067,32 @@ def egress_rules(kind, own=(), resolvers=(), pins=(), allow_private=(), allow_tc
     for version in (4, 6):
         family = [net for net in refused if net.version == version]
         if family:
-            lines.append(f"  {'ip' if version == 4 else 'ip6'} daddr {egress_set(family)} {EGRESS_REJECT}")
+            match = f"{'ip' if version == 4 else 'ip6'} daddr {egress_set(family)}"
+            lines += egress_log_rules(match, version)
+            lines.append(f"  {match} {EGRESS_REJECT}")
     lines += [" }", "}", ""]
     return "\n".join(lines)
+
+
+def egress_metadata(address):
+    """Whether ADDRESS is one of the clouds' metadata services (EGRESS_METADATA): never reached, never released."""
+    ip = ipaddress.ip_address(str(address))
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return any(ip.version == net.version and ip in net for net in EGRESS_METADATA)
+
+
+def egress_log_rules(match="", version=None):
+    """The rules that record what the next rule refuses (TCP and UDP: address, protocol, port) in EGRESS_REFUSED_SETS
+    - each a rule of its own: a full set ends its rule, never the refusal after it. MATCH: what is refused (none: all
+    that comes here); VERSION 4 or 6 (None: both)."""
+    rules = []
+    for v, name in zip((4, 6), EGRESS_REFUSED_SETS):
+        if version in (None, v):
+            family = "ip" if v == 4 else "ip6"
+            rules.append(f"  meta nfproto ipv{v} {match + ' ' if match else ''}meta l4proto {{ tcp, udp }} "
+                         f"add @{name} {{ {family} daddr . meta l4proto . th dport }}")
+    return rules
 
 
 def egress_problem(listing, kind=None):
@@ -1584,8 +2103,10 @@ def egress_problem(listing, kind=None):
         return f"the MCP server's egress rules (nft table inet {EGRESS_TABLE}) are not loaded"
     if not re.search(rf"type filter hook output priority (?:{EGRESS_PRIORITY}|mangle); policy accept;", listing):
         return "the egress rules' output chain is not the one loaded"
-    if kind == "hosts" and not re.search(r"\n\s*reject with icmpx (?:type )?admin-prohibited\s*\n\s*}", listing):
-        return "the egress rules do not refuse what is not one of the server's hosts"
+    if kind in EGRESS_PINNED_KINDS and \
+            not re.search(r"\n\s*reject with icmpx (?:type )?admin-prohibited\s*\n\s*}", listing):
+        return ("the egress rules do not refuse what is not one of the server's hosts" if kind == "hosts" else
+                "the egress rules do not refuse what you did not release for the server")
     if kind == "internet" and not re.search(r"ip daddr \{[^}]*10\.0\.0\.0/8[^}]*\} reject", listing):
         return "the egress rules do not refuse your local network"
     if kind == "lan" and "169.254.169.254" not in listing:
@@ -1605,22 +2126,23 @@ def egress_command(out, kind=None, runner=None):
     return 0 if problem is None else 1
 
 
-def egress_pins(hosts, resolved):
+def egress_pins(hosts, resolved, private=False):
     """([(address, port)], {name: [addresses]}, [dropped]) of HOSTS (["NAME:PORT"]) from RESOLVED ({name:
     [addresses]}): only public addresses are pinned - an answer that points into a refused network (rebinding) is
-    dropped and said. ValueError when a host keeps no address at all."""
+    dropped and said; PRIVATE (a "targets" server's names, which you released): answers in your network too, never a
+    metadata service. ValueError when a host keeps no address at all."""
     pins, names, dropped = [], {}, []
     for host in hosts:
         name, port = egress_host(host)
         kept = []
         for address in resolved.get(name) or []:
             with contextlib.suppress(ValueError):
-                if egress_refused(address):
+                if egress_metadata(address) if private else egress_refused(address):
                     dropped.append(f"{name} -> {address}")
                     continue
                 kept.append(str(ipaddress.ip_address(str(address))))
         if not kept:
-            raise ValueError(f"{name} has no public address" + (f" (it pointed into a private network: "
+            raise ValueError(f"{name} has no {'usable' if private else 'public'} address" + (f" (it pointed into a private network: "
                                                                  f"{', '.join(d for d in dropped if d.startswith(name + ' '))})"
                                                                  if any(d.startswith(name + " ") for d in dropped) else ""))
         names[name] = sorted(set(names.get(name, [])) | set(kept))
@@ -1634,11 +2156,11 @@ def load_mcp_egress(egress, resolved, runner, tor=False):
     lookups are redirected (to the tunnel's resolver, or Tor's); tor's own packets pass. Returns {"kind", "pins":
     {name: [addresses]}, "dropped": [...]} for the launcher (the server's /etc/hosts); ValueError when it cannot hold."""
     if not isinstance(egress, dict) or egress.get("kind") not in EGRESS_KINDS:
-        raise ValueError("an MCP server's egress must name its kind (internet, hosts or lan)")
+        raise ValueError("an MCP server's egress must name its kind (internet, hosts, lan or targets)")
     kind = egress["kind"]
     pins, names, dropped = ([], {}, [])
-    if kind == "hosts":
-        pins, names, dropped = egress_pins(egress.get("hosts") or [], resolved or {})
+    if kind in EGRESS_PINNED_KINDS:
+        pins, names, dropped = egress_pins(egress.get("hosts") or [], resolved or {}, private=kind == "targets")
     rules = egress_rules(kind, pins=pins, allow_private=egress.get("allow_private") or [],
                          allow_tcp=egress.get("allow_tcp") or [], dns="redirected",
                          exempt_uids=[TOR_UID] if tor else [])
@@ -1671,6 +2193,104 @@ def egress_hosts_file(names):
     for name in sorted(names):
         lines += [f"{address}\t{name}" for address in names[name]]
     return "\n".join(lines) + "\n"
+
+
+def egress_refused_elements(documents):
+    """{(address, protocol, port)} of the elements of `nft -j list set` DOCUMENTS (the refused sets)."""
+    found = set()
+    for document in documents:
+        for item in (document.get("nftables") or []) if isinstance(document, dict) else []:
+            for elem in (item.get("set") or {}).get("elem") or [] if isinstance(item, dict) else []:
+                if isinstance(elem, dict) and "elem" in elem:
+                    elem = elem["elem"].get("val", elem["elem"]) if isinstance(elem["elem"], dict) else elem["elem"]
+                values = elem.get("concat") if isinstance(elem, dict) else None
+                if isinstance(values, list) and len(values) == 3:
+                    address, protocol, port = values
+                    with contextlib.suppress(ValueError, TypeError):
+                        found.add((str(ipaddress.ip_address(str(address))), str(protocol), int(port)))
+    return found
+
+
+def egress_release_rules(release):
+    """The nft commands that open RELEASE ({"allow_tcp": [ADDRESS:PORT], "allow_private": [CIDR], "pins": [[ADDRESS,
+    PORT]]}) in the chain EGRESS_RELEASED_CHAIN; ValueError for a metadata service or every address. Only TCP to an
+    address and port, or a network: as at the start."""
+    lines = []
+    chain = f"inet {EGRESS_TABLE} {EGRESS_RELEASED_CHAIN}"
+    if not isinstance(release, dict):
+        raise ValueError("a release names allow_tcp, allow_private or pins")
+    endpoints = [egress_endpoint(value) for value in [*(release.get("allow_tcp") or []), *(release.get("pins") or [])]]
+    for address, port in sorted(set(endpoints)):
+        ip = ipaddress.ip_address(address)
+        if egress_metadata(ip):
+            raise ValueError(f"{ip} is a cloud's metadata service: never released")
+        lines.append(f"add rule {chain} {'ip' if ip.version == 4 else 'ip6'} daddr {ip} tcp dport {port} accept")
+    for value in release.get("allow_private") or []:
+        net = ipaddress.ip_network(str(value), strict=False)
+        if net.prefixlen == 0:
+            raise ValueError(f"{net} is every address: never released at run time")
+        if any(net.version == meta.version and net.overlaps(meta) for meta in EGRESS_METADATA):
+            raise ValueError(f"{net} holds a cloud's metadata service: never released")
+        lines.append(f"add rule {chain} {egress_family(net)} daddr {egress_set([net])} accept")
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
+def egress_watch_command(stdin, out, run=None, every=1.0, receive=None):
+    """`vpn_runtime.py egress-watch`, run in an MCP server's network namespace with CAP_NET_ADMIN there (the launcher's
+    side: mcp_egress.Watch) for as long as STDIN stays open: first {"watching": true}; then every EVERY seconds each
+    destination its egress rules refused that is new, {"refused": [address, protocol, port]}; a line {"release": {...}}
+    on STDIN (egress_release_rules) opens what it names, answered {"released": ...} or {"problem": ...}. RECEIVE(seconds)
+    (tests): the lines that came within that time, None once STDIN ended. Returns 0."""
+    run = run or (lambda command, data=None: subprocess.run(command, input=data, capture_output=True, text=True,
+                                                            timeout=30))
+    if receive is None:
+        fd, pending = stdin.fileno(), [b""]
+
+        def receive(seconds):
+            if not select.select([fd], [], [], seconds)[0]:
+                return []
+            data = os.read(fd, 65536)
+            if not data:
+                return None
+            *lines, pending[0] = (pending[0] + data).split(b"\n")
+            return [line.decode("utf-8", "replace") for line in lines]
+
+    def listed():
+        documents = []
+        for name in EGRESS_REFUSED_SETS:
+            done = run(["nft", "-j", "list", "set", "inet", EGRESS_TABLE, name])
+            if done.returncode == 0:
+                with contextlib.suppress(ValueError, RecursionError):
+                    documents.append(json.loads(done.stdout))
+        return egress_refused_elements(documents)
+
+    def say(**fields):
+        out.write(json.dumps(fields) + "\n")
+        out.flush()
+    seen = set()
+    say(watching=True)
+    while True:
+        for element in sorted(listed() - seen):
+            seen.add(element)
+            say(refused=list(element))
+        lines = receive(every)
+        if lines is None:
+            for element in sorted(listed() - seen):  # (what was refused just before the connection ended)
+                say(refused=list(element))
+            return 0
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                request = json.loads(line)
+                rules = egress_release_rules(request.get("release") if isinstance(request, dict) else None)
+                if rules:
+                    done = run(["nft", "-f", "-"], rules)
+                    if done.returncode != 0:
+                        raise ValueError(f"nft refused the release: {(done.stderr or '').strip()[-300:]}")
+                say(released=request["release"])
+            except (ValueError, TypeError, KeyError, RecursionError) as exc:
+                say(problem=str(exc)[:500])
 
 
 # --- the start's tunnel, lent to its own MCP servers ------------------------------------------------------------
@@ -2596,6 +3216,46 @@ def up_tailscale(payload, runner, timeout=300, out=None):
             "exit_node": facts["exit_node"], "endpoints": [], "dns": list(payload["profile"].get("dns") or [QUAD100])}
 
 
+def bound_logs(directory=None, limit=LOG_LIMIT):
+    """The logs of the daemons in DIRECTORY (default RUN: DAEMON_LOGS), which a daemon holds open for appending, kept
+    below LIMIT bytes: a log that grew past it is copied to NAME.1 (the older part, replacing the one before) and
+    emptied in place - its daemon goes on appending to the same file (it was opened "ab"; wireguard-go retries a
+    handshake with an endpoint that does not answer for as long as the tunnel stands, and /run is memory). Bytes it
+    wrote between the copy and the emptying are lost. The names cut."""
+    directory, cut = Path(directory if directory is not None else RUN), []
+    for name in DAEMON_LOGS:
+        path = directory / name
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW)
+        except OSError:
+            continue
+        try:
+            size = os.fstat(fd).st_size
+            if not stat.S_ISREG(os.fstat(fd).st_mode) or size <= limit:
+                continue
+            temporary = directory / f".{name}.1.{os.getpid()}.tmp"
+            out = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+            try:
+                offset = 0
+                while offset < size:
+                    data = os.pread(fd, min(1 << 20, size - offset), offset)
+                    if not data:
+                        break
+                    os.write(out, data)
+                    offset += len(data)
+            finally:
+                os.close(out)
+            os.replace(temporary, directory / f"{name}.1")
+            os.ftruncate(fd, 0)
+            cut.append(name)
+        except OSError:
+            with contextlib.suppress(OSError):
+                os.unlink(directory / f".{name}.1.{os.getpid()}.tmp")
+        finally:
+            os.close(fd)
+    return cut
+
+
 def write_private(path, text):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w") as stream:
@@ -2715,6 +3375,25 @@ def resolve_hosts(names, tunnel, mode_tailnet=False, lookup=None):
             raise NoAddress(f"Cannot resolve allowed host {name} through the VPN")
         result[name] = sorted(set(addresses))
     return result
+
+
+def resolve_each(names, tunnel, mode_tailnet=False, lookup=None):
+    """({name: [addresses]}, {name: {"error", "text"}}) of NAMES through the tunnel's resolvers: resolve_hosts for
+    each name by itself, so that one name that does not resolve never takes the others along (the start decides by
+    the kind of name). The codes and words are name_lookup.py's: "no_name" (NXDOMAIN or no address: definite),
+    "no_answer" (no resolver answered), "failed" (an error code, SERVFAIL)."""
+    found, failed = {}, {}
+    for name in names:
+        try:
+            found.update(resolve_hosts([name], tunnel, mode_tailnet, **({"lookup": lookup} if lookup else {})))
+        except NoAddress:
+            failed[name] = {"error": "no_name", "text": "the name does not exist (or has no address) through the VPN"}
+        except DnsError as exc:
+            failed[name] = {"error": "failed", "text": f"the lookup failed through the VPN ({exc})"}
+        except (OSError, ValueError) as exc:
+            failed[name] = {"error": "no_answer", "text": "no answer from the VPN's resolvers"
+                                                          + (f" ({str(exc)[:160]})" if str(exc) else "")}
+    return found, failed
 
 
 # --- requests of the launcher while the tunnel serves --------------------------------------------------------------
@@ -2908,10 +3587,14 @@ def main(argv, stdin=sys.stdin, out=sys.stdout, runner=None, clock=time.monotoni
         return resolve_command(stdin, out)
     if argv[:1] == ["baseline"]:
         return baseline_command(stdin, out)
+    if argv[:1] in (["tor-status"], ["tor-newnym"], ["tor-log"]):
+        return tor_command(argv, out)
     if argv[:1] == ["killswitch"]:
         return killswitch_command(out)
     if argv[:1] == ["egress"]:
         return egress_command(out, argv[1] if len(argv) > 1 and argv[1] in EGRESS_KINDS else None)
+    if argv[:1] == ["egress-watch"]:
+        return egress_watch_command(stdin, out)
     if argv[:1] not in (["serve"], ["check"]):
         print("sandbox-ai vpn runtime: internal entry point; use sandbox-ai vpn", file=sys.stderr)
         return 2
@@ -2951,8 +3634,8 @@ def main(argv, stdin=sys.stdin, out=sys.stdout, runner=None, clock=time.monotoni
             time.monotonic() - started) if waits else None) if kind == "tor" else None
         checks = gather_checks(first, tunnel, runner, **({"dns": dns} if dns else {})) if not tailnet else \
             gather_checks({**first, "checks": {**(payload.get("checks") or {}), "ip": False}}, tunnel, runner)
-        hosts = resolve_hosts(payload.get("resolve") or [], tunnel, tailnet,
-                              **({"lookup": dns.lookup} if dns else {}))
+        hosts, unresolved = resolve_each(payload.get("resolve") or [], tunnel, tailnet,
+                                         **({"lookup": dns.lookup} if dns else {}))
         lend = payload.get("lend")
         if lend and argv[0] == "serve":
             # The start's VPN container lends its tunnel to the start's own MCP servers (see "the start's tunnel,
@@ -2989,7 +3672,8 @@ def main(argv, stdin=sys.stdin, out=sys.stdout, runner=None, clock=time.monotoni
             # The server's way out through the tunnel: the internet, not the networks beside or behind it (a
             # tailnet's addresses, the provider's), nor anything but its hosts for an allowlist server.
             tunnel["egress"] = load_mcp_egress(egress, hosts, runner, tor=kind == "tor")
-        emit("ready", out=out, tunnel=tunnel, checks=checks, hosts=hosts)
+        emit("ready", out=out, tunnel=tunnel, checks=checks, hosts=hosts,
+             **({"unresolved": unresolved} if unresolved else {}))
     except Exception as exc:  # noqa: BLE001 - everything ends as an event the launcher shows
         emit("error", out=out, message=redact(f"{exc}", secret_values(payload)))
         return 1
@@ -3015,6 +3699,7 @@ def main(argv, stdin=sys.stdin, out=sys.stdout, runner=None, clock=time.monotoni
                 emit("down", out=out, message=f"the start that lent its tunnel is gone ({gone}); the kill switch "
                      "blocks all traffic now")
                 return 3
+        bound_logs()
         ready = select.select([stdin], [], [], max(0.0, min(2.0, due - time.monotonic())) if every else 2)[0]
         if ready:
             line = stdin.readline()

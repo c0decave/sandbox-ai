@@ -28,6 +28,13 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
 body { background: var(--window); color: var(--text); font: var(--size)/1.45 var(--reading-all, var(--font)); }
+/* A long word (Finnish "uudelleenkäynnistyksestä", a German compound) breaks at the room's edge rather than widen the
+   page on a phone (360 px): hyphenated by the browser in the page's language (<html lang>, i18n.js), else anywhere -
+   in a button, a table's cell, a label, a heading too (their least width is no longer the longest word). Commands
+   and code keep their words whole (they scroll or wrap as they are). Text direction stays left to right. */
+body { overflow-wrap: break-word; hyphens: auto; -webkit-hyphens: auto; }
+button, th, td, label, h1, h2, h3, li, summary, legend, .notice, .hint { overflow-wrap: anywhere; }
+code, pre, kbd, samp, .mono, input, textarea, select { hyphens: manual; -webkit-hyphens: manual; }
 a { color: var(--accent); }
 button, input, select, textarea {
   font: inherit; color: var(--text); background: var(--button); border: 1px solid var(--border);
@@ -71,6 +78,11 @@ th { color: var(--secondary); font-weight: 600; }
 tr:nth-child(even) td { background: var(--alternate); }
 td.actions { white-space: nowrap; }
 td.actions button { margin-right: 4px; padding: 3px 8px; }
+/* Release more: last in a connection question's row, opened in place (nothing before it moves) */
+td.actions .release-more { display: inline-block; vertical-align: top; white-space: normal; }
+td.actions .release-more > summary { cursor: pointer; display: inline-block; padding: 3px 8px; }
+td.actions .release-items { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-top: 4px; }
+td.actions .release-group { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .mono, code, pre { font-family: var(--mono); }
 pre { background: var(--base); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px; overflow: auto; white-space: pre-wrap; }
 .status-ok { color: var(--ok); font-weight: 600; }
@@ -359,3 +371,6 @@ body.button-texts .icon-button .button-text { display: inline; }
 ul.fix-plan { list-style: none; margin: 6px 0; padding: 0; }
 ul.fix-plan li.fix { margin: 4px 0; white-space: normal; }
 ul.fix-plan li.fix.marked { border-left: 3px solid var(--warn, #b26a00); padding-left: 6px; }
+
+/* a start's log (Logs…): its newest lines, wrapped, scrolled within the card */
+.log-view { max-height: 60vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }

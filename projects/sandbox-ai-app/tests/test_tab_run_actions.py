@@ -28,7 +28,8 @@ def test_the_tab_menu_has_the_run_actions_of_its_session(window, monkeypatch):  
     # (the user 2026-11-23: what adds or takes out is under Add… and Remove…, each opening the kinds)
     sub = {action.text(): action.menu() for action in menu.actions() if action.menu() is not None}
     assert [a.text() for a in sub["Add…"].actions()] == ["Add MCP server…", "Add skills/plugins…", "Add toolchain…",
-                                                          "Add workspace…", "Add device…"]
+                                                          "Add workspace…", "Add device…", "Add a service…",
+                                                          "Restart with…"]
     assert [a.text() for a in sub["Remove…"].actions()][0] == "Remove MCP server…"
     assert not any(text.startswith(("Add ", "Remove ")) for text in texts), "none of them flat any more"
     assert window.current_page() == shown, "the Sessions page is not shown for it"
@@ -72,7 +73,8 @@ def test_the_pages_own_right_click_groups_what_adds_and_what_takes_out(window): 
         assert "Add…" in top and "Remove…" in top and not any(t.startswith(("Add MCP", "Remove MCP")) for t in top)
         add = next(a.menu() for a in menu.actions() if a.text() == "Add…")
         texts = [a.text() for a in add.actions()]
-        assert texts == ["Add MCP server…", "Add skills/plugins…", "Add toolchain…", "Add workspace…", "Add device…"]
+        assert texts == ["Add MCP server…", "Add skills/plugins…", "Add toolchain…", "Add workspace…", "Add device…",
+                         "Add a service…", "Restart with…"]
         for action in add.actions():
             button = next(b for b in page.run_buttons if b.accessibleName() == action.text()
                           or getattr(b, "label", "") == action.text())

@@ -49,6 +49,7 @@ Standard library only.
 import argparse
 import contextlib
 import errno
+import hashlib
 import importlib.util
 import json
 import os
@@ -163,6 +164,13 @@ def agent_info(agent, label, directory):
         plan = k.scan(agent, [(label, Path(directory))])
         for kind, items in plan["entries"].items():
             info[kind] = sorted(items)
+        # A built-in kit's skills are one folder for all its agents (kits.shared_skills): a skill is not at
+        # DIRECTORY/skills/NAME there, and whoever gives it on its own (the app's Give to a running sandbox) needs the
+        # real folder. Only present for such a kit.
+        shared = k.shared_skills(directory)
+        if shared is not None and info["skills"]:
+            info["shared_skills"] = {name: str(path) for name, (_, path) in plan["entries"]["skills"].items()
+                                     if Path(path).parent == shared}
         info["memory"] = k.MEMORY_FILE[agent][0] if plan["memory"] else None
         info["notes"] += plan["notes"]
         info["hooks"] = hooks_object(agent, label, Path(directory))
@@ -1715,7 +1723,9 @@ def hook_kit(name):
 
 
 def review(agent, found, out):
-    """Everything about a kit's hooks for AGENT a review needs: each hook, and each file with its content."""
+    """Everything about a kit's hooks for AGENT a review needs: each hook, and each file with its content. The files
+    whose text shown is not what read_hooks hashed (changed in between), as [path]: the approval records that hash."""
+    changed = []
     out(f"{agent}: hooks in {printable(found['path'])}")
     for line in hook_lines(found):
         out(f"  {printable(line)}")
@@ -1727,6 +1737,10 @@ def review(agent, found, out):
         if data is None:
             out("  (larger than 64 KiB: read it yourself before approving)")
             continue
+        if hashlib.sha256(data).hexdigest() != item["sha256"]:
+            out("  (changed while it was read: this is not what would be approved)")
+            changed.append(item["path"])
+            continue
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
@@ -1736,6 +1750,7 @@ def review(agent, found, out):
             out("  | " + printable(line[:300]))
         if len(text.splitlines()) > 400:
             out("  (more lines: read the file yourself before approving)")
+    return changed
 
 
 def read_hook_file(folder, relative):
@@ -1770,13 +1785,17 @@ def cmd_trust_hooks(a, out):
             k.change_trust(agent, info, kit, approve=False)
             out(f"kit {printable(kit)}: the approval of its hooks for {agent} is taken back; they do not run")
         return 0
+    changed = []
     for agent, info in found:
-        review(agent, info, out)
+        changed += [f"{agent}: {path}" for path in review(agent, info, out)]
         out("")
     broken = [(agent, info) for agent, info in found if info["errors"]]
     if broken:
         raise ValueError("these hooks cannot be approved: " + "; ".join(f"{agent}: {info['errors'][0]}"
                                                                          for agent, info in broken))
+    if changed:
+        raise ValueError(f"{', '.join(map(printable, changed))} changed while it was read for this review: nothing is "
+                         "approved; run the command again (and look at who writes in the hooks folder)")
     for agent, info in found:
         for tree, why in agent_writable(info["path"]):
             out(f"warning: {printable(info['path'])} lies in or holds {printable(tree)}, {why}: an agent may have "
@@ -1832,17 +1851,57 @@ def write_hook_file(folder_fd, name, data, mode):
         os.fchmod(stream.fileno(), mode)
 
 
+def hooks_document(data, what):
+    """The JSON of the hook definitions DATA (WHAT names the file): a ValueError in a line when it is not valid - also
+    for one nested so deep that json.loads gives up with a RecursionError (a traceback, and no refusal, before)."""
+    try:
+        return json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise ValueError(f"{printable(what)} is not valid JSON ({printable(exc)})") from None
+
+
 def change_hooks_file(folder_fd, agent, change):
     """Rewrite hooks.json in FOLDER_FD with CHANGE(groups) (groups in their normal form)."""
     k = kits()
     data, why = k.read_at(folder_fd, k.HOOKS_FILE, k.HOOK_BYTES)
     if why:
         raise ValueError(f"{k.HOOKS_FILE}: {why}")
-    groups = k.hook_groups(agent, json.loads(data.decode("utf-8")))[0] if data else {}
+    groups = k.hook_groups(agent, hooks_document(data, k.HOOKS_FILE))[0] if data else {}
     groups = {event: entries for event, entries in change(groups).items() if entries}
     temporary = f".{k.HOOKS_FILE}.{os.getpid()}-{os.urandom(4).hex()}"
     write_hook_file(folder_fd, temporary, (json.dumps({"hooks": groups}, indent=2) + "\n").encode(), 0o644)
     os.replace(temporary, k.HOOKS_FILE, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+
+
+def hooks_file_before(directory_fd):
+    """(bytes,) of hooks.json in DIRECTORY_FD, (None,) if it is not there, None if it cannot be read as a regular file
+    (a symlink, too large: change_hooks_file refuses it before changing anything, so nothing is to be put back)."""
+    k = kits()
+    data, why = k.read_at(directory_fd, k.HOOKS_FILE, k.HOOK_BYTES)
+    return None if why else (data,)
+
+
+def take_back_hook(root, name, agent, written, hooks_before):
+    """Undo what cmd_add_hook did for AGENT in the kit NAME: delete the WRITTEN file again and, when hooks.json was
+    changed (HOOKS_BEFORE: a one-item tuple of its earlier bytes, or of None when it was not there), put it back as it
+    was. Best effort: what cannot be undone stays, for `kits remove-hook`."""
+    k = kits()
+    try:
+        with opened(root, (name, agent, k.HOOKS_DIR)) as fd:
+            if fd is None:
+                return
+            if written is not None and lstat_at(fd, written) is not None:
+                os.unlink(written, dir_fd=fd)
+            if hooks_before is not None:
+                if hooks_before[0] is None:
+                    if lstat_at(fd, k.HOOKS_FILE) is not None:
+                        os.unlink(k.HOOKS_FILE, dir_fd=fd)
+                else:
+                    temporary = f".{k.HOOKS_FILE}.{os.getpid()}-{os.urandom(4).hex()}"
+                    write_hook_file(fd, temporary, hooks_before[0], 0o644)
+                    os.replace(temporary, k.HOOKS_FILE, src_dir_fd=fd, dst_dir_fd=fd)
+    except (OSError, ValueError):
+        pass
 
 
 def cmd_add_hook(a, out):
@@ -1855,7 +1914,7 @@ def cmd_add_hook(a, out):
     plugin, definitions = name.endswith(k.PLUGIN_SUFFIXES), name.endswith(".json")
     if definitions and (a.event or a.matcher or a.timeout):
         raise ValueError("--event, --matcher and --timeout are for a hook script; a .json file brings its own")
-    done, notes = [], []
+    done, notes, undo = [], [], []
     for agent in agents:
         style = k.HOOK_STYLES.get(agent)
         if style is None:
@@ -1869,25 +1928,39 @@ def cmd_add_hook(a, out):
             notes.append(f"{agent}: skipped: a plugin module is for OpenCode, OpenCode 2 or Pi; give a script or a "
                          "hooks.json")
             continue
-        with opened(root, (a.name, agent, k.HOOKS_DIR), create=True) as fd:
-            if style == "modules":
-                write_hook_file(fd, name, data, 0o644)
-            elif definitions:
-                added = k.hook_groups(agent, json.loads(data.decode("utf-8")))[0]
-                change_hooks_file(fd, agent, lambda groups: {**groups, **{
-                    event: groups.get(event, []) + entries for event, entries in added.items()}})
-            else:
-                if name == k.HOOKS_FILE:
-                    raise ValueError(f"{k.HOOKS_FILE} is the kit's list of hooks; give it a .json name of its own")
-                event = a.event or "PreToolUse"
-                handler = {"type": "command", "command": f"{k.HOOK_DIR_VARIABLE}/{name}",
-                           **({"timeout": a.timeout} if a.timeout else {})}
-                entry = {**({"matcher": a.matcher} if a.matcher else {}), "hooks": [handler]}
-                k.hook_groups(agent, {event: [entry]})  # checked before anything is written
-                write_hook_file(fd, name, data, 0o755)
-                change_hooks_file(fd, agent, lambda groups: {**groups, event: groups.get(event, []) + [entry]})
-                if not data.startswith(b"#!"):
-                    notes.append(f"{agent}: {name} has no #! line; the agent runs it as a program")
+        record = [agent, None, None]  # what to take back if a later step or agent fails: the file, hooks.json
+        undo.append(record)
+        try:
+            with opened(root, (a.name, agent, k.HOOKS_DIR), create=True) as fd:
+                if style == "modules":
+                    write_hook_file(fd, name, data, 0o644)
+                    record[1] = name
+                elif definitions:
+                    added = k.hook_groups(agent, hooks_document(data, name))[0]
+                    record[2] = hooks_file_before(fd)
+                    change_hooks_file(fd, agent, lambda groups: {**groups, **{
+                        event: groups.get(event, []) + entries for event, entries in added.items()}})
+                else:
+                    if name == k.HOOKS_FILE:
+                        raise ValueError(f"{k.HOOKS_FILE} is the kit's list of hooks; give it a .json name of its own")
+                    event = a.event or "PreToolUse"
+                    handler = {"type": "command", "command": f"{k.HOOK_DIR_VARIABLE}/{name}",
+                               **({"timeout": a.timeout} if a.timeout else {})}
+                    entry = {**({"matcher": a.matcher} if a.matcher else {}), "hooks": [handler]}
+                    k.hook_groups(agent, {event: [entry]})  # checked before anything is written
+                    write_hook_file(fd, name, data, 0o755)
+                    record[1] = name
+                    record[2] = hooks_file_before(fd)
+                    change_hooks_file(fd, agent, lambda groups: {**groups, event: groups.get(event, []) + [entry]})
+                    if not data.startswith(b"#!"):
+                        notes.append(f"{agent}: {name} has no #! line; the agent runs it as a program")
+        except BaseException:
+            # All or nothing: a step or a later agent failed (hooks.json unreadable, the name there already): what the
+            # command wrote for the agents before is taken back (review r3 of 0.2.54: a script was left without its
+            # definition, and the next try said "remove it first").
+            for done_agent, written, before in reversed(undo):
+                take_back_hook(root, a.name, done_agent, written, before)
+            raise
         done.append(agent)
     if not done:
         raise ValueError("nothing added: " + "; ".join(notes))
@@ -1908,8 +1981,9 @@ def cmd_remove_hook(a, out):
             if fd is None:
                 continue
             found = lstat_at(fd, a.file) is not None
-            if found:
-                os.unlink(a.file, dir_fd=fd)
+            file_found = found
+            # (hooks.json first: one the kit cannot change, invalid JSON say, left the script gone and its definition
+            # there - the mirror of what add-hook takes back; review r3 of 0.2.54)
             if k.HOOK_STYLES.get(agent) == "json" and lstat_at(fd, k.HOOKS_FILE) is not None:
                 # ${HOOK_DIR}/FILE as a whole word: not ${HOOK_DIR}/FILE.bak or ${HOOK_DIR}/FILEx.
                 runs = re.compile(re.escape(f"{k.HOOK_DIR_VARIABLE}/{a.file}") + r"(?![A-Za-z0-9_./-])")
@@ -1926,6 +2000,8 @@ def cmd_remove_hook(a, out):
                     return kept
                 change_hooks_file(fd, agent, without)
                 found = found or bool(dropped)
+            if file_found:
+                os.unlink(a.file, dir_fd=fd)
             if found:
                 removed.append(agent)
     if not removed:
@@ -2128,17 +2204,26 @@ def parser():
                                                                "conversation continues)")
     attach.add_argument("--allow-findings", action="store_true",
                         help="give it even with findings of the hidden-text checker (invisible or bidi characters, "
-                             "instruction phrasing aimed at the model): by default such a copy is refused")
+                             "instruction phrasing aimed at the model): by default such a copy is refused (never "
+                             "checked: a built-in kit, pinned and reviewed)")
     attach.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
     detach = commands.add_parser("detach", help="take out of a running sandbox what kits attach gave it",
                                  description="Take a skill, subagent or command kits attach gave the running sandbox "
                                              "(or everything a kit NAME gave it) out again now; kept ones also out of "
-                                             "its later starts.")
+                                             "its later starts. One part of a kit that is kept for the later starts "
+                                             "asks: --this-run or --whole-kit.")
     detach.add_argument("start", metavar="START")
     detach.add_argument("name", metavar="NAME", help="the skill, subagent or command (its file name), or the kit")
     detach.add_argument("--kind", choices=("skills", "agents", "commands", "prompts"),
                         help="which one, where a skill and a command share the name")
     detach.add_argument("--restart", action="store_true", help="then start the agent again inside the sandbox")
+    scope = detach.add_mutually_exclusive_group()
+    scope.add_argument("--this-run", action="store_true",
+                       help="one part of a kit kept for the later starts: out of this run only (the kit stays in the "
+                            "later starts, which give it again)")
+    scope.add_argument("--whole-kit", action="store_true",
+                       help="one part of a kit kept for the later starts: the whole kit leaves the later starts too "
+                            "(its other parts stay in this run until it ends)")
     detach.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
     restart = commands.add_parser("restart-agent", help="start the agent of a running sandbox again, inside it",
                                   description="Start the agent of a running start again in its tmux window, inside "
@@ -2164,7 +2249,8 @@ def cmd_attach(a, out):
 
 
 def cmd_detach(a, out):
-    return live().run_cli(lambda say: live().detach(a.start, a.name, a.kind, a.restart, out=say), a.json)
+    return live().run_cli(lambda say: live().detach(a.start, a.name, a.kind, a.restart, out=say, this_run=a.this_run,
+                                                     whole_kit=a.whole_kit), a.json)
 
 
 def cmd_restart_agent(a, out):
@@ -2190,7 +2276,8 @@ def changing():
     return module("filelock").locked(state / "kit-changes")
 
 
-def main(argv, out=print):
+def main(argv, out=print, err=None):
+    """ERR: where a refusal goes (default standard error): a command that calls this one makes it its own answer."""
     argv = list(argv)
     if not argv or (argv[0].startswith("-") and argv[0] not in ("-h", "--help")):
         argv.insert(0, "list")
@@ -2204,7 +2291,7 @@ def main(argv, out=print):
         with changing():
             return COMMANDS[a.command](a, out)
     except (OSError, ValueError) as exc:
-        print(f"sandbox-ai kits: {printable(exc)}", file=sys.stderr)
+        (err or (lambda line: print(line, file=sys.stderr)))(f"sandbox-ai kits: {printable(exc)}")
         return 1
 
 

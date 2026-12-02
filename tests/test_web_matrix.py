@@ -106,6 +106,9 @@ class Web:
         hosts.save({"ct1": hosts.check("ct1", REMOTE)})
         self.processes, self.clock = Processes(), [1000.0]
         self.processes.answers[("list", "--history")] = (0, "[]", "")  # a list (the JSON echo is an object)
+        look = json.dumps({"log": "supervisor", "path": "/l", "size": 9, "end": 9, "lines": ["x"]})  # (one log look)
+        for args in (("logs", "web", "--supervisor"), ("logs", "web", "--mcp-calls"), ("logs", "--launcher")):
+            self.processes.answers[args] = (0, look, "")
         self.processes.answers[("login", "--status", "--sessions")] = (0, json.dumps({"sessions": [], "central": {}}),
                                                                        "")
         # a bundle and an import's plan (the JSON echo is neither)
@@ -200,6 +203,9 @@ def web():
 # (app.js) are among them: test_every_call_of_the_page_is_in_the_matrix keeps it so.
 BUNDLE = {"schema": "sandbox-ai-bundle", "version": 1, "name": "demo"}
 ACTIONS = [
+    # the DNS blocklists you tick (sandbox-ai dns-lists): the page's one read - catalog, what is ticked, exceptions
+    ("GET", "/dns-lists", None, [["dns-lists", "catalog", "--json"], ["dns-lists", "status", "--json"],
+                                 ["dns-lists", "list", "--all", "--json"]]),
     # what a start's model requests cost, its budgets, and a raise (sandbox-ai spend)
     ("GET", "/spend/web", None, [["spend", "run", "web", "--json"]]),
     ("POST", "/spend/web/raise", {"usd": "2.5", "confirm": True}, [["spend", "raise", "web", "2.5"]]),
@@ -207,7 +213,17 @@ ACTIONS = [
     ("GET", "/starts", None, [["list", "--json"]]),
     ("POST", "/starts/web/pause", {}, [["pause", "web"]]),
     ("POST", "/starts/web/resume", {}, [["resume", "web"]]),
+    ("POST", "/starts/web/resume", {"again": ["host:cdn.example.net"], "confirm": True},
+     [["resume", "--again-only=host:cdn.example.net", "web"]]),
     ("POST", "/starts/web/stop", {"confirm": True}, [["stop", "web"]]),
+    # the Stop question's list (sandbox-ai keep), and a stop whose answer saved the ticked items first, or nothing
+    ("GET", "/starts/web/keep", None, [["keep", "web", "--json"]]),
+    ("GET", "/starts/web/again", None, [["keep", "web", "--last-run", "--json"]]),
+    ("POST", "/starts/web/stop", {"confirm": True, "keep": ["host:pypi.org", "mcp:fetch"]},
+     [["keep", "web", "--yes", "--only=host:pypi.org", "--only=mcp:fetch"], ["stop", "web", "--no-keep"]]),
+    ("POST", "/starts/web/stop", {"confirm": True, "keep": []}, [["stop", "web", "--no-keep"]]),
+    ("POST", "/starts/web/stop", {"confirm": True, "keep": ["mode:high"], "wait": 20},
+     [["keep", "web", "--yes", "--only=mode:high"], ["stop", "web", "--wait=20", "--no-keep"]]),
     ("POST", "/starts/web/delete", {"confirm": True}, [["delete", "web", "--yes"]]),
     ("GET", "/starts/web/review", None, [["resume", "web", "--review-home", "--json"]]),
     ("GET", "/approvals", None, [["approvals", "list", "--json"]]),
@@ -220,6 +236,9 @@ ACTIONS = [
     ("POST", "/approvals/1700000000-1-2", {"decision": "allow", "scope": "run", "no_open": True},
      [["approvals", "allow", "1700000000-1-2", "--scope", "run", "--no-open"]]),
     ("POST", "/approvals/1700000000-1-2", {"decision": "allow"}, [["approvals", "allow", "1700000000-1-2"]]),
+    # a connection question's NAME (approvals list --json "name_offer"): every address that proves to be it
+    ("POST", "/approvals/1700000000-1-2", {"decision": "allow", "scope": "always", "name": True, "confirm": True},
+     [["approvals", "allow", "1700000000-1-2", "--scope", "always", "--name"]]),
     ("POST", "/approvals/1700000000-1-2/ask-again", {}, [["approvals", "ask-again", "1700000000-1-2"]]),
     ("GET", "/doctor", None, [["doctor", "--json"]]),
     ("GET", "/llm", None, [["llm", "list", "--json"]]),
@@ -315,6 +334,14 @@ ACTIONS = [
     ("POST", "/starts/web/kits-live/remove", {"plugin": "sandcastle@sandbox-ai", "confirm": True},
      [["plugins", "detach", "web", "sandcastle@sandbox-ai", "--json"]]),
     ("POST", "/starts/web/agent-restart", {"confirm": True}, [["kits", "restart-agent", "web", "--json"]]),
+    # the sandbox's own browser for the running start now (browser_live.py): the start's own, or the one chosen
+    ("POST", "/starts/web/browser", {"confirm": True}, [["browser", "start", "--json", "--", "web"]]),
+    ("POST", "/starts/web/browser", {"kind": "firefox", "control": "human", "confirm": True},
+     [["browser", "start", "--control=human", "--json", "--", "web", "firefox"]]),
+    # a service beside the running start now, and out again (service_live.py)
+    ("POST", "/starts/web/services", {"spec": "db:image=postgres,port=5432", "confirm": True},
+     [["service", "add", "--json", "--", "web", "db:image=postgres,port=5432"]]),
+    ("POST", "/starts/web/services/remove", {"name": "db"}, [["service", "remove", "--json", "--", "web", "db"]]),
     # review 6 W-F3: out of a stopped or paused start (its later starts)
     ("POST", "/starts/web/mcp/remove", {"server": "files", "confirm": True}, [["mcp", "detach", "files", "web", "--json"]]),
     ("GET", "/devices/web", None, [["devices", "list", "web", "--json"]]),
@@ -410,6 +437,15 @@ ACTIONS = [
     ("POST", "/board-import", {"bundle": BUNDLE, "check": False, "replace": ["mcp:own"], "confirm": True},
      [["board", "import", "-", "--json", "--yes", "--replace=mcp:own"]]),
     ("GET", "/starts/web/history", None, [["list", "--history", "web", "--json"]]),
+    ("GET", "/starts/web/why", None, [["why", "web"]]),
+    # a start's own logs, read only (sandbox-ai logs NAME --supervisor|--launcher|--mcp-calls, logs NAME, approvals
+    # history NAME)
+    ("GET", "/starts/web/logs/supervisor", None, [["logs", "web", "--supervisor", "--json", "--lines", "5000"]]),
+    ("GET", "/starts/web/logs/mcp-calls/since/40", None,
+     [["logs", "web", "--mcp-calls", "--json", "--lines", "5000", "--since", "40"]]),
+    ("GET", "/starts/web/logs/launcher", None, [["logs", "--launcher", "--json", "--lines", "5000"]]),
+    ("GET", "/starts/web/logs/summary", None, [["logs", "web"]]),
+    ("GET", "/starts/web/logs/approvals", None, [["approvals", "history", "web"]]),
     # the workspace review (sandbox-ai workspace review): every project's, Keep, Restore (confirmed)
     ("GET", "/workspace-review", None, [["workspace", "review", "--all", "--json"]]),
     ("POST", "/workspace-review/keep", {"log_dir": "/srv/logs/app", "run": "claude-1a2b", "path": "/work/.vscode/x"},
@@ -506,6 +542,22 @@ ACTIONS = [
     ("POST", "/gc/apply", {"argv": ["gc", "--pack", "--home", "web", "--yes"], "confirm": True},
      [["gc", "--pack", "--home", "web", "--yes", "--json"]]),
     ("POST", "/net/web/untaint", {"confirm": True}, [["net", "untaint", "web"]]),
+    ("POST", "/net/web/resume-writes", {"confirm": True}, [["net", "resume-writes", "web"]]),
+    # a running start's security mode (sandbox-ai mode): shown, a change planned (its dry run: a read), made while it
+    # runs (planned first; a laxer one after its confirmation), or with a restart
+    ("GET", "/mode/web", None, [["mode", "web", "--json"]]),
+    ("POST", "/mode/web", {"mode": "high", "dry_run": True}, [["mode", "web", "high", "--dry-run", "--json"]]),
+    ("POST", "/mode/web", {"mode": "high"}, [["mode", "web", "high", "--dry-run", "--json"],
+                                             ["mode", "web", "high", "--yes", "--json"]]),
+    # (confirmed: the one command, no plan first - it refuses a floor by itself)
+    ("POST", "/mode/web", {"mode": "low", "confirm": True}, [["mode", "web", "low", "--yes", "--json"]]),
+    ("POST", "/mode/web", {"mode": "high", "restart": True, "drop": ["allow-host"], "confirm": True},
+     [["mode", "web", "high", "--yes", "--restart", "--drop-option=allow-host", "--json"]]),
+    # ... asking what its restart releases again for the run first (the page's question: keep NAME --last-run)
+    ("POST", "/mode/web", {"mode": "high", "restart": True, "again": ["host:a.example"], "confirm": True},
+     [["mode", "web", "high", "--yes", "--restart", "--again-only=host:a.example", "--json"]]),
+    ("POST", "/mode/web", {"mode": "high", "restart": True, "again": False, "confirm": True},
+     [["mode", "web", "high", "--yes", "--restart", "--no-again", "--json"]]),
     ("GET", "/approvals-history", None, [["approvals", "history"]]),
     ("GET", "/remembered", None, [["approvals", "remembered", "--json"]]),
     ("POST", "/remembered/forget", {"project": "/srv/project", "entry": "pypi.org", "confirm": True},
@@ -537,6 +589,8 @@ ACTIONS = [
     ("POST", "/mcp-catalog", {"catalogs": []}, [["mcp", "catalog", "--json"]]),
     ("POST", "/mcp/files/start", {"vpn": "mv"}, [["mcp", "start", "--vpn=mv", "files"]]),
     ("POST", "/mcp/files/start", {"for": "web", "confirm": True}, [["mcp", "start", "--for=web", "--json", "files"]]),
+    ("POST", "/mcp/files/start", {"for": "web", "restart": True, "again": True, "confirm": True},
+     [["mcp", "start", "--for=web", "--json", "--restart", "--again", "files"]]),
     ("POST", "/mcp/files/stop", {"confirm": True}, [["mcp", "stop", "files"]]),
     ("GET", "/git-logins", None, [["git-logins", "list", "--json"]]),
     ("POST", "/git-logins", {"url": "https://github.com", "secret": "GH_TOKEN", "confirm": True},
@@ -655,6 +709,10 @@ ACTIONS = [
     ("POST", "/teams/mv/post", {"agent": "codex", "task": "-rf the tests"}, [["team", "post", "--", "mv", "codex",
                                                                               "-rf the tests"]]),
     ("POST", "/teams/mv/stop", {"confirm": True}, [["team", "stop", "mv"]]),
+    # a team's Stop question with its members' lists (sandbox-ai keep TEAM --team), what was ticked saved first
+    ("GET", "/teams/mv/keep", None, [["keep", "mv", "--team", "--json"]]),
+    ("POST", "/teams/mv/stop", {"confirm": True, "keep": {"mv-claude": ["host:pypi.org"], "mv-codex": []}},
+     [["keep", "mv-claude", "--yes", "--only=host:pypi.org"], ["team", "stop", "--no-keep", "mv"]]),
     ("DELETE", "/teams/mv", {"confirm": True}, [["team", "delete", "mv", "--yes"]]),
     ("GET", "/images-history", None, [["images", "history", "--json"]]),
     ("POST", "/images-new", {"name": "mv", "from": "codex", "empty": True}, [["images", "new", "mv", "--from=codex",
@@ -878,7 +936,7 @@ def test_the_session_and_hosts_endpoints_in_every_login_state(web, state, method
 # -- the pages: served in every state, holding nothing of a session --
 
 PAGES = ["/", "/index.html", "/static/app.js", "/static/i18n.js", "/static/app.css", "/static/themes.json",
-         "/static/icon.svg"]
+         "/static/icon.svg", "/static/lang/pl.js", "/static/lang/fi.js"]
 
 
 @pytest.mark.parametrize("state", STATES)
@@ -1297,6 +1355,15 @@ def test_every_call_of_the_page_is_in_the_matrix():
     # test_web.py: test_the_images_page_lists_what_can_be_installed_and_starts_it_in_a_terminal (sandbox-ai install
     # --list on the host; the install itself runs in a terminal, asked first)
     covered |= {("GET", "/api/hosts/X/install-items")}
+    # tests/test_web_session_parts.py: what runs for a running start (session parts, read only)
+    covered |= {("GET", "/api/hosts/X/starts/X/parts")}
+    # tests/test_web_agents.py: more agents for a running start, a team made of it, its members (asked first)
+    covered |= {("GET", "/api/hosts/X/starts/X/agents"), ("POST", "/api/hosts/X/starts/X/agents"),
+                ("POST", "/api/hosts/X/starts/X/agents/remove"), ("POST", "/api/hosts/X/starts/X/team"),
+                ("POST", "/api/hosts/X/teams/X/members"), ("POST", "/api/hosts/X/teams/X/members/remove")}
+    # tests/test_web_outdated.py: what runs is outdated, its update and the modes (asked first), an instance restarted
+    covered |= {("GET", "/api/hosts/X/outdated"), ("POST", "/api/hosts/X/outdated"),
+                ("POST", "/api/hosts/X/outdated-mode"), ("POST", "/api/hosts/X/mcp/X/restart")}
     # test_a_host_uninstall_in_every_login_state (run by this machine's sandbox-ai, about the host)
     covered |= {("POST", "/api/hosts/X/uninstall"), ("POST", "/api/hosts/X/uninstall-plan")}
     # tests/test_web_mcp_copy.py: MCP servers of another host copied here (run by this machine's sandbox-ai, which
@@ -1304,6 +1371,8 @@ def test_every_call_of_the_page_is_in_the_matrix():
     covered |= {("POST", "/api/hosts/X/mcp-copy")}
     # tests/test_web_mcp_update.py: Update and Update all (mcp update [NAME...] on the host, asked first)
     covered |= {("POST", "/api/hosts/X/mcp-update")}
+    # tests/test_web_mcp_targets.py: Release a target… (mcp allow NAME ... on the host, asked first)
+    covered |= {("POST", "/api/hosts/X/mcp/X/allow")}
     # tests/test_web_mcp_check.py: Check and Check all (mcp check [NAME...|--all] on the host; changes nothing)
     covered |= {("POST", "/api/hosts/X/mcp-check")}
     # tests/test_web_fix_plan.py: what a start lacks (`AGENT ... --fix-plan` on the host), end to end with Podman faked

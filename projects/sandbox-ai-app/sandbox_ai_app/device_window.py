@@ -19,7 +19,7 @@ from . import applog, terminal_text as T
 from .files import printable
 from .i18n import tr
 from .terminal_tools import put, system_browser
-from .widgets import plain_label, safe_tooltip  # (plain_label: plain text, never read as markup)
+from .widgets import ElidedLabel, plain_label, safe_tooltip  # (plain_label: plain text, never read as markup)
 
 AGENT_TITLES = {"codex": "Codex", "hermes": "Hermes", "qwen": "Qwen Code", "claude": "Claude Code",
                 "opencode": "OpenCode", "pi": "Pi"}
@@ -76,9 +76,11 @@ class DeviceCodeWindow(QDialog):
         row.addWidget(self.copy_button)
         row.addStretch(1)
         layout.addLayout(row)
-        self.url_label = plain_label(T.shown_url(self.url, 200), selectable=True, role="secondary")
+        # (one line, cut where the room ends - a long address has no space to wrap at, and the window was as wide as
+        # it: wider than the screen with a large font; whole in its tooltip, Copy and its window of the whole text)
+        self.url_label = ElidedLabel(about=60, role="secondary")
+        self.url_label.setText(T.shown_url(self.url, 200), whole=T.shown_url(self.url, 400))
         self.url_label.setAccessibleName(tr("Sign-in page"))
-        self.url_label.setToolTip(safe_tooltip(T.shown_url(self.url, 400)))
         layout.addWidget(self.url_label)
         # (a warning, always shown: device codes are a common phishing target)
         self.note = plain_label(tr("Continue only if you started this sign-in yourself. Never enter a code that a "
@@ -122,7 +124,9 @@ class DeviceCodeWindow(QDialog):
         else:
             first = tr("Open the sign-in page of {agent} in a browser and enter this one-time code there:",
                        agent=agent)
-        if where:
+        if where is True:  # (a terminal over ssh whose host has no name here)
+            first += "\n" + tr("The code comes from a terminal on another host; the browser is this computer's.")
+        elif where:
             first += "\n" + tr("The code comes from the terminal on {host}; the browser is this computer's.",
                                host=printable(where))
         return first
@@ -199,7 +203,8 @@ def show(target, url, code, agent=None, where=None, opened=False, refused="", pa
     # (the code is never logged; that a sign-in is shown, and where its page goes, is)
     applog.log("INFO", "sign-in", f"device sign-in of {agent or '?'}: its page {T.without_query(str(url))} "
                + ("opened in the system browser" if opened else "not opened here") + "; its one-time code is shown "
-               "in a window" + (f" (the terminal is on {printable(where)})" if where else ""))
+               "in a window" + (" (the terminal is on another host)" if where is True else
+                                f" (the terminal is on {printable(where)})" if where else ""))
     window.show()
     window.raise_()
     return window

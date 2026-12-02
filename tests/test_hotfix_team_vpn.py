@@ -408,9 +408,12 @@ def test_e2e_team_start_with_tor_says_each_member_gets_its_own_and_keeps_it(host
                     "--", "--no-auth")
     assert "each sandbox starts a Tor of its own" in done.stdout and "each member gets its own" in done.stdout
     # The lead's start (the fake Podman stops it at the board's pod) took the VPN in front of it.
-    assert "agent claude" in launcher_log(host) and "MCP servers team-e2t, VPN tor, session, name e2t-claude" in \
+    assert "agent claude" in launcher_log(host) and "MCP servers team-e2t, VPN tor, privacy check public (writes: every), address by name verified, session, name e2t-claude" in \
         launcher_log(host)
-    shown = json.loads(host.run("team", "show", "--json", "e2t").stdout)
+    # The lead did not start, so nothing is left of the team (review 3, 2026-11-25): the same command checks as new.
+    assert "start it again with the same command" in done.stdout
+    shown = json.loads(host.run("team", "start", "--dry-run", "--json", "e2t", "--agents", "claude,goose", "-w",
+                                str(host.workspace), "--vpn", "tor", "--", "--no-auth").stdout)
     assert shown["vpn"] == "tor" and shown["members"] == ["claude", "goose"]
 
 

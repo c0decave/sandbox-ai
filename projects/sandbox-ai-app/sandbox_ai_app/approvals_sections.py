@@ -18,6 +18,7 @@ import time
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
+from . import l10n
 from . import applog
 from . import theme
 from .files import printable, printable_text
@@ -58,7 +59,8 @@ def why_text(entry):
         return tr("The sandbox's network settings do not allow it. Allow it for this run, or always for this project.")
     if kind == "rule":
         return tr("Rule {rule} of the ruleset {ruleset} denies it. The network settings do not change what a ruleset "
-                  "decides; “Allow always” adds an exception to a ruleset of yours.", rule=rule, ruleset=ruleset)
+                  "decides; “Allow always…” adds an exception to a ruleset of yours.", rule=rule,
+                  ruleset=ruleset)
     if kind == "unanswered":
         if entry.get("ruleset"):
             return tr("Rule {rule} of the ruleset {ruleset} asks before it, and nobody answered in time. That try "
@@ -70,8 +72,8 @@ def why_text(entry):
         return tr("Denied for this run: {detail}. “Ask again” asks again, e.g. once the name exists.",
                   detail=printable(entry["detail"]))
     if kind == "denied":
-        return tr("You denied it for this run. “Ask again” takes that back; “Always allow” allows it for the rest of "
-                  "the run.")
+        return tr("You denied it for this run. “Ask again” takes that back; “Allow for this run” allows it for the "
+                  "rest of the run.")
     if kind == "other" and str(entry.get("what") or "").startswith("lookup of ") and \
             "reserved name" in str(entry.get("reason") or ""):
         return tr("A reserved name (RFC 2606/6761): it never exists, so its lookup is refused without a question. "
@@ -287,7 +289,7 @@ def local_time(stamp):
         seconds = calendar.timegm(time.strptime(str(stamp)[:19], "%Y-%m-%dT%H:%M:%S"))
     except (ValueError, OverflowError):
         return printable(str(stamp or ""))[:19]
-    return time.strftime("%m-%d %H:%M:%S", time.localtime(seconds))
+    return l10n.day_time(seconds, seconds=True)
 
 
 def remote_blocked(sai, host, result, error):
@@ -342,7 +344,7 @@ class BlockedSection(QWidget):
         top = QHBoxLayout()
         show = QLabel(tr("Show"))
         self.filter = QComboBox()
-        self.filter.setAccessibleName(tr("Show the refusals of"))
+        self.filter.setAccessibleName(tr("Which refusals to show, by their reason"))
         compact_combo(self.filter, 24)
         for kinds, label in blocked_filters():
             self.filter.addItem(label, kinds)
@@ -351,8 +353,8 @@ class BlockedSection(QWidget):
         self.allow_run = QPushButton(tr("Allow for this run"))
         self.allow_run.setToolTip(tr("The sandbox may do it until it ends: a destination is opened, a request or tool "
                                      "call no longer asked"))
-        # (the label of this scope everywhere: the questions' buttons say it so; "Always allow" there is for the run)
-        self.allow_always = QPushButton(tr("Always, also for later sessions…"))
+        # (the label of this scope everywhere: the questions' buttons, the notifications and the CLI say it so)
+        self.allow_always = QPushButton(tr("Allow always…"))
         self.allow_always.setToolTip(tr("Kept for this project: a destination in its .sandbox-ai.json, a request as an "
                                         "exception in a ruleset of yours (shown before it is written)"))
         self.ask_again = QPushButton(tr("Ask again"))
@@ -376,7 +378,7 @@ class BlockedSection(QWidget):
         self.note = explanation(tr("Opening a host in the network or VPN settings does not change what a ruleset "
                                    "decides: a request a ruleset asks about is asked even when its host is allowed."))
         layout.addWidget(self.note)
-        self.table = table([tr("Time"), tr("Sandbox"), tr("Reason"), tr("What"), tr("Tried by"), tr("Times")],
+        self.table = table([tr("Time"), tr("Sandbox"), tr("Reason"), tr("What"), tr("Tried by"), tr("Count")],
                            multi=True, stretch=3, compact=(0, 1, 2, 5), numeric=(5,))
         self.table.setAccessibleName(tr("Blocked"))
         self.table.itemSelectionChanged.connect(self.selection_changed)
@@ -520,7 +522,7 @@ class BlockedSection(QWidget):
         elif action == "allow-always":
             text = self.always_text(chosen)
             if text is None or not ask_first(self, "net-allow", tr("Allow always for this project?"), where(text),
-                                             tr("Always, also for later sessions")):
+                                             tr("Allow always")):
                 return
         # sandbox-ai there (a start of another host: over SSH), as `sandbox-ai ARGS` here.
         call = self.sai.call if host == LOCAL else functools.partial(self.sai.host_run, host)
@@ -581,8 +583,8 @@ class BlockedSection(QWidget):
             option = target_option(entry.get("target"))
             if (entry.get("question") and entry.get("question_kind") == "dns" and entry.get("kind") != "network") or \
                     (option and option[0] == "--allow-host"):
-                lines.append(tr("{what}: allowed always for this project, as an answer to the lookup is: only the "
-                                "name's public addresses are opened, now and at every later start.",
+                lines.append(tr("{what}: allowed always for this project as a name: only its public addresses are "
+                                "opened, now and at every later start.",
                                 what=printable(entry.get("what"))))
                 continue
             if option:
@@ -656,6 +658,14 @@ REACH_KINDS = {"preset": N_("HTTPS (port 443)"), "https": N_("HTTPS (port 443)")
 REACH_HOLDS = {"every start of the project": N_("every start of the project")}
 
 
+def unresolved_text(name, mark):
+    """NAME marked as one that did not resolve at its start (MARK: {"error", "text"}): looked up when the agent asks
+    for it, or (NXDOMAIN) a name that does not exist."""
+    if isinstance(mark, dict) and mark.get("error") == "no_name":
+        return tr("{name} (does not exist)", name=name)
+    return tr("{name} (not resolved yet)", name=name)
+
+
 def started_rows(shown):
     """The rows of what its start opened (SHOWN["started"], of runs whose sandbox-ai records it): destination, names,
     kind, why (its source) and how long it holds; never revoked from here (they are its start's: its options or its
@@ -671,6 +681,11 @@ def started_rows(shown):
         if entry.get("detail"):
             why += f" ({entry['detail']})"
         holds = entry.get("scope")
+        marks = entry.get("unresolved")  # a name that did not resolve at its start (net show drops it once pinned)
+        if isinstance(marks, dict) and entry.get("kind") == "https" and "error" in marks:
+            what = unresolved_text(what, marks)
+        elif isinstance(marks, dict):
+            hosts = [unresolved_text(host, marks[host]) if host in marks else host for host in hosts]
         rows.append({"destination": ", ".join(hosts) if hosts else what,
                      "names": "" if source == "provider" or not hosts else what,
                      "kind": tr(REACH_KINDS[entry.get("kind")]) if entry.get("kind") in REACH_KINDS else
@@ -702,30 +717,36 @@ class AllowedSection(QWidget):
         self.untaint = QPushButton(tr("Untaint…"))
         self.untaint.setAccessibleName(tr("Untaint"))
         self.untaint.clicked.connect(lambda _=False: self.untaint_run())
+        # The pause of its writes (repeated refusals by the privacy check: net show's privacy_pause), lifted early.
+        self.resume_writes = QPushButton(tr("Resume writes…"))
+        self.resume_writes.setAccessibleName(tr("Resume writes"))
+        self.resume_writes.clicked.connect(lambda _=False: self.resume_writes_run())
         self.keep = QPushButton(tr("Keep for later starts…"))
-        self.keep.setToolTip(tr("sandbox-ai net show --keep: the names and addresses you allowed (or approved "
-                                "always), wildcards, networks, DNS, host ports, devices and workspaces added go "
-                                "into the project's trusted .sandbox-ai.json; no Git logins"))
+        self.keep.setToolTip(tr("Keep it for later starts: the names and addresses you allowed (or approved always), "
+                                "wildcards, networks, DNS, host ports, devices and workspaces added go into the "
+                                "project's trusted .sandbox-ai.json; no Git logins (sandbox-ai net show --keep)"))
         self.keep.clicked.connect(lambda _=False: self.keep_run(False))
         self.keep_all = QPushButton(tr("Keep everything for later starts…"))
-        self.keep_all.setToolTip(tr("sandbox-ai net show --keep-all: also what approvals opened once or for the run"))
+        self.keep_all.setToolTip(tr("Keep for later starts also what approvals opened once or for the run (sandbox-ai "
+                                    "net show --keep-all)"))
         self.keep_all.clicked.connect(lambda _=False: self.keep_run(True))
         self.copy = QPushButton(tr("Copy as text"))
         self.copy.setAccessibleName(tr("Copy what it may reach as text"))
-        self.copy.setToolTip(tr("The whole list as sandbox-ai net show prints it, to the clipboard"))
+        self.copy.setToolTip(tr("Copy the whole list, as sandbox-ai net show prints it, to the clipboard"))
         self.copy.clicked.connect(lambda _=False: self.copy_text())
         refresh = QPushButton(tr("Refresh"))
         refresh.setAccessibleName(tr("Refresh what it may reach"))
         refresh.clicked.connect(lambda: self.refresh())
         self.summary = plain_label(role="secondary", selectable=True)
-        layout.addWidget(flow(self.revoke, self.untaint, self.keep, self.keep_all, self.copy, refresh))
+        layout.addWidget(flow(self.revoke, self.untaint, self.resume_writes, self.keep, self.keep_all, self.copy,
+                              refresh))
         layout.addWidget(self.summary)
         self.table = table([tr("Destination"), tr("Names"), tr("Kind"), tr("Why"), tr("Holds for")], multi=True,
                            stretch=1, compact=(0, 2))
         self.table.setAccessibleName(tr("Allowed now"))
         self.table.itemSelectionChanged.connect(self.update_buttons)
-        list_menu(self.table, lambda: [self.revoke, None, self.untaint, self.keep, self.keep_all, None, self.copy,
-                                       refresh])
+        list_menu(self.table, lambda: [self.revoke, None, self.untaint, self.resume_writes, self.keep, self.keep_all,
+                                       None, self.copy, refresh])
         layout.addWidget(self.table, 1)
         layout.addWidget(explanation(tr("Everything it may reach now. Why says where each comes from: its start "
                                         "(provider, options, project file, approvals kept always) or this run "
@@ -734,6 +755,7 @@ class AllowedSection(QWidget):
         self.message = plain_label(selectable=True, log="approvals")
         layout.addWidget(self.message)
         self.taint = None  # the run's taint as net show says it ({"tainted", "since", "source"}), None: not said
+        self.pause = None  # the pause of its writes as net show says it ({"until", "pauses"}), None: not paused
         self.update_buttons()
 
     def refresh(self):
@@ -757,7 +779,7 @@ class AllowedSection(QWidget):
         self.reading = None
         self.rows_run = run if result is not None and error is None and result[0] == 0 else None
         run_shown = self.header.run()
-        self.taint = None
+        self.taint, self.pause = None, None
         if result is None and error is None:
             self.rows = []
             self.summary.setText(tr("Choose one running sandbox above to see what it may reach.") if run_shown == ALL
@@ -771,13 +793,19 @@ class AllowedSection(QWidget):
             except (ValueError, RecursionError):
                 shown = {}
             self.rows = allowed_rows(shown)
-            added = len(self.rows)
+            by_name = sum(1 for row in self.rows if row.get("by_name"))
+            added = len(self.rows) - by_name
             self.rows += started_rows(shown)
             self.taint = shown.get("taint") if isinstance(shown.get("taint"), dict) else None
+            self.pause = shown.get("privacy_pause") if isinstance(shown.get("privacy_pause"), dict) else None
             self.summary.setText(tr("{count} destinations allowed during this run", count=added) + (
-                ", " + tr("{count} from its start", count=len(self.rows) - added) if len(self.rows) > added else "") + (
+                ", " + tr("{count} at its start", count=len(self.rows) - added - by_name)
+                if len(self.rows) > added + by_name else "") + (
+                ", " + tr("{count} passed by name", count=by_name) if by_name else "") + (
                 "  " + tr("(the kill switch cuts them now: {mode})", mode=printable(shown["cut"]))
-                if shown.get("cut") else "") + taint_line(self.taint))
+                if shown.get("cut") else "") + taint_line(self.taint) + decide_line(shown.get("decide")) + (
+                "  " + tr("Writes paused by the privacy check until {until}", until=printable(
+                    self.pause.get("until") or "?")) if self.pause else ""))
         # A row's key is its kind and destination: an HTTPS address without names and a network allowed on every
         # port read the same (as may a DNS server), and one key for both selected - and revoked - the two at once.
         fill(self.table, [[printable(r["destination"]), printable(r["names"]), r["kind"],
@@ -803,6 +831,11 @@ class AllowedSection(QWidget):
         if why is None:
             self.untaint.setToolTip(tr("Take back the run's taint (sandbox-ai net untaint): only once you checked "
                                        "the untrusted content that entered it"))
+        why = one or (None if self.pause else tr("Its writes are not paused."))
+        set_enabled(self.resume_writes, why is None, why)
+        if why is None:
+            self.resume_writes.setToolTip(tr("Let it write again now (sandbox-ai net resume-writes): its writes were "
+                                             "paused after repeated refusals by the privacy check"))
 
     def target(self):
         """(host, name) of the run the rows were read of, or None."""
@@ -833,12 +866,25 @@ class AllowedSection(QWidget):
             return
         run = target[1]
         if not ask_first(self, "net-untaint", tr("Untaint {run}", run=printable(run)), self.on_host(tr(
-                "Take back the taint of {run}? Untrusted content entered it; the rules for tainted runs (what it may "
+                "Lift the taint of {run}? Untrusted content entered it; the rules for tainted runs (what it may "
                 "reach, what is asked) no longer hold until such content enters it again. Only when you checked what "
                 "came in.", run=printable(run))), tr("Untaint")):
             return
         self.message.setText(tr("Working…"))
         self.run_command("net", "untaint", run, done=lambda result, error: self.done(result, error))
+
+    def resume_writes_run(self):
+        """`sandbox-ai net resume-writes RUN` (on its host): the pause of its writes lifted - asked first."""
+        target = self.target()
+        if target is None:
+            return
+        run = target[1]
+        if not ask_first(self, "net-resume-writes", tr("Resume the writes of {run}", run=printable(run)), self.on_host(
+                tr("Let {run} write again now? Its writes were paused after repeated refusals by the privacy check; "
+                   "they are checked again at once.", run=printable(run))), tr("Resume writes")):
+            return
+        self.message.setText(tr("Working…"))
+        self.run_command("net", "resume-writes", run, done=lambda result, error: self.done(result, error))
 
     def keep_run(self, every):
         """`sandbox-ai net show RUN --keep` (EVERY: --keep-all) on its host: what the run was given goes into its
@@ -890,14 +936,36 @@ class AllowedSection(QWidget):
         record = self.header.remote.get(run)
         text = tr("The sandbox may no longer reach or use:") + "\n" + "\n".join(
             f"- {printable(r['destination'])}" + (f" ({r['kind']}: {printable(r['names'])})"
-                                                  if r["revoke"][0] in ("--api-key", "--git-token-secret") else "")
+                                                  if r["revoke"][0] in ("--api-key", "--git-token-secret",
+                                                                        "--variable") else "")
             for r in chosen)
+        variables = [r["variable"] for r in chosen if r.get("variable")]
+        if variables:
+            text += "\n" + tr("A variable goes from the new shells only: a shell that has it keeps it until it ends, "
+                              "and the logs go on redacting its value.")
         if record:
             text = tr("On {host}: {text}", host=printable(record["host"]), text=text)
         if not ask_first(self, "net-revoke", tr("Revoke?"), text, tr("Revoke")):
             return
-        options = [token for r in chosen for token in r["revoke"]]
+        options = [token for r in chosen if not r.get("variable") for token in r["revoke"]]
         self.message.setText(tr("Working…"))
+        if variables:  # (a variable is `secrets revoke RUN NAME`: after the rest, each on its own)
+            who = record["name"] if record else run
+            commands = ([("net", "revoke", who, *options)] if options else []) + [
+                ("secrets", "revoke", who, name) for name in variables]
+            call = functools.partial(self.sai.host_run, record["host"]) if record else self.sai.call
+
+            def revoke_all():
+                """Each command, one after the other (in the thread): the first that failed, else the last."""
+                result = (0, "", "")
+                for words in commands:
+                    result = call(*words, timeout=90)
+                    if result[0] != 0:
+                        break
+                return result
+            background(revoke_all, timeout=90 * len(commands), work=True, source=self.revoke,
+                       done=lambda result, error: self.revoked(result, error))
+            return
         if record:
             background(self.sai.host_run, record["host"], "net", "revoke", record["name"], *options, timeout=90,
                        work=True, source=self.revoke, done=lambda result, error: self.revoked(result, error))
@@ -921,6 +989,26 @@ def taint_line(taint):
                      what=printable(source.get("what") or "?"))
 
 
+# The kinds of question the run can decide as a whole (--decide, approvals kinds), in the words of the summary line.
+DECIDED_KINDS = {"young-packages": N_("young packages"), "new-packages": N_("new packages"), "pushes": N_("pushes")}
+
+
+def decide_words(decide):
+    """What the decisions per kind (net show's "decide", run.json's: {kind: allow|deny}) do, in words: "young packages
+    allowed, pushes refused"; "" when none passes or is refused without a question."""
+    if not isinstance(decide, dict):
+        return ""
+    return ", ".join(tr("{kind} allowed", kind=tr(DECIDED_KINDS[kind])) if value == "allow" else
+                     tr("{kind} refused", kind=tr(DECIDED_KINDS[kind]))
+                     for kind, value in decide.items() if kind in DECIDED_KINDS and value in ("allow", "deny"))
+
+
+def decide_line(decide):
+    """What net show says of the run's decisions per kind, for the summary ("" when none)."""
+    words = decide_words(decide)
+    return "  " + tr("Decided without a question: {what}", what=words) if words else ""
+
+
 def row_identity(row):
     """The key of a row of AllowedSection (allowed_rows, started_rows): its kind and its destination (marked for one of
     its start's)."""
@@ -940,9 +1028,17 @@ def allowed_rows(shown):
         else:
             rows.append({"destination": str(entry.get("address")), "names": "", "kind": tr("HTTPS (port 443)"),
                          "revoke": ["--allow", str(entry.get("address"))]})
+    asked = shown.get("from_questions") if isinstance(shown.get("from_questions"), dict) else {}
     for names, addresses in hosts.items():
-        rows.append({"destination": names, "names": ", ".join(addresses), "kind": tr("HTTPS (port 443)"),
-                     "revoke": [token for name in names.split(", ") for token in ("--allow-host", name)]})
+        # A name released from a question's right-click menu (approvals allow ID --name, --domain): said so.
+        domains = [str((asked.get(name) or {}).get("domain")) for name in names.split(", ")
+                   if isinstance(asked.get(name), dict) and asked[name].get("domain")]
+        from_question = any(isinstance(asked.get(name), dict) for name in names.split(", "))
+        rows.append({"destination": names, "names": ", ".join(addresses),
+                     "kind": tr("HTTPS (port 443), released from a question") if from_question else
+                     tr("HTTPS (port 443)"),
+                     "revoke": [token for domain in domains for token in ("--allow-domain", domain)] if domains else
+                     [token for name in names.split(", ") for token in ("--allow-host", name)]})
     for entry in shown.get("tcp") or []:
         address, port = str(entry.get("address")), entry.get("port")
         target = f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
@@ -956,12 +1052,28 @@ def allowed_rows(shown):
     for port in shown.get("host_ports") or []:
         rows.append({"destination": f"127.0.0.1:{port}", "names": "", "kind": tr("a port of this computer"),
                      "revoke": ["--allow-host-port", str(port)]})
+    # Passed by name (address_by_name): an address nobody released, for a released name that proved to be served
+    # there - listed apart, never revoked from here (revoke the name: every connection there proves it again).
+    for entry in shown.get("by_name") or []:
+        if isinstance(entry, dict) and entry.get("address") and isinstance(entry.get("port"), int):
+            address = str(entry["address"])
+            rows.append({"destination": f"[{address}]:{entry['port']}" if ":" in address else
+                         f"{address}:{entry['port']}", "names": ", ".join(str(n) for n in entry.get("names") or []),
+                         "kind": tr("passed by name"), "why": tr("not released by you: its released name proved "
+                                                                 "itself there"), "revoke": None, "by_name": True})
     shared = shown.get("shared_wildcards") if isinstance(shown.get("shared_wildcards"), dict) else {}
+    added = {str(w) for w in shown.get("added_wildcards") or []}  # (added during the run: net revoke takes them)
     for wildcard in shown.get("host_wildcards") or []:
         # Below a shared service (net show's shared_wildcards): marked as the risk you confirmed.
         kind = tr("host wildcard below the shared service {suffix} (anyone can rent a name there)",
                   suffix=str(shared[wildcard])) if wildcard in shared else tr("host wildcard")
-        rows.append({"destination": str(wildcard), "names": "", "kind": kind, "revoke": None})
+        domain = (asked.get(wildcard) or {}).get("domain") if isinstance(asked.get(wildcard), dict) else None
+        if domain:  # from a question's right-click menu: the domain and every name below it, taken back together
+            kind = tr("{domain} and below, released from a question", domain=str(domain)) + (
+                "; " + kind if wildcard in shared else "")
+        rows.append({"destination": str(wildcard), "names": "", "kind": kind,
+                     "revoke": ["--allow-domain", str(domain)] if domain and wildcard in added else
+                     ["--allow-host", str(wildcard)] if wildcard in added else None})
     # What the run was given during the run beside destinations: taken back here too (git-logins revoke, secrets
     # revoke - the reference after "=" is not read by a revoke).
     for login in shown.get("git") or []:
@@ -974,4 +1086,12 @@ def allowed_rows(shown):
         if isinstance(key, dict) and isinstance(key.get("name"), str):
             rows.append({"destination": str(key.get("host") or ""), "names": key["name"],
                          "kind": tr("API key (given during the run)"), "revoke": ["--api-key", key["name"]]})
+    # The secrets given as variables (secrets give --env; net show's "variables": names, never a value): taken back
+    # with `secrets revoke RUN NAME`, not net revoke - "variable" marks the row, "revoke" only that it can be.
+    for variable in shown.get("variables") or []:
+        if isinstance(variable, dict) and isinstance(variable.get("name"), str):
+            rows.append({"destination": variable["name"], "names": str(variable.get("secret") or ""),
+                         "kind": tr("Variable (given during the run)"), "variable": variable["name"],
+                         "why": tr("given with secrets give --env: the agent can read it"),
+                         "holds": tr("until it ends (new shells only)"), "revoke": ["--variable", variable["name"]]})
     return rows

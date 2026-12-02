@@ -1001,8 +1001,8 @@ class Assessor:
         """(advice, argv) of the idle warning for this run's role."""
         held = f"{gib_text(memory)} GiB for {duration_text(seconds)}"
         if self.role == "mcp":
-            return (f"an MCP server waits for calls between them: if no running sandbox uses it any more, sandbox-ai "
-                    f"mcp stop {self.owner or self.name} (it ends it for every sandbox that uses it)"), None
+            return (f"an MCP server waits between calls: if no running sandbox uses it any more, stop it with "
+                    f"sandbox-ai mcp stop {self.owner or self.name} (that ends it for every sandbox that uses it)"), None
         if self.role == "helper":
             return (f"a helper waits for its session's tasks between them: it ends with {self.owner} (sandbox-ai stop "
                     f"{self.owner})"), None

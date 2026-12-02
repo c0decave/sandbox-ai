@@ -32,11 +32,11 @@ def test_results_are_grouped_by_area_with_problems_first(qapp):
     system = groups[0]
     assert [system.child(i).text(0) for i in range(system.childCount())] == \
         ["✘  User namespaces", "✘  Ordinary user", "✔  Python"], "problems first"
-    assert "2 problem(s), 0 warning(s)" in system.text(0) and "all fine" in groups[3].text(0)
-    assert view.summary.text() == "3 problem(s), 2 warning(s): each says how to fix it."
+    assert "problems: 2, warnings: 0" in system.text(0) and "all fine" in groups[3].text(0)
+    assert view.summary.text() == "Problems: 3, warnings: 2. Each says how to fix it."
     assert view.count() == len(RESULTS) and view.rowCount() == len(RESULTS)
     python = system.child(2)
-    assert python.text(2) == "" and python.toolTip(0) == "Fine", "nothing to fix where all is well"
+    assert python.text(2) == "" and python.toolTip(0) == "Passed", "nothing to fix where all is well"
     view.only_problems.setChecked(True)
     assert all(item.text(0)[0] in "✘!" for item in view.items()) and len(view.items()) == 5
     view.deleteLater()
@@ -81,7 +81,7 @@ Agents
                                                            ("warn", "Login claude")]
     assert checks[2]["hint"] == "sandbox-ai login claude (or log in on the host)"
     view.set_text(text)
-    assert view.count() == 3 and "1 problem(s), 1 warning(s)" in view.summary.text()
+    assert view.count() == 3 and "Problems: 1, warnings: 1" in view.summary.text()
     view.set_results([])
     assert view.summary.text() == "The doctor found nothing to check."
     view.deleteLater()

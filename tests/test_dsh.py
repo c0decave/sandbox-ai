@@ -349,6 +349,30 @@ def test_the_session_opener_takes_the_web_ui_only_and_only_a_few_times(tmp_path)
         browser.request_open(tmp_path, "javascript:alert(1)")
 
 
+def test_the_session_opener_takes_only_the_runs_own_web_ui_port():
+    """Every process of the sandbox reaches its browser socket: a page the agent serves on another port of the pod's
+    loopback, with a ?token= of its own, would open in your session browser without a question (as DSH's web UI
+    does). Only the port this run gave DSH's web UI (dsh_web_port) is taken; any other goes the way of every URL."""
+    handed = []
+    opener = dsh.session_opener(handed.append, port=3080)
+    assert opener(URL)["ok"] is True and handed == [URL]
+    assert opener(URL.replace(":3080/", ":3081/")) is None and handed == [URL]
+    assert opener(URL.replace(":3080/", ":30800/")) is None
+
+
+def test_the_launchers_session_opener_names_the_runs_port(monkeypatch):
+    a = s.parse_args(["dsh", "--browser"])
+    a.browser_vnc_dir = Path("/nowhere")
+    monkeypatch.setattr(s, "dsh_session_browser", lambda a: True)
+    monkeypatch.setattr(s, "dsh_web_port", lambda a: 3083)
+    handed = []
+    monkeypatch.setattr(s, "load_browser_module", lambda: argparse.Namespace(
+        request_open=lambda folder, url: handed.append(url)))
+    opener = s.session_browser_opener(a)
+    assert opener(URL) is None and handed == []  # 3080 is not this run's port
+    assert opener(URL.replace(":3080/", ":3083/"))["ok"] is True and len(handed) == 1
+
+
 def test_browser_reply_hands_the_web_ui_to_the_session_browser(tmp_path):
     handed = []
     opener = dsh.session_opener(handed.append)
@@ -463,6 +487,10 @@ def test_the_browser_runtime_opens_the_handed_url(tmp_path, monkeypatch):
             @staticmethod
             def start_gui(cfg):
                 return []
+
+            @staticmethod
+            def prove_display(display):  # (runtime.prove_display: the display's name is the runtime's)
+                return True
 
             @staticmethod
             def stop_process(process):

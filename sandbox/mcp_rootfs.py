@@ -18,6 +18,7 @@ no absolute paths, no "..", no devices, nothing written through a link, no setui
 
 Standard library only (bwrap, and slirp4netns and nft for a server with network, on the host).
 """
+import ctypes
 import contextlib
 import hashlib
 import io
@@ -30,6 +31,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 
 ROOTFS_LIMIT = 2 << 30          # bytes of an archive
 UNPACKED_LIMIT = 6 << 30        # bytes of what it unpacks to
@@ -48,11 +50,61 @@ def rootfs_dir(sha256):
     return store() / sha256
 
 
+# What a download may take altogether (read_https): the socket's timeout is that of each read, so a server that sends a
+# byte every few seconds held a download for as long as it liked. FETCH_FLOOR_SECONDS for any, and FETCH_SECONDS_PER_MIB
+# for each MiB it may be (its declared size, else the limit): 0.5 MiB/s (4 Mbit/s) is the slowest line that finishes.
+FETCH_FLOOR_SECONDS = 120
+FETCH_SECONDS_PER_MIB = 2.0
+
+
+def fetch_seconds(size):
+    """The time a download of SIZE bytes may take."""
+    return FETCH_FLOOR_SECONDS + FETCH_SECONDS_PER_MIB * size / (1 << 20)
+
+
+def https_opener(context=None):
+    """A urllib opener that follows a redirect only to https: a download from an https address never goes on over plain
+    http (what it brings is read as it came - a catalog's signature, an archive's hash, protect only what they cover)."""
+    import urllib.request
+
+    class HttpsOnly(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if not str(newurl).lower().startswith("https://"):
+                raise ValueError(f"{req.full_url[:200]} redirects to {str(newurl)[:200]}, which is not https: not "
+                                 "followed")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+    return urllib.request.build_opener(HttpsOnly, *([urllib.request.HTTPSHandler(context=context)] if context else []))
+
+
+def read_https(url, limit, headers=None, timeout=60, seconds=None, opener=None):
+    """The bytes of URL, at most LIMIT + 1 (more than LIMIT: the caller refuses it), read in pieces under one deadline
+    (SECONDS, else fetch_seconds of its declared size or LIMIT) - TimeoutError when it is over - and closed; a
+    redirect to another scheme than https is refused (https_opener). TIMEOUT: the socket's, for each read."""
+    import urllib.request
+    request = urllib.request.Request(url, headers=headers or {})
+    began, found = time.monotonic(), []
+    with (opener or https_opener()).open(request, timeout=timeout) as response:
+        declared = (getattr(response, "headers", None) or {}).get("Content-Length")
+        if seconds is None:
+            seconds = fetch_seconds(min(int(declared), limit) if str(declared).isdigit() else limit)
+        size = 0
+        while size <= limit:
+            if time.monotonic() - began > seconds:
+                raise TimeoutError(f"{url}: the download was not finished within {seconds:g} s")
+            # (read1: what has come, not the whole piece asked for - read(n) waits for all n bytes, and a server that
+            # sends a byte now and then would hold it past the deadline)
+            piece = getattr(response, "read1", response.read)(min(1 << 16, limit + 1 - size))
+            if not piece:
+                break
+            found.append(piece)
+            size += len(piece)
+    return b"".join(found)
+
+
 def fetch(url, sha256, read=None):
     """The archive at URL (https, or a local file), checked against SHA256; the bytes."""
     if url.startswith("https://"):
-        import urllib.request
-        read = read or (lambda u: urllib.request.urlopen(u, timeout=120).read(ROOTFS_LIMIT + 1))
+        read = read or (lambda u: read_https(u, ROOTFS_LIMIT, timeout=120))
         data = read(url)
     elif url.startswith("/") or url.startswith("file://"):
         path = Path(url[len("file://"):] if url.startswith("file://") else url)
@@ -428,7 +480,7 @@ def run(definition, environ=None):
         egress = egress_module()
         try:
             pins, names = egress.pins_of(config)
-            if config["kind"] == "hosts":
+            if config["kind"] in ("hosts", "targets"):  # (mcp_egress.PINNED)
                 hosts_file = egress.write_hosts(config["hosts_file"], names)
         except (OSError, ValueError, KeyError) as exc:
             return refused(str(exc))
@@ -447,7 +499,7 @@ def run(definition, environ=None):
     os.close(info_w)
     os.close(args)
     os.close(gate_r)
-    slirp = None
+    slirp = watch = None
     try:
         with os.fdopen(info_r, "rb") as stream:
             info_r = None
@@ -466,8 +518,19 @@ def run(definition, environ=None):
         if ready != b"1":  # it ended without a word: the server would run with no network at all
             raise ValueError("slirp4netns did not attach to the server's network namespace (its error above)")
         egress.load_into_sandbox(pid, egress.rules_for(config, SLIRP_RESOLVER, pins=pins), config["kind"])
+        if config.get("log"):
+            # What its rules refuse, logged; what you release while it runs, opened (mcp_egress.Watch): its watch in
+            # the sandbox's namespaces with CAP_NET_ADMIN there, which the server never has.
+            libc = ctypes.CDLL(None, use_errno=True)
+            watch = egress.Watch.started(config, [sys.executable, "-I", str(Path(__file__).resolve().with_name(
+                "vpn_runtime.py")), "egress-watch"], popen=lambda command, **options: subprocess.Popen(
+                    command, preexec_fn=lambda: egress.enter_namespaces(pid, libc), **options))
         os.write(gate_w, b"1")
-        return child.wait()
+        try:
+            return child.wait()
+        finally:
+            if watch is not None:
+                watch.close()
     except (OSError, ValueError, KeyError, RecursionError) as exc:
         child.kill()
         child.wait()

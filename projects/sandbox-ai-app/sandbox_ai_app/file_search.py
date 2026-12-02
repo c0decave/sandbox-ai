@@ -276,7 +276,7 @@ class Search:
     # -- what is said --
 
     def progress(self):
-        return tr("{folders} folder(s), {entries} entries looked at, {count} found", folders=self.folders,
+        return tr("folders: {folders}, entries looked at: {entries}, found: {count}", folders=self.folders,
                   entries=self.entries, count=len(self.hits))
 
     def summary(self):

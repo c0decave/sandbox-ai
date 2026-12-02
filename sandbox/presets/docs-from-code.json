@@ -14,7 +14,10 @@
   "agents": [
     "claude"
   ],
-  "options": [],
+  "options": [
+    "--mcp",
+    "{markitdown}"
+  ],
   "values": {
     "coder": {
       "label": "The session whose code to document",
@@ -26,6 +29,12 @@
       "label": "The folder of its workspace to read",
       "default": ".",
       "hint": "relative to that session's workspace: src, or . for all of it (.git is never reached)"
+    },
+    "markitdown": {
+      "label": "MCP server markitdown for documents (PDF, DOCX, XLSX, PPTX, EPUB) as Markdown (its name; empty: none)",
+      "kind": "text",
+      "optional": true,
+      "hint": "once: sandbox-ai mcp add mcp:markitdown --mount /work=DOCUMENTS:ro"
     }
   },
   "bridge": {

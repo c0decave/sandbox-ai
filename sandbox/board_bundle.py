@@ -88,7 +88,7 @@ LOGIN_OPTIONS = ("--copy-auth", "--auth-file", "--auth-from-session", "--import-
 # never in an imported start.
 INTERNAL_OPTIONS = ("--config", "--no-config", "--session", "--dry-run", "--tmux-socket-dir", "--pod-name",
                     "--mcp-socket-dir", "--mcp-approvals-dir", "--helper-of", "--start-id", "--name", "--vpn-lent-by",
-                    "--preset-value", "--probe")
+                    "--team-member", "--preset-value", "--probe")
 # Options whose value is a host folder or file (the launcher's PATH_OPTIONS, without the logins and the rulesets).
 FOLDER_OPTIONS = ("--workspace", "--mount", "--copy", "--state-dir", "--log-dir", "--gui-vnc", "--runtime", "--kit-dir",
                   "--privacy-rules", "--mcp-mount", "--workspace-name")
@@ -1608,7 +1608,7 @@ def renamed_value(name, value, names):
     """VALUE of option NAME with the parts renamed at the import (--rename)."""
     if name == "--mcp":
         return names["mcp"].get(value, value)
-    if name in ("--mcp-limits", "--mcp-env", "--mcp-mount"):
+    if name in ("--mcp-limits", "--mcp-env", "--mcp-mount", "--mcp-service"):
         server, colon, rest = value.partition(":")
         return f"{names['mcp'].get(server, server)}{colon}{rest}"
     if name == "--llm":
@@ -2266,8 +2266,9 @@ def show_main(a, out=print):
     status = 0
     if a.check:
         check = [document["agent"], "--dry-run", "--no-config", *document["options"]]
-        done = subprocess.run([sys.executable, "-I", str(HERE / "main.py"), *check], capture_output=True, text=True,
-                              stdin=subprocess.DEVNULL, timeout=600)
+        stub = HERE / "launcher" / "main.py"  # (runs main.py from its cached bytecode; a copy without it: main.py)
+        done = subprocess.run([sys.executable, "-I", str(stub if stub.is_file() else HERE / "main.py"), *check],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=600)
         status = done.returncode
         result["check"] = {"status": status, "said": [printable(line) for line in
                                                       (done.stderr or done.stdout).strip().splitlines()[-20:]]}

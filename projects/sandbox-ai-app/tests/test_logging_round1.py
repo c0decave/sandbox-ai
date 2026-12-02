@@ -272,13 +272,14 @@ def test_a_start_refused_for_a_missing_image_logs_which_image_and_why(board_page
     monkeypatch.setenv("SANDBOX_AI_NO_AUTO_BUILD", "1")
     page = board_page.show_board("qwen")
     assert page.errors(), "the launcher refuses: the image is not built"
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", False)  # the start's offer to build the image (what it lacks): No
     assert page.start() is False and board_page.started == []
     text = text_of(logged)
     assert "INFO board: Start: the board of" in text and "with qwen on local" in text, text
-    assert "the start waits for the launcher's check again" in text
     assert "the launcher refuses the board's options:" in text and "localhost/qwen-sandbox:latest" in text
     refusal = [m for lv, _, m in logged if m.startswith("warning shown: Not started")]
-    assert refusal and "qwen-sandbox" in refusal[-1] and "sandbox-ai build qwen" in refusal[-1], text
+    assert refusal and "image of qwen: not built" in refusal[-1] and "sandbox-ai build" in refusal[-1], text
+    assert "what the start lacks" in text.lower() and "the image of qwen is not built" in text, "the offer is logged"
 
 
 # -- state changes, terminals, connections --

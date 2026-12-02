@@ -153,7 +153,21 @@ def make_logs(directory, run=RUN, session=None, safeguards=True, ended=True):
         {"time": "2026-11-11T10:16:00Z", "server": "fetch", "event": "call", "tool": "get", "arguments": "{}"},
         {"time": "2026-11-11T10:16:30Z", "server": "fetch", "event": "call", "tool": "post", "arguments": "{}",
          "decision": "ask", "rule": "ask-post", "ruleset": "rules",
-         "approval": {"decision": "deny", "scope": "once", "reason": "answered"}, "reason": "not approved"}])
+         "approval": {"decision": "deny", "scope": "once", "reason": "answered"}, "reason": "not approved"},
+        # what the server asked of the agent's side (MCP 2026): asked and allowed, refused, let through as remembered;
+        # the server's own end's "pass" of the same request is not counted
+        {"time": "2026-11-11T10:16:40Z", "server": "fetch", "event": "server-request", "method": "elicitation/create",
+         "tool": "elicitation/create", "decision": "pass"},
+        {"time": "2026-11-11T10:16:41Z", "server": "fetch", "event": "server-request", "method": "elicitation/create",
+         "tool": "elicitation/create", "decision": "ask", "rule": "(server request)", "ruleset": "sandbox-ai",
+         "approval": {"decision": "allow", "scope": "always", "reason": "answered"}},
+        {"time": "2026-11-11T10:16:42Z", "server": "fetch", "event": "server-request", "method": "sampling/createMessage",
+         "tool": "sampling/createMessage", "decision": "deny", "rule": "no-sampling", "ruleset": "rules",
+         "reason": "denied"},
+        {"time": "2026-11-11T10:16:43Z", "server": "fetch", "event": "server-request", "method": "elicitation/create",
+         "tool": "elicitation/create", "decision": "allow", "rule": "(remembered)", "ruleset": "approved.json"},
+        {"time": "2026-11-11T10:16:44Z", "server": "fetch", "event": "dropped", "bytes": 200001,
+         "why": "not one JSON message the relay can read", "pending": [3], "answered": 3}])
     jsonl(directory / "devices.jsonl", [
         {"time": "2026-11-11T10:17:00Z", "run": run, "event": "refuse", "value": "/dev/ttyUSB0",
          "reason": "not a character device"}])
@@ -223,6 +237,11 @@ def test_every_kind_of_event_is_gathered_for_its_run_only(tmp_path):
     approvals = data["approvals"]
     assert (approvals["asked"], approvals["allowed"], approvals["denied"], approvals["automatic"]) == (3, 2, 1, 1)
     assert data["mcp"]["fetch"]["calls"] == 2 and data["mcp"]["fetch"]["refused"] == 1
+    asked_of_agent = data["mcp_requests"]["fetch"]
+    assert (asked_of_agent["requests"], asked_of_agent["asked"], asked_of_agent["refused"],
+            asked_of_agent["remembered"]) == (3, 1, 1, 1)
+    assert asked_of_agent["kinds"] == {"elicitation/create": 2, "sampling/createMessage": 1}
+    assert data["mcp_dropped"] == {"fetch": 1}
     assert data["pushes"]["checked"] == 1 and data["pushes"]["refused"] == 1
     assert data["models"] == {"claude-x": 1} and data["tokens"]["output_tokens"] == 20
     assert data["processes"] == 1 and data["files"] == {"write": 1}
@@ -300,6 +319,9 @@ def test_markdown_has_a_toc_and_every_link_resolves(report_data):
     for finding in report_data["findings"]:
         assert f"[{finding['id']}](#" in text
     assert "sandbox-ai " + report_data["version"] in text and "Generated " in text
+    # what MCP servers asked of the agent's side, with what the project allowed always
+    assert "What MCP servers asked of the agent's side" in text and "Allowed always (remembered)" in text
+    assert "MCP server lines not passed on (could not be read)" in text and "fetch 1" in text
 
 
 def test_markdown_code_never_breaks_a_table_or_a_line():

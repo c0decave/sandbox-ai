@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 
 from shiboken6 import isValid
 
+from . import l10n
 from . import file_search, files
 from .files import printable, printable_text
 from .i18n import N_, tr
@@ -55,7 +56,7 @@ class SearchDialog(QDialog):
         self.setMinimumWidth(560)
         layout = QVBoxLayout(self)
         self.where = plain_label(selectable=True)
-        self.where.setAccessibleName(tr("Searched below"))
+        self.where.setAccessibleName(tr("The folder searched"))
         layout.addWidget(self.where)
         form = QFormLayout()
         self.names = QLineEdit()
@@ -79,7 +80,7 @@ class SearchDialog(QDialog):
         form.addRow("", self.case)
         layout.addLayout(form)
         row = QHBoxLayout()
-        self.go_button = button(tr("Search"), tr("Search below the folder (Enter)"), self.begin)
+        self.go_button = button(tr("Search"), tr("Search the folder and its subfolders (Enter)"), self.begin)
         self.stop_button = button(tr("Stop"), tr("Stop the search: what was found until then stays listed"),
                                   self.stop)
         self.stop_button.setEnabled(False)
@@ -103,11 +104,13 @@ class SearchDialog(QDialog):
         self.table.installEventFilter(self)  # Enter: Show in folder
         layout.addWidget(self.table, 1)
         self.actions = {
-            "open": button(tr("Open"), tr("A file in the editor, a folder in the pane (as the pane opens it)"),
+            "open": button(tr("Open"), tr("Open a file in the editor, a folder in the pane (as the pane opens it)"),
                            lambda: self.open_hit()),
-            "show": button(tr("Show in folder"), tr("Its folder in the pane, the entry selected (double click, Enter)"),
+            "show": button(tr("Show in folder"), tr("Show its folder in the pane, with the entry selected (double "
+                                                    "click, Enter)"),
                            lambda: self.show_in_folder()),
-            "path": button(tr("Copy path"), tr("The full paths of the selected entries, one a line"),
+            "path": button(tr("Copy path"), tr("Copy the full paths of the selected entries to the clipboard, one per "
+                                               "line"),
                            lambda: self.copy_paths()),
             "copy": button(tr("Copy to the other pane"), tr("Copy the selected entries into the other pane's folder"),
                            lambda: self.copy_to_other()),
@@ -126,7 +129,10 @@ class SearchDialog(QDialog):
         self.summary = plain_label(selectable=True)
         self.summary.setAccessibleName(tr("How the search ended"))
         layout.addWidget(self.summary)
-        self.not_searched_button = button(tr("Not searched…"), tr("Every folder and file that was not searched, and "
+        self.not_searched_button = button(tr("Not searched…"), tr("List every "
+                                                                  "folder and file "
+                                                                  "that was not "
+                                                                  "searched, and "
                                                                   "why"), lambda: self.show_not_searched())
         self.not_searched_button.hide()
         closing = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
@@ -160,9 +166,9 @@ class SearchDialog(QDialog):
             self.where_text = self.root.display(self.start)
         else:
             self.where_text = self.base
-        self.where.setText(tr("Below {path} ({place})", path=printable(self.where_text), place=printable(place))
-                           if place else tr("Below {path}", path=printable(self.where_text)))
-        self.setWindowTitle(tr("Search below {name}", name=printable(self.where_text.rstrip("/").rsplit("/", 1)[-1]
+        self.where.setText(tr("In {path} and its subfolders ({place})", path=printable(self.where_text), place=printable(place))
+                           if place else tr("In {path} and its subfolders", path=printable(self.where_text)))
+        self.setWindowTitle(tr("Search {name} and its subfolders", name=printable(self.where_text.rstrip("/").rsplit("/", 1)[-1]
                                                                      or self.where_text)))
 
     @property
@@ -262,7 +268,7 @@ class SearchDialog(QDialog):
             return
         took = search.ended_after or 0
         self.state.setText(tr("{count} found in {seconds} s ({progress}).", count=len(search.hits),
-                              seconds=f"{took:.1f}", progress=search.progress()))
+                              seconds=l10n.decimal(took, 1), progress=search.progress()))
         self.summary.setText("\n".join(search.summary()))
         self.not_searched_button.setVisible(bool(search.not_searched()))
 
@@ -303,9 +309,13 @@ class SearchDialog(QDialog):
         if pane.quick.text() and not pane.quick_matches(name):
             pane.quick.clear()  # (the quick filter would hide it)
 
+        def say(text):
+            if isValid(self):  # (the window closed while the folder was listed: its widgets are gone)
+                self.state.setText(text)
+
         def listed(ok):
             if not ok:
-                self.state.setText(tr("{path} could not be listed.", path=printable(self.full_path(hit))))
+                say(tr("{path} could not be listed.", path=printable(self.full_path(hit))))
                 return
             if pane.quick.text() and not pane.quick_matches(name):
                 pane.quick.clear()
@@ -314,8 +324,8 @@ class SearchDialog(QDialog):
             self.page.activate(pane)
             entry = pane.by_name.get(name)
             if entry is None:
-                self.state.setText(tr("{path} is no longer there.", path=printable(self.full_path(hit))))
-            elif then is not None:
+                say(tr("{path} is no longer there.", path=printable(self.full_path(hit))))
+            elif then is not None and isValid(self):  # (a closed window opens nothing: Open was its button)
                 then(entry)
         pane.go(folder, then=listed)
         return True
@@ -385,7 +395,10 @@ class SearchDialog(QDialog):
         """Delete the selected entries - asked first, with their full paths (the pane's question) - as the page's job;
         their rows go once they are gone."""
         from .files_page import Chosen, delete_question, full_paths
-        chosen = self.chosen()
+        # (a folder and what is found in it, both chosen: the folder goes with everything in it - the file named after it
+        # was reported as failed, "No such file or directory", although it was gone as asked)
+        folders = tuple(f"{hit.relative}/" for hit in self.chosen() if hit.kind == "dir")
+        chosen = [hit for hit in self.chosen() if not hit.relative.startswith(folders)]
         if not chosen or not self.same_place():
             return False
         if self.page.task.running:

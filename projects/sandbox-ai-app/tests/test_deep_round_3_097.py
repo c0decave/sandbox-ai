@@ -19,7 +19,7 @@ def test_bridge_ended_by_a_killed_broker_or_a_silent_connection_is_said_in_germa
     went silent stayed English in a German app (bridge list's reason, the activity's "ended" event)."""
     i18n.set_language("de")
     assert BR.reason_text("its broker had ended without closing it (killed, or the machine restarted)") == \
-        "ihr Vermittler hatte geendet, ohne sie zu schließen (beendet, oder der Rechner wurde neu gestartet)"
+        "ihr Vermittler hatte geendet, ohne sie zu schließen (beendet oder der Rechner wurde neu gestartet)"
     assert BR.reason_text("its broker is gone without closing it: sandbox-ai bridge revoke 0123abcd closes what it "
                           "left") == "ihr Vermittler ist weg, ohne sie zu schließen: sandbox-ai bridge revoke " \
                                      "0123abcd schließt, was er hinterlassen hat"

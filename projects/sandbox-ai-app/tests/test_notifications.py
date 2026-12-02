@@ -84,7 +84,7 @@ def test_title_and_text_are_escaped_and_shortened(qapp, notifier):
         assert label.isReadOnly()
 
 
-def test_toasts_stack_in_the_corner_newest_at_the_bottom(qapp, notifier):
+def test_toasts_stack_in_the_corner_and_a_shown_one_never_moves(qapp, notifier):
     from PySide6.QtGui import QGuiApplication
     area = QGuiApplication.primaryScreen().availableGeometry()
     first = notifier.show("info", "one", "first", seconds=60)
@@ -92,14 +92,21 @@ def test_toasts_stack_in_the_corner_newest_at_the_bottom(qapp, notifier):
     third = notifier.show("error", "three", "third", seconds=60)
     qapp.processEvents()
     assert all(t.isVisible() for t in (first, second, third))
-    assert third.geometry().bottom() == area.bottom() - N.MARGIN, "the newest is in the corner"
+    # The first in the corner, each newer one above those shown - none of them moved (user 2026-11-28: a toast that
+    # moved when another came or went was under the mouse about to answer it).
+    assert first.geometry().bottom() == area.bottom() - N.MARGIN, "the first is in the corner"
     assert all(t.geometry().right() == area.right() - N.MARGIN for t in (first, second, third))
-    assert first.geometry().bottom() < second.geometry().top() and second.geometry().bottom() < third.geometry().top()
+    assert third.geometry().bottom() < second.geometry().top() and second.geometry().bottom() < first.geometry().top()
     assert not first.geometry().intersects(second.geometry()) and not second.geometry().intersects(third.geometry())
-    # A closed one leaves no gap: the others move down.
-    third.close()
+    # A closed one leaves its place free: the others stay, the next one takes the lowest free place.
+    kept = second.geometry(), third.geometry()
+    first.close()
     qapp.processEvents()
-    assert notifier.toasts == [first, second] and second.geometry().bottom() == area.bottom() - N.MARGIN
+    assert notifier.toasts == [second, third] and (second.geometry(), third.geometry()) == kept
+    fourth = notifier.show("info", "four", "fourth", seconds=60)
+    qapp.processEvents()
+    assert fourth.geometry().bottom() == area.bottom() - N.MARGIN and (second.geometry(), third.geometry()) == kept
+    fourth.close()
     # No more than MAX_SHOWN at a time: the oldest goes.
     more = [notifier.show("info", f"n{i}", "", seconds=60) for i in range(N.MAX_SHOWN)]
     qapp.processEvents()

@@ -3,11 +3,11 @@
   "version": 1,
   "id": "rust",
   "title": "Rust",
-  "description": "Rust projects: the Rust toolchain (rustc, cargo, clippy) mounted in; crates.io, rustup's downloads and GitHub open, everything else closed.",
+  "description": "Rust projects: the Rust toolchain (rustc, cargo, clippy) mounted in; crates.io, rustup's downloads and GitHub open, everything else closed. Pushes and what the agent publishes through an API are checked against your privacy rules.",
   "translations": {
     "de": {
       "title": "Rust",
-      "description": "Rust-Projekte: die Rust-Toolchain (rustc, cargo, clippy) eingehängt; crates.io, die Downloads von rustup und GitHub offen, alles andere zu."
+      "description": "Rust-Projekte: die Rust-Toolchain (rustc, cargo, clippy) eingehängt; crates.io, die Downloads von rustup und GitHub offen, alles andere zu. Pushes und was der Agent über eine API veröffentlicht, werden mit Ihren Datenschutzregeln geprüft."
     }
   },
   "category": "development",

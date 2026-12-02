@@ -24,13 +24,31 @@ from pathlib import Path
 import re
 import sys
 
+
+def _lazy_regex():
+    """LazyRegex (lazyre.py: a pattern compiled at its first use, not at import), the one copy of this process."""
+    import sys
+    loaded = sys.modules.get("sandbox_ai_lazyre")
+    if loaded is None:
+        import importlib.util
+        import os
+        spec = importlib.util.spec_from_file_location(
+            "sandbox_ai_lazyre", os.path.join(os.path.dirname(os.path.realpath(__file__)), "lazyre.py"))
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_lazyre", loaded)
+    return loaded.LazyRegex
+
+
+LazyRegex = _lazy_regex()
+
 HERE = Path(__file__).resolve().parent
 TABLE = HERE / "cloud_models.json"
 VERSION = 1
 LIMIT = 4 << 20
 MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}")  # the launcher's MODEL_NAME
-LEVEL = re.compile(r"[a-z]{1,16}")
-DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+LEVEL = LazyRegex(r"[a-z]{1,16}")
+DATE = LazyRegex(r"\d{4}-\d{2}-\d{2}")
 MODEL_KEYS = {"id", "name", "provider", "efforts", "default_effort", "context", "source", "checked", "alias_of"}
 AGENT_KEYS = {"name", "effort_option", "efforts", "effort_note", "note", "models"}
 _LOADED = {}

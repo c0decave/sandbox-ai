@@ -3,11 +3,11 @@
   "version": 1,
   "id": "axross-mcp-server",
   "title": "axross files",
-  "description": "An agent with axross's file tools as the MCP server axross: list, read, search, grep and hash a folder of yours and, with remote_open, the SFTP connections you saved in axross. Read-only unless you switch writing on; every write, delete, rename, copy and upload is asked first. Local disk only until you give the server the host of a connection.",
+  "description": "An agent with axross's file tools as the MCP server axross: list, read, search, grep and hash a folder of yours and, with remote_open, the SFTP connections you saved in axross. Read-only unless you switch writing on; every write, delete, rename, copy and upload is asked first. Local disk only until you give the server the host of a connection. Pushes and what the agent publishes through an API are checked against your privacy rules.",
   "translations": {
     "de": {
       "title": "axross-Dateien",
-      "description": "Ein Agent mit den Datei-Werkzeugen von axross als MCP-Server axross: einen Ordner von Ihnen auflisten, lesen, durchsuchen, greppen und Prüfsummen bilden, und mit remote_open die SFTP-Verbindungen, die Sie in axross gespeichert haben. Nur lesend, bis Sie das Schreiben einschalten; jedes Schreiben, Löschen, Umbenennen, Kopieren und Hochladen wird vorher gefragt. Nur die lokale Platte, bis Sie dem Server den Host einer Verbindung geben."
+      "description": "Ein Agent mit den Datei-Werkzeugen von axross als MCP-Server axross: einen Ordner von Ihnen auflisten, lesen, durchsuchen, greppen und Prüfsummen bilden, und mit remote_open die SFTP-Verbindungen, die Sie in axross gespeichert haben. Nur lesend, bis Sie das Schreiben einschalten; jedes Schreiben, Löschen, Umbenennen, Kopieren und Hochladen wird vorher gefragt. Nur die lokale Platte, bis Sie dem Server den Host einer Verbindung geben. Pushes und was der Agent über eine API veröffentlicht, werden mit Ihren Datenschutzregeln geprüft."
     }
   },
   "category": "development",
@@ -35,7 +35,10 @@
   "values": {
     "files": {
       "label": "The folder the file tools work on (the server's /work; the agent sees it read-only at /mnt/files)",
-      "kind": "folder"
+      "kind": "folder",
+      "default": "~/sandbox-ai/axross-mcp-server/files",
+      "create": true,
+      "hint": "put the files the file tools work on there; made (empty) when it is not there. Another folder of this computer: its path here, not a path inside the sandbox"
     },
     "files_mode": {
       "label": "How the server may use that folder: ro (only read) or rw (write too, with write=1)",

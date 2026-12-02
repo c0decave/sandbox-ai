@@ -49,6 +49,7 @@ import time
 LEVEL = 6                      # gzip's level for transcripts (see above)
 SUFFIX = ".gz"
 CHUNK = 1 << 20
+COUNT_LIMIT = 1 << 32                 # bytes of a compacted transcript counted past what was read (its size 'at least')
 MARK = "transcripts.compacted.json"   # in the start directory: what was compacted
 MARK_LIMIT = 5000                     # entries kept in it (the newest)
 HISTORY = "storage-history.json"      # in the state directory: each start's size per check
@@ -180,7 +181,14 @@ def read_fd(fd, info, limit, name):
         with gzip.GzipFile(fileobj=raw, mode="rb") as unpacked:
             data = unpacked.read(limit)
             if size is None or size < len(data):
-                size = len(data) + sum(len(chunk) for chunk in iter(lambda: unpacked.read(CHUNK), b""))
+                # (the trailer is the size of the last 4 GiB, or lies - the agent wrote the file: a bomb whose trailer
+                # said none was counted without end; past COUNT_LIMIT the size is 'at least' that)
+                size, counted = len(data), 0
+                for chunk in iter(lambda: unpacked.read(CHUNK), b""):
+                    counted += len(chunk)
+                    if counted >= COUNT_LIMIT:
+                        break
+                size += counted
     except (OSError, EOFError, ValueError) as exc:
         raise OSError(f"{name}: the compacted transcript cannot be read ({exc})") from None
     finally:
@@ -270,7 +278,7 @@ def compact_file(path, level=LEVEL, written=None):
     that appends meanwhile)."""
     path = Path(path)
     target = path.with_name(path.name + SUFFIX)
-    temp = path.with_name(f".{path.name}{SUFFIX}.{os.getpid()}.tmp")
+    temp = path.with_name(f".{path.name}{SUFFIX}.{os.getpid()}-{os.urandom(4).hex()}.tmp")
     if os.path.lexists(target):
         raise CompactError(f"{target.name} is there already")
     try:
@@ -344,7 +352,7 @@ def expand_file(path):
     place, then the compacted one removed. The path of the plain one. CompactError: nothing changed."""
     path = Path(path)
     target = path.with_name(plain_name(path.name))
-    temp = path.with_name(f".{target.name}.{os.getpid()}.tmp")
+    temp = path.with_name(f".{target.name}.{os.getpid()}-{os.urandom(4).hex()}.tmp")
     if not compacted(path.name) or os.path.lexists(target):
         raise CompactError(f"{target.name} is there already" if os.path.lexists(target) else "not compacted")
     try:

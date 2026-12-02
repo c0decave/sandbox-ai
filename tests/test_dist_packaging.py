@@ -111,6 +111,26 @@ def test_the_build_scripts_download_only_through_the_checked_fetch():
     assert "--runtime-file" in BUILD_SCRIPTS[0].read_text()  # never appimagetool's own download of "continuous"
 
 
+@pytest.mark.parametrize("script", BUILD_SCRIPTS[:2], ids=lambda p: p.name)
+def test_the_packages_keep_qts_own_translations(script):
+    """Qt's own words in the app's languages (qtbase_de/pl/fi.qm: its dialogs' buttons, a field's menu - loaded by
+    sandbox_ai_app.main.qt_translations) stay in the AppImage and the macOS app: the build removes only the
+    translations of Qt's developer tools. They come with PySide6-Essentials (the packages' requirements, and the PyPI
+    packages' dependency), and the package check (e2e_package.sh) reads them from the app's self-test."""
+    text = script.read_text()
+    removed = re.findall(r'"\$ps/Qt/translations"/\{([^}]*)\}_\*', text)
+    assert removed, "the prune of the translations is where this test reads it"
+    names = {name.strip() for group in removed for name in group.split(",")}
+    assert names == {"assistant", "designer", "linguist", "qt_help", "qtdeclarative"}, names
+    assert not re.search(r'Qt/translations"?/?(\*|qtbase|qt_[a-z]{2}\b)', text), "never Qt's own"
+    requirements = (ROOT / "packaging" / "requirements-app.txt").read_text()
+    assert re.search(r"(?mi)^pyside6[-_]essentials==", requirements)
+    check = (ROOT / "scripts" / "e2e_package.sh").read_text()
+    assert "Qt's words in: de pl fi)" in check
+    pyproject = (ROOT / "pyproject.toml").read_text() + (ROOT / "projects" / "sandbox-ai-app" / "pyproject.toml").read_text()
+    assert "PySide6-Essentials" in pyproject
+
+
 @pytest.mark.parametrize("script", BUILD_SCRIPTS, ids=lambda p: p.name)
 def test_the_build_scripts_parse(script):
     assert os.access(script, os.X_OK)

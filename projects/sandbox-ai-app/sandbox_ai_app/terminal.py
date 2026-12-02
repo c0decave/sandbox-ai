@@ -22,13 +22,13 @@ import sys
 import weakref
 
 from PySide6.QtCore import QCoreApplication, QEvent, QTimer, QUrl, Qt, Signal
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSplitter, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 
 from . import applog
-from . import browser_tabs, chromium, terminal_text, theme, vnc_view
+from . import browser_tabs, button_icons, chromium, terminal_text, theme, vnc_view
 from .backend import setting as backend_setting
 from .files import printable, printable_text
 from .i18n import N_, tr
@@ -39,6 +39,7 @@ from .widgets import (
 )
 
 WEB = Path(__file__).resolve().with_name("web")
+WHY_AFTER_MS = 4000  # after a start's tab ended, why it ended is asked this much later (TerminalsPage.ask_why)
 QWIDGETSIZE_MAX = (1 << 24) - 1  # Qt's "no maximum" of a widget's size
 TABS_MIN_HEIGHT = 160  # px: the terminal tabs' least height
 # The vendoring script next to the package (a checkout or sandbox-ai's installation; not in a wheel).
@@ -59,6 +60,8 @@ REOPEN_RETRY = 5
 REOPEN_PATIENCE = 180
 # The tab of a session (a start in tmux, an attach) whose command ended normally (exit status 0: detached, the session
 # ended) closes by itself after this moment - the human sees it end; one that failed stays, marked, until closed.
+QUIET_MS = 1000  # ms of no output after which the screen of a start's tab is read for a question (TerminalView.quiet)
+ASKS_MARK = " (?)"  # after the title of a tab whose program waits for the human (TerminalsPage.set_asks)
 AUTO_CLOSE_MS = 3000
 # The tab of a one-shot helper the app runs itself (closes_when_done: `sandbox-ai login AGENT`, its --logout; here or
 # on a host) that ended well closes by itself after this many seconds, counted down above its terminal with "Keep it
@@ -124,7 +127,7 @@ def available(web=WEB):
         return False, tr("QtWebEngine is not installed ({error})", error=MISSING)
     missing = [name for name in VENDOR_FILES if not (Path(web) / "vendor" / name).is_file()]
     if missing:
-        return False, tr("xterm.js is not vendored ({files}); run scripts/vendor_xterm.py", files=", ".join(missing))
+        return False, tr("xterm.js is missing ({files}): scripts/vendor_xterm.py downloads it", files=", ".join(missing))
     return True, ""
 
 
@@ -250,6 +253,12 @@ def closes_when_done(argv):
         terminal_text.login_agent([word for word in argv if word not in LOGOUT_WORDS]) is not None
 
 
+def _disconnect(signal, slot):
+    """SLOT off SIGNAL; nothing when it was not (or no longer) connected."""
+    with contextlib.suppress(RuntimeError, TypeError):
+        signal.disconnect(slot)
+
+
 def start_of_argv(argv):
     """The agent a terminal of ARGV starts (`sandbox-ai AGENT ...` here, or on a host over SSH), else None."""
     argv = [str(arg) for arg in argv]
@@ -276,6 +285,9 @@ class TerminalView(QWidget):
     program's OSC 52, a sign-in link), and, for `sandbox-ai login AGENT`, what watches the login for its sign-in
     link and one-time code (terminal_text.LoginWatch) and opens the login browser (login_browser.py)."""
     exited = Signal(int)
+    attention = Signal(str)  # its program rang the bell or sent a notification ("bell"), or the screen asks ("screen")
+    typed = Signal()  # the human typed in it
+    quiet = Signal()  # its output has been quiet for QUIET_MS (while watch_screen)
 
     def __init__(self, argv, web=WEB, cwd=None, parent=None, env=None):
         super().__init__(parent)
@@ -294,6 +306,16 @@ class TerminalView(QWidget):
         self.bridge = PtyBridge(self.argv, cwd=cwd, env=env, theme=theme.terminal_theme(),
                                 exit_text=tr("[sandbox-ai: exit status {status}; close the tab with ×]"), parent=self)
         self.bridge.exited.connect(self.exited)
+        # The tab asks (TerminalsPage.asks): its program rang the bell, or - an agent without a bell - the screen shows
+        # its question once the output is quiet (watch_screen, set by the page for the tab of a start).
+        self.asks, self.watch_screen, self.asks_tip = False, False, None
+        self.bridge.attention.connect(lambda: self.attention.emit("bell"))
+        self.bridge.typed.connect(self.typed)
+        self.quiet_timer = QTimer(self)
+        self.quiet_timer.setSingleShot(True)
+        self.quiet_timer.setInterval(QUIET_MS)
+        self.quiet_timer.timeout.connect(self.quiet)
+        self.bridge.output.connect(self.output_seen)
         self.bar = TerminalBar(self)
         layout.addWidget(self.bar)
         self.helper = TerminalHelper(self, self)
@@ -332,6 +354,16 @@ class TerminalView(QWidget):
         self.page.renderProcessTerminated.connect(self.page_ended)
         self.page.load(page_url)
         _views.add(self)
+
+    def output_seen(self, _encoded):
+        if self.watch_screen:
+            self.quiet_timer.start()  # (again: the screen is read once the output stops for a moment)
+
+    def read_screen(self, callback):
+        """CALLBACK(text): the last rows of the screen, as the page shows them (it is not called when the page is not
+        loaded)."""
+        self.run_js(f"window.sandboxTerminal ? window.sandboxTerminal.tail({terminal_text.SCREEN_ROWS}) : ''",
+                    lambda text: callback(text if isinstance(text, str) else ""))
 
     def page_ended(self, status, code):
         from . import applog
@@ -657,8 +689,9 @@ class TerminalView(QWidget):
                    "computer, which would reach it past the VPN. Copy the link and open it in a browser behind it.",
                    name=profile)
         opened = False if refused else bool(system_browser(url))
+        # (where the terminal is: a host by name, True for one over ssh whose name is not known, None for this computer)
         where = self.start_host if self.start_host not in (None, LOCAL) else (
-            tr("another host") if self.argv and os.path.basename(str(self.argv[0])) == "ssh" else None)
+            True if self.argv and os.path.basename(str(self.argv[0])) == "ssh" else None)
         window = self.window()
         shown = device_window.show(self, url, code, agent, where, opened, refused,
                                    parent=window if window is not self else None)
@@ -913,6 +946,10 @@ def attach_key(argv):
 
 
 AGENT_NAMES = ("claude", "codex", "opencode", "opencode2", "hermes", "dsh", "qwen", "goose", "openhands", "nanobot", "letta", "pi")
+# Their names on a tab (an agent's own terminal beside its start's: "web: Codex"), as sandbox-ai names them.
+AGENT_TITLES = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "opencode2": "OpenCode 2",
+                "hermes": "Hermes Agent", "dsh": "DeepSeek Harness", "qwen": "Qwen Code", "goose": "Goose",
+                "openhands": "OpenHands", "nanobot": "nanobot", "letta": "Letta Code", "pi": "Pi"}
 
 
 # hosts.neutral_command (sandbox-ai 0.1.228 on): the line ssh hands the login shell is /bin/sh -c '...' with the POSIX
@@ -967,6 +1004,54 @@ def attached_name(words):
     return None
 
 
+def attached_agent(words):
+    """(NAME, AGENT) of `sandbox-ai attach --agent AGENT -- NAME` (WORDS: the terminal of an agent beside the start's
+    own, each in a tmux session of its own in the sandbox, 0.2.53), else None."""
+    words = [str(w) for w in words or []]
+    if len(words) == 6 and words[1:3] == ["attach", "--agent"] and words[3] in AGENT_NAMES and words[4] == "--":
+        return words[5], words[3]
+    return None
+
+
+def agent_tab_key(argv):
+    """What a terminal's command line stands for when it attaches to an agent beside a start's own (one tab per
+    agent): ("here", NAME, AGENT) for `sandbox-ai attach --agent AGENT -- NAME` on this machine, ("ssh", argv) over
+    SSH; None for every other command (a start's own terminal is attach_key's)."""
+    argv = [str(arg) for arg in argv]
+    if len(argv) >= 6 and os.path.basename(argv[0]) != "ssh":
+        found = attached_agent([argv[-6], *argv[-5:]])
+        base = argv[:-5]
+        if found and base and (base[-1].endswith("main.py") or os.path.basename(base[-1]) == "sandbox-ai"):
+            return ("here", *found)
+    if len(argv) >= 2 and os.path.basename(argv[0]) == "ssh" and attached_agent(remote_words(argv[-1])):
+        return ("ssh", tuple(argv))
+    return None
+
+
+AGENT_TAB = "\0agent"  # what with_agent_tabs adds to a row of Sessions: the agent beside the start whose terminal it is
+
+
+def with_agent_tabs(entries):
+    """ENTRIES (grouped) with, below each running start, a row for each agent beside its own that has a terminal of
+    its own (list --json "agent_tabs": its --with, those added while it runs) - the user 2026-11-29: several agents in
+    one session, each used in a terminal of its own. Each such row is a copy of its start's, marked AGENT_TAB."""
+    found = []
+    for entry in entries:
+        found.append(entry)
+        tabs = entry.get("agent_tabs") if entry.get("state") == "running" else None
+        for agent in dict.fromkeys(tabs if isinstance(tabs, list) else []):
+            if agent in AGENT_NAMES and agent != entry.get("agent"):
+                found.append({"name": entry["name"], "kind": "session", "state": "running", "agent": agent,
+                              "attachable": bool(entry.get("attachable")), "workspace": entry.get("workspace"),
+                              "terminal": entry.get("terminal"), OWNER: entry["name"], AGENT_TAB: agent})
+    return found
+
+
+def entry_key(entry):
+    """The key of a row of Sessions: the start's name, with the agent for an agent's own terminal (with_agent_tabs)."""
+    return entry["name"] + (f"\n{entry[AGENT_TAB]}" if entry.get(AGENT_TAB) else "")
+
+
 VPN_PROFILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 
 
@@ -999,7 +1084,7 @@ def detaches(argv, launcher=None):
     by default (not with --no-tmux, --probe, --dry-run, --binary, a prompt or subcommand for the agent, or on macOS
     with a sandbox-ai from before attaching reached podman machine; sandbox-ai's detachable() and resolve_tmux()).
     Everything else (a build, doctor, a task) ends with its tab."""
-    if attach_key(argv) is not None:
+    if attach_key(argv) is not None or agent_tab_key(argv) is not None:
         return True
     argv = [str(arg) for arg in argv]
     if argv and os.path.basename(argv[0]) == "ssh":  # a start on another host: its words there (its tmux is there)
@@ -1049,8 +1134,8 @@ class TerminalsPage(QWidget):
         bar.addWidget(self.hint, 1)
         # Only xterm.js missing (QtWebEngine is there): it can be fetched now, and works without a restart.
         self.fetch = QPushButton(tr("Download xterm.js now"))
-        self.fetch.setToolTip(tr("Runs scripts/vendor_xterm.py: the pinned xterm.js from registry.npmjs.org, "
-                                 "checked before it is used"))
+        self.fetch.setToolTip(tr("Downloads the pinned xterm.js from registry.npmjs.org and checks it before "
+                                 "it is used (scripts/vendor_xterm.py)"))
         self.fetch.clicked.connect(self.vendor)
         bar.addWidget(self.fetch)
         layout.addLayout(bar)
@@ -1089,6 +1174,21 @@ class TerminalsPage(QWidget):
         self.tabs.currentChanged.connect(lambda _index: self.update_close_key())
         # The tab chosen (a click on it, Alt+number, Ctrl+Tab, a tab opened or closed): its terminal has the keyboard.
         self.tabs.currentChanged.connect(lambda _index: self.focus_current())
+        # A tab that asks (set_asks) is seen once it is the current one and the window is the human's.
+        self.tabs.currentChanged.connect(lambda _index: self.seen_current())
+        app = QCoreApplication.instance()
+        if app is not None and hasattr(app, "applicationStateChanged"):
+            # (the application outlives the page: a lambda holding SELF there kept every closed window - its pages
+            # and its backend - alive; the page is reached through a weak reference and the slot goes with it)
+            page = weakref.ref(self)
+
+            def state_changed(_state):
+                found = page()
+                if found is not None:
+                    with contextlib.suppress(RuntimeError):  # (its C++ side deleted already)
+                        QTimer.singleShot(0, found, found.seen_current)
+            app.applicationStateChanged.connect(state_changed)
+            self.destroyed.connect(lambda *_: _disconnect(app.applicationStateChanged, state_changed))
         # The sandboxes' own browsers (--browser): tabs beside their start's terminal (browser_tabs.py).
         self.browsers = browser_tabs.BrowserTabs(self)
         # The window's Sandboxes & sessions (set by the window): a tab's start, its Stop, Rename and Focus.
@@ -1097,6 +1197,8 @@ class TerminalsPage(QWidget):
         self.shell_request = None  # the window: a shell in a start's sandbox (SandboxesPage.open_shell)
         self.workspace_request = None  # the window: a folder for a running start (MainWindow.add_folder_to)
         self.run_menu_request = None  # the window: the "While it runs" submenu of a start (MainWindow.run_menu_for)
+        self.mode_menu_request = None  # the window: a start's "Security mode" submenu (MainWindow.mode_menu_for)
+        self.operator_request = None  # the window: a start's operator window (MainWindow.open_operator)
         self.store, self.reopening = None, False  # the app's state (MainWindow), and while reopen() opens tabs
         self.entries, self.problem, self.reading, self.shown_rows, self.ticks = [], "", None, None, 0
         self.starts = self.make_starts() if sai is not None else None
@@ -1243,6 +1345,7 @@ class TerminalsPage(QWidget):
         """Read when the page is shown, not when the window is built (no command, no SSH, for a page nobody
         opened)."""
         super().showEvent(event)
+        QTimer.singleShot(0, self, self.seen_current)  # (the page shown again: its current tab is seen)
         if self.starts is not None and not self.timer.isActive():
             self.timer.start()  # (it only ticks while the page is shown: no wakeups for a page nobody sees)
         if self.starts is not None and not event.spontaneous():
@@ -1277,28 +1380,33 @@ class TerminalsPage(QWidget):
         if error is not None or not isinstance(result, list):
             self.problem = printable_text(str(error) if error is not None else tr("not a list"))[:300]
         else:
-            self.entries = grouped(host, [e for e in result if isinstance(e, dict) and isinstance(e.get("name"), str)
-                                          and e.get("state") in ("running", "paused")])
+            self.entries = with_agent_tabs(grouped(host, [
+                e for e in result if isinstance(e, dict) and isinstance(e.get("name"), str)
+                and e.get("state") in ("running", "paused")]))
             self.problem = ""
         self.show_starts()
 
-    def attach_argv(self, host, name):
-        """`sandbox-ai attach NAME` here, or on HOST over SSH (as the Hosts page attaches)."""
+    def attach_argv(self, host, name, agent=None):
+        """`sandbox-ai attach NAME` here, or on HOST over SSH (as the Hosts page attaches); with AGENT the terminal of
+        that agent beside the start's own (`attach --agent AGENT -- NAME`)."""
+        words = ["attach", name] if agent is None else ["attach", "--agent", agent, "--", name]
         if host == LOCAL:
-            return self.sai.command("attach", name)
-        return self.sai.host_terminal(host, "attach", name)
+            return self.sai.command(*words)
+        return self.sai.host_terminal(host, *words)
 
-    def start_key(self, host, name):
-        """attach_key of the start NAME on HOST; None when HOST is gone (removed on the Hosts page meanwhile)."""
+    def start_key(self, host, name, agent=None):
+        """attach_key of the start NAME on HOST (agent_tab_key with AGENT); None when HOST is gone (removed on the
+        Hosts page meanwhile)."""
         try:
-            return attach_key(self.attach_argv(host, name))
+            argv = self.attach_argv(host, name, agent)
         except (OSError, ValueError):
             return None
+        return attach_key(argv) if agent is None else agent_tab_key(argv)
 
     def open_view(self, key):
-        """The tab of the start KEY (attach_key) whose command still runs, or None."""
+        """The tab of the start KEY (attach_key, or agent_tab_key: an agent's own) whose command still runs, or None."""
         for view in self.running():
-            if key is not None and attach_key(view.argv) == key:
+            if key is not None and key in (attach_key(view.argv), agent_tab_key(view.argv)):
                 return view
         return None
 
@@ -1308,7 +1416,8 @@ class TerminalsPage(QWidget):
         host = self.chosen_host()
         rows, colors, open_, tips = [], [], [], []
         for entry in self.entries:
-            view = self.open_view(self.start_key(host, entry["name"])) if entry.get("attachable") else None
+            agent = entry.get(AGENT_TAB)
+            view = self.open_view(self.start_key(host, entry["name"], agent)) if entry.get("attachable") else None
             owner = entry.get(OWNER)
             # What belongs to a start stands below it, indented; an MCP server of no start says so.
             name = printable(entry["name"])
@@ -1318,18 +1427,23 @@ class TerminalsPage(QWidget):
                 tr("no terminal (see log)") if terminal == "missing" else \
                 tr("no agent: its tmux session ended (see log)") if terminal == "ended" else \
                 tr(STATES.get(entry.get("state"), "running"))
+            if agent:  # an agent beside the start's own, in a terminal of its own
+                state = tr("its own terminal")
             rows.append([f"    ↳ {name}" if owner else name,
                          printable(entry.get("agent") or entry.get("kind") or ""),
                          state, printable(entry.get("workspace") or ""),
                          attach_why(entry) + (" · " + tr("belongs to no start") if owner == "" else "")])
             colors.append("bad" if terminal in ("missing", "ended") else "warn" if terminal == "starting" else
                           {"running": "ok", "paused": "warn"}.get(entry.get("state")))
-            tip = tr("Belongs to {name}", name=printable(owner)) if owner else tr(ORPHAN_TIP) if owner == "" else None
+            tip = tr("{agent} in the sandbox of {name}: the same workspace, rules and network, used in a terminal "
+                     "of its own (sandbox-ai attach {name} --agent {agent})", agent=printable(agent), name=name) \
+                if agent else tr("Belongs to {name}", name=printable(owner)) if owner else \
+                tr(ORPHAN_TIP) if owner == "" else None
             if terminal in ("missing", "ended"):  # why: the end of its supervisor.log
                 tip = "\n".join(filter(None, [tip, printable_text(str(entry.get("terminal_log") or ""))[-2000:]]))
             tips.append(tip)
             open_.append(view is not None)
-        text = tr("{count} running on {host}", count=len(rows), host=host)
+        text = tr("{count} running on {host}", count=sum(1 for e in self.entries if not e.get(AGENT_TAB)), host=host)
         if self.problem:
             text += " · " + tr("could not be read: {problem}", problem=self.problem)
         self.summary.setText(text)
@@ -1339,14 +1453,16 @@ class TerminalsPage(QWidget):
         self.shown_rows = signature
         for row in range(self.list.rowCount()):
             self.list.removeCellWidget(row, 4)
-        fill(self.list, rows, colors, tooltips=tips, keys=[e["name"] for e in self.entries])
+        fill(self.list, rows, colors, tooltips=tips, keys=[entry_key(e) for e in self.entries])
         for row, entry in enumerate(self.entries):
             if not entry.get("attachable"):
                 continue
             button = QPushButton(tr("Show its tab") if open_[row] else tr("Open terminal"))
             button.setToolTip(safe_tooltip(tr("Attach to {name} in a terminal tab (detach with Ctrl-b d: it keeps running)",
-                                 name=printable(entry["name"]))))
-            button.clicked.connect(lambda _=False, name=entry["name"]: self.attach_start(name))
+                                 name=printable(entry["name"]) + (f" ({printable(entry[AGENT_TAB])})"
+                                                                  if entry.get(AGENT_TAB) else ""))))
+            button.clicked.connect(lambda _=False, name=entry["name"], agent=entry.get(AGENT_TAB):
+                                   self.attach_start(name, agent))
             cell = QWidget()
             cell_layout = QHBoxLayout(cell)
             cell_layout.setContentsMargins(2, 0, 2, 0)
@@ -1355,40 +1471,44 @@ class TerminalsPage(QWidget):
             self.list.setCellWidget(row, 4, cell)
         fit_columns(self.list)  # the buttons too
 
+    def entry_at(self, key):
+        """The row of Sessions whose key (entry_key) is KEY, or None."""
+        return next((e for e in self.entries if entry_key(e) == key), None) if key is not None else None
+
     def start_menu_entries(self):
         """A right click on a start of Sessions: Open terminal (or Show its tab), as its row's button - or why it has
         no terminal; then Refresh."""
         rows = sorted({index.row() for index in self.list.selectedIndexes()})
-        name = row_key(self.list, rows[0]) if len(rows) == 1 else None
-        entry = next((e for e in self.entries if e["name"] == name), None) if name is not None else None
+        entry = self.entry_at(row_key(self.list, rows[0]) if len(rows) == 1 else None)
+        name, agent = (entry["name"], entry.get(AGENT_TAB)) if entry is not None else (None, None)
         why = None if entry is not None and entry.get("attachable") else \
             attach_why(entry) if entry is not None else tr("Choose one start")
         opened = entry is not None and entry.get("attachable") and \
-            self.open_view(self.start_key(self.chosen_host(), name)) is not None
+            self.open_view(self.start_key(self.chosen_host(), name, agent)) is not None
         return [(tr("Show its tab") if opened else tr("Open terminal"), why is None, why,
-                 lambda: self.attach_start(name)), None, self.refresh_button]
+                 lambda: self.attach_start(name, agent)), None, self.refresh_button]
 
     def attach_row(self, row):
-        name = row_key(self.list, row)
-        entry = next((e for e in self.entries if e["name"] == name), None)
+        entry = self.entry_at(row_key(self.list, row))
         if entry is not None and entry.get("attachable"):
-            self.attach_start(name)
+            self.attach_start(entry["name"], entry.get(AGENT_TAB))
 
-    def attach_start(self, name):
-        """A tab attached to the start NAME of the chosen host: the one open already, else a new one (or a
-        terminal window, when the app has no terminal tabs)."""
+    def attach_start(self, name, agent=None):
+        """A tab attached to the start NAME of the chosen host (AGENT: to that agent beside its own, in a terminal of
+        its own): the one open already, else a new one (or a terminal window, when the app has no terminal tabs)."""
         host = self.chosen_host()
         try:
-            argv = self.attach_argv(host, name)
+            argv = self.attach_argv(host, name, agent)
         except (OSError, ValueError) as exc:
             warn(self, tr("Attach"), printable_text(str(exc)))
             return None
-        view = self.open_view(attach_key(argv))
+        view = self.open_view(attach_key(argv) if agent is None else agent_tab_key(argv))
         if view is not None:
             self.tabs.setCurrentWidget(view)
             view.view.setFocus()
             return view
-        title = name if host == LOCAL else f"{host}: {name}"
+        title = name if agent is None else f"{name}: {AGENT_TITLES.get(agent, agent)}"
+        title = title if host == LOCAL else f"{host}: {title}"
         if self.in_terminal is not None:
             return self.in_terminal(argv, title, embedded=True)
         return self.open(argv, title)
@@ -1518,7 +1638,12 @@ class TerminalsPage(QWidget):
         view.tab_title = title
         index = self.tabs.addTab(view, title) if at is None else self.tabs.insertTab(at, view, title)
         self.tabs.setTabToolTip(index, shlex.join(argv))
+        self.mark_where(view)
         view.exited.connect(lambda status, v=view: self._ended(v, status))
+        view.watch_screen = bool(start_name or view.started_agent)  # (a start's tab: an agent may ask)
+        view.attention.connect(lambda why, v=view: self.attention(v, why))
+        view.typed.connect(lambda v=view: self.set_asks(v, False))
+        view.quiet.connect(lambda v=view: self.screen_check(v))
         self.tabs.setCurrentIndex(index)
         view.view.setFocus()
         self.show_starts()
@@ -1528,11 +1653,17 @@ class TerminalsPage(QWidget):
 
     def _ended(self, view, status):
         view.exit_status = status
+        self.set_asks(view, False)  # (its program waits for nobody now)
         index = self.tabs.indexOf(view)
         title = getattr(view, "tab_title", "?")
         if index >= 0:
-            title = self.ended_title(view, self.tabs.tabText(index))
+            title = self.ended_title(view, self.plain_text(index))
             self.tabs.setTabText(index, title)
+        self.ask_why(view)
+        line = self.attach_ended_line(view, status)
+        if line:
+            with contextlib.suppress(RuntimeError):
+                view.bridge._send(("\r\n" + line + "\r\n").encode())
         self.show_starts()
         self.save_tabs()
         self.update_close_key()
@@ -1552,6 +1683,38 @@ class TerminalsPage(QWidget):
         elif helper:
             view.count_down(HELPER_CLOSE_SECONDS, lambda v=view: self.close_ended(v, "its one-shot command ended "
                                                                                      "well"))
+
+    def ask_why(self, view):
+        """A tab of a start (attached to it, or started in it) whose command ended while the start no longer runs:
+        why it ended, asked on its host (sandbox-ai why NAME --json) - as the tab's last line and in its tooltip."""
+        from . import why_view
+        instance = self.instance_of(view)
+        host = getattr(view, "start_host", None) or getattr(instance, "host", None) or LOCAL
+        name = getattr(view, "start_name", None) or (getattr(instance, "session", None) or
+                                                      getattr(instance, "name", None) if instance is not None else None)
+        if not name or self.sai is None or self.sessions_page is None or \
+                getattr(instance, "state", None) in ("running", "paused", "starting"):
+            return  # (without the Sessions page: an app of terminals only, the tests' - nothing asked)
+
+        def ask():  # (a few seconds later: its supervisor writes its end after its terminal went)
+            background(why_view.why_record, self.sai, host, name, owner=self, what=f"sandbox-ai why {name} on {host}",
+                       done=lambda record, error, v=view: self.ended_why(v, record, error))
+        QTimer.singleShot(WHY_AFTER_MS, ask)
+
+    def ended_why(self, view, record, error):
+        from . import why_view
+        name = getattr(view, "start_name", None) or (record or {}).get("name") or "?"
+        line = why_view.last_line(record, name) if error is None else None
+        if not line:
+            return
+        try:
+            view.bridge._send(("\r\n" + line + "\r\n").encode())
+            index = self.tabs.indexOf(view)
+            if index >= 0:  # its "(failed)" title's tooltip: why
+                self.tabs.setTabToolTip(index, self.tabs.tabToolTip(index).split("\n", 1)[0] + "\n"
+                                        + why_view.tip_line(record, name))
+        except RuntimeError:  # the tab is gone
+            pass
 
     def ended_title(self, view, title):
         """TITLE of the tab VIEW whose command ended: failed (an exit status other than 0), detached (its session
@@ -1588,17 +1751,119 @@ class TerminalsPage(QWidget):
 
     # -- the tabs of running starts, kept for the next start of the app --
 
+    def changeEvent(self, event):  # noqa: N802
+        """Another theme (its palette): the remote icons of the tabs drawn again in its text colour."""
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.StyleChange) and hasattr(self, "tabs"):
+            for index in range(self.tabs.count()):
+                self.mark_where(self.tabs.widget(index))
+                self.mark_asks_color(self.tabs.widget(index))
+
+    # -- a tab whose program waits for the human (user 2026-11-30: "when claude or codex asks a question, the tab should
+    # show it") --
+
+    def window_active(self):
+        window = self.window()
+        return window is not None and window.isActiveWindow()
+
+    def attended(self, view):
+        """Whether the human has the terminal VIEW in front of them: the current tab of the shown page in the window
+        they work in."""
+        return self.tabs.currentWidget() is view and self.isVisible() and self.window_active()
+
+    def attention(self, view, why="bell"):
+        """VIEW's program rang the bell, sent a notification or (WHY "screen") shows a question: marked unless the
+        human sees the tab."""
+        if isinstance(view, TerminalView) and not self.attended(view):
+            self.set_asks(view, True)
+
+    def seen_current(self):
+        view = self.tabs.currentWidget()
+        if isinstance(view, TerminalView) and view.asks and self.attended(view):
+            self.set_asks(view, False)
+
+    def screen_check(self, view):
+        """The output of VIEW has been quiet: an agent that rings no bell may show its question - read once (only a tab
+        the human does not see, and not one that is marked already)."""
+        try:
+            if view.asks or self.tabs.indexOf(view) < 0 or self.attended(view) or not view.running:
+                return
+            view.read_screen(lambda text, v=view: self.screen_read(v, text))
+        except RuntimeError:  # the page is gone
+            return
+
+    def screen_read(self, view, text):
+        if terminal_text.screen_asks(text) and not self.attended(view):
+            self.attention(view, "screen")
+
+    def agent_name(self, view):
+        instance = self.instance_of(view)
+        return getattr(view, "started_agent", None) or getattr(instance, "agent", None) or self.agent_of(view.argv)
+
+    def plain_text(self, index):
+        """The title of the tab at INDEX without the mark of a program that waits (what is kept and renamed)."""
+        text = self.tabs.tabText(index)
+        view = self.tabs.widget(index)
+        if getattr(view, "asks", False) and text.endswith(ASKS_MARK):
+            return text[:-len(ASKS_MARK)]
+        return text
+
+    def mark_asks_color(self, view):
+        index = self.tabs.indexOf(view)
+        if index >= 0 and getattr(view, "asks", False):
+            self.tabs.tabBar().setTabTextColor(index, QColor(theme.color("warn")))
+
+    def set_asks(self, view, on):
+        """The tab VIEW marked (ON) as asking - " (?)" after its title, the theme's warning colour, "AGENT is waiting
+        for you" in its tooltip - or not (the human sees it, typed in it, or its command ended). The title kept
+        (remembered, renamed) never holds the mark."""
+        index = self.tabs.indexOf(view)
+        if index < 0 or not isinstance(view, TerminalView) or bool(view.asks) == bool(on):
+            return
+        bar = self.tabs.tabBar()
+        if on:
+            name = self.agent_name(view)
+            line = tr("{agent} is waiting for you", agent=printable(name)) if name else tr("The terminal is waiting for you")
+            view.asks, view.asks_tip = True, line
+            self.tabs.setTabText(index, self.tabs.tabText(index) + ASKS_MARK)
+            self.tabs.setTabToolTip(index, self.tabs.tabToolTip(index) + "\n" + line)
+            self.mark_asks_color(view)
+            return
+        text, tip = self.plain_text(index), self.tabs.tabToolTip(index)
+        suffix = "\n" + (view.asks_tip or "")
+        view.asks, view.asks_tip = False, None
+        self.tabs.setTabText(index, text)
+        self.tabs.setTabToolTip(index, tip[:-len(suffix)] if suffix.strip() and tip.endswith(suffix) else tip)
+        bar.setTabTextColor(index, bar.palette().color(bar.foregroundRole()))
+
+    def mark_where(self, view):
+        """Where the tab VIEW's command runs, on its tab (user 2026-11-30): another host's tab has the remote icon (a
+        globe, in the theme's text colour) and "On HOST: " before its tooltip; a tab of this machine has no icon."""
+        index = self.tabs.indexOf(view)
+        if index < 0 or not isinstance(view, TerminalView):  # (a browser's tab keeps its own icon)
+            return
+        host = getattr(view, "start_host", None)
+        if host in (None, LOCAL):
+            self.tabs.setTabIcon(index, QIcon())
+            return
+        self.tabs.setTabIcon(index, button_icons.icon("remote", theme.colors()["text"]))
+        tip = self.tabs.tabToolTip(index)
+        prefix = tr("On {host}: ", host=printable(host))
+        if not tip.startswith(prefix):
+            self.tabs.setTabToolTip(index, prefix + tip)
+
     def start_of(self, argv):
         """(host, start name) a terminal of ARGV attaches to: (LOCAL, NAME) for `sandbox-ai attach NAME` here, (HOST,
         NAME) over SSH; (HOST, None) for another command on a host; (None, None) for everything else."""
-        key = attach_key(argv)
+        key = attach_key(argv) or agent_tab_key(argv)  # (an agent's own terminal beside the start's: that start)
         if key is not None and key[0] == "here":
             return LOCAL, key[1]
         argv = [str(arg) for arg in argv]
         if not argv or os.path.basename(argv[0]) != "ssh":
             return None, None
         host = self.host_of(argv)
-        return host, (attached_name(remote_words(argv[-1])) if host else None)
+        words = remote_words(argv[-1]) if host else None
+        return host, (attached_name(words) or (attached_agent(words) or (None,))[0] if host else None)
 
     def host_of(self, argv):
         """The host of sandbox-ai hosts an ssh ARGV goes to (as host_terminal makes it), or None."""
@@ -1634,11 +1899,23 @@ class TerminalsPage(QWidget):
             known = self.instance_of(view) if not (listed or {}).get("id") else None  # (Sessions')
             entry = {"host": host or LOCAL, "name": name or (listed or {}).get("name") or getattr(known, "name", None),
                      "id": (listed or {}).get("id") or getattr(known, "ident", None), "tag": tag,
-                     "title": self.tabs.tabText(self.tabs.indexOf(view)), "label": view.label}
+                     "title": self.plain_text(self.tabs.indexOf(view)), "label": view.label,
+                     "agent": self.agent_of(view.argv)}  # (an agent's own terminal beside the start's)
             found.append({k: v for k, v in entry.items() if isinstance(v, str) and v and len(v) <= 200})
         # The kept tabs still waiting for their start's terminal (reopen_listed) stay kept.
         found += [entry for entry in getattr(self, "reopen_waiting", []) if entry not in found]
         return found[:SAVED_LIMIT]
+
+    @staticmethod
+    def agent_of(argv):
+        """The agent whose own terminal beside a start's ARGV attaches to (agent_tab_key), or None."""
+        key = agent_tab_key(argv)
+        if key is None:
+            return None
+        if key[0] == "here":
+            return key[2]
+        found = attached_agent(remote_words(str(list(argv)[-1])))
+        return found[1] if found else None
 
     def save_tabs(self):
         """The tabs of running starts into the app's state (not while they are being reopened)."""
@@ -1706,25 +1983,31 @@ class TerminalsPage(QWidget):
                 else:
                     why.setdefault(reason, []).append(shown)
                 continue
-            if (entry["host"], found["name"]) not in seen:
-                seen.add((entry["host"], found["name"]))
-                wanted.append((entry["host"], found["name"], entry.get("label")))
+            # (an agent's own terminal beside the start's: that agent's again, while the start still names it)
+            agent = entry.get("agent") if entry.get("agent") in (found.get("agent_tabs") or []) else None
+            if entry.get("agent") and agent is None:
+                skipped.append(f"{shown} ({printable(entry['agent'])})")
+                continue
+            if (entry["host"], found["name"], agent) not in seen:
+                seen.add((entry["host"], found["name"], agent))
+                wanted.append((entry["host"], found["name"], entry.get("label"), agent))
         if everything:
             for host, starts in runs.items():
                 for start in starts:
                     # One tab per start: its MCP servers, helpers and a team's members are reached from it.
-                    if OWNER not in start and (host, start["name"]) not in seen:
-                        seen.add((host, start["name"]))
-                        wanted.append((host, start["name"], None))
-        for host, name, label in wanted:
+                    if OWNER not in start and (host, start["name"], None) not in seen:
+                        seen.add((host, start["name"], None))
+                        wanted.append((host, start["name"], None, None))
+        for host, name, label, agent in wanted:
             try:
-                argv = self.attach_argv(host, name)
+                argv = self.attach_argv(host, name, agent)
             except (OSError, ValueError) as exc:
                 applog.swallowed("terminal", f"reopen: {printable(name)} on {printable(host)} is not attached",
                                  exc, level="WARNING")
                 continue
             label = label if isinstance(label, str) and label else None
-            self.open(argv, label or (name if host == LOCAL else f"{host}: {name}"),
+            title = name if agent is None else f"{name}: {AGENT_TITLES.get(agent, agent)}"
+            self.open(argv, label or (title if host == LOCAL else f"{host}: {title}"),
                       done=(lambda view, text=label: self.relabel(view, text)) if label else None)
         self.reopening = False
         self.reopen_waiting = waiting
@@ -1747,10 +2030,10 @@ class TerminalsPage(QWidget):
         if wanted:
             QTimer.singleShot(0, self.save_tabs)
         applog.log("INFO", "terminal", "reopen: attached again " + (", ".join(
-            f"{printable(name)}" + (f" on {printable(host)}" if host != LOCAL else "") for host, name, _ in wanted)
+            f"{printable(name)}" + (f" on {printable(host)}" if host != LOCAL else "") for host, name, _, _agent in wanted)
             or "none") + (f"; {len(waiting)} still starting" if waiting else ""))
         if done is not None:
-            done([name for _, name, _label in wanted], skipped)
+            done([name for _, name, _label, _agent in wanted], skipped)
 
     def reopen_again(self, waiting, since):
         """The kept tabs WAITING for their start's terminal: their hosts' starts read again, reopen_listed once more."""
@@ -1773,7 +2056,7 @@ class TerminalsPage(QWidget):
     def views(self):
         """The terminal tabs (not the browser tabs: browser_tabs.py)."""
         return [widget for widget in (self.tabs.widget(i) for i in range(self.tabs.count()))
-                if not isinstance(widget, vnc_view.BrowserPanel)]
+                if vnc_view.panel_of(widget) is None]
 
     def runs_of(self, view):
         """The runs registered on this machine (run.json) that VIEW's tab shows: by the tab's tag (app_tab) or the
@@ -1855,7 +2138,7 @@ class TerminalsPage(QWidget):
         """The titles of the tabs whose command still runs and ends with the app (not a session or an attached
         start: closing those only detaches, the sandbox runs on)."""
         launcher = self.launcher()
-        return [self.tabs.tabText(self.tabs.indexOf(view)) for view in self.running()
+        return [self.plain_text(self.tabs.indexOf(view)) for view in self.running()
                 if not detaches(view.argv, launcher)]
 
     def detaching(self):
@@ -1870,8 +2153,8 @@ class TerminalsPage(QWidget):
         view = self.tabs.widget(index)
         if view is None:
             return
-        if isinstance(view, vnc_view.BrowserPanel):  # a sandbox's browser: only its view closes, nothing to ask
-            self.browsers.close(view)
+        if vnc_view.panel_of(view) is not None:  # a sandbox's browser: only its view closes, nothing to ask
+            self.browsers.close(vnc_view.panel_of(view))
             return
         if ask and not self.ended(view):
             if detaches(view.argv, self.launcher()):
@@ -1916,7 +2199,7 @@ class TerminalsPage(QWidget):
 
     def tab_text(self, view):
         index = self.index_of(view)
-        return self.tabs.tabText(index) if index >= 0 else view.tab_title
+        return self.plain_text(index) if index >= 0 else view.tab_title
 
     def instance_of(self, view):
         """The start of Sessions the tab VIEW shows (an Instance): the one it attaches to (its host and
@@ -1931,9 +2214,19 @@ class TerminalsPage(QWidget):
             if getattr(instance, "host", LOCAL) != host or instance.kind not in ("session", "run"):
                 continue
             record = instance.record if isinstance(instance.record, dict) else {}
-            if (tag and record.get("app_tab") == tag) or (name and name in (instance.name, instance.session)):
+            # (its id and its run's name too: a tab attached by the id - which is what stays when a session is
+            # renamed - found no session by the name alone, and everything of the session was greyed out in its menu)
+            names = {instance.name, instance.session, instance.ident, instance.run} - {None, ""}
+            if (tag and record.get("app_tab") == tag) or (name and name in names):
                 view.instance_key = instance.key
                 return instance
+        if known is not None and name and known.kind in ("session", "run") and \
+                name not in {known.name, known.session, known.ident, known.run}:
+            # Renamed elsewhere (the Sessions page, a terminal) since this tab attached by the old name: found by its
+            # row, which is its id's - the tab goes by the new name from now on (Restart, the tabs kept for the next
+            # start of the app).
+            view.start_name = (known.session if getattr(known, "host", LOCAL) == LOCAL and known.session else
+                               known.name)
         return known
 
     def ended(self, view):
@@ -1984,7 +2277,7 @@ class TerminalsPage(QWidget):
         if instance is None or instance.kind != "session" or instance.state not in ("running", "paused"):
             self.replace_view(view, view.argv)
             return True
-        from . import backend
+        from . import backend, stop_keep
         host = getattr(instance, "host", LOCAL)
         name = instance.session if host == LOCAL and instance.session else instance.name
         title = tr("Restart {name}", name=printable(name))
@@ -1992,9 +2285,6 @@ class TerminalsPage(QWidget):
                 "Restart {name} now? What runs in it ends; the agent continues its conversation.",
                 name=printable(name)), tr("Restart")):
             return False
-        args = backend.resume_args(name, restart=True)
-        self.status_line(tr("Restarting {name}…", name=printable(name)))
-
         def done(result, error):
             failure = command_failure(result, error)
             if failure is not None:
@@ -2005,9 +2295,51 @@ class TerminalsPage(QWidget):
                     self.replace_view(view, self.attach_argv(host, name))
                 except (OSError, ValueError) as exc:
                     warn(self, title, printable_text(str(exc)))
-        background(lambda: self.sai.host_run(host, *args, timeout=300), owner=self, work=True, timeout=330,
-                   done=done)
+
+        def restart_with(again):
+            args = backend.resume_args(name, restart=True, again=again)
+            self.status_line(tr("Restarting {name}…", name=printable(name)))
+            background(lambda: self.sai.host_run(host, *args, timeout=300), owner=self, work=True, timeout=330,
+                       done=done)
+        # This restart runs in the background, without a terminal to ask on: what the run released for the run is asked
+        # about here (stop_keep.again_before), and the answer goes to the command (user 2026-12-01).
+        stop_keep.again_before(self, self.sai, host, name, restart_with, runner=background)
         return True
+
+    @staticmethod
+    def attaches(view):
+        """Whether the tab VIEW attaches to a start (or to one of its agents), here or on another host."""
+        return attach_key(view.argv) is not None or agent_tab_key(view.argv) is not None
+
+    def reattachable(self, view, instance=None):
+        """Why the tab VIEW, whose attach ended, cannot attach again, or None: its session runs on."""
+        instance = instance if instance is not None else self.instance_of(view)
+        if instance is None:
+            return tr("Not a session the app knows (yet): see Sessions")
+        if getattr(instance, "state", None) not in ("running", "paused"):
+            return tr("Its session does not run: Resume starts it again")
+        return None
+
+    def reattach(self, view):
+        """Attach again: the tab's own attach run again in its place (its session ran on while the attach ended)."""
+        if view.running or not self.attaches(view) or self.reattachable(view) is not None:
+            return False
+        return self.replace_view(view, view.argv) is not None
+
+    def attach_ended_line(self, view, status):
+        """The last line of a tab whose attach ended with STATUS (not 0) while its session runs on - which says so and
+        how to attach again; None otherwise (a detach that ended well, a session that ended, another command)."""
+        if not status or not self.attaches(view) or self.reattachable(view) is not None:
+            return None
+        instance = self.instance_of(view)
+        name = printable(getattr(view, "start_name", None) or getattr(instance, "session", None)
+                         or getattr(instance, "name", None) or "?")
+        argv = [str(arg) for arg in view.argv]
+        if status == 255 and argv and os.path.basename(argv[0]) == "ssh":
+            how = tr("the SSH connection to its host broke (exit status 255)")
+        else:
+            how = tr("the connection to it ended (exit status {status})", status=status)
+        return tr("[sandbox-ai: {how}; {name} runs on: right-click the tab › Attach again]", how=how, name=name)
 
     def replace_view(self, view, argv):
         """ARGV in a new terminal in the place of tab VIEW (its title and name kept); the old one ends."""
@@ -2067,7 +2399,10 @@ class TerminalsPage(QWidget):
         if index < 0 or not text:
             return
         view.label = view.tab_title = text
+        asked = getattr(view, "asks", False)  # (a tab that is no TerminalView: a browser view never asks)
+        self.set_asks(view, False)  # (the new title first, the mark after it)
         self.tabs.setTabText(index, text if view.running else self.ended_title(view, text))
+        self.set_asks(view, asked)
         self.save_tabs()
 
     def focus(self, view):
@@ -2087,22 +2422,39 @@ class TerminalsPage(QWidget):
         view = self.tabs.widget(index)
         if view is None:
             return []
-        if isinstance(view, vnc_view.BrowserPanel):
-            return self.browsers.actions(view)
+        if vnc_view.panel_of(view) is not None:
+            return self.browsers.actions(vnc_view.panel_of(view))
         instance = self.instance_of(view)
         stop_why = self.stoppable(view, instance)
         focus_why = None if instance is not None and self.focus_start is not None else \
             tr("Not a session the app knows (yet): see Sessions")
         restart_why = self.restartable(view, instance)
-        return [(tr("Rename…"), True, None, lambda: self.rename(view)),
+        # Rename… gives a session another name (sandbox-ai rename); a tab that knows no session gets another title
+        # only - said in its entry (it was one entry for both: the "rename" then showed nowhere but on the tab).
+        renames = instance is not None and instance.kind == "session" and self.sai is not None
+        rename = (tr("Rename…"), True, None, lambda: self.rename(view)) if renames else \
+            (tr("Rename tab…"), True, tr("Changes only this tab's title: not a session the app knows (see Sessions)"),
+             lambda: self.rename(view))
+        # Attach again (user report 2026-11-30): an attach that ended - an SSH connection that broke - while its
+        # session runs on; before Restart, which starts the whole session anew.
+        again = []
+        if not view.running and self.attaches(view):
+            again_why = self.reattachable(view, instance)
+            again = [(tr("Attach again"), again_why is None, again_why, lambda: self.reattach(view))]
+        return [rename, *again,
                 (tr("Restart"), restart_why is None, restart_why, lambda: self.restart(view)),
                 (tr("Stop session"), stop_why is None, stop_why, lambda: self.stop_session(view)),
                 (tr("Focus in Sessions"), focus_why is None, focus_why, lambda: self.focus(view)),
                 self.board_entry(instance),
+                self.operator_entry(instance),
+                self.browser_entry(instance),
                 self.files_entry(instance),
+                self.logs_entry(instance),
+                self.notes_entry(instance),
                 self.shell_entry(instance),
                 self.workspace_entry(instance),
                 self.run_menu(instance),
+                self.mode_menu(instance),
                 None,
                 (tr("Close tab"), True, None, lambda: self.close_tab(self.index_of(view))),
                 (tr("Stop session and close tab"), stop_why is None, stop_why, lambda: self.stop_and_close(view)),
@@ -2116,13 +2468,51 @@ class TerminalsPage(QWidget):
             if getattr(self, "board_request", None) is None or instance is None else board_follow.why_not(instance)
         return (tr("Show on the Board"), why is None, why, lambda: self.board_request(instance))
 
+    def operator_entry(self, instance):
+        """The tab menu's "Operator mode" (user 2026-11-24): this tab's sandbox in a window of its own (the window:
+        operator_request; operator_window.py)."""
+        from . import operator_window
+        why = tr("Not a session the app knows (yet): see Sessions") \
+            if getattr(self, "operator_request", None) is None or instance is None else operator_window.why_not(instance)
+        return (tr("Operator mode"), why is None, why, lambda: self.operator_request(instance))
+
+    def browser_entry(self, instance):
+        """The tab menu's "Browser ▸" (user 2026-11-29: "you cannot choose the browser in Terminals yet"): this tab's
+        sandbox's browser - Open (or Start: which browser opens now is asked), Reconnect, Other browser…, Stop - the
+        Sessions page's own (SandboxesPage.browser_group); None when the app does not know the start."""
+        page = self.sessions_page() if self.sessions_page is not None else None
+        if instance is None or page is None or not hasattr(page, "browser_group"):
+            return None
+        return page.browser_group(instance)
+
     def files_entry(self, instance):
-        """The tab menu's "File manager": the Files page on the session's folder (its workspace; on a host, over SSH)."""
+        """The tab menu's "File manager": the session's folders (its workspaces, HOME, run directory), each opening the
+        Files page there - the Sessions page's Look inside › Open in the file manager (folders_menu_request, user
+        2026-11-25); without it, the Files page on the session's folder (its workspace; on a host, over SSH)."""
+        request = getattr(self, "folders_menu_request", None)
+        if request is not None and instance is not None:
+            return request(instance)
         record = instance.record if instance is not None and isinstance(instance.record, dict) else {}
         folder = record.get("workspace") or (instance.project if instance is not None else "")
         why = None if folder and getattr(self, "files_request", None) is not None else \
             tr("Not a session the app knows (yet), or no folder of it: see Sessions")
         return (tr("File manager"), why is None, why, lambda: self.files_request(instance))
+
+    def notes_entry(self, instance):
+        """The tab menu's "Notes…" (user 2026-11-29): the session's notes, Markdown, each sendable to its agents
+        (the window: notes_request; notes.py)."""
+        request = getattr(self, "notes_request", None)
+        why = None if request is not None and instance is not None else \
+            tr("Not a session the app knows (yet): see Sessions")
+        return (tr("Notes…"), why is None, why, lambda: request(instance))
+
+    def logs_entry(self, instance):
+        """The tab menu's "Logs" submenu (user 2026-11-25): the session's own logs, each in a log viewer - the
+        Sessions page's Look inside › Logs for it (the window builds it: logs_menu_request)."""
+        request = getattr(self, "logs_menu_request", None)
+        if request is None or instance is None:
+            return (tr("Logs"), False, tr("Not a session the app knows (yet): see Sessions"), None)
+        return request(instance)
 
     def shell_entry(self, instance):
         """The tab menu's "Open shell" (user 2026-11-19): a shell in the session's sandbox under the agent's rules
@@ -2138,6 +2528,13 @@ class TerminalsPage(QWidget):
         plugins, limits, rules, the browser - for this tab's session (the window builds it: run_menu_request), or
         None (no window, a start the app does not know)."""
         request = getattr(self, "run_menu_request", None)
+        return request(self, instance) if request is not None and instance is not None else None
+
+    def mode_menu(self, instance):
+        """The tab menu's "Security mode" submenu (user 2026-11-24): the session's security mode set anew while it
+        runs, or with a restart - the five modes, the one that holds ticked, each once more "and restart" (the window
+        builds it: mode_menu_request, the Sessions page's own), or None (no window, a start the app does not know)."""
+        request = getattr(self, "mode_menu_request", None)
         return request(self, instance) if request is not None and instance is not None else None
 
     def workspace_entry(self, instance):

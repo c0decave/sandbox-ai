@@ -232,7 +232,7 @@ def test_the_part_shows_the_teams_board_read_only_and_leads_to_the_teams_page(te
     wanted = []
     page.team_wanted.connect(lambda name, host: wanted.append((name, host)))
     page.inspect(node)
-    tasks = next(w for w in page.findChildren(QTableWidget) if w.accessibleName() == "The team's board")
+    tasks = next(w for w in page.findChildren(QTableWidget) if w.accessibleName() == "The team's task board")
     assert tasks.rowCount() == 1 and tasks.item(0, 5).text() == "done: 12 tests"
     assert "\x1b" not in tasks.item(0, 4).text(), "what the members wrote is shown as text"
     members = next(w for w in page.findChildren(QTableWidget) if w.accessibleName() == "Members")
@@ -319,9 +319,20 @@ def test_e2e_the_boards_team_is_checked_and_started_by_the_real_sandbox_ai(teame
     argv = page.started[-1][0]
     done = subprocess.run(host.command(*argv[argv.index("team"):]), env=host.env, cwd=host.workspace,
                           capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
+    # The fake Podman stops the lead at its pod: no member started, so nothing is left of the team and the same
+    # argv checks as new (review 3, 2026-11-25) - its plan is the record it makes.
+    assert "start it again with the same command" in done.stdout, done.stdout + done.stderr
+    words = argv[argv.index("team"):]
+    planned = json.loads(host.run(*words[:2], "--dry-run", "--json", *words[2:]).stdout)
+    assert planned["ok"] and planned["roles"] == {"codex": "reviews every change"}, planned
+    assert planned["member_options"] == {"codex": {"--mode": "high"}} and "--no-config" in planned["options"]
+    # A team that runs (its record as the start writes it): the part shows it as the real team show has it.
+    record = {k: v for k, v in planned.items() if k not in ("ok", "plan", "logins", "notes")}
+    folder = host.home / ".local/state/sandbox-ai/teams/e2bt"
+    (folder / "board").mkdir(parents=True)
+    (folder / "team.json").write_text(json.dumps({**record, "created": "2026-11-25T00:00:00Z"}))
     shown = json.loads(host.run("team", "show", "--json", "e2bt").stdout)
-    assert shown["roles"] == {"codex": "reviews every change"}, done.stdout + done.stderr
-    assert shown["member_options"] == {"codex": {"--mode": "high"}} and "--no-config" in shown["options"]
+    assert shown["roles"] == {"codex": "reviews every change"} and shown["members"] == ["claude", "codex"]
     page.inspect(page.board.node(node.id))
     members = next(w for w in page.findChildren(QTableWidget) if w.accessibleName() == "Members")
     assert [members.item(r, 0).text() for r in range(members.rowCount())] == ["e2bt-claude", "e2bt-codex"]

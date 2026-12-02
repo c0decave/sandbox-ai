@@ -402,6 +402,8 @@ def test_the_borrowers_rules_parse_where_nft_is_there():
     if not shutil.which("nft"):
         pytest.skip("no nft here (tests/test_mcp_vpn.py checks the other tables the same way where it is)")
     done = subprocess.run(["nft", "-c", "-f", "-"], input=rt.borrow_rules(), text=True, capture_output=True)
+    if done.returncode and "Netlink socket" in done.stderr:  # a sandbox without netlink: nft cannot check anything
+        pytest.skip(f"nft cannot check here: {done.stderr.strip()}")
     if "Operation not permitted" in done.stderr:
         pytest.skip("nft -c needs CAP_NET_ADMIN here")
     assert done.returncode == 0, done.stderr
@@ -644,7 +646,7 @@ def test_mcp_start_for_a_running_start_borrows_its_tunnel_and_for_a_stopped_one_
             return []
     l = m.launcher()
 
-    def arguments(data, extra):
+    def arguments(data, extra, run=None):
         a = l.parse_args(["codex", "--vpn", "wg", *extra])
         a.project_document = None
         return a

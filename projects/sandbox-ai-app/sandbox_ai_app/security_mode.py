@@ -1,0 +1,331 @@
+"""The security mode of a running sandbox, changed from the app (`sandbox-ai mode`, sandbox/mode_cmd.py): the
+"Security mode" submenu of a start's right-click menu (Sessions) and of a terminal tab - the five modes, the one that
+holds ticked, and each once more "and restart" -, the confirmation that lists what changes at once and what needs a
+restart, and the mode in words for the lists ("high (was medium at the start)").
+
+The API for other parts of the app (the operator window's left bar):
+    backend.mode_of_record(record)             (mode, started, pending) of a start's list entry - no call
+    sai.mode_show(run, host)                   the mode now, the start's, what it can change to (a call; background)
+    sai.mode_plan(run, mode, host)             a change as it would be: live and restart parts, what opens and closes
+    sai.mode_set(run, mode, restart, drop, host)   the change made (the human's yes first: plan_text, ask_first)
+    change(page, sai, instance, mode, restart) the whole flow with its dialog, as the menus use it
+    mode_text(record), plan_text(plan)         the words
+
+Stricter is applied at once by sandbox-ai; here every change is shown first (the dialog names both parts), and a laxer
+one says what opens. On another host the same commands run through `sandbox-ai hosts run`; a host whose sandbox-ai has
+no `sandbox-ai mode` yet says: update it."""
+from __future__ import annotations
+
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import QMenu
+
+from . import backend, stop_keep, widgets
+from .files import printable
+from .i18n import N_, tr
+
+LOCAL = "local"
+MODES = backend.MODE_NAMES
+# What each mode is, in a line (the menu's tooltips; sandbox/modes.py MODES has the full summaries).
+MODE_TIPS = {
+    "lax": N_("Every outbound destination, logged; no approval questions"),
+    "low": N_("The development hosts (the provider, PyPI, npm, GitHub, the OpenAI and Anthropic APIs); approvals on"),
+    "medium": N_("The agent's provider only; approvals on (the default)"),
+    "high": N_("The provider only, nothing opened by options; answers at most for the run; writes to other hosts "
+               "are asked"),
+    "paranoid": N_("As high, and every HTTP request but the provider's refused; answers only once"),
+}
+# What changes at once, by the key `sandbox-ai mode --json` names ("live": [{"key"}]).
+LIVE_TEXTS = {
+    "network": N_("what it may reach by default"),
+    "refuses": N_("what may be opened during the run (Allow…, sandbox-ai net allow)"),
+    "approval_scope": N_("how long an answer may hold"),
+    "rules": N_("the mode's HTTP rules"),
+    "taint": N_("which hosts taint the run"),
+    "packages": N_("the package guard's decisions"),
+    "packages_base": N_("the package guard's decisions"),
+    "secrets": N_("the secret guard's decisions"),
+    "canaries": N_("what a read of a canary file and a canary token leaving do"),
+}
+# What needs a restart ("restart": [{"key", "value"}]); {value} as sandbox-ai names it.
+RESTART_TEXTS = {
+    "ask": N_("whether questions are asked ({value}); until then as it started"),
+    "privacy_check": N_("the privacy check of pushes ({value})"),
+    "privacy_writes": N_("the writes the privacy check asks about ({value})"),
+    "limits": N_("limits: {value} (at once by hand: Limits…)"),
+    "other_workspaces_ro": N_("read-only workspaces ({value})"),
+    "flags": N_("debug logs ({value})"),
+    "telemetry": N_("the telemetry level ({value})"),
+    "canaries": N_("the canary files planted ({value})"),
+    "taint": N_("questions before MCP tool calls and the agent's own tools in a tainted run; the rule for devices "
+                "handed over later"),
+    "option": N_("{value} stays until the restart; the new mode refuses it at a start: the restart leaves it out"),
+}
+WORKSPACES = {"all": N_("all"), "others": N_("those after the first"), "none": N_("none")}
+# What opens or closes ("opens", "closes": [{"kind", "values"}]).
+REACH_TEXTS = {
+    "everything": N_("every outbound destination"),
+    "hosts": N_("HTTPS to {values}"),
+    "net": N_("every port of {values}"),
+    "tcp": N_("TCP {values}"),
+    "dns": N_("real DNS lookups"),
+    "port": N_("this machine's ports {values}"),
+    "run": N_("what was allowed during the run (Allow…, answers for the run): the mode asks again"),
+}
+SHOWN_VALUES = 8  # names of one line; the rest counted
+
+
+def mode_text(record, long=False):
+    """The security mode of a start's list entry RECORD in words: "high", or "high (was medium)" once it was changed
+    while it runs (LONG: "at the start"); "" for a start without one (not running, an MCP server)."""
+    mode, started, _ = backend.mode_of_record(record)
+    if mode is None:
+        return ""
+    if started and started != mode:
+        return tr("{mode} (was {started} at the start)", mode=mode, started=started) if long else \
+            tr("{mode} (was {started})", mode=mode, started=started)
+    return mode
+
+
+def values_text(values):
+    values = [printable(str(value)) for value in values or []]
+    more = len(values) - SHOWN_VALUES
+    return ", ".join(values[:SHOWN_VALUES]) + (" " + tr("and {count} more", count=more) if more > 0 else "")
+
+
+def reach_line(item):
+    """One entry of "opens" or "closes" in words (its own text for a kind this app does not know yet)."""
+    kind = item.get("kind") if isinstance(item, dict) else None
+    if kind in REACH_TEXTS:
+        return tr(REACH_TEXTS[kind], values=values_text(item.get("values")))
+    return printable(str((item or {}).get("text") or ""))
+
+
+def restart_line(item):
+    key, value = item.get("key"), item.get("value")
+    if key == "other_workspaces_ro" and value in WORKSPACES:
+        value = tr(WORKSPACES[value])
+    if key in RESTART_TEXTS:
+        return tr(RESTART_TEXTS[key], value=printable(str(value if value is not None else "")))
+    return printable(str(item.get("text") or ""))
+
+
+def live_lines(plan):
+    seen, lines = set(), []
+    for item in plan.get("live") or []:
+        key = item.get("key") if isinstance(item, dict) else None
+        text = tr(LIVE_TEXTS[key]) if key in LIVE_TEXTS else printable(str((item or {}).get("text") or ""))
+        if text and text not in seen:
+            seen.add(text)
+            lines.append(text)
+    return lines
+
+
+def plan_text(plan, restart=False):
+    """The change PLAN (sai.mode_plan) in words, for the confirmation: what changes at once (and what closes and
+    opens), what needs a restart, and whether it can be restarted. RESTART: the human chose "… and restart"."""
+    lines = []
+    direction = {"stricter": tr("stricter"), "laxer": tr("laxer")}.get(plan.get("direction"), "")
+    if direction:
+        lines.append(tr("{mode} is {direction} than {was}.", mode=plan.get("mode"), direction=direction,
+                        was=plan.get("was")))
+    live = live_lines(plan) if plan.get("can_live") else []
+    opens = [reach_line(item) for item in plan.get("opens") or []]
+    closes = [reach_line(item) for item in plan.get("closes") or []]
+    if plan.get("can_live") and (live or opens or closes):
+        lines += ["", tr("At once, while it runs:")]
+        lines += [f"  • {text}" for text in live]
+        lines += [f"  • {tr('Closes: {what}', what=text)}" for text in closes]
+        lines += [f"  • {tr('Opens: {what}', what=text)}" for text in opens]
+    elif not plan.get("can_live"):
+        lines += ["", tr("Not while it runs: {why}", why=printable(str(plan.get("live_why") or "")))]
+    pending = [restart_line(item) for item in plan.get("restart") or [] if isinstance(item, dict)]
+    if pending:
+        lines += ["", tr("Only with a restart (until then as it started):")]
+        lines += [f"  • {text}" for text in pending]
+    if not plan.get("can_restart") and (pending or restart or not plan.get("can_live")):
+        lines += ["", tr("It cannot be restarted with another mode: {why}",
+                         why=printable(str(plan.get("restart_why") or "")))]
+    elif plan.get("can_restart") and (pending or restart):
+        lines += ["", tr("A restart ends its running processes; the agent continues its conversation.")]
+    if plan.get("confirm"):
+        lines += ["", tr("A laxer mode is your decision: nothing of it is applied without this confirmation.")]
+    return "\n".join(lines).strip()
+
+
+def choices(plan, restart=False):
+    """[(key, text)] of what the confirmation offers for PLAN: "now" (the part that holds at once) and "restart"
+    (kept in the start's options, started again); the one the human asked for first."""
+    found = []
+    if plan.get("can_live") and plan.get("was") != plan.get("mode"):
+        found.append(("now", tr("Change now")))
+    if plan.get("can_restart"):
+        found.append(("restart", tr("Change and restart")))
+    return sorted(found, key=lambda item: item[0] != ("restart" if restart else "now"))
+
+
+def problem_text(error, host=LOCAL):
+    """Why `sandbox-ai mode` gave no answer, in words (ERROR: the ValueError's text, or an exception)."""
+    text = str(error)
+    if text == backend.MODE_OLD:
+        return tr("{host} runs a sandbox-ai that cannot change a running sandbox's security mode yet "
+                  "(sandbox-ai mode): update it (Hosts › Update sandbox-ai), or restart the session with --mode there.",
+                  host=tr("This machine") if host == LOCAL else printable(host))
+    return printable(text)
+
+
+def run_of(instance):
+    """(run, host) `sandbox-ai mode` is called with for INSTANCE: its run on this machine, on another host the run
+    its listing names (else its name)."""
+    host = getattr(instance, "host", LOCAL) or LOCAL
+    record = instance.record if isinstance(getattr(instance, "record", None), dict) else {}
+    if host == LOCAL:
+        return getattr(instance, "run", None) or record.get("run"), host
+    return (record.get("run") if isinstance(record.get("run"), str) else getattr(instance, "name", None)), host
+
+
+def why_not(instance):
+    """Why INSTANCE's security mode cannot be changed (None: it can be asked for): only a sandbox that runs has one."""
+    if instance is None:
+        return tr("Select a running session first.")
+    if getattr(instance, "kind", "") == "mcp":
+        return tr("An MCP server's sandbox has the mode its definition starts it with.")
+    if getattr(instance, "state", "") not in ("running", "paused"):
+        return tr("It does not run.")
+    run, _ = run_of(instance)
+    if not backend.valid_run(run or ""):
+        return tr("It does not run.")
+    if getattr(instance, "state", "") == "paused":
+        return tr("It is paused: resume it first.")
+    return None
+
+
+def menu_for(parent, instance, choose):
+    """The "Security mode" submenu for INSTANCE (a start of the Sessions list, a terminal tab's session): the five
+    modes, the one that holds ticked (its tooltip says what it was at the start), then each "and restart". CHOOSE(mode,
+    restart) is called with the choice. Disabled, with the reason, for a start that does not run."""
+    menu = QMenu(tr("Security mode"), parent)
+    menu.setToolTipsVisible(True)
+    record = instance.record if instance is not None and isinstance(getattr(instance, "record", None), dict) else {}
+    now, started, pending = backend.mode_of_record(record)
+    why = why_not(instance)
+    for restart in (False, True):
+        if restart:
+            menu.addSeparator()
+        for mode in MODES:
+            action = QAction(tr("{mode} and restart", mode=mode) if restart else mode, menu)
+            action.setObjectName(f"mode-{mode}" + ("-restart" if restart else ""))
+            tip = tr(MODE_TIPS[mode])
+            if not restart:
+                action.setCheckable(True)
+                action.setChecked(mode == now)
+                if mode == now:
+                    tip += " " + tr("(holds now)")
+                    if started and started != now:
+                        tip += " " + tr("It started as {started}.", started=started)
+                    if pending:
+                        tip += " " + tr("A restart still sets: {what}", what="; ".join(printable(p) for p in pending))
+            else:
+                tip += " " + tr("Kept in the start's options and started again: everything of the mode holds then "
+                                "(the agent continues its conversation).")
+            action.setEnabled(why is None and (restart or mode != now or bool(pending)))
+            action.setToolTip(widgets.safe_tooltip(why if why is not None else tip))
+            action.triggered.connect(lambda _=False, m=mode, r=restart: choose(m, r))
+            menu.addAction(action)
+    return menu
+
+
+def change(page, sai, instance, mode, restart=False, done=None):
+    """The whole change for INSTANCE to MODE, as the menus start it: the plan read in the background (`sandbox-ai
+    mode RUN MODE --dry-run --json` on its host), the confirmation with both parts (plan_text; nothing happens
+    without it), then the change (sai.mode_set) in the background, its outcome said (PAGE.notice where the page has
+    one) and the lists read again. DONE(result or None) when it is over (also when nothing was done)."""
+    finish = done or (lambda result: None)
+    why = why_not(instance)
+    title = tr("Security mode: {mode}", mode=mode)
+    if why is not None:
+        widgets.inform(page, title, why, modal=False)
+        return finish(None)
+    run, host = run_of(instance)
+    name = printable(str(getattr(instance, "name", "") or run))
+
+    def planned(plan, error):
+        if error is not None or not isinstance(plan, dict):
+            widgets.warn(page, title, problem_text(error if error is not None else "no answer", host), modal=False)
+            return finish(None)
+        heading = tr("{name}: security mode {was} → {mode}", name=name, was=plan.get("was"), mode=mode)
+        if plan.get("refused"):
+            widgets.warn(page, heading, tr("Not changed: {why}", why=printable(str(plan["refused"]))), modal=False)
+            return finish(None)
+        offered = choices(plan, restart)
+        text = plan_text(plan, restart)
+        if not offered:
+            widgets.inform(page, heading, text or tr("It is in this mode already."), modal=False)
+            return finish(None)
+        # The change asked for (choices puts it first; the menu's "… and restart" is the other one), confirmed with
+        # both parts shown: a restart and a laxer mode through the app's one confirmation policy (ask_first, the
+        # actions mode-restart and mode-laxer of backend.NEEDS_CONFIRM, Cancel the default); a stricter mode, which
+        # sandbox-ai applies at once, is shown first and changed with one click.
+        chosen, label = offered[0]
+        if chosen == "restart":
+            agreed = widgets.ask_first(page, "mode-restart", heading, text, label)
+        elif plan.get("confirm"):
+            agreed = widgets.ask_first(page, "mode-laxer", heading, text, label)
+        else:
+            agreed = widgets.confirm(page, heading, text, label)
+        if not agreed:
+            return finish(None)
+        again = chosen == "restart"
+
+        def changed(result, problem):
+            if problem is not None or not isinstance(result, dict):
+                widgets.warn(page, heading, problem_text(problem if problem is not None else "no answer", host),
+                             modal=False)
+                return over(None)
+            if result.get("refused"):
+                widgets.warn(page, heading, tr("Not changed: {why}", why=printable(str(result["refused"]))),
+                             modal=False)
+                return over(result)
+            applied = result.get("applied") if isinstance(result.get("applied"), dict) else {}
+            said = []
+            if applied.get("live"):
+                said.append(tr("{name} is in the mode {mode} now.", name=name, mode=mode))
+            if applied.get("restart"):
+                said.append(tr("{name} was started again in the mode {mode}.", name=name, mode=mode))
+            if result.get("restart_error"):
+                said.append(tr("Not restarted: {why}", why=printable(str(result["restart_error"]))))
+            said += [printable(str(note)) for note in result.get("notes") or []]
+            pending = [restart_line(item) for item in result.get("restart") or [] if isinstance(item, dict)]
+            if pending and not applied.get("restart") and applied.get("live"):
+                said.append(tr("A restart still sets: {what}", what="; ".join(pending)))
+            bad = bool(result.get("restart_error")) or not (applied.get("live") or applied.get("restart"))
+            notice = getattr(page, "notice", None)
+            if bad or notice is None:
+                (widgets.warn if bad else widgets.inform)(page, heading, "\n".join(said) or tr("Nothing was changed."),
+                                                          modal=False)
+            else:
+                notice.emit("success", heading, " ".join(said))
+            over(result)
+
+        def over(result):
+            refresh = getattr(page, "refresh_soon", None)
+            if callable(refresh):
+                refresh(again=True)
+            if host != LOCAL and callable(getattr(page, "refresh_remote", None)):
+                page.refresh_remote([host])
+            finish(result)
+
+        drop = [str(option) for option in plan.get("drop") or []] if again else []
+
+        def apply(released=()):
+            widgets.background(lambda: sai.mode_set(run, mode, restart=again, drop=drop, host=host,
+                                                    **({"again": released} if released else {})),
+                               owner=page, work=True,
+                               timeout=(backend.MODE_RESTART_WAIT if again else backend.MODE_WAIT) + 30,
+                               done=changed, what=f"security mode {mode} for {name}" + (" (restart)" if again else ""))
+        if again:  # (a restart without a terminal to ask on: what the run released for the run is asked about first)
+            stop_keep.again_before(page, sai, host, run, apply)
+        else:
+            apply()
+
+    widgets.background(lambda: sai.mode_plan(run, mode, host), owner=page, timeout=backend.MODE_WAIT + 30,
+                       done=planned, what=f"what the security mode {mode} changes for {name}")

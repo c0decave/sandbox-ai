@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from . import l10n
 from . import applog
 from . import backend
 from .files import printable, printable_text
@@ -33,7 +34,7 @@ def size_words(value):
     size = int(value or 0)
     for unit, shift in (("GiB", 30), ("MiB", 20), ("KiB", 10)):
         if size >= 1 << shift:
-            return f"{size / (1 << shift):.1f} {unit}"
+            return f"{l10n.decimal(size / (1 << shift), 1)} {unit}"
     return f"{size} B"
 
 
@@ -131,10 +132,9 @@ class DuplicateDialog(StateDialog):
         super().__init__(parent, sai, tr("Duplicate session {name}", name=printable(name)), owner, succeeded)
         self.name = name
         self.layout_.addWidget(explanation(tr(
-            "A second session here from its state: its configuration, a copy of its HOME with the agent's "
-            "conversation (both continue it on their own), its memory and checkpoints. Both can run; the workspace "
-            "is shared unless its files are copied too. A running session is paused for the moment of the snapshot. "
-            "Not started: Resume starts it.")))
+            "A second session from this one's state: its configuration, a copy of its HOME with the conversation, "
+            "its memory and checkpoints; each continues on its own. The workspace is shared unless its files are "
+            "copied too. A running session pauses for the snapshot; the copy starts with Resume.")))
         form = QFormLayout()
         self.new_name = QLineEdit(f"{name}-2"[:40])
         self.new_name.setMaxLength(40)
@@ -208,10 +208,9 @@ class StateExportDialog(StateDialog):
         super().__init__(parent, sai, tr("Export session {name} with its state", name=printable(name)), owner)
         self.name = name
         self.layout_.addWidget(explanation(tr(
-            "One archive another machine imports (Import… there, or sandbox-ai session import): its configuration, "
-            "HOME with the agent's conversation, memory, checkpoints and network approvals, with a manifest of every "
-            "file's checksum. A running session is paused for the moment of the snapshot. Logins and keys are left "
-            "out unless ticked.")))
+            "One archive another machine imports (Import… there, or sandbox-ai session import): configuration, HOME "
+            "with the conversation, memory, checkpoints and network approvals, each file with its checksum. A "
+            "running session pauses for the snapshot. Logins and keys stay out unless ticked.")))
         row = QWidget()
         line = QHBoxLayout(row)
         line.setContentsMargins(0, 0, 0, 0)
@@ -299,10 +298,9 @@ class ImportDialog(StateDialog):
         super().__init__(parent, sai, tr("Import a session"), owner, succeeded)
         self.checked = None  # the --check result of the archive and choices it was made with
         self.layout_.addWidget(explanation(tr(
-            "A session's archive (Export with state…, or sandbox-ai session export) as a session of this machine that "
-            "Resume continues, conversation and all. The archive is checked as untrusted input first - its files "
-            "against its manifest, its configuration with the launcher's own dry run - and what it starts with is "
-            "shown before anything is kept.")))
+            "Makes a session's archive (Export with state…, sandbox-ai session export) a session here that Resume "
+            "continues, conversation and all. The archive is untrusted: its files are checked against its manifest, "
+            "its configuration by a dry run, and you see what it starts with before anything is kept.")))
         form = QFormLayout()
         row = QWidget()
         line = QHBoxLayout(row)
@@ -398,8 +396,7 @@ class ImportDialog(StateDialog):
             result = self.checked or {}
             asked = [str(item) for item in result.get("asked") or []]
             if asked and not ask_first(self, "session-import", tr("Import a session"), tr(
-                    "Its configuration gives the sandbox this of this machine:\n{items}\nImport it with these "
-                    "options?", items="\n".join(f"  {printable(item)}" for item in asked)), tr("Yes, import")):
+                    "On this machine, its configuration gives the sandbox:\n{items}\nImport it with these options?", items="\n".join(f"  {printable(item)}" for item in asked)), tr("Yes, import")):
                 return
             if grant and result.get("approvals") and not ask_first(
                     self, "session-grant-approvals", tr("Grant network approvals"),

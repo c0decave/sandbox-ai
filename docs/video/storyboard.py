@@ -1595,6 +1595,7 @@ SERIES = {
                          T("Hosts, under them their starts: runs, sessions, MCP servers", "Hosts, darunter ihre Starts: Läufe, Sessions, MCP-Server"),
                          T("A start with its MCP servers, helpers and team as one group", "Ein Start mit MCP-Servern, Helfern und Team als eine Gruppe"),
                          T("State, proxy, memory; asking when a question waits", "Zustand, Proxy, Speicher; fragt, wenn eine Frage wartet"),
+                         T("Operator mode: one sandbox in a window of its own", "Operator-Modus: eine Sandbox in einem eigenen Fenster"),
                      ],
                      "captions": [
                          T("Every host is a branch, and under it its starts: one-off runs, sessions, MCP servers. A start stands together with everything that belongs to it.",
@@ -1782,7 +1783,7 @@ SERIES = {
                      "zoom": [0.14, 0.3, 1.0, 0.94],
                      "bullets": [
                          T("Every refusal of the run, with its reason and the process", "Jede Ablehnung des Laufs, mit Grund und Prozess"),
-                         T("Allow for this run, Always, also for later sessions…, Ask again, Deny for this run", "Für diesen Lauf erlauben, Immer, auch für Folgesitzungen…, Wieder fragen, Für diesen Lauf ablehnen"),
+                         T("Allow for this run, Allow always…, Ask again, Deny for this run", "Für diesen Lauf erlauben, Immer erlauben…, Wieder fragen, Für diesen Lauf ablehnen"),
                          T("The security mode, the policy and the kill switch still hold", "Sicherheitsmodus, Richtlinie und Kill-Switch gelten weiter"),
                      ],
                      "captions": [

@@ -314,7 +314,8 @@ def started(cfg, tmp_path, monkeypatch):
     (mount / "vnc").mkdir(parents=True, exist_ok=True)
     (mount / "config.json").write_text(json.dumps(cfg))
     seen, stop = [], []
-    runtime = types.SimpleNamespace(start_gui=lambda c: [], stop_process=lambda p: None, VNC_DIR=None)
+    runtime = types.SimpleNamespace(
+        prove_display=lambda display: True, start_gui=lambda c: [], stop_process=lambda p: None, VNC_DIR=None)
 
     def popen(argv, **kwargs):
         seen.append(argv)

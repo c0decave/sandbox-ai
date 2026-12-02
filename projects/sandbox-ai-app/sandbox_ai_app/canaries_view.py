@@ -160,14 +160,16 @@ class CanariesView(QWidget):
         runs = QHBoxLayout()
         self.run_box = QComboBox()
         self.run_box.setAccessibleName(tr("Run"))
-        self.run_box.setToolTip(tr("The runs with canaries (sandbox-ai canaries list)"))
+        self.run_box.setToolTip(tr("Choose a run with canaries; its decoys and events show below (sandbox-ai canaries "
+                                   "list)"))
         self.run_box.setMinimumWidth(240)
         self.show_button = QPushButton(tr("Canaries of the run"))
-        self.show_button.setToolTip(tr("sandbox-ai canaries list RUN: its decoys, tokens masked, and its events"))
+        self.show_button.setToolTip(tr("List the run's decoys, tokens masked, and its events (sandbox-ai canaries "
+                                       "list RUN)"))
         self.tokens_button = QPushButton(tr("Show the tokens…"))
-        self.tokens_button.setToolTip(tr("sandbox-ai canaries list RUN --tokens: the decoy tokens in full"))
+        self.tokens_button.setToolTip(tr("Show the decoy tokens in full (sandbox-ai canaries list RUN --tokens)"))
         self.resume_button = QPushButton(tr("Resume…"))
-        self.resume_button.setToolTip(tr("sandbox-ai canaries resume RUN: continue a sandbox a canary paused"))
+        self.resume_button.setToolTip(tr("Continue a sandbox a canary paused (sandbox-ai canaries resume RUN)"))
         self.show_button.clicked.connect(lambda _=False: self.show_run(False))
         self.tokens_button.clicked.connect(lambda _=False: self.show_run(True))
         self.resume_button.clicked.connect(lambda _=False: self.resume())
@@ -324,7 +326,7 @@ class CanariesView(QWidget):
                 item.child(index).setFirstColumnSpanned(True)
         tables.fit_columns(self.tree)
         runs = len({e.get("run") for e in events})
-        self.status.setText(tr("{count} canary event(s) in {runs} run(s)", count=len(events), runs=runs) if events
+        self.status.setText(tr("Canary events: {count}; runs: {runs}", count=len(events), runs=runs) if events
                             else tr("No canary was touched: no decoy file opened, no token sent."))
         self.counted.emit(len(events))
 

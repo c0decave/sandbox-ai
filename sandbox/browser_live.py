@@ -1,0 +1,867 @@
+#!/usr/bin/env python3
+"""sandbox-ai browser: the sandbox's own browser (--browser) for a start while it runs.
+
+  sandbox-ai browser start START [chromium|firefox|torbrowser] [--control human|agent|both]
+                           [--profile fresh|session|DIR] [--tor-security standard|safer|safest]
+                           [--size WIDTHxHEIGHT] [--keep] [--yes] [--dry-run] [--json]
+  sandbox-ai browser stop START [--json]
+  sandbox-ai browser size START WIDTHxHEIGHT [--json]
+  sandbox-ai browser status START [--json]
+
+`start` gives the running start START the same browser a start with --browser gives it: the same container of
+sandbox-ai's browser image (browser.create_command), in the same pod, on the agent's network - its firewall, allow-list,
+connection proxy with the run's CA, approvals, kill switch, VPN or Tor - with the same limits, labels, display socket
+(RUN.browser-vnc/vnc.sock, where the desktop app's Browser button finds it) and run.json record; it goes with the run.
+Its start is the start's own (services.start_member: created, initialised, proven to be in the pod's user namespace
+and behind the VPN's kill switch, only then started). Everything a start with --browser checks is checked the same way
+(browser.check: Podman only, Chromium for agent control, the live view not on macOS; the administrator's policy, the
+security mode of the start and of the run now; the image - missing, it is offered to be built: sandbox-ai build
+browser). The run's supervisor, asked over its control socket (op "component", runtime.component_control), refuses
+what its policy and mode refuse, says whether the DevTools port is in use in the sandbox already (a program of the
+agent may listen there; at a start nothing does yet), hands over the run's CA and says when the DevTools answer.
+
+Only you can do it: the control socket and the run's directory are the host's; nothing in the sandbox reaches them.
+It is in the start's history, the run's activity and report, and in `sandbox-ai keep`'s list (the stop question
+offers --browser for the project file); --keep puts it into the start's own options at once (its later starts).
+
+The agent was started without it: its environment does not name the browser (SANDBOX_AI_BROWSER*, a start's). With
+--control agent or both its intro (/sandbox/session/INTRO.md, when the run has one) is rewritten with the address of
+the browser's control (Chromium's DevTools; Firefox's and Tor Browser's WebDriver BiDi, with browser_mcp.py put into
+the session folder: its harness names no MCP server for it, so the agent runs it with --call from its shell); the
+agent reads it when it looks again - tell it, or it does not know. With human (the default) the agent
+reaches nothing of it.
+
+Which kind: KIND, else the one the session predefines (browser.preset: its own --browser options, else the kind
+chosen at its last `browser start`, session.json "browser_chosen"). None set: on a terminal it asks which browser opens
+now (a numbered choice, each kind with the line that tells it apart: offers); without one, with --yes or --json it
+takes Chromium and says so ("chosen_by": given, start, chosen, asked, default). `sandbox-ai list --json` names the
+session's as "browser_preset" (None: the app and the web ask).
+
+`size` changes its display's size now - the X screen and the browser's window, not only the scaling of the view
+(browser.request_size through its VNC folder, which only you and the browser's container reach: the agent cannot
+resize or forge it). Bounds: browser.MIN_SCREEN to MAX_SCREEN; a browser started by an older sandbox-ai keeps its
+size (said, with the way out: stop and start it again).
+
+`stop` ends the browser of a running start (added now or at its start); its options keep what they have.
+
+Exit status 0: done; 1: refused or failed (nothing left half-made). --json prints one object: {"ok": true, ...} or
+{"ok": false, "error", "code", "restart", "build"} - code: refused, restart (only a new start gives it: "restart" names
+`sandbox-ai resume START --restart --browser ...`), image-missing ("build": the words of the build), paused,
+not-running, failed.
+
+Standard library only.
+"""
+import argparse
+import contextlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import threading
+import time
+
+HERE = Path(__file__).resolve().parent
+COMPONENT = "browser"
+VNC_WAIT = 60          # seconds: the display's socket appears (control human, both)
+LOG_LIMIT = 4 << 20    # bytes of the container's output kept when it is removed
+_modules = {}
+LOADING = threading.Lock()
+
+
+def module(name):
+    with LOADING:
+        if name not in _modules:
+            spec = importlib.util.spec_from_file_location(f"sandbox_{name}_for_browser_live", HERE / f"{name}.py")
+            loaded = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(loaded)
+            _modules[name] = loaded
+        return _modules[name]
+
+
+def mcp():
+    return module("mcp")
+
+
+def launcher():
+    return mcp().launcher()
+
+
+def browser():
+    return launcher().load_browser_module()
+
+
+def services():
+    return module("services")
+
+
+def printable(text):
+    return launcher().printable(str(text))
+
+
+class Refused(ValueError):
+    """Nothing was done: CODE (see the module's text), RESTART: the words after sandbox-ai of the new start that gives
+    it, BUILD: those of the build that makes the image; FIXES (fixes.py): what offer_fixes offers on a terminal."""
+
+    def __init__(self, text, code="refused", restart=None, build=None, fixes=None):
+        super().__init__(text)
+        self.code, self.restart, self.build = code, restart, build
+        if fixes:
+            self.fixes = fixes
+
+
+def words(kind=None, control=None, profile=None, security=None):
+    """The start options of the browser: --browser KIND [--browser-control C] [--browser-profile P]
+    [--browser-tor-security S] (Tor Browser's only)."""
+    found = ["--browser", kind or browser().DEFAULT_KIND]
+    if control and control != "human":
+        found += ["--browser-control", control]
+    if profile and profile != "fresh":
+        found += ["--browser-profile", str(profile)]
+    if security and kind == browser().TORBROWSER:
+        found += ["--browser-tor-security", security]
+    return found
+
+
+def restart_words(name, option):
+    """`sandbox-ai resume NAME --restart OPTION...`: the start stopped and started again with OPTION (its state kept,
+    the agent continues its conversation; resume checks the new start first)."""
+    return ["resume", name, "--restart", *option]
+
+
+# --- the running start ---------------------------------------------------------------------------------------------
+
+def target(start, option, need_live=True, component=COMPONENT, what="the browser"):
+    """(entry, record, data): the running agent start START (sandbox-ai list), its run (run.json with "directory") and
+    its kept start (session.json); Refused when it cannot take COMPONENT (WHAT, in words) while it runs. OPTION: its
+    start options (said in the restart that gives it)."""
+    starts = mcp().starts_module()
+    entry = starts.find(start)
+    shown = printable(entry["name"])
+    restart = restart_words(entry["name"], option)
+    if entry.get("kind") == "mcp":
+        raise Refused(f"{shown} is an MCP server's sandbox: {what} is for an agent's start")
+    if entry.get("state") == "paused":
+        raise Refused(f"{shown} is paused: resume it first (sandbox-ai resume {shown})", "paused")
+    if entry.get("state") == "orphaned":
+        raise Refused(f"{shown} is orphaned (its sandbox runs on without its launcher): stop it (sandbox-ai stop "
+                      f"{shown}) and resume it with the browser: sandbox-ai resume {shown} {shlex.join(option)}",
+                      "not-running")
+    if entry.get("state") != "running":
+        raise Refused(f"{shown} does not run ({entry.get('state')}): its next start gets {what} with: sandbox-ai "
+                      f"resume {shown} {shlex.join(option)}", "not-running", ["resume", entry["name"], *option])
+    if not entry.get("directory"):
+        raise Refused(f"{shown} is a run without a kept start, which keeps no options to check {what} against; "
+                      f"end it (sandbox-ai stop {shown}) and start anew with {shlex.join(option)}")
+    record = mcp().net_module().running().get(entry.get("run") or "")
+    if record is None:
+        raise Refused(f"{shown}: its run is not found (has it ended?)", "not-running")
+    if record.get("orphaned"):
+        raise Refused(f"{shown}: {printable(record.get('orphaned_why') or 'its launcher is gone')}; stop it and "
+                      f"resume it with {shlex.join(option)}", "not-running")
+    if record.get("kind") != "agent":
+        raise Refused(f"{shown} is no agent's sandbox: {what} is for an agent's start")
+    if record.get("backend") != "podman":
+        podman = restart_words(entry["name"], ["--backend", "podman", *option])
+        raise Refused(f"{shown} runs with Bubblewrap: {what} is a container of its own in the sandbox's Podman "
+                      f"pod, and Bubblewrap has no pod and no container engine. Restart it with Podman and {what}: "
+                      f"sandbox-ai {shlex.join(podman)}", "restart", podman)
+    if record.get("podman_url"):
+        raise Refused(f"{shown} runs on another machine's Podman (--podman-url), out of this machine's reach: start "
+                      f"{what} there (sandbox-ai hosts run HOST -- ...)")
+    if need_live and component not in (record.get("components_live") or []):
+        raise Refused(f"{shown} was started by a sandbox-ai that cannot take {what} while it runs: restart it with "
+                      f"{what} (its conversation continues): sandbox-ai {shlex.join(restart)}", "restart", restart)
+    return entry, record, starts.module("sessions").load(entry["id"])
+
+
+def run_vpn(a, record):
+    """The VPN the run has (run.json), whatever the start's options say now: the browser's container is checked
+    behind its kill switch (services.check_vpn), and behind Tor its settings are Tor's (browser.config "tor")."""
+    name, kind = record.get("vpn_profile"), record.get("vpn_type")
+    a.vpn, a.vpn_profile = None, None
+    if not isinstance(name, str) or not name:
+        return
+    try:
+        profile = launcher().load_vpn_module().load_profile(name)
+    except (OSError, ValueError) as exc:
+        raise Refused(f"the run's VPN profile {printable(name)} cannot be read ({printable(exc)}): the browser is not "
+                      "started without its kill switch checked") from None
+    if not isinstance(profile, dict) or (kind and profile.get("type") != kind):
+        raise Refused(f"the run's VPN profile {printable(name)} is no longer the one it started with: the browser is "
+                      "not started without its kill switch checked; restart the start")
+    a.vpn, a.vpn_profile = name, profile
+
+
+def arguments(entry, record, data, option):
+    """The start's arguments with OPTION (the browser's), prepared and checked as its next start checks them
+    (mcp.start_arguments: preset, project file, the administrator's policy, the start's security mode) and against
+    the security mode the run has now (run.json: `sandbox-ai mode` may have made it stricter); the run's identity
+    (its id, directory, VPN) set for the browser's container. Refused for what a start would refuse."""
+    l = launcher()
+    try:
+        a = mcp().start_arguments(data, option, run=record)
+    except ValueError as exc:
+        raise Refused(str(exc)) from None
+    mode = (record.get("mode") or {}).get("name") if isinstance(record.get("mode"), dict) else None
+    if mode in l.MODES.NAMES and mode != a.mode:
+        found = [item for item in l.MODES.widening(l.launcher_namespace(), a, mode)
+                 if str(item[0]).startswith(option[0])]
+        if found:
+            raise Refused(f"{found[0][0]} widens the security mode {mode} of this run: {found[0][1]}")
+    a.run_id, a.control_dir = record["run"], Path(record["directory"])
+    a.dry_run, a.probe = False, False
+    if not getattr(a, "state_dir", None):
+        a.start_key = entry["id"]  # (a kept start: its browser/ folder keeps a session profile, as at its start)
+    if record.get("proxy") is False:
+        a.no_proxy = True
+    run_vpn(a, record)
+    return a
+
+
+# --- the browser's start -------------------------------------------------------------------------------------------
+
+def missing_image(a):
+    """Refused naming the build of the browser's image, as a start's image check names it (the Board's and the app's
+    "Build now" read it), with its fix for a terminal's question (fixes.py)."""
+    l = launcher()
+    image = browser().image_of(a)[0]
+    fix = l.image_fix(a, "the browser", image)
+    return Refused(f"The image of the browser ({image}) is not built on this host (nothing is pulled at a start): "
+                   f"{fix}", "image-missing", build=fix.split()[1:] if fix.startswith("sandbox-ai ") else None,
+                   fixes=[l.image_fix_item(a, "the browser", image)])
+
+
+def check_image(a, run):
+    """The browser's image is sandbox-ai's own and there (browser.prepare: its ID is what the container is made of)."""
+    ns = launcher().launcher_namespace()
+    if browser().image_id(a, ns, run) is None:
+        try:
+            exists = run(launcher().podman_command(a, "image", "exists", browser().image_of(a)[0]),
+                         stdin=subprocess.DEVNULL, capture_output=True, timeout=60).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            exists = False
+        if not exists:
+            raise missing_image(a)
+    try:
+        return browser().prepare(a, ns, run)
+    except ValueError as exc:
+        raise Refused(str(exc)) from None
+
+
+def keep_log(a, record, container, run):
+    """The container's output (before it is removed) into the run's log folder, as a start's end keeps a service's
+    (services.collect_logs): service-browser-RUN.log. The path, or None."""
+    folder = record.get("log_dir")
+    if not isinstance(folder, str) or not folder:
+        return None
+    try:
+        done = run(launcher().podman_command(a, "logs", "--tail", "5000", container), stdin=subprocess.DEVNULL,
+                   capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    data = b"".join(part if isinstance(part, bytes) else str(part).encode() for part in (done.stdout, done.stderr)
+                    if part)
+    target = Path(folder).expanduser() / f"service-{COMPONENT}-{record['run']}.log"
+    with contextlib.suppress(OSError):
+        services().images_module().write_private(target, data[-LOG_LIMIT:])
+        return target
+    return None
+
+
+def remove(a, record, container, run):
+    """The browser's container removed (its output kept first); never raises."""
+    kept = keep_log(a, record, container, run)
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        run(launcher().podman_command(a, "rm", "--force", "--time", "5", container), stdin=subprocess.DEVNULL,
+            capture_output=True, timeout=120)
+    return kept
+
+
+def wait_ready(a, record, service, ask, sleep=time.sleep, clock=time.monotonic):
+    """Until the browser is up as a start waits for it: with agent control its DevTools port answers in the sandbox
+    (the supervisor looks, as await_services does at a start); with a display for you its VNC socket is there.
+    None when it is, else what did not come up."""
+    b = browser()
+    if service["ready"] != "none":
+        deadline = clock() + service["ready_timeout"]
+        while True:
+            answer = ask({"op": "component", "action": "ready", "component": COMPONENT, "port": service["ready"]})
+            if answer.get("ready"):
+                break
+            if clock() > deadline:
+                return f"its DevTools did not answer on port {service['ready']} within {service['ready_timeout']} s"
+            sleep(0.5)
+    if b.human_sees(a):
+        socket = b.vnc_dir(a) / b.VNC_SOCKET
+        deadline = clock() + VNC_WAIT
+        while not socket.exists():
+            if clock() > deadline:
+                return f"its display's socket {socket} did not appear within {VNC_WAIT} s"
+            sleep(0.25)
+    return None
+
+
+def keeper(a, container, fd, popen=subprocess.Popen):
+    """A kept profile is one browser's at a time (the start holds its lock for the run): here `podman wait` on the
+    browser's container holds the lock's descriptor until the container ends - with the run, or `browser stop`."""
+    process = popen(launcher().podman_command(a, "wait", container), pass_fds=(fd,), stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    with contextlib.suppress(OSError):
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, f"{process.pid}\n".encode(), 0)
+    return process
+
+
+def run_json(record):
+    return Path(record["directory"]) / "run.json"
+
+
+def added_entries(record, gone=None):
+    """run.json "components_added" without the browser's (GONE: the entry to put in instead, or None)."""
+    current = mcp().starts_module().read_json(run_json(record)) or {}
+    found = [item for item in current.get("components_added") or [] if isinstance(item, dict)
+             and item.get("component") != COMPONENT]
+    return found + ([gone] if gone else [])
+
+
+def note_event(entry, record, event, note, component=COMPONENT):
+    """The change in the start's history and the run's activity (the human did it)."""
+    starts = mcp().starts_module()
+    with contextlib.suppress(Exception):
+        starts.record(entry["name"], event, entry["id"], record.get("run"), component=component, note=note, by="human")
+    with contextlib.suppress(Exception):
+        module("activity").component_event(record, event, f"{component}: {note}")
+
+
+def keep_options(entry, option):
+    """OPTION (--browser ...) in the saved options of the start ENTRY, in place of the browser options there; True
+    when they changed."""
+    sessions = mcp().starts_module().module("sessions")
+    names = {"--browser", "--browser-control", "--browser-profile", "--browser-tor-security", "-bw", "-bc", "-bp",
+             "-bt"}
+    with sessions.session_lock(entry["id"]):
+        data = sessions.load(entry["id"])
+        options, kept, index = list(data["options"]), [], 0
+        while index < len(options):
+            token = options[index]
+            if token.split("=", 1)[0] in names:
+                takes = "=" not in token and not (token in ("--browser", "-bw") and (
+                    index + 1 >= len(options) or options[index + 1] not in browser().KINDS))
+                index += 2 if takes else 1
+                continue
+            kept.append(token)
+            index += 1
+        if kept + option == options:
+            return False
+        data["options"] = kept + list(option)
+        sessions.save(entry["id"], data)
+    return True
+
+
+def agent_told(a, record):
+    """What the running agent learns of the browser: (True when its intro names it, the sentence said)."""
+    b = browser()
+    if not b.agent_drives(a):
+        return False, "The agent reaches nothing of it (--browser-control human)."
+    told = module("intro").refresh(record)
+    where = f"its intro ({module('intro').PATH}) names it" if told else "its intro does not name it (none in this run)"
+    if getattr(a, "browser", None) in b.BIDI_KINDS:
+        return told, (f"The agent was started without it: its environment does not name the browser, {where}; tell "
+                      f"it that the browser's WebDriver BiDi is at {b.BIDI_URL} and that python3 {b.MCP_PATH} --call "
+                      "TOOL drives it from its shell (its MCP server sandbox-browser comes with its next start).")
+    return told, (f"The agent was started without it: its environment does not name the browser, {where}; tell it "
+                  f"that the browser's DevTools are at {b.CDP_URL}.")
+
+
+def offers(record=None):
+    """The kinds the question "which browser opens now?" offers, in its order: [{"kind", "name", "line", "available",
+    "why"}] - each with the line that tells it apart (browser.KIND_LINES; behind Tor its Tor line)."""
+    b = browser()
+    tor = isinstance(record, dict) and record.get("vpn_type") == "tor"
+    lines = b.KIND_LINES_TOR if tor else b.KIND_LINES
+    found = [{"kind": kind, "name": b.NAMES[kind], "line": lines[kind], "available": True, "why": None}
+             for kind in b.KINDS]
+    for item in found:
+        if item["kind"] == b.TORBROWSER and not tor:
+            item.update(available=False, why="only in a Tor start (a Tor profile as --vpn): it starts no tor of its "
+                                             "own")
+    # In a Tor start Tor Browser first: the one that fits it.
+    return sorted(found, key=lambda item: item["kind"] != b.TORBROWSER) if tor else found
+
+
+def on_terminal():
+    """Whether the command runs on a terminal that can answer a question (its standard input and error)."""
+    try:
+        return sys.stdin.isatty() and sys.stderr.isatty()
+    except (AttributeError, ValueError, OSError):
+        return False
+
+
+def ask_kind(name, offered, ask=None, say=None):
+    """The numbered question on a terminal: which browser opens now in NAME (OFFERED: offers()). The kind chosen; the
+    first available one on a plain Enter."""
+    say = say or (lambda line: print(line, file=sys.stderr))
+    ask = ask or input
+    usable = [item for item in offered if item["available"]]
+    if not usable:
+        raise Refused("no browser can be started here: " + "; ".join(
+            f"{item['name']}: {item['why']}" for item in offered))
+    say(f"Which browser opens now in {printable(name)}? (none is set for this session; it runs beside the agent and "
+        "goes with the run)")
+    for number, item in enumerate(offered, 1):
+        say(f"  {number}) {item['name']} - {item['line']}" + ("" if item["available"] else
+                                                              f" (not here: {item['why']})"))
+    default = offered.index(usable[0]) + 1
+    numbers = [str(offered.index(item) + 1) for item in usable]
+    while True:
+        try:
+            answer = ask(f"Choose {' or '.join(numbers) if len(numbers) < 3 else ', '.join(numbers)} "
+                         f"[{default}]: ").strip()
+        except EOFError:
+            raise Refused("no browser was chosen") from None
+        if not answer:
+            return offered[default - 1]["kind"]
+        if answer in numbers:
+            return offered[int(answer) - 1]["kind"]
+        say(f"  {' or '.join(numbers)}, please (Ctrl+C: nothing is started)")
+
+
+def remember_choice(entry, kind, control):
+    """The kind started now, in the session's record (session.json "browser_chosen"): its next `browser start` - the
+    app's, the web's, a terminal's - takes it without the question. Never raises."""
+    sessions = mcp().starts_module().module("sessions")
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+        with sessions.session_lock(entry["id"]):
+            data = sessions.load(entry["id"])
+            if data.get("browser_chosen") != {"kind": kind, "control": control}:
+                data["browser_chosen"] = {"kind": kind, "control": control}
+                sessions.save(entry["id"], data)
+
+
+def tor_browser_refusal(entry, record, option):
+    """Why Tor Browser cannot start in this run now, with the way out (Refused), or None when it can: only in a Tor
+    start (never one that starts its own tor), whose Tor has its SocksPort ready (run.json "tor_browser_socks", every
+    Tor start of this sandbox-ai; an older one is restarted)."""
+    shown = printable(entry["name"])
+    if record.get("vpn_type") != "tor":
+        vpn = launcher().load_vpn_module()
+        tor = []
+        for profile_name in vpn.list_profiles():
+            with contextlib.suppress(OSError, ValueError):
+                if (vpn.load_profile(profile_name) or {}).get("type") == "tor":
+                    tor.append(profile_name)
+        way = (f"restart it behind one of your Tor profiles: sandbox-ai resume {shown} --restart --vpn "
+               f"{printable(tor[0])} {shlex.join(option)}" + (f" (yours: {', '.join(map(printable, tor))})"
+                                                              if len(tor) > 1 else "")
+               if tor else f"make a Tor profile (sandbox-ai vpn add anon --tor), then sandbox-ai resume {shown} "
+                           f"--restart --vpn anon {shlex.join(option)}")
+        return Refused(f"{shown} runs without Tor: Tor Browser starts only behind a Tor profile (--vpn), never with a "
+                       f"tor of its own - its connections go to the Tor container's SocksPort alone; {way}",
+                       "restart" if tor else "refused",
+                       restart_words(entry["name"], ["--vpn", tor[0], *option]) if tor else None)
+    if not record.get("tor_browser_socks"):
+        restart = restart_words(entry["name"], option)
+        return Refused(f"{shown}'s Tor has no SocksPort for Tor Browser - started by an older sandbox-ai, or in the "
+                       "mode high or paranoid or under a policy that refuses Tor Browser (it opens only where Tor "
+                       "Browser can run): restart it with Tor Browser (its conversation continues; the restart is "
+                       f"checked as a start): sandbox-ai {shlex.join(restart)}", "restart", restart)
+    return None
+
+
+def start(name, kind=None, control=None, profile=None, keep=False, dry_run=False, out=print, run=None,
+          popen=subprocess.Popen, sleep=time.sleep, choose=None, security=None):
+    """`sandbox-ai browser start`: see the module's text. {"ok", "start", "run", "kind", "control", "profile",
+    "container", "vnc", "cdp", "bidi", "kept", "agent_told", "notes", "message", "chosen_by"} (with DRY_RUN: "dry_run",
+    "plan"). Without KIND: the session's own (browser.preset); when it predefines none, CHOOSE(name, offers()) gives
+    it (a terminal's question), else Chromium (DEFAULT_KIND), said. "chosen_by": given, start, chosen, asked,
+    default."""
+    run = run or subprocess.run
+    l, b = launcher(), browser()
+    starts = mcp().starts_module()
+    try:
+        entry = starts.find(name)
+        own = starts.module("sessions").load(entry["id"]) if entry.get("directory") else {}
+    except (OSError, ValueError, KeyError, TypeError):
+        own = {}
+    saved = own.get("options") or [] if isinstance(own, dict) else []
+    preset = b.preset(saved, own.get("browser_chosen") if isinstance(own, dict) else None)
+    chosen_by = "given" if kind else preset["from"] if preset else None
+    if not kind and preset:
+        kind, control = preset["kind"], control or preset["control"]
+    kind, control, profile, security = defaults(saved, kind, control, profile, security)
+    option = words(kind, control, profile, security)
+    entry, record, data = target(name, option)
+    shown = printable(entry["name"])
+    if chosen_by is None and not isinstance(record.get("browser"), dict):
+        # Nothing predefines it: which browser opens now - asked on a terminal, else the default, said.
+        if choose is not None:
+            kind, chosen_by = choose(entry["name"], offers(record)), "asked"
+            if kind not in b.KINDS:
+                raise Refused(f"no such browser: {printable(kind)}")
+        else:
+            chosen_by = "default"
+        option = words(kind, control, profile, security)
+    chosen_by = chosen_by or "default"
+    if kind == b.TORBROWSER and not isinstance(record.get("browser"), dict):
+        refused = tor_browser_refusal(entry, record, option)
+        if refused is not None:
+            raise refused
+    if isinstance(record.get("browser"), dict):
+        have = record["browser"]
+        if have.get("kind") == kind and have.get("control") == control:
+            return {"ok": True, "start": entry["name"], "run": record.get("run"), "already": True, **shown_record(have),
+                    "message": f"{shown} has its browser already ({b.NAMES.get(kind, kind)}, control {control})"}
+        raise Refused(f"{shown} has a browser already ({printable(have.get('kind'))}, control "
+                      f"{printable(have.get('control'))}): stop it first (sandbox-ai browser stop {shown})")
+    # Checked with what was chosen said in full: OPTION leaves the defaults out (no --browser-control human, no
+    # --browser-profile fresh), and the project file the start read comes before it (merge_config) - its
+    # --browser-control agent would take the place of "you drive it" (review 2026-11-28).
+    said = [("--browser-control", control), ("--browser-profile", profile)] + (
+        [("--browser-tor-security", security or b.DEFAULT_SECURITY)] if kind == b.TORBROWSER else [])
+    a = arguments(entry, record, data, option + [word for name, value in said if name not in option
+                                                 for word in (name, str(value))])
+    try:
+        service = b.check(a, l.launcher_namespace())
+    except ValueError as exc:
+        raise Refused(str(exc)) from None
+    for running in record.get("services") or []:  # the run's own services (its options may differ now)
+        if isinstance(running, dict) and running.get("name") == b.NAME:
+            raise Refused(f"the run has a service named {b.NAME}: that name is the sandbox's browser's")
+    check_image(a, run)
+    pod = record.get("pod") or l.pod_name(a, record["run"])
+    container = services().container_name(pod, service)
+    if dry_run:
+        return mcp().project_note(a, {"ok": True, "dry_run": True, "start": entry["name"], "run": record.get("run"),
+                                      "kind": kind, "control": control, "profile": service["profile"],
+                                      "container": container, "plan": b.plan(a, l.launcher_namespace()),
+                                      "notes": b.notes(a), "chosen_by": chosen_by,
+                                      "message": f"{shown} would get its browser now: {shlex.join(option)}"})
+    session = Path(record.get("session_dir") or "")
+    if not record.get("session_dir") or not session.is_dir():
+        raise Refused(f"{shown}: its session folder is not there; restart it with the browser: sandbox-ai "
+                      f"{shlex.join(restart_words(entry['name'], option))}", "restart",
+                      restart_words(entry["name"], option))
+
+    def ask(request):
+        try:
+            return mcp().net_module().ask(record["directory"], request)
+        except ValueError as exc:
+            raise Refused(f"its supervisor: {printable(exc)}") from None
+    with mcp().run_lock(record):
+        current = starts.read_json(run_json(record)) or {}
+        if isinstance(current.get("browser"), dict):
+            raise Refused(f"{shown} got a browser meanwhile: sandbox-ai browser status {shown}")
+        ask({"op": "component", "action": "add", "component": COMPONENT, "ports": list(service["ports"]),
+             # (Tor Browser trusts no CA of the run: its connections pass the connection proxy by; the supervisor
+             # writes the connection log's record of it, as a start's proxy does)
+             "ca": bool(record.get("proxy", True)) and kind != b.TORBROWSER,
+             **({"tor_browser": {"socks_port": b.TOR_BROWSER_SOCKS_PORT}} if kind == b.TORBROWSER else {})})
+        b.write_config(a, session)
+        for name, content in l.browser_session_files(a).items():  # browser_mcp.py: the agent's --call
+            (session / name).write_text(content)
+            (session / name).chmod(0o644)
+        folder = b.prepare_folders(a, l.launcher_namespace())
+        held = b.profile_dir(a, l.launcher_namespace())
+        started = False
+        try:
+            with (l.state_dir_lock(held, "--browser-profile") if held is not None else contextlib.nullcontext()) as fd:
+                try:
+                    services().start_member(a, pod, service, session, l.launcher_namespace(), run,
+                                            services().enforceable(a, l.launcher_namespace()))
+                except ValueError as exc:
+                    raise Refused(f"the browser did not start: {printable(exc)}", "failed") from None
+                started = True
+                if fd is not None:
+                    keeper(a, container, fd, popen)
+            why = wait_ready(a, record, service, ask, sleep)
+            if why:
+                started = False
+                kept = remove(a, record, container, run)
+                raise Refused(f"the browser did not come up ({why}); it was removed"
+                              + (f" - its output: {kept}" if kept else ""), "failed")
+        except BaseException:
+            if started:  # (whatever failed after its start - its supervisor's answer -: never one without its record)
+                remove(a, record, container, run)
+            b.remove_vnc_dir(folder)
+            raise
+        shown_browser = {**b.record(a, pod), "added": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "live": True}
+        starts.rewrite_json(run_json(record), {"browser": shown_browser, "components_added": added_entries(
+            record, {"component": COMPONENT, "option": option, "time": shown_browser["added"]})})
+    note = f"{b.NAMES[kind]}, control {control}, profile {service['profile']}" + (
+        f", security {b.security_of(a)}, not inspected (its connections go straight to Tor's SocksPort, past the "
+        "connection proxy)" if kind == b.TORBROWSER else "")
+    note_event(entry, record, "component-add", note)
+    told, telling = agent_told(a, record)
+    if not told:
+        module("intro").refresh(record)  # (its other sections stay as they were; never raises)
+    kept = False
+    if keep:
+        try:
+            kept = keep_options(entry, option) or True
+        except (OSError, ValueError) as exc:
+            out(f"  not kept for its later starts: {printable(exc)}")
+    l.LOG.info("browser", f"browser start {entry['name']}: {shlex.join(option)}" + (" (kept)" if kept else ""))
+    notes = b.notes(a)
+    where = ("the app's Browser button shows it" if b.human_sees(a) else f"its WebDriver BiDi: {b.BIDI_URL}"
+             if kind in b.BIDI_KINDS else f"its DevTools: {b.CDP_URL}")
+    message = (f"{shown} has its browser now ({b.NAMES[kind]}, control {control}; {where})"
+               + (", kept for its later starts" if kept else "") + f". {telling}")
+    if chosen_by == "default":
+        message = (f"no browser is set for {shown}: {b.NAMES[kind]}, the default (give KIND to choose another: "
+                   f"{', '.join(b.KINDS)}). " + message)
+    remember_choice(entry, kind, control)
+    out(message)
+    for line in notes:
+        out(f"  {printable(line)}")
+    if not keep:
+        out(f"  its later starts get it with --keep or at its stop (sandbox-ai keep {shown})")
+    return mcp().project_note(a, {"ok": True, "start": entry["name"], "run": record.get("run"), "already": False,
+                                  **shown_record(shown_browser), "profile": service["profile"], "kept": bool(kept),
+                                  "agent_told": told, "notes": notes, "message": message,
+                                  "chosen_by": chosen_by}, out)
+
+
+def shown_record(record):
+    return {key: record.get(key) for key in ("kind", "control", "container", "vnc", "cdp", "bidi", "tor")}
+
+
+def defaults(saved, kind=None, control=None, profile=None, security=None):
+    """(kind, control, profile, security): those given, else the start's own options' (--browser KIND ... in SAVED: the
+    Board added it after the run began), else chromium, human, fresh, None (Tor Browser's own default level)."""
+    b = browser()
+
+    def value(names):
+        for index, token in enumerate(saved):
+            head, _, tail = token.partition("=")
+            if head in names:
+                if tail:
+                    return tail
+                if index + 1 < len(saved) and not saved[index + 1].startswith("-"):
+                    return saved[index + 1]
+                return ""
+        return None
+    given = value(("--browser", "-bw"))
+    kind = kind or (given if given in b.KINDS else None) or b.DEFAULT_KIND
+    control = control or value(("--browser-control", "-bc")) or "human"
+    profile = profile or value(("--browser-profile", "-bp")) or "fresh"
+    security = security or value(("--browser-tor-security", "-bt")) or None
+    return kind, control, profile, security if security in b.SECURITY_LEVELS else None
+
+
+def stop(name, out=print, run=None):
+    """`sandbox-ai browser stop START`: its browser's container ended now (its output kept in the run's log folder),
+    its display's folder removed, run.json without it. {"ok", "start", "run", "stopped", "container", "message"}."""
+    run = run or subprocess.run
+    entry, record, _ = target(name, words(), need_live=False)
+    shown = printable(entry["name"])
+    have = record.get("browser") if isinstance(record.get("browser"), dict) else None
+    if have is None:
+        raise Refused(f"{shown} has no browser now")
+    from types import SimpleNamespace
+    a = SimpleNamespace(podman_url=None, backend="podman", control_dir=Path(record["directory"]), run_id=record["run"])
+    container = have.get("container") or f"{record.get('pod')}-service-{COMPONENT}"
+    if not isinstance(container, str) or not container.endswith(f"-service-{COMPONENT}"):
+        raise Refused(f"{shown}: its browser's container is not known")
+    with mcp().run_lock(record):
+        kept = remove(a, record, container, run)
+        browser().remove_vnc_dir(browser().vnc_dir(a))
+        mcp().starts_module().rewrite_json(run_json(record), {"browser": None, "components_added": added_entries(
+            record)})
+    with contextlib.suppress(ValueError):
+        mcp().net_module().ask(record["directory"], {"op": "component", "action": "remove", "component": COMPONENT})
+    note_event(entry, record, "component-remove", f"{have.get('kind')}, control {have.get('control')}")
+    module("intro").refresh(record)
+    message = (f"{shown}: its browser was stopped" + (f" (its output: {kept})" if kept else "")
+               + ("; the agent's environment still names it (it was started with it)" if not have.get("live") else ""))
+    out(message)
+    return {"ok": True, "start": entry["name"], "run": record.get("run"), "stopped": True, "container": container,
+            "message": message}
+
+
+def status(name):
+    """`sandbox-ai browser status START`: the browser the running start has, or none; whether one can be added now."""
+    entry, record, data = target(name, words(), need_live=False)
+    have = record.get("browser") if isinstance(record.get("browser"), dict) else None
+    data = data if isinstance(data, dict) else {}
+    state = None
+    if have and record.get("directory") and record.get("run"):
+        from types import SimpleNamespace
+        state = browser().display_state(browser().vnc_dir(SimpleNamespace(control_dir=Path(record["directory"]),
+                                                                         run_id=record["run"])))
+    return {"ok": True, "start": entry["name"], "run": record.get("run"),
+            "browser": shown_record(have) if have else None,
+            # its display's word (display.json): "refused" with why - the name of its X socket was another process's
+            "display": state,
+            "added_live": bool(have and have.get("live")),
+            "can_start": have is None and COMPONENT in (record.get("components_live") or []),
+            # what a start without KIND takes (None: it asks which browser opens now) and what it offers
+            "predefined": browser().preset(data.get("options"), data.get("browser_chosen")),
+            "offers": offers(record)}
+
+
+SIZE_WAIT = 8  # seconds: the runtime takes a size within a second, x11vnc follows
+
+
+def size(name, value, out=print, sleep=time.sleep, clock=time.monotonic):
+    """`sandbox-ai browser size START WIDTHxHEIGHT`: its browser's display at that size now - not only scaled: the X
+    screen and the browser's window are resized (browser.request_size; its runtime does it and says so in the VNC
+    folder's DISPLAY_STATE). "fit" (the view's size) is the app's own: it knows the view. {"ok", "start", "size",
+    "message"}."""
+    b = browser()
+    try:
+        wanted = b.parse_size(value)
+    except ValueError as exc:
+        raise Refused(str(exc)) from None
+    entry, record, _ = target(name, words(), need_live=False)
+    shown = printable(entry["name"])
+    have = record.get("browser") if isinstance(record.get("browser"), dict) else None
+    if have is None:
+        raise Refused(f"{shown} has no browser now: sandbox-ai browser start {shown}")
+    from types import SimpleNamespace
+    folder = b.vnc_dir(SimpleNamespace(control_dir=Path(record["directory"]), run_id=record["run"]))
+    state = b.display_state(folder)
+    if state is None or not state["resizable"]:
+        why = (state or {}).get("why") or "its runtime says nothing of its display's size"
+        raise Refused(f"{shown}: its browser's display keeps its size ({why}); a browser started by this sandbox-ai "
+                      f"can change it: sandbox-ai browser stop {shown}, then browser start {shown}")
+    if not (state["min"][0] <= wanted[0] <= state["max"][0] and state["min"][1] <= wanted[1] <= state["max"][1]):
+        raise Refused(f"{shown}: its display is {state['min'][0]}x{state['min'][1]} at the least and "
+                      f"{state['max'][0]}x{state['max'][1]} at the most")
+    if state["size"] == list(wanted):
+        message = f"{shown}: its browser's display is {wanted[0]}x{wanted[1]} already"
+        out(message)
+        return {"ok": True, "start": entry["name"], "size": list(wanted), "message": message}
+    b.request_size(folder, *wanted)
+    deadline = clock() + SIZE_WAIT
+    while True:
+        sleep(0.25)
+        state = b.display_state(folder) or state
+        if state["size"] == list(wanted) or clock() > deadline:
+            break
+    if state["size"] != list(wanted):
+        raise Refused(f"{shown}: its browser's display did not take {wanted[0]}x{wanted[1]}"
+                      + (f" ({state['why']})" if state.get("why") else " (its runtime did not answer)"), "failed")
+    note_event(entry, record, "component-change", f"display {wanted[0]}x{wanted[1]}")
+    message = f"{shown}: its browser's display is {wanted[0]}x{wanted[1]} now (the app's view shows it so)"
+    out(message)
+    return {"ok": True, "start": entry["name"], "size": list(wanted), "message": message}
+
+
+# --- the command ------------------------------------------------------------------------------------------------------
+
+def parser():
+    b = browser()
+    p = argparse.ArgumentParser(prog="sandbox-ai browser", formatter_class=module("agents_live").help_style,
+                                description="The sandbox's own browser (--browser) for a start while it runs: the "
+                                            "same container beside the agent, on its network, as a start gives it.")
+    commands = p.add_subparsers(dest="command", required=True)
+    starting = commands.add_parser("start", help="start the browser of a running start now")
+    starting.add_argument("start", metavar="START", help="the running start (sandbox-ai list)")
+    starting.add_argument("kind", metavar="KIND", nargs="?", choices=b.KINDS,
+                          help="chromium, firefox or torbrowser (Tor Browser: only in a Tor start); without it the "
+                               "session's own (its --browser, the kind chosen before), else asked on a terminal (which "
+                               "browser opens now), else chromium")
+    starting.add_argument("--control", choices=b.CONTROLS,
+                          help="who drives it: human (the default: you, in the app), agent or both (on "
+                               f"127.0.0.1:{b.CDP_PORT} in the sandbox: Chromium's DevTools, Firefox's and Tor "
+                               "Browser's WebDriver BiDi)")
+    starting.add_argument("--profile", metavar="fresh|session|DIR",
+                          help="its profile: fresh (the default: gone with the run), session (kept with the session) "
+                               "or a folder of yours")
+    starting.add_argument("--tor-security", choices=b.SECURITY_LEVELS,
+                          help="Tor Browser's security level (as --browser-tor-security; default safer)")
+    starting.add_argument("--size", metavar="WIDTHxHEIGHT",
+                          help=f"its display's size once it runs ({b.MIN_SCREEN[0]}x{b.MIN_SCREEN[1]} to "
+                               f"{b.MAX_SCREEN[0]}x{b.MAX_SCREEN[1]}, e.g. 1600x1000; the default is "
+                               f"{b.SCREEN.rsplit('x', 1)[0]}); the same as sandbox-ai browser size START WIDTHxHEIGHT "
+                               "after it started")
+    starting.add_argument("--keep", action="store_true", help="also put --browser into the start's options (its "
+                                                              "later starts)")
+    starting.add_argument("--yes", action="store_true", help="no question: without KIND the session's own, else "
+                                                             "chromium")
+    starting.add_argument("--dry-run", action="store_true", help="every check and the plan; nothing is started")
+    starting.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
+    stopping = commands.add_parser("stop", help="end the browser of a running start")
+    stopping.add_argument("start", metavar="START")
+    stopping.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
+    sizing = commands.add_parser("size", help="its browser's display at another size now (not only scaled)")
+    sizing.add_argument("start", metavar="START")
+    sizing.add_argument("size", metavar="WIDTHxHEIGHT",
+                        help=f"{b.MIN_SCREEN[0]}x{b.MIN_SCREEN[1]} to {b.MAX_SCREEN[0]}x{b.MAX_SCREEN[1]}, e.g. "
+                             "1600x1000 (the app's Display size also fits it to its view)")
+    sizing.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
+    showing = commands.add_parser("status", help="the browser a running start has, and whether one can be added")
+    showing.add_argument("start", metavar="START")
+    showing.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
+    return p
+
+
+def main(argv, out=print):
+    args = parser().parse_args(argv)
+    as_json = getattr(args, "json", False)
+    talk = (lambda line: print(line, file=sys.stderr)) if as_json else out
+
+    asking = args.command == "start" and not as_json and not args.yes and not args.kind and on_terminal()
+
+    def chosen(name, offered):
+        args.kind = ask_kind(name, offered)  # (asked once: a second try after a fix takes the answer)
+        return args.kind
+
+    def work():
+        if args.command == "start":
+            wanted = args.size and browser().parse_size(args.size)  # (out of bounds: refused before anything starts)
+            result = start(args.start, args.kind, args.control, args.profile, args.keep, args.dry_run, out=talk,
+                           choose=chosen if asking and not args.kind else None, security=args.tor_security)
+            if wanted and not args.dry_run and isinstance(result, dict) and result.get("ok"):
+                try:
+                    result["size"] = size(args.start, f"{wanted[0]}x{wanted[1]}", out=talk)["size"]
+                except (OSError, ValueError, RuntimeError) as exc:  # (it runs: its display stays as it is, said)
+                    talk(f"sandbox-ai browser: started, but {printable(exc)}")
+            return result
+        if args.command == "stop":
+            return stop(args.start, out=talk)
+        if args.command == "size":
+            return size(args.start, args.size, out=talk)
+        return status(args.start)
+    try:
+        try:
+            result = work()
+        except Refused as exc:
+            if not getattr(exc, "fixes", None) or as_json:
+                raise
+            # The image is missing: offered on a terminal, as a start offers it (fixes.py); built, tried again once.
+            launcher().offer_fixes(exc, about="this command", again="run it again")
+            result = work()
+    except (OSError, ValueError, RuntimeError) as exc:
+        if as_json:
+            out(json.dumps({"ok": False, "error": printable(exc), "code": getattr(exc, "code", "refused"),
+                            "restart": getattr(exc, "restart", None), "build": getattr(exc, "build", None)}, indent=2))
+        else:
+            print(f"sandbox-ai browser: {printable(exc)}", file=sys.stderr)
+        return 1
+    if as_json:
+        out(json.dumps(result, indent=2))
+    elif args.command == "status":
+        have = result["browser"]
+        out(f"{printable(result['start'])}: " + (f"{have['kind']}, control {have['control']}"
+                                                 + (" (added while it runs)" if result["added_live"] else "")
+                                                 if have else "no browser" + (
+                                                     f"; sandbox-ai browser start {printable(result['start'])} gives "
+                                                     "it one now" if result["can_start"] else "")))
+        shown = result.get("display") or {}
+        if shown.get("refused"):
+            out(f"  its display was refused: {printable(shown.get('why') or '?')}")
+    elif args.command == "start" and result.get("dry_run"):
+        out(result["message"])
+        for line in result["notes"]:
+            out(f"  {printable(line)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

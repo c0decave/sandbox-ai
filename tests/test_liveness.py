@@ -213,7 +213,7 @@ def test_a_session_whose_supervisor_died_is_orphaned_attachable_and_resumed_afte
         ("orphaned", "claude-3123c2f0", None, True, None)
     assert all(call[:2] == ["pod", "ps"] for call in podman.calls)  # listing touches nothing
     launched = []
-    monkeypatch.setattr(sessions, "launch", lambda name, data, args, a=None, event="rebirth": launched.append(
+    monkeypatch.setattr(sessions, "launch", lambda name, data, args, a=None, event="rebirth", **more: launched.append(
         (name, data["run"], args)) or 0)
     monkeypatch.setattr(sessions, "review_home", lambda name, data: None)
     monkeypatch.setattr(sessions, "effective", lambda data: (None, None))
@@ -241,7 +241,7 @@ def test_stop_ends_the_orphaned_pod_records_the_end_and_resume_works(podman, mon
     assert sessions.status("claude-axross-public-cbcf", data) == "stopped"
     # resume starts it again (the agent continues its conversation); the HOME is the same.
     launched = []
-    monkeypatch.setattr(sessions, "launch", lambda name, data, args, a=None, event="rebirth": launched.append(
+    monkeypatch.setattr(sessions, "launch", lambda name, data, args, a=None, event="rebirth", **more: launched.append(
         (name, args)) or 0)
     monkeypatch.setattr(sessions, "review_home", lambda name, data: None)
     monkeypatch.setattr(sessions, "effective", lambda data: (None, None))
@@ -389,7 +389,7 @@ def test_a_pod_the_launcher_could_not_remove_is_said(tmp_path, monkeypatch, caps
         return SimpleNamespace(returncode=0, stdout="", stderr="")
     monkeypatch.setattr(launcher.subprocess, "run", run)
     monkeypatch.setattr(launcher.subprocess, "Popen", lambda cmd: None)
-    monkeypatch.setattr(launcher, "wait_child", lambda child: 0)
+    monkeypatch.setattr(launcher, "wait_child", lambda child, heard=None: 0)
     assert launcher.run_pod(a, tmp_path, tmp_path) == 0
     removals = [cmd for cmd in calls if cmd[1:3] == ["pod", "rm"]]
     assert [cmd[3:-1] for cmd in removals] == [["--force", "--time", "0"], ["--force"]]

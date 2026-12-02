@@ -386,7 +386,7 @@ def test_no_tooltip_or_dialog_label_takes_unescaped_text():
             attr, owner = node.func.attr, ast.unparse(node.func.value)
             if attr == "setToolTip" and node.args:
                 text = ast.unparse(node.args[-1])
-                if not safe(node.args[-1]) and text not in ("tip", "widget._tooltip") and not text.startswith(OWN_WORDS):
+                if not safe(node.args[-1]) and text not in ("tip", "widget._tooltip", "button.toolTip()") and not text.startswith(OWN_WORDS):
                     found.append(f"{path.name}:{node.lineno} setToolTip({ast.unparse(node.args[-1])[:60]})")
             elif owner == "QInputDialog" and attr in ("getText", "getItem") and len(node.args) >= 3:
                 if not safe(node.args[2]) and (path.name, f"QInputDialog.{attr} label") not in LATER:

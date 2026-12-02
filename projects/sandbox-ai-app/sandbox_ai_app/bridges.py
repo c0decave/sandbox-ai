@@ -23,7 +23,7 @@ DEFAULT_ACTIONS = ("alert",)
 ASK_MODES = (("first", N_("the first call of each tool")), ("each", N_("every call")),
              ("never", N_("never (writes are asked all the same)")))
 # --limit KEY=VALUE: (key, title, the launcher's default, help)
-LIMITS = (("rate", N_("Calls per minute"), "60", N_("calls per minute and side (1 to 600)")),
+LIMITS = (("rate", N_("Calls per minute"), "60", N_("calls per minute from each side (1 to 600)")),
           ("size", N_("Largest message"), "16k", N_("one message, question or answer: bytes, or with k or m "
                                                     "(256 to 256k)")),
           ("ask-timeout", N_("Answer within (seconds)"), "300", N_("how long ask waits for the peer's answer "
@@ -100,7 +100,7 @@ def limit_problem(key, value):
     if not value:
         return None
     if key in ("rate", "ask-timeout"):
-        return None if value.isdigit() and len(value) <= 6 else tr("{what}: a whole number", what=key)
+        return None if value.isdecimal() and len(value) <= 6 else tr("{what}: a whole number", what=key)
     return None if SIZE.fullmatch(value) else tr("{what}: bytes, or with k, m or g", what=key)
 
 
@@ -166,7 +166,7 @@ def placement_note(a, b):
     if kind == "relayed":
         return tr("The sessions run on {a} and {b}: each host runs its half of the bridge, and this machine passes "
                   "their messages on over two SSH connections (the hosts never connect to each other). When this "
-                  "machine sleeps or loses a host, it re-establishes the bridge with the same grant once both "
+                  "machine sleeps or loses a host, it re-establishes the bridge with the same grant if both "
                   "sessions still run (sandbox-ai 0.1.99 or later on both; else it ends); both need sandbox-ai 0.1.98 "
                   "or later.",
                   a=printable(peer_host(a)), b=printable(peer_host(b)))

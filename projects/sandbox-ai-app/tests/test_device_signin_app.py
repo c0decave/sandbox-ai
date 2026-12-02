@@ -172,7 +172,7 @@ def test_a_login_on_another_host_opens_this_machines_browser(terminal, web, wait
         assert wait(lambda: device_window.window_for(view) is not None, 20)
         window = device_window.window_for(view)
         assert opened_since(before) == [URL] and window.code_label.text() == "WXYZ-98765"
-        assert "The code comes from the terminal on another host; the browser is this computer's." in \
+        assert "The code comes from a terminal on another host; the browser is this computer's." in \
             window.lead.text()
     finally:
         view.close_terminal()

@@ -84,8 +84,16 @@ def test_the_check_catches_a_missing_name(tmp_path):
 # SandboxAI methods that run a command, ask the keyring or read big logs (the window must keep polling the
 # approvals meanwhile, or questions are refused after a minute). Declared here; test_every_slow_backend_method_is_declared
 # finds every method of backend.py that runs a process, sleeps or calls one of these, and wants it here too.
-BLOCKING_SAI = {"host_mcp_check", "host_toolchains", "toolchains_of_run", "toolchain_add", "toolchain_attach", "toolchain_detach",
+BLOCKING_SAI = {"local_list_json", "host_mcp_logs", "remove_orphan_secret", "host_receive_rules",  # (0.2.53: mcp logs NAME there; rules receive over SSH)
+                "agents_swap_check",  # (0.2.53: agents swap --dry-run on the start's host)
+                "tor_status", "tor_new_identity",  # (0.2.53: `sandbox-ai tor status / new-identity` on the start's host: tor_view)
+                "agents_json", "agents_list", "agents_add", "agents_check", "agents_helper_check", "agents_remove",  # agents_live_view.py
+                "browser_start", "browser_stop", "service_add", "service_remove", "mcp_change", "host_mcp_allow",  # while it runs
+                "session_parts",  # `sandbox-ai session parts` (the Board's parts beside the running start's)
+                "team_from_session", "team_add_member", "team_add_member_check", "team_remove_member",
+                "host_toolchains", "toolchains_of_run", "toolchain_add", "toolchain_attach", "toolchain_detach",
                 "host_fix_plan",  # `AGENT ... --fix-plan` on the start's host (the prerequisites' background read)
+                "keep_list", "keep_save", "keep_team_list", "again_list",  # `sandbox-ai keep` on a start's host (stop_keep)
                 "call", "_call", "bridges", "bridge_json", "bridge_plan", "bridge_add", "bridge_show", "bridge_revoke",
                 "host_bridges", "bridge_resume", "answer", "dry_run", "doctor", "mcp_catalog", "statistics", "set_secret",
                 "mcp_tool_budget",  # mcp_budget.start_report: the profiles, the definitions, the pins read
@@ -94,6 +102,10 @@ BLOCKING_SAI = {"host_mcp_check", "host_toolchains", "toolchains_of_run", "toolc
                 "delete_secret", "secrets", "save_token", "login_status", "remembered", "forget_remembered", "question_context",
                 "run_log", "devices_added", "device_check", "device_candidates", "add_device", "remove_device",
                 "device_scan", "devices_listed",  # sandbox-ai devices scan|list --json: a process, also over SSH
+                # a start's own logs and folders (run_logs, Sessions › Look inside), here or over SSH
+                "start_log", "start_logs_summary", "start_folders",
+                # sandbox-ai mode RUN MODE [--dry-run] --json and mode RUN --json: a process, also over SSH
+                "mode_plan", "mode_set", "mode_show",
                 "set_limits", "workspaces", "add_workspace", "remove_workspace",
                 "safeguards",  # sandbox-ai safeguards --json: a process, also over SSH
                 # sandbox-ai update mode, --check, --apply, --rollback (Settings › Updates, the Hosts page)
@@ -126,6 +138,7 @@ BLOCKING_SAI = {"host_mcp_check", "host_toolchains", "toolchains_of_run", "toolc
                 # MCP servers of another host copied to one (sandbox-ai mcp copy here, over SSH to both), and the
                 # servers of every other host it offers (mcp list --json on each)
                 "host_mcp_copy", "host_mcp_copy_check", "host_mcp_elsewhere", "host_mcp_update",
+                "host_mcp_check", "host_mcp_restart", "outdated", "outdated_update", "set_outdated_mode",
                 # a board or session as one file, and such a file taken in (sandbox-ai board export|import; with
                 # images: minutes)
                 "board_export", "board_import",
@@ -149,6 +162,10 @@ BLOCKING_SAI = {"host_mcp_check", "host_toolchains", "toolchains_of_run", "toolc
                 "plugins_status", "host_plugins", "host_canary_log", "canary_runs", "canary_run", "canary_resume", "host_preset_dirs",
                 "host_preset_dir_command", "trusted_projects", "forget_trusted", "host_activity", "host_statistics",
                 "teams", "team_show", "team_check", "team_post", "team_stop", "team_delete", "kits_inventory", "kit_command",
+                # sandbox-ai dns-lists on this machine or a host (over SSH): the DNS blocklists you tick, their sync, the
+                # hits of a run, your exceptions (dns_lists_view, the Sessions page's row)
+                "dns_lists_run", "dns_lists_json", "dns_catalog", "dns_status", "dns_enable", "dns_disable", "dns_sync",
+                "dns_check", "dns_exceptions", "dns_allow", "dns_forget", "dns_mute", "dns_hits", "dns_hit_runs",
                 "canary_log", "preset_dirs", "preset_dir_command", "identities", "save_identity", "git_logins",
                 "publish_logins", "vpn_check", "vpn_remove", "vpn_add",
                 # `sandbox-ai llm list` and `vpn list` (the wizard's Model page, the preset form, the VPN page)
@@ -211,7 +228,17 @@ BLOCKING_ROOT = {"rename_entry", "make_folder", "make_file", "chmod_entry", "sta
 # wizard_llm's functions that run `sandbox-ai llm list|add|check|models|detect` (called as WL.NAME or
 # wizard_llm.NAME), and
 # presets' host_documents (`sandbox-ai presets list --json` on a host: PR.NAME or presets.NAME).
+OPERATOR_AGENTS = {"run", "read", "add_companion", "remove_companion", "add_helper", "remove_helper", "make_team",
+                   "add_member", "remove_member", "image_agents", "companion_refusal"}
 BLOCKING_HELPERS = {"WL": {"list_endpoints", "add_and_check", "list_models", "detect"},
+                    # notes_store.write_into_workspace: a session's workspace, over SFTP on a host (notes.py)
+                    "notes_store": {"write_into_workspace"}, "S": {"write_into_workspace"},
+                    # stop_keep: `sandbox-ai keep NAME --json` / `--yes` on a start's host (the Stop question's list)
+                    "stop_keep": {"read_lists", "read_team_lists", "save_first"},
+                    # why_view: `sandbox-ai why NAME [--json]` on a start's host (the Why… window, a tab's last line)
+                    "why_view": {"why_text", "why_record"},
+                    # tor_read.read: `sandbox-ai tor status START --json` on a start's host (tor_view, the Sessions row)
+                    "tor_view": {"read"}, "tor_read": {"read"},
                     "wizard_llm": {"list_endpoints", "add_and_check", "list_models", "detect"},
                     "PR": {"host_documents"}, "presets": {"host_documents"},
                     # chromium.check: a child process tries Chromium's namespaces (up to its timeout)
@@ -225,7 +252,10 @@ BLOCKING_HELPERS = {"WL": {"list_endpoints", "add_and_check", "list_models", "de
                     # remote.py: connecting over SSH (ssh, a handshake), reading a host's keys (ssh-keyscan)
                     "remote": {"RemoteRoot", "scan_host", "fingerprints", "Sftp",
                                # a host's folders looked at and made over SFTP (an MCP server's, Add… on a host)
-                               "folder_states", "make_folders"}}
+                               "folder_states", "make_folders"},
+                    # operator_agents.py: the live-agents commands on the start's host (`agents ...`, `team ...`),
+                    # the run's image read from its record (the operator window's threads only)
+                    "OA": OPERATOR_AGENTS, "operator_agents": OPERATOR_AGENTS}
 # widgets.background, ThreadCall, Task.thread and call_watched; the Kits page's start_change (its Task.call_watched);
 # the Files page's root_job, on_root (at once for a local root, in a thread - Task with Cancel / background - for a
 # remote one) and run_job (its Task.thread, the remote roots named for Cancel). Each with the position of its work
@@ -233,7 +263,8 @@ BLOCKING_HELPERS = {"WL": {"list_endpoints", "add_and_check", "list_models", "de
 # a Task's done counted as work, and what they called slowly was never looked at).
 WRAPPERS = {"background": 0, "ThreadCall": 0, "thread": 0, "call_watched": 1, "start_change": 0, "run_each": 0,
             "root_job": 1, "on_root": 1, "run_job": 1,
-            "job": 1}  # (file_properties: the Files page's root_job handed in as job=)
+            "job": 1,  # (file_properties: the Files page's root_job handed in as job=)
+            "backend_call": 1}  # (the operator window's: its CALL in widgets.background, refusals said in its done)
 WORK_KEYWORDS = {"function", "work"}  # (background's work=True is a flag: only a callable there is work)
 PARTIALS = {"partial"}
 # Functions of the pages that return a slow callable (functools.partial(sai.host_run, host)) for a dialog of another
@@ -252,7 +283,16 @@ HELPER_MODULES = {"backend.py", "widgets.py", "files.py", "wizard_llm.py", "pres
                   # BLOCKING_HELPERS["remote"])
                   "remote.py",
                   "remote_folders.py",  # (a new project's folder on a host, over SFTP: in the Board's threads only)
-                  "crashguard.py"}  # (the kernel's log is read in a thread of its own: Guard(wait=False))
+                  "crashguard.py",  # (the kernel's log is read in a thread of its own: Guard(wait=False))
+                  "notes_store.py",  # (a note written into a workspace, over SSH for a host: notes.py's threads only)
+                  # (the live-agents commands: in the operator window's threads only, BLOCKING_HELPERS["OA"])
+                  "operator_agents.py",
+                  # (what a start got during its run: read and saved in the pages' threads only, BLOCKING_HELPERS)
+                  "stop_keep.py",
+                  # (sandbox-ai why on a start's host: in the pages' threads only, BLOCKING_HELPERS["why_view"])
+                  "why_view.py",
+                  # (sandbox-ai tor status on a start's host: in the pages' threads only, BLOCKING_HELPERS["tor_read"])
+                  "tor_read.py"}
 
 
 def call_name(node):
@@ -794,6 +834,7 @@ class Page:
 # widgets.ask_first(..., ACTION, ...): in themselves or in a function they are nested in.
 MUTATIONS = {
     "start-stop": ["stop_run", ("session", "stop")],
+    "browser-stop": ["browser_stop"],
     "team-stop": ["team_stop"],
     "mcp-stop": ["stop_mcp"],
     "project-trust": ["trust_project", "host_project_trust"],
@@ -805,6 +846,7 @@ MUTATIONS = {
     "defaults-lower": [("defaults", "set"), ("defaults", "unset")],
     "net-allow": [("net", "allow"), ("git-logins", "give"), ("secrets", "give")],
     "net-untaint": [("net", "untaint")],
+    "net-resume-writes": [("net", "resume-writes")],
     "workspace-writable": ["add_workspace"],
     "device-add": ["add_device"],
     "limits-raise": ["set_limits"],
@@ -819,12 +861,16 @@ MUTATIONS = {
     "secret-replace": ["set_secret", "vpn_add"],
     "canary-tokens": ["canary_run"],
     "canary-resume": ["canary_resume"],
+    "dns-lists-allow": ["dns_allow"],
     "project-forget": ["forget_trusted", ("wizard", "forget")],
     "team-delete": ["team_delete"],
     "image-remove": [("images", "remove")],
     "mcp-attach": ["mcp_attach", "host_mcp_attach_live"],
     "mcp-copy": ["host_mcp_copy"],
     "mcp-update": ["host_mcp_update"],
+    "mcp-instance-restart": ["host_mcp_restart"],
+    "outdated-update": ["outdated_update"],
+    "outdated-mode": ["set_outdated_mode"],
     "kits-attach": ["host_kits_attach"],
     "kits-detach": ["host_kits_detach"],
     "agent-restart": ["host_agent_restart"],
@@ -845,6 +891,11 @@ MUTATIONS = {
     "bridge-resume": ["bridge_resume"],
     "checkpoint-restore": ["checkpoint_restore"],
     "checkpoint-delete": ["checkpoint_delete"],
+    "agents-add": ["agents_add"],
+    "team-from-session": ["team_from_session"],
+    "team-member-add": ["team_add_member"],
+    "team-member-remove": ["team_remove_member"],
+    "agents-remove": ["agents_remove"],
 }
 
 # The actions of the web interface's table (backend.NEEDS_CONFIRM is the same set) that no page of the app does yet:

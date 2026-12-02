@@ -16,7 +16,6 @@ import functools
 import json
 import os
 from pathlib import Path
-import time
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -25,6 +24,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWizard, QWizardPage,
 )
 
+from . import l10n
 from . import applog
 from . import board as B, labels
 from . import presets as PR
@@ -121,11 +121,10 @@ class FolderPage(Page):
         board_host = wizard.board_host
         self.where = plain_label(role="notice-warn" if board_host != LOCAL else "secondary")
         self.where.setText(tr("The Board starts on {host}, but this wizard sets up a project on this machine (its "
-                              "folder, model servers and project file). For a project on {host}, use the Board.",
+                              "folder, LLM servers and project file). For a project on {host}, use the Board.",
                               host=printable(board_host)) if board_host != LOCAL else
-                           tr("This wizard sets up a project on this machine (its folder, model servers and project "
-                              "file). For a project on another host (sandbox-ai hosts), use the Board: choose the "
-                              "host there."))
+                           tr("This wizard sets up a project on this machine (its folder, LLM servers and project "
+                              "file). For a project on another host (sandbox-ai hosts), use the Board: choose the host there."))
         self.board_button = QPushButton(tr("Use the Board for a host"))
         self.board_button.setToolTip(tr("Close the wizard and choose the host on the Board, beside Apply: its "
                                         "launcher checks and starts the board there"))
@@ -150,7 +149,7 @@ class FolderPage(Page):
             from .backend import home_short
             shown = home_short(printable(path))
             if when:
-                stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(when))
+                stamp = l10n.date_time(when)
                 shown = tr("{folder}   (used {time})", folder=shown, time=stamp)
             item = QListWidgetItem(shown)
             item.setData(Qt.ItemDataRole.UserRole, path)
@@ -281,12 +280,12 @@ class ModelPage(Page):
     effort are not used meanwhile."""
 
     def __init__(self, wizard):
-        super().__init__(wizard, tr("Model"), tr("Where the model runs: the agent's provider in the cloud, or a model "
+        super().__init__(wizard, tr("Model"), tr("Where the model runs: the agent's provider in the cloud, or an LLM "
                                                  "server of your own (its raw API)."))
         self.where = QButtonGroup(self)
         self.cloud = QRadioButton(tr("The agent's provider (cloud)"))
         # A radio button never wraps: its text stays short, the servers it means are said below it (wrapped).
-        self.own = QRadioButton(tr("A model server of your own (its raw API)"))
+        self.own = QRadioButton(tr("An LLM server of your own (its raw API)"))
         for button in (self.cloud, self.own):
             self.where.addButton(button)
         self.cloud.setChecked(True)
@@ -316,11 +315,11 @@ class ModelPage(Page):
         self.form.addRow(tr("Show thinking"), self.thinking)
         # An own server.
         self.servers = widgets.table([tr("Server"), tr("Kind"), tr("URL"), tr("Agents")], stretch=2, compact=(1, 3))
-        self.servers.setAccessibleName(tr("Model servers"))
+        self.servers.setAccessibleName(tr("LLM servers"))
         self.servers.setMaximumHeight(170)
         self.servers.itemSelectionChanged.connect(self.server_chosen)
         self.add_button = QPushButton(tr("Add a server…"))
-        self.add_button.setToolTip(tr("Register a model server of your own (sandbox-ai llm add), then check it for "
+        self.add_button.setToolTip(tr("Register an LLM server of your own (sandbox-ai llm add), then check it for "
                                       "the agent (sandbox-ai llm check)"))
         self.add_button.clicked.connect(lambda: self.add_server())
         self.refresh_button = QPushButton(tr("Refresh"))
@@ -495,7 +494,7 @@ class ModelPage(Page):
     # -- the servers --
 
     def refresh(self):
-        self.status.setText(tr("Reading the model servers (sandbox-ai llm list)…"))
+        self.status.setText(tr("Reading the LLM servers (sandbox-ai llm list)…"))
         sai = self.wizard_.sai
         background(lambda: WL.list_endpoints(sai), owner=self, source=self.refresh_button,
                    timeout=WL.LIST_SECONDS + 30, done=self.endpoints_read)
@@ -508,12 +507,12 @@ class ModelPage(Page):
         self.loaded = True
         if error is not None:
             self.endpoints, self.notes = {}, []
-            self.status.setText(tr("The model servers could not be read: {error}", error=printable_text(error)))
+            self.status.setText(tr("The LLM servers could not be read: {error}", error=printable_text(error)))
         else:
             found, self.notes = result
             self.endpoints = {e["name"]: e for e in found}
             self.status.setText("\n".join(self.notes) if self.notes else "" if self.endpoints else
-                                tr("No model server yet: “Add a server…” registers one (sandbox-ai llm add)."))
+                                tr("No LLM server yet: “Add a server…” registers one (sandbox-ai llm add)."))
         self.show_endpoints()
 
     def show_endpoints(self):
@@ -568,7 +567,7 @@ class ModelPage(Page):
             for row in rows:
                 extra = [tr("loaded")] if row.get("loaded") else []
                 if row.get("size"):
-                    extra.append(f"{row['size'] / 1e9:.1f} GB")
+                    extra.append(f"{l10n.decimal(row['size'] / 1e9, 1)} GB")
                 combo.addItem(row["name"] + (f"  ({', '.join(extra)})" if extra else ""), row["name"])
             # each model's traffic light (the server's default: its model's)
             MPV.mark_combo(combo, self.wizard_.sai, lambda index: combo.itemData(index) or endpoint.get("model"))
@@ -641,7 +640,7 @@ class ModelPage(Page):
         fill_use_cases(self.use_case_choice, found or [], current)
         self.use_case_choice.setEnabled(found is not None)
         self.use_case_choice.setToolTip(safe_tooltip(self.use_case_tip if found is not None else tr(
-            "Choose a model server of your own first: a use case picks among its models")))
+            "Choose an LLM server of your own first: a use case picks among its models")))
         chosen = next((entry for entry in found or [] if entry["use_case"] == current), None)
         model = self.server_model_value()
         self.pair_list.set(chosen, current=(endpoint["name"], model) if endpoint is not None and model else None)
@@ -703,7 +702,7 @@ class ModelPage(Page):
             return True
         endpoint = self.chosen_endpoint()
         if endpoint is None:
-            self.status.setText(tr("Choose a model server, or add one (Add a server…)."))
+            self.status.setText(tr("Choose an LLM server, or add one (Add a server…)."))
             return False
         agent = self.agent()
         if not WL.usable_by(endpoint, agent):
@@ -737,7 +736,7 @@ class ServerDialog(QDialog):
         super().__init__(parent)
         self.sai, self.taken = sai, list(taken)
         self.url_typed = self.name_typed = False
-        self.setWindowTitle(tr("Add a model server"))
+        self.setWindowTitle(tr("Add an LLM server"))
         layout = QVBoxLayout(self)
         form = QFormLayout()
         self.form = form
@@ -779,7 +778,7 @@ class ServerDialog(QDialog):
         finding = QHBoxLayout()
         finding.addWidget(self.addresses, 1)
         finding.addWidget(self.find_button)
-        form.addRow(tr("Look at"), finding)
+        form.addRow(tr("Addresses to search"), finding)
         form.addRow(tr("Found"), self.found)
         form.addRow(tr("Kind"), self.kind)
         form.addRow(tr("URL"), self.url)
@@ -901,7 +900,7 @@ def add_server(parent, sai, agent=None, taken=(), done=None, source=None, fields
     background: `sandbox-ai llm add`, a typed key kept as its secret (standard input; a secret of that name is
     replaced only after a yes), then `sandbox-ai llm check NAME --agent AGENT`. The CLI's errors and the check's
     findings are shown; DONE(name or None, whether the check passed) afterwards."""
-    title = tr("Add a model server")
+    title = tr("Add an LLM server")
     if fields is None:
         dialog = ServerDialog(sai, taken, parent)
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
@@ -1011,7 +1010,7 @@ class StartPage(Page):
         self.preset = QComboBox()
         self.preset.currentIndexChanged.connect(lambda _: self.preset_chosen())
         gallery = QPushButton(tr("Gallery…"))
-        gallery.setToolTip(tr("The presets with a picture of each board, their scores and what they need"))
+        gallery.setToolTip(tr("Show the presets, each with a picture of its board, its score and what it needs"))
         gallery.clicked.connect(lambda: self.open_gallery())
         row = QHBoxLayout()
         row.addWidget(self.preset, 1)
@@ -1238,7 +1237,7 @@ def cloud_question(existing):
     """The question before the project's own model server EXISTING ({name, model, only}) is taken off the board for
     the agent's provider (the Model page's cloud choice)."""
     value = WL.llm_value(existing["name"], existing.get("model") or "") if existing else "?"
-    text = tr("The project uses its own model server ({value}). The Model page says the agent's provider (cloud): "
+    text = tr("The project uses its own LLM server ({value}). The Model page says the agent's provider (cloud): "
               "--llm {value} is taken off the board.", value=printable(value))
     if existing and existing.get("only"):
         text += " " + tr("It was the only model the agent reached (--no-provider-defaults): from now on the agent "
@@ -1348,7 +1347,7 @@ class ProxyPage(Page):
         self.form.addRow("", self.enabled)
         self.passthrough = LinesEdit([])
         self.passthrough.setToolTip(tr("Hosts (or *.domain) whose TLS passes unopened: only their names are logged"))
-        self.form.addRow(tr("TLS not opened for"), self.passthrough)
+        self.form.addRow(tr("Hosts whose TLS is not opened"), self.passthrough)
         self.rules = RulesEdit([])
         self.form.addRow(labels.shown(tr("Requests per host (--allow-http)")), self.rules)
         self.privacy = QComboBox()
@@ -1366,8 +1365,7 @@ class ProxyPage(Page):
         self.passthrough.setPlainText("\n".join(props.get("--no-inspect", [])))
         self.rules.table.setRowCount(0)
         for rule in props.get("--allow-http", []):
-            parts = str(rule).split(None, 2)
-            self.rules.add_row(*(parts + ["", "", ""])[:3])
+            self.rules.add_row(*self.rules.cells(rule))
         self.privacy.setCurrentIndex(max(0, self.privacy.findData(props.get("--privacy-check", "public"))))
 
     def keep(self):  # only writes the board: Back keeps it as Next would
