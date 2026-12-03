@@ -38,7 +38,7 @@
       "kind": "folder",
       "default": "~/sandbox-ai/axross-mcp-server/files",
       "create": true,
-      "hint": "put the files the file tools work on there; made (empty) when it is not there. Another folder of this computer: its path here, not a path inside the sandbox"
+      "hint": "put the files the file tools work on there; made (empty) when it is not there. Another folder of the machine the sandbox starts on (a host of sandbox-ai hosts: that host's, never this computer's): its path there, not a path inside the sandbox"
     },
     "files_mode": {
       "label": "How the server may use that folder: ro (only read) or rw (write too, with write=1)",

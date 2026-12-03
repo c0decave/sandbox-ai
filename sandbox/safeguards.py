@@ -1010,15 +1010,33 @@ class Source:
 class Questions:
     """The run's approvals directory: each question once, when it has its .done (or at the end)."""
 
+    # A look at a folder whose stamp (inode, size, modification time) is the one of the last look, which that look
+    # began more than QUIET_NS after the folder's last change (a coarse clock may give two changes one time), and
+    # which left nothing unread, would find what it found: it is not made again (a question is a new file, its answer
+    # another: both change the folder; the run's folder holds the questions of its whole run, a look at each every
+    # two seconds cost 15 ms at 1500 of them).
+    QUIET_NS = 50_000_000
+
     def __init__(self, directory):
         self.directory, self.seen = Path(directory), set()
+        self.stamp = None  # (the folder's stamp, the time the look that found it began): nothing left to read then
 
     def poll(self, final=False):
         found = []
+        began = time.time_ns()
         try:
-            names = sorted(p.name for p in self.directory.iterdir() if p.suffix == ".json" and not p.is_symlink())
+            info = os.stat(self.directory)
+            stamp = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+            if not final and self.stamp is not None and self.stamp[0] == stamp \
+                    and self.stamp[1] - info.st_mtime_ns >= self.QUIET_NS:
+                return found
+            with os.scandir(self.directory) as entries:
+                names = sorted(entry.name for entry in entries
+                               if len(entry.name) > 5 and entry.name.endswith(".json") and not entry.is_symlink())
         except OSError:
+            self.stamp = None
             return found
+        unread = False
         for name in names[:2000]:
             ident = name[:-5]
             if ident in self.seen or not re.fullmatch(r"[0-9-]{1,40}", ident):
@@ -1027,8 +1045,10 @@ class Questions:
             try:
                 question = json.loads((self.directory / name).read_text()[:1 << 16])
             except (OSError, ValueError, RecursionError):
+                unread = True  # (a file written in place changes no folder stamp: looked at again at the next look)
                 continue
             if not isinstance(question, dict):
+                unread = True
                 continue
             if question.get("kind") == "canary":
                 done = None
@@ -1043,6 +1063,7 @@ class Questions:
                 continue
             self.seen.add(ident)
             found.append((question, done))
+        self.stamp = None if unread or final else (stamp, began)
         return found
 
 

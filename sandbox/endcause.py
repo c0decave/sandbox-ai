@@ -18,9 +18,13 @@ is readable without root).
 
 Standard library only.
 """
+import calendar
+import contextlib
 import os
 from pathlib import Path
+import re
 import signal
+import stat
 import time
 
 import json
@@ -29,7 +33,7 @@ import threading
 
 CAUSES = ("agent-exit", "signal", "oom", "memory-guard", "network-helper-gone", "pod-gone", "user-session-ended",
           "host-shutdown", "stop", "unknown")
-WORDS = {"agent-exit": "the agent ended by itself", "signal": "its supervisor was ended by a signal",
+WORDS = {"agent-exit": "the agent ended by itself", "signal": "it was ended by a signal",
          "oom": "the kernel's OOM killer (the sandbox ran out of memory)",
          "memory-guard": "sandbox-ai's memory guard", "network-helper-gone": "its network helper (pasta) was gone",
          "pod-gone": "its pod was removed from outside", "user-session-ended": "your user session ended",
@@ -47,6 +51,19 @@ HELP = {"agent-exit": "its last lines say why; continue it with: sandbox-ai resu
         "stop": "sandbox-ai resume {name} starts it again",
         "unknown": "its supervisor.log (sandbox-ai session show {name}) and launcher.log may say more; "
                    "sandbox-ai resume {name} starts it again"}
+# The help of an end by a signal its supervisor did not get (cause_at_end: from the sandbox, or aimed at it).
+AGENT_SIGNAL_HELP = ("look at the agent's last commands above (sandbox-ai why {name}): a kill, pkill or killall of its "
+                     "own - a pattern that matches the agent's command line too, such as pkill -f node - ends it; "
+                     "continue it with: sandbox-ai resume {name}")
+AGENT_SIGNAL_HELP_NONE = ("no command of the agent's could be read (its transcript is not kept or has none of this "
+                          "run): a kill, pkill or killall of its own - a pattern that matches the agent's command "
+                          "line too, such as pkill -f node - ends it; continue it with: sandbox-ai resume {name}")
+AGENT_SIGNAL_TEXT = "its supervisor got no signal"
+LAST_COMMANDS = 5  # the agent's newest shell commands said of such an end (agent_commands)
+TRANSCRIPT_TAIL = 2 << 20  # bytes read from the end of each of the agent's newest transcripts
+TRANSCRIPTS = 3  # its newest transcripts read
+TRANSCRIPT_GLOBS = (".claude/projects/*/*.jsonl",  # Claude Code
+                    ".codex/sessions/*/*/*/rollout-*.jsonl")  # Codex
 TOGETHER = 5  # seconds: starts that ended within so long of each other ended together
 # Ends that are each start's own (its agent exited, you stopped it): never "ended together by a cause outside".
 OWN = ("agent-exit", "stop")
@@ -153,7 +170,11 @@ def cause_at_end(status, exc, oom, guard_ended, received, words, facts):
         if status > 128 and status - 128 < 65 or status < 0:
             number = status - 128 if status > 0 else -status
             return {"ended_by": "signal", "evidence": f"the sandbox's agent was ended by {signal_name(number)} (exit "
-                                                      f"status {status}): from whom is not known"
+                                                      f"status {status}); {AGENT_SIGNAL_TEXT}, so most likely neither "
+                                                      "sandbox-ai's stop nor the host's shutdown or logout sent it (a "
+                                                      "shutdown can end both at once): a process in the sandbox did "
+                                                      "(the agent's own kill, pkill or killall) or a program aimed at "
+                                                      "it (podman stop or kill); from whom exactly is not known"
                                                       + (" (no OOM kill was counted)" if number == 9 else "")}
         return {"ended_by": "agent-exit", "evidence": f"the agent exited with status {status}"}
     return {"ended_by": "unknown", "evidence": "the launcher ended without the agent's exit status"}
@@ -508,10 +529,132 @@ def journal_kills(pid, since, runner=subprocess.run):
             or f"Killed process {pid}(" in line][-3:]
 
 
+def help_for(found, name, commands=True):
+    """The help of the end FOUND ({"ended_by", "evidence"}) of the start NAME: HELP's, but for a signal its supervisor
+    did not get (from the sandbox, or aimed at it) where to look for who sent it."""
+    if found.get("ended_by") == "signal" and AGENT_SIGNAL_TEXT in str(found.get("evidence") or ""):
+        return (AGENT_SIGNAL_HELP if commands else AGENT_SIGNAL_HELP_NONE).format(name=name)
+    return HELP.get(found.get("ended_by"), HELP["unknown"]).format(name=name)
+
+
+def stamp_seconds(stamp):
+    """The time of an ISO stamp with or without its fraction and zone (2026-12-03T09:25:59.123Z), or None."""
+    text = str(stamp or "").strip()
+    match = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?(Z|[+-]\d\d:?\d\d)?", text)
+    if not match:
+        return None
+    seconds = seconds_of(match.group(1) + "Z")
+    zone = match.group(2)
+    if seconds is None or not zone or zone == "Z":
+        return seconds
+    sign = 1 if zone[0] == "+" else -1
+    digits = zone[1:].replace(":", "")
+    return seconds - sign * (int(digits[:2]) * 3600 + int(digits[2:]) * 60)
+
+
+def transcript_files(home, newest=TRANSCRIPTS):
+    """The agent's newest transcripts below HOME (TRANSCRIPT_GLOBS), newest first: regular files, never a link."""
+    found = []
+    try:
+        base = Path(home).resolve()
+    except (OSError, RuntimeError):
+        return []
+    for pattern in TRANSCRIPT_GLOBS:
+        with contextlib.suppress(OSError, ValueError, RuntimeError):
+            for path in Path(home).glob(pattern):
+                with contextlib.suppress(OSError, ValueError, RuntimeError):
+                    info = path.lstat()
+                    # (a folder of the agent's that is a link to elsewhere would show other files of this host)
+                    if stat.S_ISREG(info.st_mode) and path.resolve().is_relative_to(base):
+                        found.append((info.st_mtime, str(path)))
+    return [Path(path) for _, path in sorted(found, reverse=True)[:newest]]
+
+
+def transcript_tail(path, limit=TRANSCRIPT_TAIL):
+    """The whole lines of the last LIMIT bytes of PATH (opened without following a link), [] when it cannot be read."""
+    try:  # (O_NONBLOCK: a FIFO put in its place must not block the launcher's end)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        return []
+    try:
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                return []
+            size = info.st_size
+            stream.seek(max(0, size - limit))
+            data = stream.read(limit)
+    except OSError:
+        return []
+    lines = data.split(b"\n")
+    return lines[1:] if size > limit else lines
+
+
+def shell_command(value):
+    """A shell command as one string: a list (["bash", "-lc", "CMD"]: CMD; else joined) or a string, else None."""
+    if isinstance(value, list) and all(isinstance(part, str) for part in value) and value:
+        if len(value) == 3 and value[0].rsplit("/", 1)[-1] in ("bash", "sh", "zsh") and value[1] in ("-lc", "-c"):
+            return value[2]
+        return " ".join(value)
+    return value if isinstance(value, str) else None
+
+
+def line_commands(line):
+    """[(stamp, command)] of one transcript LINE: Claude Code's tool_use with a "command" (Bash), Codex's
+    function_call/custom_tool_call/local_shell_call with "command" or "cmd"."""
+    try:
+        message = json.loads(line)
+    except (ValueError, RecursionError):
+        return []
+    if not isinstance(message, dict):
+        return []
+    stamp, found = message.get("timestamp"), []
+    inner = message.get("message")
+    if message.get("type") == "assistant" and isinstance(inner, dict) and isinstance(inner.get("content"), list):
+        for item in inner["content"]:
+            if isinstance(item, dict) and item.get("type") == "tool_use" and isinstance(item.get("input"), dict):
+                command = shell_command(item["input"].get("command"))
+                if command:
+                    found.append((stamp, command))
+    payload = message.get("payload")
+    if isinstance(payload, dict) and payload.get("type") in ("function_call", "custom_tool_call", "local_shell_call"):
+        arguments = payload.get("arguments", payload.get("input", payload.get("action")))
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments)
+            except (ValueError, RecursionError):
+                arguments = None
+        if isinstance(arguments, dict):
+            command = shell_command(arguments.get("command", arguments.get("cmd")))
+            if command:
+                found.append((stamp, command))
+    return found
+
+
+def agent_commands(home, since=None, limit=LAST_COMMANDS, width=300):
+    """The agent's newest shell commands from its transcripts below HOME (its kept HOME: Claude Code's, Codex's),
+    [{"at", "command"}] in time order, the newest LIMIT of them, none from before SINCE (seconds); each command on one
+    line, at most WIDTH characters (a caller that masks secrets asks for more and cuts after: a secret cut in two is no
+    longer found). "at" is the stamp when it is an ISO time, else "". What the human reads to find what ended the agent (a kill of its own)."""
+    found = []
+    for path in transcript_files(home):
+        for line in transcript_tail(path):
+            if b"command" not in line and b"cmd" not in line:  # (Codex's arguments are a JSON text: \"cmd\")
+                continue
+            for stamp, command in line_commands(line):
+                when = stamp_seconds(stamp)
+                if since is not None and (when is None or when < since - 1):  # (stamps of whole seconds)
+                    continue
+                found.append((when or 0, str(stamp).strip()[:40] if when is not None else "",
+                              " ".join(command.split())[:width]))
+    found.sort(key=lambda row: row[0])
+    return [{"at": stamp, "command": command} for _, stamp, command in found[-limit:]] if limit else []
+
+
 def seconds_of(stamp):
     """The time of an ISO stamp (2026-11-27T16:00:31Z), or None."""
-    try:
-        return time.mktime(time.strptime(str(stamp), "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
+    try:  # (timegm: the stamp is UTC; mktime less time.timezone is an hour off in a zone's summer time)
+        return float(calendar.timegm(time.strptime(str(stamp), "%Y-%m-%dT%H:%M:%SZ")))
     except (ValueError, TypeError, OverflowError):
         return None
 

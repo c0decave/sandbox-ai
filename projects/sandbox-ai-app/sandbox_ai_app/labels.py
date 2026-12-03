@@ -88,6 +88,7 @@ OPTION_LABELS = {
     "--service": ("Services beside the agent (containers)", "Services neben dem Agenten (Container)"),
     "--kit": ("Additional kits", "Zusätzliche Kits"),
     "--kit-dir": ("Kit folders", "Kit-Ordner"),
+    "--skip-kit": ("Leave out a kit every start gets", "Ohne ein Kit, das jeder Start bekommt"),
     "--no-default-kit": ("Without the default kit", "Ohne das Standard-Kit"),
     "--no-memory": ("No project memory", "Kein Projekt-Gedächtnis"),
     "--no-plugins": ("No plugins", "Keine Plugins"),

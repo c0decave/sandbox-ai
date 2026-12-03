@@ -1877,10 +1877,15 @@ class ApprovalsPage(QWidget):
         else:
             self.read_host(host)
 
-    def read_host(self, host):
+    def read_host(self, host, wait=False):
+        """Read HOST's questions in a thread. WAIT: the long poll - `approvals watch` there waits for a change (at most
+        WATCH_SECONDS), so one SSH command serves every change instead of one every REMOTE_POLL ms; a host that does
+        not know `watch` is read as before, by the timer."""
         started = time.monotonic()
+        extra = backend.WATCH_SECONDS + backend.REMOTE_QUESTION_WAIT if wait else 0
         self.remote_reading[host] = background(
-            self.sai.host_questions, host, timeout=backend.REMOTE_QUESTION_WAIT + 15,
+            self.sai.host_questions, host, backend.REMOTE_QUESTION_WAIT + extra, True, wait,
+            timeout=backend.REMOTE_QUESTION_WAIT + 15 + extra,
             done=lambda result, error, h=host: self.host_read(h, result, error, started))
 
     def host_read(self, host, result, error, started=None):
@@ -1916,8 +1921,17 @@ class ApprovalsPage(QWidget):
         if host in self.remote_again:
             self.remote_again.discard(host)
             self.read_host(host)
+        elif error is None and self.watching(host):
+            self.read_host(host, wait=True)  # (the long poll: the next read waits there for a change)
         self.show_remote_note()
         self.show_all()
+
+    def watching(self, host):
+        """HOST is read by the long poll: its last read was an `approvals watch` that gave a stamp, the page still reads
+        the other hosts (its timer runs) and nothing says the host needs no look (quiet)."""
+        watched = getattr(self.sai, "questions_watched", None)
+        return bool(watched and watched(host) is True and self.remote_timer.isActive() and not self.quiet(host)
+                    and (self.known_hosts is None or host in self.known_hosts))
 
     def expire_remote(self, host, now=None):
         """The questions of HOST, a host that does not answer, that may still be listed: those whose time runs, while

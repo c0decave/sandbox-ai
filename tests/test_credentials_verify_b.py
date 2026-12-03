@@ -473,8 +473,9 @@ def test_token_proxy_keeps_the_git_token_out_of_the_sandbox_and_adds_it_on_the_w
     expected = "Basic " + base64.b64encode(f"alice:{GIT_TOKEN}".encode()).decode()
 
     def get(target, extra=b""):
-        return wire(through, pki, "git.creds.test", b"GET " + target + b" HTTP/1.1\r\nHost: git.creds.test\r\n"
-                    + extra + b"Connection: close\r\n\r\n")["authorization"]
+        wire(through, pki, "git.creds.test", b"GET " + target + b" HTTP/1.1\r\nHost: git.creds.test\r\n"
+             + extra + b"Connection: close\r\n\r\n")
+        return EchoAuthorization.seen[-1]  # (the answer masks the login the proxy added: read what reached the server)
     try:
         assert get(b"/o/r.git/info/refs?service=git-receive-pack") == expected
         assert get(b"/api/v1/user") is None, "the token is for Git's requests, not the agent's API calls"
@@ -544,7 +545,7 @@ def forge(tmp_path):
 
 def sandbox_git_env(started, identity):
     """Git's environment in the sandbox of STARTED: the run's own GIT_CONFIG_* (config.json "env"). Its helper for
-    logins given INTO the sandbox (/sandbox/runtime.py --internal-git-credential, reading /sandbox/session/
+    logins given INTO the sandbox (/sandbox/agent_helpers.py --internal-git-credential, reading /sandbox/session/
     git-tokens.json) runs as runtime.git_credential on the run's own file: it has nothing to answer with unless a
     login was given so (--in-sandbox)."""
     env = {**identity, "GIT_TERMINAL_PROMPT": "0"}
@@ -553,7 +554,7 @@ def sandbox_git_env(started, identity):
             env[key] = value
     count = int(env["GIT_CONFIG_COUNT"])
     helpers = [i for i in range(count) if env[f"GIT_CONFIG_KEY_{i}"] == "credential.helper"]
-    assert helpers and env[f"GIT_CONFIG_VALUE_{helpers[0]}"] == "!python3 -I /sandbox/runtime.py --internal-git-credential"
+    assert helpers and env[f"GIT_CONFIG_VALUE_{helpers[0]}"] == "!python3 -I /sandbox/agent_helpers.py --internal-git-credential"
     tokens = started.session / "git-tokens.json"
     env[f"GIT_CONFIG_VALUE_{helpers[0]}"] = (
         f"!{sys.executable} -I -c 'import importlib.util, sys; spec = importlib.util.spec_from_file_location(\"rt\", "
@@ -881,8 +882,8 @@ def test_an_identitys_logins_a_credential_file_and_an_llm_key_at_a_start(host, t
         assert API_SECRET not in to_llm.log.read_text()
         answer = https_request(to_git.port, pki["ca"], b"GET /o/r.git/info/refs?service=git-upload-pack HTTP/1.1\r\n"
                                b"Host: idgit.creds.test\r\nConnection: close\r\n\r\n", name="idgit.creds.test")
-        assert json.loads(answer.split(b"\r\n\r\n", 1)[1])["authorization"] == \
-            "Basic " + base64.b64encode(f"carol:{REGISTRY_TOKEN}".encode()).decode()
+        assert json.loads(answer.split(b"\r\n\r\n", 1)[1])
+        assert EchoAuthorization.seen[-1] == "Basic " + base64.b64encode(f"carol:{REGISTRY_TOKEN}".encode()).decode()
         assert REGISTRY_TOKEN not in to_git.log.read_text()
     finally:
         to_llm.close()

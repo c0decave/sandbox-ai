@@ -206,11 +206,54 @@ def available_kits(agent=None, builtin=True):
     return sorted(set(own) | set(kit_names(BUILTIN_KITS, agent) if builtin else ()))
 
 
+_DEFAULT_KITS = []
+
+
+def default_kits():
+    """Names of sandbox-ai's built-in kits that every start gets (kit.json "default": "on"): superpowers,
+    security-audit and hallmark, for every agent, unless --no-default-kit or --skip-kit NAME."""
+    if not _DEFAULT_KITS:
+        for name in kit_names(BUILTIN_KITS):
+            try:
+                with open(BUILTIN_KITS / name / "kit.json", encoding="utf-8") as handle:
+                    on = json.load(handle).get("default") == "on"
+            except (OSError, ValueError, AttributeError, RecursionError):
+                on = False
+            if on:
+                _DEFAULT_KITS.append(name)
+        _DEFAULT_KITS.append(None)  # looked: an empty answer is kept too
+    return [name for name in _DEFAULT_KITS if name]
+
+
+# A kit that brings the same skills as a default kit: given with --kit, that default kit stays out.
+REPLACES_DEFAULT = {"superpowers-plugin": "superpowers"}
+
+
+def default_kit_sources(a):
+    """[(label, directory)] of the default kits (default_kits) for this run: not with --no-default-kit, not one
+    --skip-kit names, not one --kit names (it comes as that), not one a --kit replaces (REPLACES_DEFAULT), and only
+    where the built-in kit has a folder for the agent."""
+    if a.no_default_kit:
+        return []
+    given = set(getattr(a, "kit", ()) or ())
+    left_out = set(getattr(a, "skip_kit", ()) or ()) | given | {REPLACES_DEFAULT[n] for n in given if n in REPLACES_DEFAULT}
+    return [(f"built-in kit {name}", BUILTIN_KITS / name / a.agent) for name in default_kits()
+            if name not in left_out and (BUILTIN_KITS / name / a.agent).is_dir()]
+
+
+def replaceable(label):
+    """A kit entry of LABEL that a later kit may replace (with a note), rather than the two being an error: the
+    built-in skill and the default kits'."""
+    return label == BUILTIN_LABEL or label.startswith("built-in kit ")
+
+
 def sources(a):
-    """[(label, directory)] of the kits for this run: the built-in one, then the default kit and the others."""
+    """[(label, directory)] of the kits for this run: the built-in one, the default kits (default_kit_sources), then
+    the default kit of the user and the others."""
     agent, result = a.agent, []
     if not a.no_default_kit and (BUILTIN / agent).is_dir():
         result.append((BUILTIN_LABEL, BUILTIN / agent))
+    result += default_kit_sources(a)
     if not a.no_default_kit and default_home(agent).is_dir():
         result.append(("home", default_home(agent)))
     for name in dict.fromkeys(a.kit):
@@ -271,6 +314,10 @@ def scan(agent, kit_sources):
                         continue
                     if item.name in entries[name] and entries[name][item.name][0] == BUILTIN_LABEL:
                         notes.append(f"{label}: {name[:-1]} {item.name} replaces the built-in one")
+                    elif item.name in entries[name] and replaceable(entries[name][item.name][0]) \
+                            and not replaceable(label):
+                        notes.append(f"{label}: {name[:-1]} {item.name} replaces the one of the "
+                                     f"{entries[name][item.name][0]}")
                     elif item.name in entries[name]:
                         raise ValueError(f"{name[:-1]} {item.name!r} comes from both {entries[name][item.name][0]} "
                                          f"and {label}; remove or rename one")

@@ -299,7 +299,8 @@ def start_model(a, llm_model=None):
 # so the kits' PreToolUse hooks come first among sandbox-ai's (the wrapper checks a rewrite of theirs), then the rule
 # hook, which answers an allowed call with the very input it checked as updatedInput (runtime.hook_client), so a
 # user's hook after it cannot rewrite the call. Timeouts in milliseconds.
-OWN_COMMANDS = ("/usr/bin/python3 -I /sandbox/runtime.py --internal-", "/sandbox/session/kits/hooks/")
+OWN_COMMANDS = ("/usr/bin/python3 -I /sandbox/agent_helpers.py --internal-", "/usr/bin/python3 -I /sandbox/runtime.py --internal-",
+               "/sandbox/session/kits/hooks/")
 
 
 def letta_hooks(groups):
@@ -442,7 +443,8 @@ def note_mod(config, home):
         os.unlink(path)
 
 
-OWN_COMMANDS = ("/usr/bin/python3 -I /sandbox/runtime.py --internal-", "/sandbox/session/kits/hooks/")
+OWN_COMMANDS = ("/usr/bin/python3 -I /sandbox/agent_helpers.py --internal-", "/usr/bin/python3 -I /sandbox/runtime.py --internal-",
+               "/sandbox/session/kits/hooks/")
 
 
 def own_group(group):

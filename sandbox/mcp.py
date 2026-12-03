@@ -126,6 +126,13 @@ LOADING = threading.RLock()  # the lazily loaded helper modules below
 HERE = Path(__file__).resolve().parent
 
 
+def cached_script(name):
+    """[python, -I, runcached.py, SCRIPT]: the command that runs this folder's script NAME as `python -I NAME` does,
+    from its cached bytecode - Python compiles a script it is started with at every start (runtime.py 0.45 s, mcp.py
+    0.13 s: each connection's watch and each server's bridge waited for it); runcached.py is small."""
+    return [sys.executable, "-I", str(HERE / "runcached.py"), str(HERE / name)]
+
+
 def launch_log():
     """launchlog.py, the one copy of this process (launcher.log; DEBUG lines with SANDBOX_AI_DEBUG=1)."""
     loaded = sys.modules.get("sandbox_ai_launchlog")
@@ -279,6 +286,13 @@ def launcher():
     return _launcher
 
 
+def shown_text(text):
+    """launcher().printable, without loading the launcher for it (a test keeps both the same): TEXT safe for a
+    terminal, control, bidi and other non-printable characters escaped."""
+    return "".join(c if c in "\n\t" or c.isprintable() else f"\\x{ord(c):02x}" if ord(c) < 256
+                   else f"\\u{ord(c):04x}" for c in str(text))
+
+
 def forbidden():
     # Server sandboxes never get credentials, sessions, tmux or nested MCP.
     return launcher().CONFIG_FORBIDDEN + ("--mcp", "--mcp-limits", "--mcp-mount", "--mcp-env", "--mcp-service",
@@ -288,7 +302,7 @@ def forbidden():
                                           "--import-codex-auth", "--copy", "--probe", "--binary", "--state-dir",
                                           "--gui-wayland", "--git-token-env", "--git-token-file",
                                           "--git-credentials", "--git-token-secret", "--git-identity",
-                                          "--kit", "--kit-dir", "--helper",
+                                          "--kit", "--kit-dir", "--skip-kit", "--helper",
                                           "--backend", "--podman-url",  # always the agent's own
                                           "--dangerously-skip-permissions")
 
@@ -1081,7 +1095,8 @@ def default_limits(definition):
 
 
 def parse_start_limits(value):
-    """(NAME, {memory, cpus, pids}) of one --mcp-limits NAME:KEY=VALUE[,KEY=VALUE...]; ValueError says what is wrong."""
+    """(NAME, {memory, cpus, pids}) of one --mcp-limits NAME:KEY=VALUE[,KEY=VALUE...]; ValueError says what is wrong.
+    KEY=default (as `mcp set` and --mcp-mount take it): None, the definition's value again (start_limits)."""
     name, colon, rest = str(value).partition(":")
     if not colon or not re.fullmatch(MCP_NAME_PATTERN, name):
         raise ValueError(f"--mcp-limits NAME:memory=SIZE,cpus=N,pids=N,tmp=SIZE (NAME: an MCP server), not "
@@ -1093,7 +1108,9 @@ def parse_start_limits(value):
             raise ValueError(f"--mcp-limits {name}: give memory=SIZE, cpus=N, pids=N and tmp=SIZE, each at most once, not "
                              f"{shown_value(part.strip())}")
         given[key] = number.strip()
-    return name, checked_limits(given, f"--mcp-limits {name}")
+    back = [key for key, number in given.items() if number.lower() == DEFAULT_HOST]
+    checked = checked_limits({key: number for key, number in given.items() if key not in back}, f"--mcp-limits {name}")
+    return name, {key: checked.get(key) for key in given}
 
 
 def start_limits(a):
@@ -1101,7 +1118,9 @@ def start_limits(a):
     found = {}
     for value in getattr(a, "mcp_limits", None) or []:
         name, limits = parse_start_limits(value)
-        found[name] = {**found.get(name, {}), **limits}
+        found[name] = {key: number for key, number in {**found.get(name, {}), **limits}.items() if number is not None}
+        if not found[name]:
+            del found[name]
     return found
 
 
@@ -1155,7 +1174,8 @@ def instance_for(name, definition, limits, mounts=None, env=None):
 
 def parse_start_mount(value):
     """(NAME, TARGET, HOST, MODE) of one --mcp-mount NAME:TARGET=HOST[:ro|rw] (HOST absolute or ~/..., expanded;
-    MODE None where it is not given: the definition's). ValueError says what is wrong."""
+    MODE None where it is not given: the definition's). HOST default (DEFAULT_HOST, as `mcp add`/`mcp set` take it):
+    (NAME, TARGET, None, None), the definition's folder again (start_mounts). ValueError says what is wrong."""
     text = str(value)
     usage = (f"--mcp-mount NAME:TARGET=HOST[:ro|rw] (NAME: an MCP server, TARGET: one of the folders its definition "
              f"mounts, HOST: a folder of this machine), not {shown_value(value)}")
@@ -1167,6 +1187,11 @@ def parse_start_mount(value):
     mode = None
     if host.endswith((":ro", ":rw")):
         host, mode = host[:-3], host[-2:]
+    if host == DEFAULT_HOST:
+        if mode:
+            raise ValueError(f"--mcp-mount {name}:{target}=default takes no :ro or :rw: the folder is the "
+                             "definition's, with its mode")
+        return name, target, None, None
     expanded = os.path.expanduser(host)
     if not host or not os.path.isabs(expanded) or any(c in host for c in (",", ":")) \
             or any(ord(c) < 32 for c in host):
@@ -1177,10 +1202,15 @@ def parse_start_mount(value):
 
 def start_mounts(a):
     """{server: {target: {"host", "mode"}}} a start asks for (its --mcp-mount, a later one for a target over an
-    earlier one)."""
+    earlier one; TARGET=default takes the target's back: the definition's folder)."""
     found = {}
     for value in getattr(a, "mcp_mount", None) or []:
         name, target, host, mode = parse_start_mount(value)
+        if host is None:
+            found.get(name, {}).pop(target, None)
+            if name in found and not found[name]:
+                del found[name]
+            continue
         found.setdefault(name, {})[target] = {"host": host, "mode": mode}
     return found
 
@@ -2696,6 +2726,91 @@ def plan_line(row):
     return said
 
 
+def take_update(row, fetch=None, pull=True, out=print):
+    """What `mcp update` does for ROW ("newer", of update_plan): the definition of the server with what its catalog
+    entry pins now (updated_definition; its folders, variables, limits, network and VPN kept), the image pulled by
+    its digest first (PULL; a failed pull raises CalledProcessError and leaves the definition as it was), then
+    written. Returns the new definition, None where another start took it meanwhile."""
+    name = row["server"]
+    with config_lock():
+        old = validated({name: read_config()[1][name]}, config_file())[name]
+    new = updated_definition(name, old, row["entry"], fetch)
+    new["signed_by"] = row["signed_by"] if row["signed_by"] else None
+    new = validated_image(new, f"MCP server {name}")
+    if new == old:
+        return None
+    if pull and "image" in new and new["image"] != old.get("image"):
+        check_pull_room(name, row["entry"])
+        pull_image(new["image"], name, out)
+    write_definition(name, new)
+    LOG.info("mcp", f"{name} updated: {old.get('image')} -> {new.get('image')}"
+                    + (f", rootfs {new['rootfs']['sha256'][:12]}" if "rootfs" in new else ""))
+    refresh_burp_jar(name, old, new, out)
+    if "endpoint_entry" in new and old.get("image") != new.get("image"):
+        out(f"sandbox-ai mcp: {name}: its image carries new files for your machine - sandbox-ai mcp endpoint {name} "
+            "files writes them; copy them there again (until then it runs the files it has)")
+    row["old"] = old
+    return new
+
+
+def auto_updatable(definition):
+    """Whether server DEFINITION may be updated by a start by itself: added from a catalog entry whose signature
+    checked (signed_by), never one built here (mcp add --build), with an image (or a rootfs) its catalog pins."""
+    return isinstance(definition, dict) and bool(definition.get("signed_by")) and "built" not in definition \
+        and isinstance(definition.get("source"), str) and ("image" in definition or "rootfs" in definition)
+
+
+def auto_update(names, out=print, say=print, fetch=None, mode=None, pull=True):
+    """The start's own update (the user, 2026-12-03: MCP servers are updated automatically at the start): of the
+    servers NAMES of your mcp.json that are auto_updatable and whose catalog (as last read here) pins a newer image,
+    each is taken as `mcp update NAME --yes` takes it - the catalog read again, its signature checked, the image
+    pulled by its digest (OUT: the pull's progress), everything else of the definition kept - and said in one line
+    (SAY): server, old -> new image. A running instance of it serves its starts on with the old image and the start
+    gets an instance of its own (start_instance: another definition, NAME.HASH); that is said too. What does not
+    work (no network, registry down, the signature not good any more) never fails the start: it goes on with the
+    image it has, the old hint line said with why. The tools of the new image are pinned as before (mcp_pins): a
+    changed tool is asked at its first connection, nothing is approved here. Returns the names updated."""
+    try:
+        mine = validated(read_config()[1], config_file())
+    except (OSError, ValueError):
+        return []
+    updated = []
+    for name in dict.fromkeys(names):
+        definition = mine.get(name)
+        newer = newer_pin(definition) if auto_updatable(definition) else None
+        if not newer or not newer["signed"]:
+            continue
+        try:
+            row = update_plan([name], fetch=fetch, mode=mode)[0]
+            if row["state"] != "newer":
+                if row["state"] == "refused":
+                    say(newer_text(name, newer) + f" - not updated now: {row['why']}")
+                continue
+            new = take_update(row, fetch, pull, out)
+        except Exception as exc:  # noqa: BLE001 - offline, registry down, a bad signature: the start goes on as it was
+            LOG.warning("mcp", f"{name}: the update at the start did not happen", exc)
+            say(newer_text(name, newer) + f" - not updated now: {exc}")
+            continue
+        if new is None:
+            continue
+        old = row["old"]
+        parts = []
+        if old.get("image") != new.get("image"):
+            parts.append(f"image {short_pin(old.get('image'))} -> {short_pin(new.get('image'))}")
+        if (old.get("rootfs") or {}).get("sha256") != (new.get("rootfs") or {}).get("sha256"):
+            parts.append(f"rootfs {short_pin((old.get('rootfs') or {}).get('sha256'))} -> "
+                         f"{short_pin((new.get('rootfs') or {}).get('sha256'))}")
+        running = instances(name)
+        say(f"MCP server {name}: updated at the start to the newer image its signed catalog pins ("
+            + " and ".join(parts) + "; its folders, variables, limits and network stay; sandbox-ai defaults set "
+            "mcp_auto_update false keeps what runs)"
+            + (f"; {', '.join(running)} run{'s' if len(running) == 1 else ''} for other starts with the old one "
+               "until restarted (sandbox-ai mcp restart " + name + "), this start gets an instance of its own"
+               if running else ""))
+        updated.append(name)
+    return updated
+
+
 def update_servers(names=(), check=False, yes=False, pull=True, unsigned=False, mode=None, stop_running=False,
                    out=print, ask=None, fetch=None, catalogs=None, restart=False):
     """sandbox-ai mcp update [NAME...]: the servers of yours whose catalog pins a newer image (update_plan) get it -
@@ -2735,22 +2850,10 @@ def update_servers(names=(), check=False, yes=False, pull=True, unsigned=False, 
             return result
     for row in newer:
         name = row["server"]
-        with config_lock():
-            old = validated({name: read_config()[1][name]}, config_file())[name]
-        new = updated_definition(name, old, row["entry"], fetch)
-        new["signed_by"] = row["signed_by"] if row["signed_by"] else None
-        new = validated_image(new, f"MCP server {name}")
-        if pull and "image" in new and new["image"] != old.get("image"):
-            check_pull_room(name, row["entry"])
-            pull_image(new["image"], name, out)
-        write_definition(name, new)
-        LOG.info("mcp", f"{name} updated: {old.get('image')} -> {new.get('image')}"
-                        + (f", rootfs {new['rootfs']['sha256'][:12]}" if "rootfs" in new else ""))
+        new = take_update(row, fetch, pull, out)
+        if new is None:
+            continue
         result["updated"].append(name)
-        refresh_burp_jar(name, old, new, out)
-        if "endpoint_entry" in new and old.get("image") != new.get("image"):
-            out(f"sandbox-ai mcp: {name}: its image carries new files for your machine - sandbox-ai mcp endpoint {name} "
-                "files writes them; copy them there again (until then it runs the files it has)")
         running = instances(name)
         if running and restart:
             done = restart_instances(name, out=out)
@@ -3081,7 +3184,7 @@ def sandbox_path_hint(value, path):
     text = str(path)
     if not any(text == place or text.startswith(place + "/") for place in SANDBOX_PLACES):
         return ""
-    printable = launcher().printable
+    printable = shown_text
     target = str(value).partition("=")[0]
     starts = running_workspaces()
     # Read-only, as the catalogs' analysis servers want their folder (radare2, binwalk: "read-only is enough"); :rw
@@ -3110,7 +3213,7 @@ def container_side_hint(value, host):
         return ""
     target = str(value).partition("=")[0]
     return (f" {folder} reads like a folder of the server's container, but the right side of = is a folder on "
-            f"{this_machine()}, the left side ({launcher().printable(target)}) the folder in the container: to fill the container's "
+            f"{this_machine()}, the left side ({shown_text(target)}) the folder in the container: to fill the container's "
             f"{folder}, give --mount {folder}=/a/folder/here" + (":rw" if str(value).endswith(":rw") else "") + ".")
 
 
@@ -4252,17 +4355,28 @@ def wait_for_socket(path, log, process, timeout=READY_TIMEOUT, ready=None, name=
             found = TOR_PROGRESS.fullmatch(raw.strip())
             if found:
                 say(f"agent-sandbox: MCP server {progress.shown(name, 80)}: {progress.shown(found[1], 300)}")
+    delays = poll_delays()
     while not ready():
         if name:
             relay()
         if process.poll() is not None:
-            tail = launcher().printable(log.read_text(errors="replace")[-3000:]) if log.exists() else ""
+            tail = shown_text(log.read_text(errors="replace")[-3000:]) if log.exists() else ""
             raise RuntimeError(f"MCP server sandbox failed to start (status {process.returncode}):\n{tail}")
         over = watch.over(clock() > deadline)
         if over:
             raise RuntimeError(f"MCP server {name + ' ' if name else ''}did not become ready: {watch.why(over)}; see "
                                f"{log}")
-        sleep(0.2)
+        sleep(next(delays))
+
+
+def poll_delays(first=0.01, cap=0.2):
+    """The waits between two looks at a server's socket: FIRST, doubled each time up to CAP, then CAP for good - a
+    socket that is there a few ms after the start is seen then, not after a fixed 0.2 s (that fixed wait cost every
+    server, up to 0.2 s each, in front of its tools), and a slow server is looked at every 0.2 s as before."""
+    delay = min(first, cap)
+    while True:
+        yield delay
+        delay = min(cap, delay * 2)
 
 
 def machine_ready(name, a, runner=None):
@@ -4452,7 +4566,7 @@ def tor_support(definition, entry=None):
     (TOR_LIMITS, or the catalog entry's own "tor")."""
     own = (entry or {}).get("tor") if isinstance(entry, dict) else None
     if isinstance(own, dict) and own.get("support") in TOR_SUPPORT:
-        return own["support"], launcher().printable(str(own.get("note") or ""))[:600]
+        return own["support"], shown_text(str(own.get("note") or ""))[:600]
     source = str((entry or {}).get("id") or (definition or {}).get("source") or "")
     return TOR_LIMITS.get(source, ("yes", ""))
 
@@ -4833,10 +4947,10 @@ def check_vpn_starts(instance, plan, runs=None):
             through = f"through {plan['vpn']} ({plan.get('vpn_type') or 'its type unknown'})" if plan.get("vpn") \
                 else "without a VPN"
             raise ValueError(
-                f"MCP server {instance} serves the running start {launcher().printable(run)} behind "
+                f"MCP server {instance} serves the running start {shown_text(run)} behind "
                 f"{'Tor' if kind == 'tor' else 'the VPN'} {profile}, and would come up {through} now: that start "
                 f"would reach it there. Start it behind {profile} (sandbox-ai mcp start {server} --vpn {profile}), "
-                f"or end {launcher().printable(run)} first (sandbox-ai stop {launcher().printable(run)})")
+                f"or end {shown_text(run)} first (sandbox-ai stop {shown_text(run)})")
 
 
 def start_servers(a):
@@ -5019,7 +5133,7 @@ def start_instance(name, a, servers=None, lent_by=None, stop=False):
                 return instance, definition, digest, (
                     f"MCP server {instance} ran with another definition or other rules and no running start reaches it "
                     f"any more (left by a start that ended): it was stopped and starts again as this start has it")
-        printable = launcher().printable
+        printable = shown_text
         shown = ", ".join(printable(user) for user in users)
         raise ValueError(f"MCP server {instance} is running with a different definition or other rules, and {what} "
                          f"runs once: {shown} use{'s' if len(users) == 1 else ''} it now. Stop "
@@ -5063,6 +5177,25 @@ def image_present(image, run=subprocess.run):
                        timeout=30, check=False).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return None  # (its line in launcher.log says why)
+
+
+IMAGE_FRESH = 60.0  # seconds: an answer "it is there" of a start's own check is used again by that start's servers
+
+
+def image_there_before(a, clock=time.monotonic):
+    """present(image) for ensure_running_locked of the start A: True for an image the start's own check (start_problems,
+    through the start's present function) found there within IMAGE_FRESH seconds - a start with three image servers
+    asked Podman for each image a second time, one server after another, milliseconds after it had been asked at
+    once - else image_present asks (an image that was not there, or was not asked, a server started on its own: mcp
+    start, mcp attach, mcp check)."""
+    known = getattr(a, "mcp_images_there", None)
+
+    def present(image):
+        found = known.get(image) if isinstance(known, dict) else None
+        if found is not None and 0 <= clock() - found <= IMAGE_FRESH:
+            return True
+        return image_present(image)
+    return present
 
 
 def gone_image_fix(name, image, signed=False, project=False, built=False, mode=None):
@@ -5474,7 +5607,7 @@ def ensure_running_locked(name, a, vpn=None, instance=None, wait=True):
     # What would end each of its connections before the server answers (its image gone, no init for its containers,
     # its rootfs gone), refused now with the fix - for every way it is started or reused, as a start's own check
     # refuses it (runnable_problems): a running one too, whose image was removed meanwhile.
-    problems, fixes = runnable_problems(name, definition, a, servers[name])
+    problems, fixes = runnable_problems(name, definition, a, servers[name], image_there_before(a))
     if ("image" in definition or "rootfs" in definition) and plan.get("vpn") and plan.get("reaches") and \
             not plan.get("lent") and not plan.get("vpn_type"):
         # Its VPN profile cannot be read (gone, damaged): said now, as a start's own check says it - not as a VPN
@@ -5565,7 +5698,7 @@ def ensure_running_locked(name, a, vpn=None, instance=None, wait=True):
             if problem:
                 LOG.warning("mcp", f"{label}: refused - {problem}")
                 raise ValueError(f"MCP server {label}: {problem}")
-        bridge = [sys.executable, "-I", str(HERE / "runtime.py"), "--internal-mcp-serve", str(sock / "server.sock"),
+        bridge = [*cached_script("runtime.py"), "--internal-mcp-serve", str(sock / "server.sock"),
                   *gateway_arguments(gateway), "--"]
         if engine == "host":
             # Burp's MCP extension in your own Burp (burp.py's host mode): for each connection mcp_http.py on this
@@ -5750,7 +5883,7 @@ def start_logged(cmd, directory, **options):
     read, write = os.pipe()
     try:
         with open(os.devnull, "rb") as null:
-            subprocess.Popen([sys.executable, "-I", str(HERE / "mcp.py"), "--internal-log", str(directory)],
+            subprocess.Popen([*cached_script("mcp.py"), "--internal-log", str(directory)],
                              stdin=read, stdout=null, stderr=null, start_new_session=True)
         return subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=write, stderr=write, start_new_session=True,
                                 **options)
@@ -6028,7 +6161,7 @@ def release_refusal(name, wanted, runs=None):
         refused = launcher().MODES.runtime_refusal(record.get("mode"), options, record.get("run", run))
         if refused:
             mode = (record.get("mode") or {}).get("name", "?") if isinstance(record.get("mode"), dict) else "?"
-            return (f"MCP server {name} serves {launcher().printable(str(record.get('run', run)))}, which runs in the "
+            return (f"MCP server {name} serves {shown_text(str(record.get('run', run)))}, which runs in the "
                     f"security mode {mode}: nothing is opened there while it runs, for the agent or its servers. "
                     f"What holds: the server reaches what its definition released at its start ({refused})")
     return None
@@ -6254,7 +6387,7 @@ def run_arguments(record):
 
 
 def run_shown(record, data=None):
-    return launcher().printable(record.get("name") or (data or {}).get("name") or record.get("run") or "the run")
+    return shown_text(record.get("name") or (data or {}).get("name") or record.get("run") or "the run")
 
 
 def started_project(a, record, data=None):
@@ -6368,7 +6501,7 @@ def report_project_change(record, path, text, now):
         if files:
             quoted = shlex.quote(str(path))
             guards.append(files[0], [guards.record(
-                "workspace-review", launcher().printable(path), text,
+                "workspace-review", shown_text(path), text,
                 f"look at it before the next start: an agent's change is never trusted along - trust it once it is "
                 f"right (sandbox-ai wizard trust {quoted}), or remove it", run=record.get("run"), target=str(path))])
         fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
@@ -6399,7 +6532,7 @@ def attach(name, start, restart=False, start_server=False, vpn=None, ask=None, o
     terminal, without one nothing is released again unasked: the caller asks first and says --again, --again-only or
     --no-again). {"server", "start", "state", "attached":
     "already" | "next start" | "restarted" | "after a restart", "server_started": bool, "message"}."""
-    printable = launcher().printable
+    printable = shown_text
     starts = starts_module()
     entry = starts.find(start)
     shown = printable(entry["name"])
@@ -6650,7 +6783,7 @@ class NotLive(ValueError):
 def live_target(start):
     """(entry, record, data): the running agent start START (sandbox-ai list), its run (run.json, with "directory")
     and its kept start (session.json); NotLive (a ValueError) when it cannot take a server while it runs."""
-    printable = launcher().printable
+    printable = shown_text
     starts = starts_module()
     entry = starts.find(start)
     shown = printable(entry["name"])
@@ -6819,6 +6952,13 @@ def forget_live_entries(home):
     return removed
 
 
+def bridge_module_mounted(record):
+    """Whether the run RECORD's sandbox has /sandbox/mcp_bridge.py (run.json "mcp_bridge_module", written by the
+    launchers that mount it, 0.2.68 on); an older run's bridges through its /sandbox/runtime.py, which every sandbox
+    has."""
+    return isinstance(record, dict) and record.get("mcp_bridge_module") is True
+
+
 def agent_config(record, name, add=True):
     """Claude: mcpServers[NAME] (the bridge to the run's relay, as --mcp-config names it at a start) added to, or
     taken out of, the sandbox HOME's ~/.claude.json (user scope); a server of that name of its own stays as it is.
@@ -6830,6 +6970,9 @@ def agent_config(record, name, add=True):
         return None
     home = Path(record["agent_home"])
     wanted = {"type": "stdio", "command": "python3", "args": l.mcp_bridge_args(name), "env": {}}
+    # (a run an older sandbox-ai started wrote its entry with the bridge in /sandbox/runtime.py: the same server)
+    older = {**wanted, "args": ["-I", "/sandbox/runtime.py", *wanted["args"][2:]]} if wanted["args"][1:2] == [
+        l.MCP_BRIDGE_PATH] else wanted
     state = live_state(record)
     created = []
 
@@ -6841,13 +6984,14 @@ def agent_config(record, name, add=True):
                 created.append(True)
             if not isinstance(servers, dict):
                 raise ValueError("~/.claude.json in the sandbox: mcpServers is no object; left as it is")
-            if servers.get(name) == wanted:
+            if servers.get(name) in (wanted, older):
                 return False
             if name in servers:
                 raise ValueError(f"~/.claude.json in the sandbox names an MCP server {name} of its own; left as it is")
-            servers[name] = wanted
+            # (a sandbox an older sandbox-ai started has no /sandbox/mcp_bridge.py mounted: its runtime.py bridges)
+            servers[name] = wanted if bridge_module_mounted(record) else older
             return True
-        if not isinstance(servers, dict) or servers.get(name) != wanted:
+        if not isinstance(servers, dict) or servers.get(name) not in (wanted, older):
             return False
         del servers[name]
         if not servers and state.get("created"):
@@ -6983,7 +7127,7 @@ def attach_live(name, start, helper=None, out=print, extra=()):
     running sandbox of START now, without a restart. {"server", "start", "run", "state", "attached": "live" |
     "already", "server_started", "kept", "agent", "agent_config", "agent_restart", "restart_in_place" (whether `kits
     restart-agent` gives the agent the server inside its running sandbox: restart_in_place), "relay", "message"}."""
-    printable = launcher().printable
+    printable = shown_text
     entry, record, data = live_target(start)
     a, name = live_arguments(data, record, name, helper, extra)
     servers = {**definitions(a.project_document), **(getattr(a, "helper_definitions", None) or {})}
@@ -7084,7 +7228,7 @@ def detach(name, start, helper=None, live=False, out=print):
     "next start" | "not attached", "relay_closed", "removed_from_options" (out of the start's options now), "agent",
     "agent_config", "agent_restart" (as attach_live says it: whether the agent must restart to drop the server from
     its list; None without --live), "message"}."""
-    printable = launcher().printable
+    printable = shown_text
     starts = starts_module()
     if live:
         entry, record, data = live_target(start)
@@ -7134,7 +7278,8 @@ def detach(name, start, helper=None, live=False, out=print):
     elif removed:
         result["detached"] = "next start"
         result["message"] = (f"{shown} goes without the MCP server {name} from its next start on" +
-                             (f"; it still reaches it now (sandbox-ai mcp detach {name} {shown} --live closes it now)"
+                             (f"; it still reaches it now (sandbox-ai mcp detach "
+                              f"{f'--helper {helper} {shown}' if helper else f'{name} {shown}'} --live closes it now)"
                               if entry["state"] in ("running", "paused") and not live else ""))
     else:
         result["detached"] = "not attached"
@@ -7249,7 +7394,7 @@ def show(name, as_json=False, out=print):
     if as_json:
         out(json.dumps(found, indent=2))
         return 0
-    printable = launcher().printable
+    printable = shown_text
     lines = [f"{name}: {found['command']} ({found['kind']}, {found['status']})"]
     if found.get("network"):
         lines.append(f"  network: {found['network']}")
@@ -7364,7 +7509,7 @@ def logs(name, lines=LOGS_LINES, follow=False, as_json=False, out=print, rounds=
     connections its rules refused and its last failure. FOLLOW: then NAME's supervisor.log as it is written, until
     Ctrl+C (ROUNDS: that many looks, for tests)."""
     found = log_instances(name)
-    module, printable = logs_module(), launcher().printable
+    module, printable = logs_module(), shown_text
     report = []
     for instance in found:
         directory = state_dir(instance)
@@ -7467,11 +7612,13 @@ def check_workspace():
     return folder.resolve()
 
 
-def handshake(sock, timeout=CHECK_SECONDS, popen=subprocess.Popen):
+def handshake(sock, timeout=CHECK_SECONDS, popen=subprocess.Popen, calls=()):
     """([tool names], None) of the server whose socket is SOCK - one connection through runtime.py's bridge, as an
     agent's relay makes it: initialize, notifications/initialized, tools/list - or (None, why): the server's own error
-    (the relay's "ended before it answered (...)" with its reason), no answer within TIMEOUT seconds, or none at all."""
-    process = popen([sys.executable, "-I", str(HERE / "runtime.py"), "--internal-mcp-bridge", str(sock)],
+    (the relay's "ended before it answered (...)" with its reason), no answer within TIMEOUT seconds, or none at all.
+    CALLS ({"tool", "arguments", "expect", ...}: a catalog's smoke calls) are made after tools/list; a call whose
+    answer lacks its "expect" text is a (None, why)."""
+    process = popen([sys.executable, "-I", str(HERE / "mcp_bridge.py"), "--internal-mcp-bridge", str(sock)],
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     lines, errors, refused = queue.Queue(), [], []
 
@@ -7491,7 +7638,7 @@ def handshake(sock, timeout=CHECK_SECONDS, popen=subprocess.Popen):
             except queue.Empty:
                 return None, f"no answer within {timeout} s"
             if line is None:
-                said = launcher().printable(b"".join(errors).decode("utf-8", "replace").strip())[-300:] if errors \
+                said = shown_text(b"".join(errors).decode("utf-8", "replace").strip())[-300:] if errors \
                     else ""
                 return None, "its connection ended without an answer" + (f" ({said})" if said else "")
             try:
@@ -7512,7 +7659,7 @@ def handshake(sock, timeout=CHECK_SECONDS, popen=subprocess.Popen):
                     error = message["error"] if isinstance(message["error"], dict) else {}
                     refused.append(message)
                     text = str(error.get("message") or error)
-                    return None, launcher().printable(text[len("sandbox-ai: "):] if text.startswith("sandbox-ai: ")
+                    return None, shown_text(text[len("sandbox-ai: "):] if text.startswith("sandbox-ai: ")
                                                       else text)[:600]
                 return message.get("result"), None
 
@@ -7564,6 +7711,19 @@ def handshake(sock, timeout=CHECK_SECONDS, popen=subprocess.Popen):
             if not isinstance(result, dict) or not isinstance(result.get("tools"), list):
                 return None, "tools/list: a later page of its answer has no list of tools"
             names += [str(tool.get("name")) for tool in result["tools"] if isinstance(tool, dict)]
+        for number, call in enumerate([] if modern else calls):  # (a 2026-07-28 server: the list is the check)
+            send({"jsonrpc": "2.0", "id": 200 + number, "method": "tools/call",
+                  "params": {"name": call["tool"], "arguments": call.get("arguments") or {}}})
+            result, why = answer(200 + number)
+            if why:
+                return None, f"tools/call {call['tool']}: {why}"
+            content = result.get("content") if isinstance(result, dict) and isinstance(result.get("content"), list) \
+                else []
+            text = "\n".join(str(part.get("text", "")) for part in content if isinstance(part, dict))
+            errored = bool(isinstance(result, dict) and result.get("isError")) and not call.get("expect_error")
+            if str(call.get("expect", "")) not in text or errored:
+                return None, shown_text(f"tools/call {call['tool']}: expected {call.get('expect', '')!r}, "
+                                                  f"got {' '.join(text.split())[:300]!r}")
         return names, None
     except (OSError, ValueError) as exc:
         return None, f"its connection failed: {exc}"
@@ -7586,7 +7746,8 @@ def fix_text(fixes):
     return " | ".join(text for text in found if text)
 
 
-def check_server(name, servers, backend="podman", vpn=None, timeout=CHECK_SECONDS, shake=None, out=None):
+def check_server(name, servers, backend="podman", vpn=None, timeout=CHECK_SECONDS, shake=None, out=None,
+                 calls=()):
     """The check of server NAME (check_servers): {"server", "kind", "result": "ok" | "failed" | "skipped", "tools",
     "tool_names", "seconds", "instance", "started", "reason", "fix", "log"}."""
     shake = shake or handshake
@@ -7615,12 +7776,14 @@ def check_server(name, servers, backend="podman", vpn=None, timeout=CHECK_SECOND
         outcome = ensure_running(name, a, vpn)
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
         reason = str(exc)
-        return {**row, "seconds": round(time.monotonic() - begun, 1), "reason": launcher().printable(reason)[:2000],
+        return {**row, "seconds": round(time.monotonic() - begun, 1), "reason": shown_text(reason)[:2000],
                 "fix": fix_text(getattr(exc, "fixes", None)) or ("see the server's log: sandbox-ai mcp show " + name)}
     instance = (getattr(a, "mcp_instances", None) or {}).get(name, name)
     row.update(instance=instance, started=outcome == "started", log=str(state_dir(instance) / "supervisor.log"))
     try:
-        tools, why = shake(launcher().mcp_socket_dir(instance) / "server.sock", timeout)
+        # (smoke CALLS only on a server this check started: one that ran already is asked read-only, tools/list)
+        tools, why = shake(launcher().mcp_socket_dir(instance) / "server.sock", timeout,
+                           **({"calls": calls} if calls and outcome == "started" else {}))
     finally:
         if outcome == "started":  # (one that ran already serves its starts on)
             with contextlib.redirect_stderr(io.StringIO()):
@@ -7659,7 +7822,7 @@ def check_servers(names=(), backend="podman", vpn=None, timeout=CHECK_SECONDS, o
 
 def check_line(row):
     """One row of `mcp check` as people read it."""
-    printable = launcher().printable
+    printable = shown_text
     note = "\n    " + printable(f"note: {row['note']}") if row.get("note") else ""
     if row["result"] == "ok":
         return printable(f"{row['server']}: ok - {row['tools']} tool{'s' if row['tools'] != 1 else ''}, "
@@ -7669,13 +7832,106 @@ def check_line(row):
     return printable(f"{row['server']}: FAILED - {row['reason']}") + "\n    " + printable(f"fix: {row['fix']}") + note
 
 
+SELFTEST_SECONDS = 90  # how long one server has in all for `mcp selftest` (start, answers, smoke calls, stop)
+
+
+def smoke_calls(name, definition, root=None, environ=None):
+    """[call] of server NAME's catalog smoke spec (servers/NAME/smoke.json of a catalog checkout this host has:
+    SANDBOX_AI_LOCAL_CATALOGS=1 or =FOLDER, as default_catalogs) that need nothing but the server: no variable
+    (fixtures, secrets), none that expects an error. Nothing is downloaded; none without such a checkout."""
+    environ = os.environ if environ is None else environ
+    wanted = environ.get(LOCAL_CATALOGS_VARIABLE) or ""
+    if not (wanted == "1" or os.path.isabs(wanted)):
+        return []
+    root = Path(root) if root else Path(__file__).resolve().parent.parent
+    folder = Path(wanted) if os.path.isabs(wanted) else root / "projects"
+    source = definition.get("source") if isinstance(definition.get("source"), str) else name
+    for catalog in LOCAL_CATALOGS.values():
+        spec_file = folder / catalog / "servers" / re.sub(r"[^A-Za-z0-9_.-]", "", source) / "smoke.json"
+        try:
+            spec = json.loads(spec_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            continue
+        calls = spec.get("calls") if isinstance(spec, dict) else None
+        return [{key: call[key] for key in ("tool", "arguments", "expect") if key in call}
+                for call in calls or [] if isinstance(call, dict) and isinstance(call.get("tool"), str)
+                and not call.get("expect_error") and "$" not in json.dumps(call)
+                and isinstance(call.get("expect", ""), str)][:3]
+    return []
+
+
+def selftest_server(name, servers, seconds=SELFTEST_SECONDS, shake=None, backend="podman"):
+    """The selftest of server NAME: {"name", "ok", "seconds", "tools", "reason", "fix"} - check_server's real start
+    and handshake (its smoke calls too), at most SECONDS in all: a server that hangs is stopped and reported, the
+    rest goes on. Nothing is asked (a target to release is only said)."""
+    box = {}
+
+    def work():
+        try:
+            box["row"] = check_server(name, servers, backend, None, max(5, seconds - 10), shake,
+                                      calls=smoke_calls(name, servers[name]))
+        except Exception as exc:  # noqa: BLE001 - one server's surprise is its row, the others go on
+            box["row"] = {"result": "failed", "reason": f"{type(exc).__name__}: {exc}", "fix": None}
+    was_running = status(name) == "running"
+    begun = time.monotonic()
+    thread = threading.Thread(target=work, name="mcp-selftest", daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if thread.is_alive():
+        if not was_running:
+            with contextlib.suppress(Exception), contextlib.redirect_stderr(io.StringIO()):
+                stop(name)
+        row = {"result": "failed", "reason": f"it did not finish within {seconds} s (stopped again)"
+               if not was_running else f"it did not answer within {seconds} s",
+               "fix": f"sandbox-ai mcp show {name}; sandbox-ai logs"}
+    else:
+        row = box.get("row") or {"result": "failed", "reason": "no result", "fix": None}
+    printable = shown_text
+    ok = row["result"] in ("ok", "skipped")
+    return {"name": name, "ok": ok, "seconds": round(time.monotonic() - begun, 1),
+            "tools": row.get("tools") if row["result"] == "ok" else None,
+            "reason": None if row["result"] == "ok" else printable(str(row.get("reason") or ""))[:2000] or None,
+            "fix": None if ok else printable(str(row.get("fix") or f"sandbox-ai mcp show {name}"))[:1000]}
+
+
+def selftest_servers(names=(), seconds=SELFTEST_SECONDS, out=print, shake=None, backend="podman"):
+    """`sandbox-ai mcp selftest [NAME...]`: every server (NAMES; none: all defined ones) really started and asked, one
+    after the other (selftest_server). Never an approval question: the human's own command, nothing new opened."""
+    servers = definitions()
+    unknown = [name for name in names if name not in servers]
+    if unknown:
+        raise ValueError(f"Unknown MCP server: {', '.join(unknown)}; defined: {', '.join(sorted(servers)) or 'none'}")
+    asked = launcher_ask
+    globals()["launcher_ask"] = lambda question: False  # (a question stays a "no": never opened for the test)
+    try:
+        rows = []
+        for name in list(dict.fromkeys(names)) or sorted(servers):
+            out(f"sandbox-ai mcp selftest: {name} ...")
+            rows.append(selftest_server(name, servers, seconds, shake, backend))
+            out("  " + selftest_line(rows[-1]))
+    finally:
+        globals()["launcher_ask"] = asked
+    return rows
+
+
+def selftest_line(row):
+    """One row of `mcp selftest` as people read it."""
+    printable = shown_text
+    if row["ok"] and row.get("tools") is None:
+        return printable(f"{row['name']}: skipped - {row.get('reason') or 'not a server to start'}")
+    if row["ok"]:
+        return printable(f"{row['name']}: ok - {row['tools']} tool{'s' if row['tools'] != 1 else ''}, "
+                         f"{row['seconds']:g} s")
+    return printable(f"{row['name']}: FAILED - {row['reason']}") + "\n    " + printable(f"fix: {row['fix']}")
+
+
 def catalog_json(prefix, entry):
     """Catalog ENTRY (of the catalog PREFIX) as `mcp catalog --json` prints it: what the listing says (entry, title,
     network and hosts, published, signature good|bad|none, the catalog's name) and the variables it declares
     ([{name, description, secret, required}]: the web page's add form shows them), its tool_timeout. A catalog may be
     unsigned: every text one printable line, bounded; a variable without a proper name is left out."""
     def shown(text, limit=300):
-        return launcher().printable(" ".join(str(text).split()))[:limit]
+        return shown_text(" ".join(str(text).split()))[:limit]
     signature = (entry.get("_signature") or {}).get("state")
     variables = [{"name": item["name"], "description": shown(item.get("description") or "", 500),
                   "secret": bool(item.get("secret")), "required": bool(item.get("required"))}
@@ -7719,7 +7975,7 @@ def terms_json(entry):
     try:
         return terms_module().public(terms_module().checked(entry))
     except ValueError as exc:
-        return {"error": launcher().printable(str(exc))[:300]}
+        return {"error": shown_text(str(exc))[:300]}
 
 
 _copy = None
@@ -7782,7 +8038,7 @@ def build_question(text, yes=False):
     if not (sys.stdin.isatty() and sys.stderr.isatty()):
         raise ValueError("nothing is built without a yes: run it on a terminal, or look at what would be built "
                          "(--build-plan) and pass --yes with its --commit and --source-sha256")
-    print(f"sandbox-ai mcp: {launcher().printable(text)}", file=sys.stderr)
+    print(f"sandbox-ai mcp: {shown_text(text)}", file=sys.stderr)
     try:
         return input("sandbox-ai mcp: build it? [y/N] ").strip().lower() in ("y", "yes", "j", "ja")
     except EOFError:
@@ -7854,7 +8110,7 @@ def build_cli(a, sources):
     except builder.BuildFailed as exc:
         # The log's end first, then what failed and where the whole log is: the last line (the app shows it).
         if exc.tail:
-            print("sandbox-ai mcp: the log's end:\n" + launcher().printable(exc.tail), file=sys.stderr)
+            print("sandbox-ai mcp: the log's end:\n" + shown_text(exc.tail), file=sys.stderr)
         print(f"sandbox-ai mcp: {exc.summary}" + (f"; the whole log: {exc.log}" if exc.log else ""), file=sys.stderr)
         return 1
     return 0
@@ -8019,6 +8275,22 @@ def parser():
     checking.add_argument("-t", "--timeout", type=int, default=CHECK_SECONDS, metavar="SECONDS",
                           help=f"how long each server has to start and answer (default {CHECK_SECONDS})")
     checking.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
+    selftesting = commands.add_parser(
+        "selftest", help="Start each server for real and speak MCP to it: ok, or why and the fix",
+        description="The real test of MCP servers on this host: each is started as a start starts it (prerequisites "
+                    "such as nft and nsenter, its image by its pinned digest, its rules and folders; a folder bound to "
+                    "the start's workspace gets an empty temporary one), answers MCP initialize and tools/list "
+                    "(and the catalog's own smoke calls when this host has the catalog checkout), and is stopped "
+                    "again if the test started it; a running one is only asked for its tools. Nothing is asked and "
+                    "nothing new opened. One result per server: ok (tools, seconds) or the reason and the fix. The "
+                    "exit status is 0 only if every server passed.")
+    selftesting.add_argument("names", nargs="*", metavar="NAME", help="the servers to test (default: every defined one)")
+    selftesting.add_argument("-b", "--backend", choices=["podman", "bwrap"], default="podman",
+                             help="the sandbox backend to start them with: podman or bwrap")
+    selftesting.add_argument("-t", "--timeout", type=int, default=SELFTEST_SECONDS, metavar="SECONDS",
+                             help=f"how long each server has in all (default {SELFTEST_SECONDS})")
+    selftesting.add_argument("-j", "--json", action="store_true",
+                             help='print [{"name", "ok", "seconds", "tools", "reason", "fix"}] (for programs)')
     allowing = commands.add_parser(
         "allow", help="Release a target for a running server now (--keep: every start too)",
         description="Open a target for the running server NAME (and its instances) now: its connections and the next "
@@ -8382,7 +8654,7 @@ def cli(argv):
         if a.json:
             print(json.dumps({"entries": [catalog_json(prefix, entry) for prefix, entry in
                                           sorted(entries, key=lambda pe: (pe[0], str(pe[1].get("name"))))],
-                              "problems": [launcher().printable(str(problem))[:600] for problem in problems]},
+                              "problems": [shown_text(str(problem))[:600] for problem in problems]},
                              indent=2))
             return 0
         for problem in problems:
@@ -8398,7 +8670,7 @@ def cli(argv):
             # One line per entry, whatever a catalog holds: its texts printable (a newline in an unsigned
             # catalog's title would otherwise forge another, "signed" row for the readers of these lines).
             def shown(text):
-                return launcher().printable(" ".join(str(text).split()))
+                return shown_text(" ".join(str(text).split()))
             print(f"{shown(prefix)}:{shown(str(entry.get('name')))}  [{shown(network)}]  "
                   f"{shown(str(entry.get('title', '')))}{state}")
         return 0
@@ -8420,7 +8692,7 @@ def cli(argv):
             # Its image could not be pulled (its last lines are said above): nothing is added - a message, never a
             # traceback (the app's Preparing tab shows this).
             local = a.local or str(a.name).rpartition(":")[2]
-            print(f"sandbox-ai mcp: {launcher().printable(local)} is not added: pulling its image failed (exit status "
+            print(f"sandbox-ai mcp: {shown_text(local)} is not added: pulling its image failed (exit status "
                   f"{exc.returncode}); check the network and Podman (sandbox-ai doctor), then add it again",
                   file=sys.stderr)
             return 1
@@ -8457,7 +8729,7 @@ def cli(argv):
         if a.json:
             print(json.dumps(found, indent=2))
             return 0
-        printable = launcher().printable
+        printable = shown_text
         rows = [["NAME", "STATUS", "LIMITS", "SERVES", "CATALOG", "COMMAND"]]
         notes = []
         for e in found:
@@ -8517,6 +8789,17 @@ def cli(argv):
         if a.json:
             print(json.dumps(result, indent=2))
         return 0
+    if a.command == "selftest":
+        if not 5 <= a.timeout <= 3600:
+            raise ValueError("--timeout must be 5 to 3600 seconds")
+        rows = selftest_servers(a.names, a.timeout, out=(lambda text: print(text, file=sys.stderr)) if a.json
+                                else print, backend=a.backend)
+        if a.json:
+            print(json.dumps(rows, indent=2))
+        else:
+            failed = [row["name"] for row in rows if not row["ok"]]
+            print(f"{len(rows) - len(failed)} of {len(rows)} ok" + (f"; failed: {', '.join(failed)}" if failed else ""))
+        return 1 if any(not row["ok"] for row in rows) else 0
     if a.command == "check":
         if bool(a.names) == a.all:
             raise ValueError("give the servers to check (NAME ...) or --all")
@@ -8560,14 +8843,14 @@ def cli(argv):
         if a.helper:
             # A helper joins a start that runs (--live), or comes with a new start; a stopped start keeps its options.
             raise ValueError(f"--helper AGENT joins a running start: sandbox-ai mcp attach --helper {a.helper} "
-                             f"{launcher().printable(target)} --live while it runs; for a start that does not run, "
+                             f"{shown_text(target)} --live while it runs; for a start that does not run, "
                              f"give --helper {a.helper} to a new start (its kept options stay as they are)")
         a.name, a.start = name, target
     if a.command in ("start", "attach"):
         interactive = sys.stdin.isatty() and sys.stdout.isatty() and not a.json
 
         def ask(question):
-            answer = input(f"{launcher().printable(question)} [y/N] ")
+            answer = input(f"{shown_text(question)} [y/N] ")
             return answer.strip().lower() in ("y", "yes", "j", "ja")
         say = (lambda text: print(text, file=sys.stderr)) if a.json else print
         if (a.again or a.again_only or a.no_again) and not a.restart:
@@ -8732,7 +9015,7 @@ class ContainerWatch:
         killed = any(r["kind"] == WATCH_KIND and "out of memory" in r["what"] for r in self.records)
         lines = [line.strip() for line in str(said or "").splitlines() if line.strip()]
         line = next((x for x in reversed(lines) if x.lower().startswith("error")), lines[-1] if lines else "")
-        line = launcher().printable(line)[-400:] if line else ""
+        line = shown_text(line)[-400:] if line else ""
         if code == 137:
             why = ("ended by SIGKILL (exit status 137): " + ("the kernel's out-of-memory killer (see above)" if killed
                    else f"most likely the out-of-memory killer, at its memory limit {self.limits.get('memory', '?')}"))
@@ -8865,7 +9148,7 @@ def watch_main(argv):
 def watched(directory, instance, definition, command):
     """COMMAND (one connection's container or Bubblewrap scope) under --internal-watch."""
     limits = default_limits(definition) or {}
-    return [sys.executable, "-I", str(HERE / "mcp.py"), "--internal-watch", str(directory), instance,
+    return [*cached_script("mcp.py"), "--internal-watch", str(directory), instance,
             str(limits.get("tmp", "64m")), str(limits.get("memory", "?")), str(limits.get("pids", "?")), "--",
             *command]
 

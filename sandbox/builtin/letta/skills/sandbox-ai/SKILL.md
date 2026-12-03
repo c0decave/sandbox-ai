@@ -228,13 +228,13 @@ Each request is logged on the host with headers and bodies (credentials redacted
   its environment, other processes out of reach; it writes the workspaces, `/tmp` and `--write PATH`; `--env NAME`
   hands one variable on; its network is yours. "not run - the command cannot be confined": tell the human instead of
   running it unconfined.
-- Limits: memory (default 8 GiB; 4 GiB in `high`, 2 GiB in `paranoid`), CPUs (half the host's), processes (4096);
-  `/tmp` at most half the memory unless `--tmp-size SIZE`. "Killed" (exit 137) or "Resource temporarily unavailable"
-  on fork may be one; the human raises them at a start (`--memory 16g`, `--cpus N`, `--pids N`) or during the run.
-  Check `/sandbox/session/resources.json` (used, limit, warnings, advice) before something big, and build and test
-  with little parallelism. Files in `/tmp`, `/var/tmp` and HOME are memory. From 92 % of the limit everything gets
-  slow (memory, not the network); near it the launcher ends the largest process that is not you; when the OOM killer
-  hits sandbox-ai's supervisor, the run ends.
+- Limits: memory (default 8 GiB; 4 GiB in `high`, 2 GiB in `paranoid`), CPUs (half the host's; 2 in `paranoid`),
+  processes (4096; 2048 in `high`, 1024 in `paranoid`); `/tmp` at most half the memory unless `--tmp-size SIZE`.
+  "Killed" (exit 137) or "Resource temporarily unavailable" on fork may be one; the human raises them at a start
+  (`--memory 16g`, `--cpus N`, `--pids N`) or during the run. Check `/sandbox/session/resources.json` (used, limit,
+  warnings, advice) before something big, and build and test with little parallelism. Files in `/tmp`, `/var/tmp`
+  and HOME are memory. From 92 % of the limit everything gets slow (memory, not the network); near it the launcher
+  ends the largest process that is not you; when the OOM killer hits sandbox-ai's supervisor, the run ends.
 - The kernel is narrowed, and what you run meets that as plain errors: `io_uring` is "Operation not permitted"
   (programs fall back); a system call newer than sandbox-ai's table is "Function not implemented"; a socket that is
   not unix, inet, inet6 or netlink for routes is "Address family not supported"; a new namespace (`unshare`,
@@ -321,9 +321,9 @@ of either side suspends it.
   (`sandbox-ai mcp list`). Ready-made ones (web search, pages as text, a Playwright browser, binwalk, radare2,
   ghidra, duckdb, github, kubernetes and more) come from the signed catalogs (`sandbox-ai mcp catalog`, then
   `sandbox-ai mcp add NAME`), each reviewed in full and smoke-tested. Their `/work` is by default the workspace of
-  the start that uses it (each project its own instance), every other folder one of its own. In
-  `--mount TARGET=HOST`, HOST is a folder on the human's machine, never your `/work`: ask for that path. A search
-  server gives you the web without opening your own network.
+  the start that uses it (each project its own instance), every other folder one of its own. `--mount TARGET=HOST`:
+  a host path, never your `/work` (`=default`: the default); for a running start
+  `sandbox-ai mcp change NAME $SANDBOX_AI_RUN --mount /work=HOST:ro`. A search server gives you the web.
 - A server reaches only its own network (`targets`: only what the human released). A refused connection (a tool
   cannot reach a device, host or URL) is logged with the command that opens it (`sandbox-ai mcp show NAME`): tell
   the human the target and why; they open it with `sandbox-ai mcp allow NAME --allow-tcp IP:PORT` (or
@@ -337,9 +337,9 @@ of either side suspends it.
 - A server's tool reads paths in its own container (INTRO.md: which of its folders are yours). "Ended before it
   answered" gives the reason in brackets: tell the human that line (or a failed tool's) and
   `sandbox-ai mcp logs NAME`. Never install the tool yourself: it would bypass the server's VPN/Tor and isolation.
-- A newer signed image of a server (`sandbox-ai outdated` lists them) is the human's to take
-  (`sandbox-ai mcp update NAME`); `sandbox-ai mcp restart NAME` puts a running one on it: your open connection ends
-  (its calls fail), a new one reaches the new image. Never update a server yourself.
+- A newer signed image of a server is taken at the next start (or `sandbox-ai mcp update NAME`);
+  `sandbox-ai mcp restart NAME` puts a running one on it: your open connection ends (its calls fail), a new one
+  reaches the new image. Never update a server yourself.
 - What a server asks of your side - a form or web page for you (elicitation), a call of your model (sampling), your
   folders (roots), an upload - is asked to the human first. Refused, the server gets a decline or an error and its
   tool may fail: say what you wanted. A server answer the relay cannot read is not passed on (you are told why) and
@@ -452,8 +452,8 @@ manager, from sandbox-ai's signed catalog) read-only at `/opt/toolchains/NAME`: 
 
 ## Third-party skills from sandbox-ai's built-in kits
 
-Reviewed copies of hallmark, superpowers, playwright-skill, hyperframes, security-audit, design-system, ffuf and tdd
-(`sandbox-ai kits list`) are here only if the start named the kit (`--kit NAME`): read-only, pinned, no download.
+Reviewed, pinned, read-only copies: superpowers, security-audit, hallmark in every start (`--skip-kit NAME`); the
+others (`sandbox-ai kits list`) only if the start named them (`--kit NAME`).
 
 - **No installs, no `npx` downloads**: a skill's setup (`npm run setup`, `npx playwright install`,
   `hyperframes skills update`, `go install ffuf`) cannot write into the skill folder and the registries are refused.
@@ -468,9 +468,9 @@ Reviewed copies of hallmark, superpowers, playwright-skill, hyperframes, securit
   and skip the "usage beacon" steps. Cloud renders and other providers need their hosts and keys: ask first.
 - **security-audit** writes into `~/security-audit-skill/REPO/run-N`: kept with HOME unless the start keeps nothing
   (`--no-keep`, `paranoid`); then ask for a folder in the workspace that git ignores.
-- **superpowers** and **tdd** both teach test-driven development: follow the one the human chose. **ffuf**: only
-  hosts the start allows and systems the human may test. **hallmark**: generated images and Wikimedia photos need
-  their hosts allowed; its hook is the kit `hallmark-hook` (`sandbox-ai kits trust-hooks hallmark-hook`).
+- **superpowers** and **tdd** both teach test-driven development: with tdd named, follow tdd. **ffuf**: only hosts
+  the start allows and systems the human may test. **hallmark**: generated images and Wikimedia photos need their
+  hosts allowed; its hook is the kit `hallmark-hook` (`sandbox-ai kits trust-hooks hallmark-hook`).
 
 The review of every file: `docs/skills-review.md` in sandbox-ai's repository.
 

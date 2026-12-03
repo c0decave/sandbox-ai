@@ -234,3 +234,60 @@ def test_a_session_whose_agent_exited_at_once_says_why_when_attached(tmp_path):
         supervisor.wait()
         end_processes(str(tmux_dir / "attach.sock"))
         end_tmux(env)
+
+
+# == The agent's window (0.2.63 review): Ctrl-C, a terminal left raw, the agent's name behind a prelude ===============
+
+def agent_window_body(command, tmp_path):
+    """The `bash -c` script of the agent's tmux window (of a session) for COMMAND, its exit file in TMP_PATH."""
+    first = rt.tmux_command(command, detached=True)[2].splitlines()[0].removesuffix(" || exit $?")
+    argv = shlex.split(first)
+    words = shlex.split(argv[argv.index("/work", argv.index("-c")) + 1])
+    assert words[:2] == ["bash", "-c"]
+    return words[2].replace(rt.AGENT_EXIT, str(tmp_path / "agent-exit"))
+
+
+def test_an_agent_ended_by_ctrl_c_is_still_accounted_for(tmp_path):
+    """Review of 0.2.63: Ctrl-C reaches the whole foreground group of the window, the window's bash too; bash -c then
+    stops after a child that died of SIGINT, and the agent's exit file (the guard's account of the end) and the note
+    were never written. The window's bash catches SIGINT (trap) - the agent keeps the default."""
+    shim = tmp_path / "bin"  # (a tmux without a shell window: no note to wait for)
+    shim.mkdir()
+    (shim / "tmux").write_text("#!/bin/sh\necho agent\n")
+    (shim / "tmux").chmod(0o755)
+    body = agent_window_body(["sleep", "30"], tmp_path)
+    process = subprocess.Popen(["bash", "-c", body], start_new_session=True,
+                               env={**os.environ, "PATH": f"{shim}:{os.environ['PATH']}"})
+    time.sleep(1)
+    os.killpg(process.pid, signal.SIGINT)
+    process.wait(timeout=20)
+    status, _, ended = (tmp_path / "agent-exit").read_text().partition(" ")
+    assert status == "130" and ended.isdigit()
+
+
+def test_the_note_names_the_agent_behind_a_prelude(tmp_path):
+    """with_companion_prelude runs the agent as /bin/sh -c SCRIPT PROGRAM ...: the note said "sh ended"."""
+    body = agent_window_body(["/bin/sh", "-c", 'exec "$0" "$@"', "false"], tmp_path)
+    assert "printf \"\\nagent-sandbox: %s ended" in body and " false " in body.split("agent-sandbox: %s ended", 1)[1]
+
+
+def test_the_note_waits_for_enter_on_a_terminal_the_agent_left_raw(tmp_path):
+    """Review of 0.2.63: an agent killed in its raw terminal mode left the window raw, Enter then sends CR, which
+    read -r never takes for a line: the window never closed. The note restores the terminal first."""
+    import pty
+    shim = tmp_path / "bin"
+    shim.mkdir()
+    (shim / "tmux").write_text("#!/bin/sh\necho shell\n")
+    (shim / "tmux").chmod(0o755)
+    body = agent_window_body(["stty", "raw", "-echo"], tmp_path)
+    master, slave = pty.openpty()
+    process = subprocess.Popen(["bash", "-c", body], stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
+                               env={**os.environ, "PATH": f"{shim}:{os.environ['PATH']}"})
+    try:
+        time.sleep(1.5)
+        os.write(master, b"\r")
+        assert process.wait(timeout=10) == 0
+    finally:
+        process.kill()
+        os.close(master)
+        os.close(slave)

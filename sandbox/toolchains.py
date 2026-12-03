@@ -56,7 +56,6 @@ Standard library only.
 """
 import argparse
 import contextlib
-import ctypes
 import errno
 import fcntl
 import hashlib
@@ -64,7 +63,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path, PurePosixPath
-import platform
 import re
 import shlex
 import shutil
@@ -89,17 +87,35 @@ LOCAL_CATALOGS_VARIABLE = "SANDBOX_AI_LOCAL_CATALOGS"  # as mcp.py: =1 the copy 
 CATALOG_LIMIT = 2 << 20
 ARCHIVE_LIMIT = 2 << 30            # bytes of an archive (a release asset's limit)
 RESERVE = 256 << 20                # bytes left free beside a toolchain that is added
-NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
+
+def _lazy_regex():
+    """LazyRegex (lazyre.py: a pattern compiled at its first use, not at import), the one copy of this process."""
+    import sys
+    loaded = sys.modules.get("sandbox_ai_lazyre")
+    if loaded is None:
+        import importlib.util
+        import os
+        spec = importlib.util.spec_from_file_location(
+            "sandbox_ai_lazyre", os.path.join(os.path.dirname(os.path.realpath(__file__)), "lazyre.py"))
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_lazyre", loaded)
+    return loaded.LazyRegex
+
+
+LazyRegex = _lazy_regex()
+
+NAME = LazyRegex(r"[a-z][a-z0-9-]{0,31}")
 RESERVED = frozenset({"bin"})      # /opt/toolchains/bin is the wrappers' folder
-VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}")
-COMMAND = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
-VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
-SHA256 = re.compile(r"[0-9a-f]{64}")
-SONAME = re.compile(r"lib[A-Za-z0-9_+.-]{1,60}\.so(?:\.[0-9]{1,5}){0,3}")
-GLIBC = re.compile(r"([0-9]{1,2})\.([0-9]{1,3})")
-HOST = re.compile(r"(?:\*\.)?(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}"
+VERSION = LazyRegex(r"[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}")
+COMMAND = LazyRegex(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
+VARIABLE = LazyRegex(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+SHA256 = LazyRegex(r"[0-9a-f]{64}")
+SONAME = LazyRegex(r"lib[A-Za-z0-9_+.-]{1,60}\.so(?:\.[0-9]{1,5}){0,3}")
+GLIBC = LazyRegex(r"([0-9]{1,2})\.([0-9]{1,3})")
+HOST = LazyRegex(r"(?:\*\.)?(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}"
                   r"[A-Za-z0-9])?")
-PRESET = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+PRESET = LazyRegex(r"[a-z0-9][a-z0-9-]{0,31}")
 ARCHES = ("x86_64", "aarch64")
 TEXT_KEYS = ("title", "description", "license", "homepage")
 KEYS = frozenset({"name", "version", "arch", "url", "sha256", "size", "unpacked", "commands", "env", "caches",
@@ -130,12 +146,12 @@ ENV_REFUSALS = (
      r"REQUESTS_CA_BUNDLE|SSLKEYLOGFILE|OPENSSL_.*|CURL_HOME|WGETRC|GNUPGHOME",
      "it decides where connections go, what they trust or where their keys are written"),
 )
-ENV_REFUSED = re.compile("|".join(f"(?:{pattern})" for pattern, _ in ENV_REFUSALS))
+ENV_REFUSED = LazyRegex("|".join(f"(?:{pattern})" for pattern, _ in ENV_REFUSALS))
 # The one exception: PYTHONPATH as one folder of the toolchain's own tree (pyside6: {prefix}/python), so that the
 # Python packages a toolchain ships are importable in the python3 on PATH and in a virtual environment. The tree is
 # the signed, read-only one; any other value - a folder the sandbox can write, a list - stays refused, and so does
 # every other PYTHON* variable. sandbox-ai's own hooks run python3 -I, which does not read it.
-PYTHON_PATH = re.compile(r"\{prefix\}(?:/[A-Za-z0-9_+@-][A-Za-z0-9._+@-]*)+")
+PYTHON_PATH = LazyRegex(r"\{prefix\}(?:/[A-Za-z0-9_+@-][A-Za-z0-9._+@-]*)+")
 LIMITS = {"commands": 256, "env": 32, "caches": 16, "hosts": 64, "allow": 8, "libraries": 16, "requires": 4,
           "sources": 64}
 # What sandbox-ai's own agent images have (Debian bookworm: node:lts-bookworm-slim, with openssl): what a
@@ -186,6 +202,7 @@ def shown(value, limit=300):
 
 def machine(value=None):
     """This machine's architecture as the catalog names it (x86_64, aarch64), or the raw name."""
+    import platform  # (2 ms: only a command that asks for the machine's name)
     value = (value or platform.machine()).lower()
     return {"amd64": "x86_64", "x64": "x86_64", "arm64": "aarch64"}.get(value, value)
 
@@ -1061,15 +1078,23 @@ def python_path_problem(entry, target):
 
 def default_mode(launcher=None):
     """The security mode of a command that is no start: "mode" of your defaults (defaults.json), never below the
-    administrator's min_mode; medium without either."""
-    launcher = launcher or module("agent_sandbox")
-    modes, name = launcher.MODES, launcher.MODES.DEFAULT
+    administrator's min_mode; medium without either. Without a LAUNCHER of its own and without a policy file it loads
+    the launcher not at all (configio.py, modes.py): it only loads for a policy to judge (load_policy)."""
+    light = launcher is None and module("configio").no_policy_file()
+    if light:
+        reader, modes, defaults = module("configio"), module("modes"), module("configio").defaults_file
+    else:
+        launcher = launcher or module("agent_sandbox")
+        reader, modes, defaults = launcher, launcher.MODES, launcher.defaults_file
+    name = modes.DEFAULT
     try:
-        document = json.loads(launcher.read_config_bytes(launcher.defaults_file(), 1 << 16).decode())
+        document = json.loads(reader.read_config_bytes(defaults(), 1 << 16).decode())
         if isinstance(document, dict) and document.get("mode") in modes.NAMES:
             name = document["mode"]
     except (OSError, ValueError, RecursionError, AttributeError):
         pass
+    if light:
+        return name
     try:
         floor = launcher.load_policy().get("min_mode")
     except ValueError:
@@ -1606,6 +1631,7 @@ def unmount_at(c, name, base_identity, placeholder, force=False):
             return
         path = f"{MOUNT}/{name}".encode()
         if c.umount2(path, UMOUNT_NOFOLLOW) < 0:
+            import ctypes  # (2 ms: only a detach that meets a busy mount)
             code = ctypes.get_errno()
             if code != errno.EBUSY:
                 ctypes.set_errno(code)

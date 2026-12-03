@@ -142,7 +142,7 @@ def test_mcp_bridge_reports_missing_socket(tmp_path):
 # --- launcher integration --------------------------------------------------
 
 def test_agent_injection_per_agent(scenario):
-    bridge = ["-I", "/sandbox/runtime.py", "--internal-mcp-bridge", "/run/sandbox-mcp/demo/server.sock"]
+    bridge = ["-I", "/sandbox/mcp_bridge.py", "--internal-mcp-bridge", "/run/sandbox-mcp/demo/server.sock"]
     if scenario == "happy":
         a = s.parse_args(["claude", "--mcp", "demo", "--", "-p", "hi"])
         cmd = s.agent_command(a, "claude")
@@ -421,7 +421,8 @@ def test_ensure_running(scenario, tmp_path, monkeypatch):
     monkeypatch.setattr(m.subprocess, "Popen", popen)
     monkeypatch.setattr(m.launcher(), "remove_stale_pod", Mock(return_value=False))
     assert m.ensure_running("demo", a) == "started"
-    assert readers == [[sys.executable, "-I", str(ROOT / "sandbox/mcp.py"), "--internal-log", str(m.state_dir("demo"))]]
+    assert readers == [[sys.executable, "-I", str(ROOT / "sandbox/runcached.py"), str(ROOT / "sandbox/mcp.py"),
+                        "--internal-log", str(m.state_dir("demo"))]]  # (from its cached bytecode)
     cmd = launched["cmd"]
     assert cmd[3] == "codex" and "--no-auth" in cmd and "--no-provider-defaults" in cmd
     assert cmd[cmd.index("--mcp-socket-dir") + 1] == str(s.mcp_socket_dir("demo"))
@@ -742,14 +743,15 @@ def test_image_server_starts_as_a_bridge_on_the_host(tmp_path, monkeypatch):
     assert m.ensure_running("ddg", a) == "started"
     assert m.load_state("ddg")["pid_start"] == 4242
     cmd, kwargs = started[-1]
-    assert cmd[2:4] == [str(ROOT / "sandbox/runtime.py"), "--internal-mcp-serve"]
-    assert cmd[4] == str(s.mcp_socket_dir("ddg") / "server.sock") and cmd[5] == "--"
+    assert cmd[2:5] == [str(ROOT / "sandbox/runcached.py"), str(ROOT / "sandbox/runtime.py"), "--internal-mcp-serve"]
+    assert cmd[5] == str(s.mcp_socket_dir("ddg") / "server.sock") and cmd[6] == "--"
     # Each connection's container under the watch (what ends its processes is recorded), then podman run.
-    assert cmd[7:10] == ["-I", str(ROOT / "sandbox/mcp.py"), "--internal-watch"] and cmd[10] == str(m.state_dir("ddg"))
-    assert cmd[11:16] == ["ddg", "64m", "512m", "128", "--"]
+    assert cmd[8:12] == ["-I", str(ROOT / "sandbox/runcached.py"), str(ROOT / "sandbox/mcp.py"), "--internal-watch"] and \
+        cmd[12] == str(m.state_dir("ddg"))
+    assert cmd[13:18] == ["ddg", "64m", "512m", "128", "--"]
     # With network: through the egress guard (its rules in the container's namespace before it runs), then podman run.
-    assert cmd[16:20] == [sys.executable, "-I", str(ROOT / "sandbox/mcp_egress.py"), "--internal-egress-guard"]
-    assert cmd[21] == "--" and cmd[22:24] == ["podman", "run"]
+    assert cmd[18:22] == [sys.executable, "-I", str(ROOT / "sandbox/mcp_egress.py"), "--internal-egress-guard"]
+    assert cmd[23] == "--" and cmd[24:26] == ["podman", "run"]
     assert "--env=KEY" in cmd and "value" not in " ".join(cmd)
 
 
@@ -932,7 +934,8 @@ def test_image_server_with_a_vpn_starts_behind_its_container(tmp_path, monkeypat
     assert cmd[1:7] == ["-I", str(ROOT / "sandbox/vpn.py"), "--internal-mcp-vpn", "corp", "sandbox-ai-vpn-mcp-ddg",
                         str(sock.resolve())]
     bridge = cmd[cmd.index("--") + 1:]
-    assert bridge[2:5] == [str(ROOT / "sandbox/runtime.py"), "--internal-mcp-serve", str(sock / "server.sock")]
+    assert bridge[2:6] == [str(ROOT / "sandbox/runcached.py"), str(ROOT / "sandbox/runtime.py"), "--internal-mcp-serve",
+                           str(sock / "server.sock")]
     assert "--network=container:sandbox-ai-vpn-mcp-ddg" in bridge and m.load_state("ddg")["vpn"] == "corp"
     # mcp start --vpn puts a VPN in front of a server whose definition has none.
     assert m.ensure_running("plain", s.parse_args(["codex"]), vpn="home") == "started"
@@ -1328,7 +1331,8 @@ def live(tmp_path, monkeypatch):
         (run / "run.json").write_text(json.dumps({
             "run": f"session-{key}", "agent": agent, "kind": "agent", "backend": "podman", "workspace": str(folder),
             "pid": os.getpid(), "start": key, "session": f"agent-session-{key}", "mcp_servers": [],
-            "mcp_live": True, "agent_home": str(home), "mode": {"name": "medium", "refuses": []}, **(record or {})}))
+            "mcp_live": True, "agent_home": str(home), "mode": {"name": "medium", "refuses": []},
+            "mcp_bridge_module": True, **(record or {})}))
         relays = rt.McpRelays(run_dir=short / f"relays-{key}", log=short / f"calls-{key}.jsonl", live=relays_live)
         stop = threading.Event()
         network = rt.RuntimeNetwork({}, None, lambda script: None)
@@ -1494,6 +1498,16 @@ def test_attach_live_for_codex_and_a_helper(live):
     assert options[-2:] == ["--helper", "claude"] and "--mcp" in options
     assert m.detach(None, "web", helper="claude", live=True, out=live.out)["relay_closed"]
     assert "--helper" not in live.sessions.load("web")["options"]
+
+
+def test_detach_of_a_helper_without_live_names_the_helper_form_of_its_live_command(live):
+    """Review 0.2.61: `mcp detach --helper claude web` of a running start said "sandbox-ai mcp detach HELPER-SERVER web
+    --live closes it now" - a server-name form that takes no `--helper` out of the options. The helper's own form."""
+    live.make(agent="claude")
+    m.attach_live(None, "web", helper="claude", out=live.out)
+    result = m.detach(None, "web", helper="claude", out=live.out)
+    assert result["detached"] == "next start"
+    assert "sandbox-ai mcp detach --helper claude web --live closes it now" in result["message"]
 
 
 def restartable(live, agent, tmp_path, key="web"):
@@ -2305,7 +2319,7 @@ def test_a_start_with_limits_of_its_own_gets_its_own_instance(tmp_path, monkeypa
     assert re.fullmatch(r"pw\.[0-9a-f]{8}", instance) and m.instance_of(shared, "pw") == "pw"
     assert m.ensure_running("pw", own) == "started"
     cmd = started[-1][0]
-    assert cmd[4] == str(s.mcp_socket_dir(instance) / "server.sock")
+    assert cmd[5] == str(s.mcp_socket_dir(instance) / "server.sock")
     assert "--memory=2g" in cmd and "--cpus=1" in cmd and "--pids-limit=512" in cmd
     state = m.load_state(instance)
     assert state["server"] == "pw" and state["limits"] == {"memory": "2g", "cpus": "1", "pids": 512, "tmp": "64m"}
@@ -2389,6 +2403,34 @@ def test_a_starts_own_folder_parses_and_the_later_one_wins(tmp_path):
                      ("brain:/data=:rw", "HOST must be an absolute"), ("brain:/data=/a\nb", "HOST must be")):
         with pytest.raises(ValueError, match=why):
             m.parse_start_mount(bad)
+
+
+def test_a_starts_folder_default_is_the_definitions_again(tmp_path):
+    """Live 0.2.55: `sandbox-ai mcp change radare2 RUN --mount /work=default` was refused (HOST must be an absolute
+    folder) while `mcp add`/`mcp set` take TARGET=default. In --mcp-mount (and so in mcp change) default is the
+    definition's folder again - /work: the start's workspace - and takes back an earlier one of the start; it takes
+    no :ro or :rw (the definition's mode)."""
+    assert m.parse_start_mount("radare2:/work=default") == ("radare2", "/work", None, None)
+    a = s.parse_args(["codex", "--mcp", "radare2", "--mcp-mount", "radare2:/work=/srv/bins:ro",
+                      "--mcp-mount", "radare2:/work=default", "--mcp-mount", "brain:/data=/srv/b",
+                      "--mcp-mount", "brain:/x=default"])
+    assert m.start_mounts(a) == {"brain": {"/data": {"host": "/srv/b", "mode": None}}}
+    assert m.start_mount_hosts(a) == [Path("/srv/b").resolve()]
+    with pytest.raises(ValueError, match="default takes no :ro or :rw"):
+        m.parse_start_mount("radare2:/work=default:ro")
+
+
+def test_a_start_limit_of_default_takes_the_earlier_one_back():
+    """Review 0.2.61: `mcp set --memory default` and --mcp-mount TARGET=default go back to the definition's value, but
+    --mcp-limits NAME:memory=default (and so `mcp change NAME START --limits memory=default`) was refused as 'not a
+    size'. A later default takes an earlier value of that key back (the other keys stay), as a mount's does."""
+    assert m.parse_start_limits("x:memory=default,pids=64") == ("x", {"memory": None, "pids": 64})
+    assert m.parse_start_limits("x:memory=Default")[1] == {"memory": None}
+    with pytest.raises(ValueError, match="at most once"):
+        m.parse_start_limits("x:memory=default,memory=1g")
+    a = s.parse_args(["codex", "--mcp", "x", "--mcp-limits", "x:memory=2g,pids=64", "--mcp-limits", "x:memory=default",
+                      "--mcp-limits", "y:cpus=default"])
+    assert m.start_limits(a) == {"x": {"pids": 64}}
 
 
 def test_a_start_changes_only_the_folder_of_a_target_the_server_has(tmp_path):
@@ -2500,7 +2542,7 @@ def test_a_start_with_a_folder_of_its_own_makes_it_and_its_instance_mounts_it(tm
     assert m.ensure_running("brain", own) == "started"
     assert folder.is_dir() and oct(folder.stat().st_mode & 0o777) == "0o700", "made as mcp add makes it"
     cmd = started[-1][0]
-    assert f"--volume={folder.resolve()}:/data:rw" in cmd and cmd[4] == str(s.mcp_socket_dir(instance) / "server.sock")
+    assert f"--volume={folder.resolve()}:/data:rw" in cmd and cmd[5] == str(s.mcp_socket_dir(instance) / "server.sock")
     assert str(tmp_path / "brains" / "default") not in " ".join(cmd), "not the server's own folder"
     state = m.load_state(instance)
     assert state["mounts"] == [{"target": "/data", "host": str(folder), "mode": "rw"}]
@@ -2762,3 +2804,28 @@ def test_review3_attach_live_stops_the_server_it_started_when_the_run_refuses_it
     with pytest.raises(ValueError, match="sandbox refused"):
         m.attach_live("demo", "guarded2", out=live.out)
     assert stopped == [], "the run 'other' reaches demo"
+
+
+def test_a_live_entry_of_an_older_sandbox_ai_with_runtime_py_is_the_same_server(live):
+    """An agent configuration an older sandbox-ai wrote names /sandbox/runtime.py as the bridge (still mounted): taken
+    for the server's own entry - not "of its own, left as it is" - and taken out again by detach."""
+    run, _ = live.make()
+    older = {"type": "stdio", "command": "python3", "env": {},
+             "args": ["-I", "/sandbox/runtime.py", *s.mcp_bridge_args("demo")[2:]]}
+    (live.home / ".claude.json").write_text(json.dumps({"mcpServers": {"demo": older}}))
+    result = m.attach_live("demo", "web", out=live.out)
+    assert result["attached"] == "live" and not any("of its own" in line for line in live.said)
+    assert json.loads((live.home / ".claude.json").read_text())["mcpServers"]["demo"] == older
+    m.detach("demo", "web", live=True, out=live.out)
+    assert "demo" not in json.loads((live.home / ".claude.json").read_text()).get("mcpServers", {})
+
+
+def test_a_server_attached_live_to_a_run_of_an_older_sandbox_ai_is_bridged_through_runtime_py(live):
+    """0.2.68 mounts /sandbox/mcp_bridge.py; a sandbox an older sandbox-ai started has only /sandbox/runtime.py: a
+    server attached to it while it runs is written with the bridge that is there."""
+    live.make(record={"version": "0.2.67", "mcp_bridge_module": None})
+    m.attach_live("demo", "web", out=live.out)
+    entry = json.loads((live.home / ".claude.json").read_text())["mcpServers"]["demo"]
+    assert entry["args"][:2] == ["-I", "/sandbox/runtime.py"] and entry["args"][2:] == s.mcp_bridge_args("demo")[2:]
+    assert m.bridge_module_mounted({"mcp_bridge_module": True}) and not m.bridge_module_mounted({})
+    assert not m.bridge_module_mounted({"mcp_bridge_module": "yes"}) and not m.bridge_module_mounted(None)

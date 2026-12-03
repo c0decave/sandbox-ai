@@ -244,7 +244,7 @@ def resolve(name):
             if directory.name == name and (directory / "session.json").exists():
                 by_id = name
     if by_id is None:
-        raise ValueError(f"No session named {launcher().printable(name)}")
+        raise ValueError(f"No session named {printable(name)}")
     return by_id
 
 
@@ -2425,6 +2425,31 @@ def space_problem_for_restart(name, data):
                          "sandbox-ai gc --check shows what can go - then restart it")
 
 
+def concurrently(*calls):
+    """CALLS (functions without arguments) each begun in a thread of its own at once; the function returned waits for
+    them all and gives [None or the exception each raised] in the order of CALLS (an exception that is not an
+    Exception, such as KeyboardInterrupt, is raised there). Nothing is left running when it has returned."""
+    outcome = [None] * len(calls)
+
+    def run(index, call):
+        try:
+            call()
+        except BaseException as exc:  # noqa: BLE001 - given back where the answers are taken
+            outcome[index] = exc
+    threads = [threading.Thread(target=run, args=(index, call), daemon=True) for index, call in enumerate(calls)]
+    for thread in threads:
+        thread.start()
+
+    def answers():
+        for thread in threads:
+            thread.join()
+        for exc in outcome:
+            if exc is not None and not isinstance(exc, Exception):
+                raise exc
+        return list(outcome)
+    return answers
+
+
 def check_restart(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=(), last_config=False):
     """Before the running session NAME is stopped to start it again (resume --restart, mcp attach --restart), the
     checks of that new start: its MCP servers defined (check_servers), the launcher's own checks of its options
@@ -2446,9 +2471,18 @@ def check_restart(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=()
             changed["options"] = changed_options({**changed, "name": display(name, data)}, list(options),
                                                  list(dropped))[0]
         once = {"last_config": True} if last_config else {}  # (--last-config: this start only)
-        check_servers(name, changed, **once)
-        check_start(name, changed, lookup=True, **once)  # and the names it cannot work without, looked up now
-        space_problem_for_restart(name, data)
+        # The three checks are independent (the launcher's dry run is a process of its own and takes seconds, the
+        # room check asks Podman): begun together, their answers taken in the order they were made in - the first
+        # refusal (servers, start, room) is the one said.
+        later = concurrently(lambda: check_start(name, changed, lookup=True, **once),  # (and the names it cannot
+                             lambda: space_problem_for_restart(name, data))            # work without, looked up now)
+        try:
+            check_servers(name, changed, **once)
+        finally:
+            finished = later()  # (joined also when the servers are refused: nothing is left running)
+        for problem in finished:
+            if problem is not None:
+                raise problem
     except ValueError as exc:
         LOG.info("session", f"{display(name, data)}: not restarted, its new start would fail", exc)
         raise ValueError(f"{shown} was not restarted (it runs on as it was): {exc}") from None
@@ -2471,15 +2505,19 @@ def restart_failed(name, why, exc):
                       + (" (a file system it writes is full: sandbox-ai gc --check shows what can go)" if full else ""))
 
 
-def resume(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=(), again=None, last_config=False):
+def resume(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=(), again=None, last_config=False,
+           checked=False):
     """Thaw or restart the session NAME; with WORKSPACES, MOUNTS or MCP servers a stopped session starts with them
     added, with OPTIONS (launcher options) and DROPPED (--drop-option) its saved options changed (changed_options);
     kept for its later starts. AGAIN: what its last run released for the run, released again for this run (True,
     False, a list of ids, None: your again_at_resume - keep.again_at_resume). LAST_CONFIG: this start with the project
-    file as its last start read it (a file changed since - by its agent? - is not read; launch)."""
+    file as its last start read it (a file changed since - by its agent? - is not read; launch). CHECKED: the checks
+    of this very start (check_restart) were made a moment ago, before the running one was stopped: its dry run is not
+    made again (the supervisor makes every check of its start itself)."""
     with session_lock(name):
         result, restarted = resume_locked(name, workspaces, mounts, mcp, options, dropped, again,
-                                          **({"last_config": True} if last_config else {}))
+                                          **({"last_config": True} if last_config else {}),
+                                          **({"checked": True} if checked else {}))
     return attach_if_terminal(name) if restarted and not result else result
 
 
@@ -2493,7 +2531,8 @@ def add_mcp(name, servers):
         return list(data["options"])
 
 
-def resume_locked(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=(), again=None, last_config=False):
+def resume_locked(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=(), again=None, last_config=False,
+                  checked=False):
     data = load(name)
     state = status(name, data)
     shown = launcher().printable(display(name, data))
@@ -2531,7 +2570,8 @@ def resume_locked(name, workspaces=(), mounts=(), mcp=(), options=(), dropped=()
     if options or dropped:
         data["options"], changes = changed_options({**data, "name": display(name, data)}, options, dropped)
         try:
-            check_start(name, data, **once)  # the checks of a new start, before anything is saved or started
+            if not checked:  # (a restart made them before it stopped the session: check_restart)
+                check_start(name, data, **once)  # the checks of a new start, before anything is saved or started
         except ValueError:
             data["options"] = before
             raise
@@ -2711,8 +2751,8 @@ def swap_hint(why, agent):
     if "the project file's \"agent\"" not in why:
         return ""
     return (f". What helps for a swap: set \"agent\" to \"{agent}\" in the project file (its settings then hold for "
-            f"{agent}, no longer for the agent it names now), or swap in a start without the file (--no-config, saved "
-            "with sandbox-ai resume NAME --no-config; none of its settings then)")
+            f"{agent}, no longer for the agent it names now), or start the session anew with --no-config (resume "
+            "does not change it; none of the file's settings then)")
 
 
 def swap_checks(name, agent, plan=None):
@@ -3087,8 +3127,9 @@ def stop_locked(name, timeout, by=None):
     with contextlib.suppress(ProcessLookupError):
         os.kill(data["pid"], signal.SIGTERM)
     deadline = time.monotonic() + timeout
+    delays = launcher().RUNTIME.poll_delays(0.01, 0.2)  # (ended in a moment: noticed in a moment)
     while alive(name, data) and time.monotonic() < deadline:
-        time.sleep(0.2)
+        time.sleep(next(delays))
     if alive(name, data):
         LOG.warning("session", f"{shown}: its supervisor did not end within {timeout} s of SIGTERM: killed, its pod "
                                "removed here")
@@ -3304,11 +3345,22 @@ def mapped(path, maps):
 def path_getters():
     """{option: VALUE -> the host path in it} of the options whose value names a folder or file of this machine: the
     launcher's PATH_OPTIONS (--workspace's list of folders is split: value_paths), -w, --workspace-name NAME=DIR and
-    a preset's folder (--preset-value KEY=/PATH). (--workspace-ro is a switch: it names no folder.)"""
+    a preset's folder (--preset-value KEY=/PATH), an MCP server's (--mcp-mount), the browser's profile folder
+    (--browser-profile DIR; fresh and session are none). (--workspace-ro is a switch: it names
+    no folder.)"""
     getters = dict(launcher().PATH_OPTIONS)
     getters.update({"-w": str, "--workspace-name": lambda v: v.partition("=")[2],
-                    "--preset-value": lambda v: v.partition("=")[2] if v.partition("=")[2].startswith("/") else ""})
+                    "--preset-value": lambda v: v.partition("=")[2] if v.partition("=")[2].startswith("/") else "",
+                    "--mcp-mount": mcp_mount_host,
+                    "--browser-profile": lambda v: "" if v in ("", "fresh", "session") else v})
     return getters
+
+
+def mcp_mount_host(value):
+    """The host folder of --mcp-mount NAME:TARGET=HOST[:ro|rw]; "" for TARGET=default (no folder)."""
+    host = value.partition("=")[2]
+    host = host[:-3] if host.endswith((":ro", ":rw")) else host
+    return "" if host == "default" else host
 
 
 WORKSPACE_LISTS = ("--workspace", "-w")  # DIR[,DIR...]
@@ -3333,6 +3385,9 @@ def mapped_value(name, value, maps, getters):
     if not paths:
         return value
     part = paths[0]
+    if name == "--mcp-mount":  # NAME:TARGET=HOST[:ro|rw]: only what follows the first "="
+        head, equals, tail = value.partition("=")
+        return head + equals + mapped(part, maps) + tail[len(part):]
     if value.startswith(part):
         return mapped(part, maps) + value[len(part):]
     if value.endswith(part):

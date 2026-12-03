@@ -130,13 +130,40 @@ def candidates(workspace):
     return list(dict.fromkeys(found))
 
 
-def entry(path, dir_fd=None):
+# What record() read of each regular file (by its path): {path: (its stat signature, its entry, when it was read)}.
+# compare() reads a file again only when its signature changed since: its size, inode, modification and status-change
+# times (a write moves the status-change time, which nothing in the sandbox can set back) - and not when the file was
+# changed within RACY_NS of being read (a write in the same tick of the clock leaves the same signature).
+_recorded = {}
+RACY_NS = 2_000_000_000
+
+
+def signature(info):
+    return (info.st_size, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_mode)
+
+
+def entry(path, dir_fd=None, known=None):
     """{"kind", "size", "sha256", "text"?, "target"?} of PATH (never followed; in the folder DIR_FD when given), or
-    None when it is not there."""
+    None when it is not there. KNOWN ({path: (signature, entry, read at)}, as record() keeps): a regular file whose
+    signature is the one of its entry there is not read again (that entry, copied)."""
     try:
         info = os.stat(path, dir_fd=dir_fd, follow_symlinks=False)
     except OSError:
         return None
+    if known is not None and stat.S_ISREG(info.st_mode):
+        before = known.get(str(path))
+        if before is not None and before[0] == signature(info) and info.st_ctime_ns < before[2] - RACY_NS \
+                and info.st_mtime_ns < before[2] - RACY_NS:
+            return dict(before[1])
+        started = time.time_ns()
+        found = _read_entry(path, info, dir_fd)
+        if found is not None and found.get("sha256") != "unreadable" and dir_fd is None:
+            _recorded[str(path)] = (signature(info), dict(found), started)
+        return found
+    return _read_entry(path, info, dir_fd)
+
+
+def _read_entry(path, info, dir_fd):
     if stat.S_ISLNK(info.st_mode):
         try:
             return {"kind": "link", "target": os.readlink(path, dir_fd=dir_fd)[:1000]}
@@ -175,7 +202,7 @@ def record(workspaces):
         workspace = Path(workspace)
         files = {}
         for relative in candidates(workspace):
-            found = entry(workspace / relative)
+            found = entry(workspace / relative, known=_recorded)
             if found is not None:
                 files[relative] = found
         manifest[str(workspace)] = files

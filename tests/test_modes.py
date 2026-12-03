@@ -494,3 +494,28 @@ def test_the_rules_for_tainted_runs_stay_out_of_the_shared_mcp_gateway(tmp_path,
     assert s.mcp_gateway(a, "files") is None
     relay = s.mcp_relay_config(a, "files")
     assert [rule["id"] for rule in relay["rules"][0]["mcp"]] == ["mode-tainted-mcp"]
+
+
+def test_paranoid_takes_mcp_mount_default_but_refuses_a_folder_of_the_starts_own():
+    """--mcp-mount NAME:TARGET=default is the definition's folder again (no host folder added): no widening; a
+    folder of the start's own is, unless read-only."""
+    import argparse
+    rule = next(r for r in MODES.RULES if "host folder, beyond the run" in r[2])
+    def found(*values):
+        return rule[1](argparse.Namespace(mcp_mount=list(values)), None)
+    assert found("x:/w=default") is None
+    assert found("x:/w=/srv/d:ro") is None
+    assert found("x:/w=/srv/d") and found("x:/w=/srv/d:rw")
+    assert found("x:/w=default", "x:/v=/srv/d")
+    # A host folder whose own name ends in "=default" is a folder (the parser takes it), no "default".
+    assert found("x:/w=/srv/a=default") and found("x:/w=/srv/a=default:rw")
+
+
+def test_vpn_check_warn_widens_the_strict_modes(m):
+    """--vpn-check warn lets a start go on after a failed VPN check and a leak found during the run go unstopped
+    (review round 2): high and paranoid refuse it as they refuse the other options that weaken a check."""
+    for mode in ("high", "paranoid"):
+        m.refused("--mode", mode, "--vpn-check", "warn", match="--vpn-check warn widens")
+        assert m.plan("--mode", mode, "--vpn-check", "stop")["mode"]["name"] == mode
+    for mode in ("lax", "low", "medium"):
+        assert m.plan("--mode", mode, "--vpn-check", "warn")["mode"]["name"] == mode

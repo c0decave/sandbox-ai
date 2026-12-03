@@ -112,6 +112,9 @@ class Podman:
             return subprocess.CompletedProcess(argv, 1, b"", b"no such file")
         if words[0] == "rm":
             return subprocess.CompletedProcess(argv, 0, "", "")
+        if words[0] == "info":  # (Podman's storage: not told here - the build's space is not looked at)
+            store = getattr(self, "store", None)
+            return subprocess.CompletedProcess(argv, 0 if store else 125, f"{store}\n" if store else "", "")
         raise AssertionError(argv)
 
 
@@ -291,7 +294,7 @@ def test_the_emulators_image_is_built_only_once_the_license_is_accepted(config):
     with pytest.raises(ValueError, match="was not accepted"):
         sv.build("android-emulator", None, builtin="android-emulator", run=podman, out=said.append, terminal=True,
                  read=lambda _: "", machine="x86_64")
-    assert podman.calls == [], "nothing is pulled or built before"
+    assert [call for call in podman.calls if call[1] != "info"] == [], "nothing is pulled or built before"
     text = " ".join(said)
     assert "Android Software Development Kit License Agreement" in text and "redistributing" in text
     with pytest.raises(ValueError, match="built for x86_64 only, this machine is aarch64"):
@@ -424,3 +427,28 @@ def test_a_service_image_that_cannot_be_built_on_this_machine_is_never_offered(c
     with pytest.raises(ValueError, match="built for x86_64 only, this machine is aarch64") as refused:
         sv.check(start("--service", "android-emulator"), s)
     assert not getattr(refused.value, "fixes", None)
+
+
+def test_the_emulators_image_is_not_built_where_its_space_does_not_fit(config, monkeypatch, tmp_path):
+    """User report 2026-12-03: the build fetched 2 GiB, then failed in unzip ("write error (disk full?)") after 145 s.
+    sandbox-ai's own Containerfile says the space its build takes (service.json "build_disk"); with less free in
+    Podman's storage (podman info: GraphRoot) the build is refused before anything is pulled or fetched."""
+    assert sv.template_info("android-emulator")["build_disk"] >= 16 << 30
+    podman = Podman()
+    podman.store = str(tmp_path)
+    monkeypatch.setattr(sv.shutil, "disk_usage", lambda path: type("U", (), {"free": 5 << 30})())
+    with pytest.raises(ValueError, match=r"needs about \d+ GiB free.*5 GiB are free.*podman system df"):
+        sv.build("android-emulator", None, builtin="android-emulator", run=podman, accepted=True, machine="x86_64")
+    assert not any(call[1] in ("pull", "build") for call in podman.calls)
+    monkeypatch.setattr(sv.shutil, "disk_usage", lambda path: type("U", (), {"free": 64 << 30})())
+    sv.build("android-emulator", None, builtin="android-emulator", run=podman, accepted=True, machine="x86_64")
+    assert any(call[1] == "build" for call in podman.calls)
+
+
+def test_a_podman_info_that_hangs_does_not_stop_the_build_check():
+    """build_space is a courtesy check: podman info timing out says nothing, never a traceback."""
+    import subprocess
+
+    def hangs(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, 60)
+    assert sv.build_space("android-emulator", {"build_disk": 20 << 30}, ["podman"], hangs) is None

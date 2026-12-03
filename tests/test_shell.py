@@ -105,7 +105,7 @@ def test_the_relay_starts_inside_the_sandbox_with_the_attach_relay():
     # It ends with the tmux session, as the attach relay does (the guard's account of the end, 0.1.97).
     assert 'kill "$shells" 2>/dev/null' in script.splitlines()
     # Only after tmux is up, and before the loop that keeps the guard alive.
-    assert script.index("new-session") < script.index("--internal-shell-relay") < script.index("while tmux")
+    assert script.index("new-session") < script.index("--internal-shell-relay") < script.index("\nwhile tmux has-session")
     assert rt.SHELL_SOCKET == "/sandbox/tmux/shell.sock" and launcher.SHELL_SOCKET == rt.SHELL_SOCKET
     source = (ROOT / "sandbox" / "runtime.py").read_text()
     assert 'sys.argv[1] == "--internal-shell-relay"' in source and 'sys.argv[1] == "--internal-shell-client"' in source

@@ -169,12 +169,19 @@ def shown(value, limit=300):
     return "".join(c if " " <= c <= "~" else c.encode("unicode_escape").decode("ascii") for c in text)
 
 
+_net_module = None
+
+
 def net():
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("sandbox_net_for_approvals", HERE / "net.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    """net.py, loaded once by this module (it was loaded anew at every call: 3 800 lines, a few ms each)."""
+    global _net_module
+    if _net_module is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("sandbox_net_for_approvals", HERE / "net.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _net_module = module
+    return _net_module
 
 
 _runtime = None
@@ -1689,6 +1696,97 @@ def answer_order(entry):
             str(entry.get("time") or ""), ident)
 
 
+# -- approvals watch: a long poll for the questions --
+#
+# The app asked every host `approvals list --state all --json` every 5 s over SSH (a Python start there each time). One
+# `approvals watch` instead waits ON the host - looking at the approvals folders' stamps four times a second, which is a
+# few stat calls - and answers when the questions (or their states) differ from what the caller's STAMP describes, or
+# after at most WATCH_MAX seconds.
+WATCH_MAX = 25  # seconds one watch waits at most (an SSH connection must not look dead; the caller asks again)
+WATCH_TICK = 0.25  # seconds between two looks at the folders' stamps
+WATCH_RUNS_EVERY = 2.0  # seconds between two looks at which sandboxes ask (a new sandbox's folder)
+WATCH_FULL_EVERY = 5.0  # seconds after which the listing is made again whatever the folders say (an orphan, a clock)
+WATCH_VOLATILE = ("seconds_left",)  # what changes by itself: not a change of the questions
+
+
+def watch_timeout(value):
+    """The seconds a watch waits for VALUE: at most WATCH_MAX, never negative; not a number: WATCH_MAX."""
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return WATCH_MAX
+    if seconds != seconds:  # (nan)
+        return WATCH_MAX
+    seconds = max(0.0, min(seconds, WATCH_MAX))
+    return int(seconds) if seconds == int(seconds) else seconds
+
+
+def watch_stamp(entries):
+    """A short word for ENTRIES (a listing): the same questions in the same states give the same stamp - the countdown
+    (seconds_left) is no change."""
+    stable = [{key: value for key, value in entry.items() if key not in WATCH_VOLATILE} for entry in entries]
+    return hashlib.sha1(json.dumps(stable, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def watch_folders():
+    """The folders whose change can change the listing: every asking run's approvals folder, the ended runs' store."""
+    folders = []
+    with contextlib.suppress(Exception):
+        folders += [Path(record["directory"]) / "approvals" for _, record in asking_runs()]
+    with contextlib.suppress(Exception):
+        store = ended_store()
+        if store is not None:
+            folders.append(store)
+    return folders
+
+
+def watch_look(folders, now_ns=None):
+    """What the FOLDERS look like now, or None while one of them changed less than FOLDER_QUIET_NS ago (a second write
+    may land within the same tick of the clock: look again, as watch() does)."""
+    now_ns = time.time_ns() if now_ns is None else now_ns
+    seen = []
+    for folder in folders:
+        try:
+            info = os.stat(folder)
+        except OSError:
+            seen.append((str(folder), None))
+            continue
+        if now_ns - info.st_mtime_ns < FOLDER_QUIET_NS:
+            return None
+        seen.append((str(folder), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns))
+    return tuple(seen)
+
+
+def watched_list(state="all", since=None, timeout=WATCH_MAX, ended=True, sleep=time.sleep, clock=time.monotonic):
+    """(entries, stamp): listed(STATE) as soon as it differs from what SINCE (a stamp this returned before) describes -
+    at once without a SINCE or with one that is old - else after TIMEOUT seconds (watch_timeout) with the same stamp.
+    A folder's stamp says when to list again; the listing's stamp (watch_stamp) says whether anything differs."""
+    deadline = clock() + watch_timeout(timeout)
+    folders, looked = watch_folders(), clock()
+    seen = watch_look(folders)
+    entries = listed(state, ended=ended)
+    stamp = watch_stamp(entries)
+    if since != stamp:
+        return entries, stamp
+    listed_at = clock()
+    while True:
+        left = deadline - clock()
+        if left <= 0:
+            return listed(state, ended=ended), stamp  # (fresh: its countdown is current)
+        sleep(min(WATCH_TICK, left))
+        now = clock()
+        if now - looked >= WATCH_RUNS_EVERY:
+            folders, looked = watch_folders(), now
+        look = watch_look(folders)
+        if look is not None and look == seen and now - listed_at < WATCH_FULL_EVERY:
+            continue
+        seen, listed_at = look, now
+        entries = listed(state, ended=ended)
+        new = watch_stamp(entries)
+        if new != stamp:
+            return entries, new
+
+
 # -- the answers of runs that ended --
 #
 # A run's questions are files in its run directory (approvals/ID.json, .done, .answer), which goes when the run ends
@@ -2891,6 +2989,9 @@ def settled(directory, asking, asker):
                                    f"({result.get('scope')}): {described}")
 
 
+FOLDER_QUIET_NS = 50_000_000  # a folder changed less than this long before a look may still change within the same tick of the clock
+
+
 def watch(directory, stop, notify=None, interval=1.0, burst=3, buttons=None, wildcards=answer_wildcard, auto=False,
           autos=None):
     """Notify (notify-send) about every new question in DIRECTORY until STOP is set (the launcher runs this
@@ -2908,7 +3009,21 @@ def watch(directory, stop, notify=None, interval=1.0, burst=3, buttons=None, wil
     asking = {}  # question file: its description, until the sandbox has decided it (its .done) - then how, logged
     asker = origin(run_record(directory))
     title = f"sandbox-ai asks: {asker}" if asker else "sandbox-ai asks"
+    last = None  # (the folder's stamp, when the look that found it began) of a look that left nothing to do again
     while not stop.wait(interval):
+        # A folder whose stamp is the last look's (a file made, renamed in or removed changes it) and that was quiet
+        # for FOLDER_QUIET_NS when that look began, holds what it held: every look below would come to the same -
+        # the questions seen, the decisions of those asked, the lookups answered. (It held the questions of the whole
+        # run, each looked at with a stat of its .done every second: 76 ms a second at 1500 of them.)
+        began = time.time_ns()
+        try:
+            info = os.stat(directory)
+            stamp = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+        except OSError:
+            stamp = None
+        if stamp is not None and last is not None and last[0] == stamp and last[1] - info.st_mtime_ns >= FOLDER_QUIET_NS:
+            continue
+        last = None
         try:
             files = sorted(Path(directory).glob("*.json"))
         except OSError:
@@ -2945,6 +3060,7 @@ def watch(directory, stop, notify=None, interval=1.0, burst=3, buttons=None, wil
             if question.get("kind") not in ("browser", "canary"):  # they notify themselves
                 fresh.append(question)
         seen &= {path.name for path in files}
+        last = (stamp, began) if stamp is not None else None
         for item in fresh:  # (the channels say when: away, as here, or always; and how often)
             phone("questions", *phone_words(item), run=run_name(run_record(directory)))
         if fresh and watched():
@@ -4241,6 +4357,20 @@ def main(argv, out=print):
     open_ones.add_argument("--state", choices=[*STATES, "all"], default="open",
                            help="open (default: waiting for an answer), timeout (nobody answered in time; still "
                                 "answerable, the answer counts for the next try), allowed, refused, or all")
+    watching = commands.add_parser("watch", help="wait until the questions change, then list them (a long poll)",
+                                   description="Wait until the questions (or their states) differ from what STAMP "
+                                               "describes - at once without a stamp - or until the timeout, then "
+                                               "print what `list --state all --json` prints with a new stamp: "
+                                               "{\"stamp\": ..., \"entries\": [...]}. Ask again with that stamp: "
+                                               "one command per change instead of one every few seconds (the app "
+                                               "does, for another host over SSH).")
+    watching.add_argument("-j", "--json", action="store_true", help="as JSON: {\"stamp\", \"entries\"}")
+    watching.add_argument("--since", metavar="STAMP", help="the stamp of the last listing: wait while it still holds")
+    watching.add_argument("--timeout", type=float, default=WATCH_MAX, metavar="SECONDS",
+                          help=f"wait at most this long (default and most: {WATCH_MAX})")
+    watching.add_argument("--state", choices=[*STATES, "all"], default="all",
+                          help="the questions to list and watch: all (default), open, timeout, allowed or refused")
+    watching.add_argument("--no-ended", action="store_true", help="not the answers of runs that ended")
     showing = commands.add_parser("show", help="one question in full",
                                   description="One question in full: for a tool call all of its arguments, as the "
                                               "call will send them.")
@@ -4430,6 +4560,14 @@ def main(argv, out=print):
             if not forget(args.project, args.entry):
                 raise ValueError(f"{shown(args.entry)} is not remembered for {shown(args.project, 1000)}")
             out(f"forgot {shown(args.entry)} for {shown(args.project, 1000)}; it applies from the next start")
+            return 0
+        if args.command == "watch":
+            entries, stamp = watched_list(args.state, args.since, args.timeout, ended=not args.no_ended)
+            if args.json:
+                out(json.dumps({"stamp": stamp, "entries": entries}, indent=2))
+                return 0
+            main(["list", "--state", args.state, *(["--no-ended"] if args.no_ended else [])], out=out)
+            out(f"stamp: {stamp}")
             return 0
         if args.command == "list" and args.json:
             out(json.dumps(listed(args.state, ended=not args.no_ended), indent=2))

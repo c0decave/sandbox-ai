@@ -213,7 +213,7 @@ def test_a_start_hands_each_credential_to_where_it_is_used_and_nowhere_else(shor
     # --git-token-secret without --token-proxy: Git's helper for that server reads the agent's variables.
     assert env["SANDBOX_GIT_TOKEN_0"] == SECRETS["GH_PUSH"] and env["GH_TOKEN"] == SECRETS["GH_PUSH"]
     keys = {env[k]: env[k.replace("KEY", "VALUE")] for k in env if k.startswith("GIT_CONFIG_KEY_")}
-    assert keys["credential.helper"] == "!python3 -I /sandbox/runtime.py --internal-git-credential"
+    assert keys["credential.helper"] == "!python3 -I /sandbox/agent_helpers.py --internal-git-credential"
     assert "SANDBOX_GIT_USER_0" in keys["credential.https://github.com.helper"]
     # sandbox-ai git-logins: the proxy only (no variable, no helper of its own for that server).
     assert [(t["host"], t["port"], t["token"]) for t in proxy["git_tokens"]] == \

@@ -558,12 +558,34 @@ OWN_COMMAND = '"$HOME/.local/bin/sandbox-ai"'
 EXECUTABLE = re.compile(r"/[^\0\n\r]{1,400}/current/sandbox-ai")
 
 
-def remote_command(entry, args, sudo=None, executable=None):
+# The variables a command line for a host may carry to its sandbox-ai there (ssh passes none): the desktop app's
+# tag of the terminal tab a start runs in, by which it finds the start's session (run.json app_tab).
+REMOTE_ENV = frozenset({"SANDBOX_AI_APP_TAB"})
+REMOTE_ENV_VALUE = re.compile(r"[A-Za-z0-9]{1,64}")
+
+
+def remote_exports(env):
+    """The script's first words for ENV ({name: value} of REMOTE_ENV): "export NAME=VALUE; " each; ValueError for
+    another name or a value that is not letters and digits."""
+    words = ""
+    for name, value in sorted((env or {}).items()):
+        if name not in REMOTE_ENV or not isinstance(value, str) or not REMOTE_ENV_VALUE.fullmatch(value):
+            raise ValueError(f"not a variable for a host's command: {printable(str(name))[:80]}")
+        words += f"export {name}={value}; "
+    return words
+
+
+def remote_command(entry, args, sudo=None, executable=None, env=None):
     """The one string ssh hands the remote shell (neutral_command: whatever login shell the user has there):
     sandbox-ai with ARGS, each quoted; the host's own command (--command), else ~/.local/bin/sandbox-ai, else the one
     on PATH (OWN_COMMAND); EXECUTABLE: that installation's own command instead (installations: update and uninstall
     of the one chosen). SUDO: "batch" runs it as `sudo -n` (refused rather than asking for a password), "prompt" as
-    `sudo` (in a terminal, which asks); sandbox-ai's path is found as you either way."""
+    `sudo` (in a terminal, which asks); sandbox-ai's path is found as you either way. ENV: variables of REMOTE_ENV
+    exported first (remote_exports)."""
+    exports = remote_exports(env)
+    if exports:
+        inner = remote_command(entry, args, sudo, executable)
+        return neutral_command(exports + neutral_script(inner))
     quoted = " ".join(shlex.quote(str(arg)) for arg in args)
     prefix = SUDO[sudo] if sudo else ""
     if executable is not None:
@@ -579,9 +601,9 @@ def remote_command(entry, args, sudo=None, executable=None):
                            f'else exec sandbox-ai {quoted}; fi')
 
 
-def argv(name, args, tty=False, path=None, sudo=None, control=None, executable=None):
+def argv(name, args, tty=False, path=None, sudo=None, control=None, executable=None, env=None):
     """The command line that runs `sandbox-ai ARGS` on host NAME (LOCAL: this machine's sandbox-ai); SUDO,
-    EXECUTABLE: see remote_command."""
+    EXECUTABLE, ENV: see remote_command (ENV: for another host only; here the caller's own environment holds it)."""
     if any(not isinstance(arg, str) or "\0" in arg for arg in args):
         raise ValueError("an argument is not a string without NUL")
     if args and not args[0].strip():  # (never sent: there it is only "unknown command ''")
@@ -597,7 +619,7 @@ def argv(name, args, tty=False, path=None, sudo=None, control=None, executable=N
         raise ValueError(f"no host {printable(name)}; see: sandbox-ai hosts list")
     entry = hosts[name]
     return [*ssh_base(entry, tty, control=None if tty else control),
-            remote_command(entry, args, sudo, executable)]
+            remote_command(entry, args, sudo, executable, env)]
 
 
 def run(name, args, input=None, timeout=120, path=None, runner=subprocess.run, sudo=None, executable=None):

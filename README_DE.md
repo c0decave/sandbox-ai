@@ -635,6 +635,7 @@ Schlüsselbund nicht entsperren).
 | `sandbox-ai claude\|codex\|opencode\|opencode2\|hermes\|dsh\|qwen\|goose\|openhands\|nanobot\|letta\|pi [Optionen] [-- Argumente]` | | einen Agenten starten; mit `--session NAME` einer Sitzung, die schon läuft, in einem Terminal: mit ihr verbinden |
 | `sandbox-ai list [--stopped] [--mcp] [--all] [--flat] [--no-color] [--json]` | `sandbox-ai ps` | was läuft, wie `docker ps`: die Starts, die laufen, pausiert oder verwaist sind, unter jedem seine Helfer; `--stopped` zeigt auch die gestoppten Starts mit aufbewahrtem HOME, `--mcp` die MCP-Server-Sandboxen, `--all` (`-a`) alles; eine Zeile darunter sagt, was nicht gezeigt wird; `--json` listet alles wie bisher; `--flat` je eine Zeile; farbig im Terminal ([jeder Start](#jeder-start-namen-lösen-aufbewahren-fortsetzen)) |
 | `sandbox-ai list --history NAME [--json]`, `sandbox-ai rename ALT [NEU]` | | was mit einem Start geschah (Start, Ende mit Status, Pause, Fortsetzen, Stopp, Wiedergeburt, Umbenennung); einem Start einen anderen Namen geben, ohne NEU einen frischen Codenamen (seine Run-ID bleibt) |
+| `sandbox-ai list --json --watch [--since STAMP] [--timeout SEKUNDEN]` | | Long Poll: wartet (höchstens 25 s), bis sich die Starts oder ihre Zustände von STAMP unterscheiden, und gibt dann `{"stamp", "entries"}` aus (die Einträge sind, was `list --json` ausgibt); so fragt die App einen anderen Host: ein SSH-Befehl je Änderung statt alle 10 s |
 | `sandbox-ai help [BEFEHL]` | | die Befehle mit dem, was jeder tut; mit BEFEHL dessen Hilfe (dasselbe wie `sandbox-ai BEFEHL --help`) |
 | `sandbox-ai attach\|pause\|resume\|stop\|delete NAME` | `sandbox-ai session …` | jeden Start per Name oder Run-ID: dieses Terminal verbinden (lösen mit Ctrl-b d oder durch Schließen; auf eine Sitzung, die noch startet, wird gewartet), einfrieren und auftauen, beenden, einen gestoppten samt HOME entfernen |
 | `sandbox-ai shell NAME [-n] [-- BEFEHL ...]` | | eine eigene Shell in einem laufenden Start (einem in tmux), oder BEFEHL dort ausgeführt und sein Exit-Status weitergegeben: unter genau den Regeln des Agenten (sein Benutzer, `/work`, Umgebung, Firewall, Proxy und CA, keine Capability, nur seine Mounts); `-n`/`--no-tty` ohne Terminal, für Skripte; in seiner Aktivität vermerkt ([eine Shell im Start](#eine-shell-in-einem-laufenden-start)) |
@@ -693,7 +694,7 @@ Schlüsselbund nicht entsperren).
 | `sandbox-ai tor status\|new-identity\|log NAME [--circuits] [--json]` | | ob das Tor eines laufenden Starts funktioniert: Bootstrap, Schaltkreise mit ihren Relays und Ländern, Streams und Warnungen, von Tor selbst gelesen ([Funktioniert Tor gerade?](#tor-status)) |
 | `sandbox-ai service add\|remove NAME ...` | | ein Service neben einem laufenden Start, jetzt ([Zu einer laufenden Sandbox hinzufügen](#zu-einer-laufenden-sandbox-hinzufügen)) |
 | `sandbox-ai workspace list\|add\|remove [LAUF] VERZ\|DATEI [--ro] [--name NAME] [--force]` | | ein Host-Verzeichnis (oder eine einzelne Datei), einer laufenden Sandbox unter `/workspaces/<name>` (oder `/workspaces/NAME`) hinzugefügt, mit den Prüfungen eines Starts, und wieder weggenommen |
-| `sandbox-ai approvals list\|show\|allow\|deny\|ask-again\|blocked\|decided\|history\|remembered\|forget …` | | beantworten, was laufende Sandboxen fragen, eine Antwort während des Laufs ändern, sehen, was ein Lauf abgelehnt hat; was immer erlaubt wurde ([Rückfragen](#rückfragen-und-browser-anfragen)) |
+| `sandbox-ai approvals list\|watch\|show\|allow\|deny\|ask-again\|blocked\|decided\|history\|remembered\|forget …` | | beantworten, was laufende Sandboxen fragen, eine Antwort während des Laufs ändern, sehen, was ein Lauf abgelehnt hat; was immer erlaubt wurde ([Rückfragen](#rückfragen-und-browser-anfragen)) |
 | `sandbox-ai mode [RUN] [MODUS] [--restart] [--dry-run] [--yes] [--json]` | | der Sicherheitsmodus einer laufenden Sandbox: gezeigt, im Lauf geändert (strenger sofort, lockerer gefragt) oder mit einem Neustart ([Modus ändern](#den-modus-einer-laufenden-sandbox-ändern-sandbox-ai-mode)) |
 | `sandbox-ai rules check\|show\|reload …` | | Regelwerk-Dateien prüfen, die Regelwerke eines Starts mit ihrer Herkunft zeigen, einen laufenden Start seine HTTP-Regeln neu lesen lassen ([Regelwerke](#regelwerke)) |
 | `sandbox-ai canaries list [LAUF]`, `sandbox-ai canaries resume LAUF` | | die Köderdateien der Läufe und was mit ihnen geschah; eine Sandbox fortsetzen, die ein Köder angehalten hat ([Köderdateien](#köderdateien-canaries)) |
@@ -3457,8 +3458,11 @@ sandbox-ai liefert geprüfte Kopien von Skills Dritter als **eingebaute Kits** m
 Agenten. Jedes Kit enthält die Dateien eines Upstream-Commits, unverändert und mindestens 14 Tage alt
 (`kit.json` nennt jede Datei mit SHA-256 und Git-Blob-ID; daneben `NOTICE` und die `LICENSE` von Upstream), und ein
 Start kopiert seine Skills schreibgeschützt in den Skill-Ordner des Agenten (`~/.claude/skills`,
-`~/.agents/skills`, ...): zur Laufzeit wird nichts installiert oder geladen. Sie sind **aus**, bis ein Start sie
-nennt - die Beschreibung jedes Skills lenkt jede Sitzung, und manche sind Werkzeuge für Sicherheitstests oder
+`~/.agents/skills`, ...): zur Laufzeit wird nichts installiert oder geladen. **`superpowers`, `security-audit` und
+`hallmark` gehören zu jedem Start jedes Agenten** (ihre `kit.json` sagt `"default": "on"`); eines davon lässt
+`--skip-kit NAME` weg, alle `--no-default-kit`, und ein Skill gleichen Namens aus einem eigenen Kit ersetzt ihren
+(der Start sagt es). `--kit superpowers-plugin` ersetzt die Kopie von superpowers. Die anderen sind **aus**, bis ein
+Start sie nennt - die Beschreibung jedes Skills lenkt jede Sitzung, und manche sind Werkzeuge für Sicherheitstests oder
 bringen Dienste mit:
 
 | Kit | Skills | Upstream (Lizenz) |
@@ -3476,7 +3480,8 @@ bringen Dienste mit:
 
 ```bash
 sandbox-ai claude --kit hallmark                    # oder jeder andere Agent; mehrere --kit zugleich
-sandbox-ai codex --kit superpowers --kit tdd        # beide TDD-Skills: verschiedene Namen, einzeln schaltbar
+sandbox-ai codex --kit tdd                          # und der TDD-Skill von superpowers: verschiedene Namen, einzeln schaltbar
+sandbox-ai claude --skip-kit hallmark               # die Kits jedes Starts, ohne hallmark
 sandbox-ai kits show hyperframes                    # was es je Agent mitbringt
 ```
 
@@ -8940,7 +8945,7 @@ Bewertungen:
 [docs/design/runtime-components.md](docs/design/runtime-components.md).
 
 Was die Sandbox eines laufenden Starts jetzt hat, Teil für Teil, und das Urteil
-jeder Option: `sandbox-ai session parts NAME [--json]` - jeder Teil als die
+jeder Option: `sandbox-ai session parts NAME [--json]`, `sandbox-ai session parts --all --json` (alle laufenden Starts in einem Prozess: `{"starts": [...]}`, so fragt die App einen Host) - jeder Teil als die
 Startoption, die er ist (`--toolchain go`), von seinem Start (`start`, beim Start
 in run.json festgehalten: seine Befehlszeile mit der seiner Projektdatei; ein Wert
 von `--env` und `--mcp-env` wird nie festgehalten) oder im Lauf gegeben
@@ -11066,6 +11071,7 @@ sandbox-ai approvals list                     # ID  LAUF  was gefragt wird (offe
 sandbox-ai approvals list --state timeout     # niemand hat rechtzeitig geantwortet: noch offen, eine Antwort zählt für den nächsten Versuch
 sandbox-ai approvals list --state all [--json]   # offen, Zeit abgelaufen, erlaubt und abgelehnt (auch --state allowed|refused)
 sandbox-ai approvals list --state allowed --no-ended   # nur laufende Sandboxen: die Antworten beendeter Läufe stehen sonst dabei (als beendet markiert, 30 Tage)
+sandbox-ai approvals watch [--json] [--since STAMP] [--timeout SEKUNDEN]   # Long Poll: wartet (höchstens 25 s), bis sich die Fragen oder ihre Zustände von STAMP unterscheiden, und gibt dann aus, was `list --state all --json` ausgibt, als {"stamp", "entries"}; so fragt die App einen anderen Host: ein SSH-Befehl je Änderung statt alle 5 s
 sandbox-ai approvals show ID                  # eine Frage vollständig: die Argumente eines Werkzeugaufrufs (MCP oder des Agenten), wie der Aufruf sie sendet
 sandbox-ai approvals allow ID --scope run     # once (Standard), run, always
 sandbox-ai approvals allow ID --no-open       # eine Browser-Frage: erlaubt, die Seite auf diesem Host nicht geöffnet (öffnen Sie sie dort, wo Sie sind)
@@ -13571,7 +13577,8 @@ Siehe [Anmeldung und Zustand](#anmeldung-und-zustand).
 |---|---|
 | `-k`, `--kit NAME` | Zusätzlich das Kit `~/.local/share/sandbox-ai/kits/NAME/AGENT`, sonst das eingebaute Kit NAME von sandbox-ai (`egm` und `hallmark-hook`, nur Claude; die [Skills von Dritten](#skills-von-dritten-eingebaute-kits-für-jeden-agenten) `hallmark`, `superpowers`, `playwright-skill`, `hyperframes`, `security-audit`, `design-system`, `ffuf`, `tdd`, `bughunter`); wiederholbar |
 | `-K`, `--kit-dir DIR` | Zusätzlich das Kit in `DIR/AGENT`; wiederholbar |
-| `-nk`, `--no-default-kit` | Ohne das Standard-Kit `~/.local/share/sandbox-ai/home/AGENT` und den eingebauten Skill `sandbox-ai` |
+| `-ks`, `--skip-kit NAME` | Ohne eines der Kits, die jeder Start bekommt: `superpowers`, `security-audit` oder `hallmark`; wiederholbar |
+| `-nk`, `--no-default-kit` | Ohne das Standard-Kit `~/.local/share/sandbox-ai/home/AGENT`, den eingebauten Skill `sandbox-ai` und die Kits, die jeder Start bekommt (`superpowers`, `security-audit`, `hallmark`) |
 | `-nm`, `--no-memory` | Kein Projekt-Memory (Memory-Datei und Claudes Auto-Memory werden weder geladen noch behalten) |
 | `-np`, `--no-plugins` | Keine Plugins aus dem Plugin-Store (Claude) bzw. den Kits (OpenCode); ein wiederverwendetes Claude-HOME verliert die Plugin-Einstellungen früherer Läufe |
 
@@ -13811,6 +13818,7 @@ Siehe [Projektkonfiguration](#projektkonfiguration-und-wizard) und
 | `sandbox-ai mcp burp extension\|check [--as NAME] [--json]` | Burp Suite (siehe [Burp Suite als MCP-Server](#burp-suite-als-mcp-server)): das Erweiterungs-Jar für Ihr Burp (Pfad und SHA-256); antwortet die Erweiterung in Ihrem Burp, Community oder Professional |
 | `sandbox-ai mcp set NAME [-M GRÖSSE] [-C N] [-p N] [-t GRÖSSE] [--recommended] [-n none\|full] [-m ZIEL=HOST[:ro\|rw]]... [--no-mounts] [-e VAR]... [--no-env] [-v VPN \| --no-vpn] [-T SEKUNDEN\|default] [--stop] [--json]` | Einen eigenen Server ändern: seine Limits für jeden Start (`default`: zurück zum Default), Netz, Ordner, Variablen, VPN, wie lange ein Agent auf einen seiner Aufrufe wartet (`--tool-timeout`, 10-3600 s), geprüft wie bei `add` |
 | `sandbox-ai mcp check [NAME...\|--all] [--vpn PROFIL] [--backend podman\|bwrap] [--timeout SEKUNDEN] [--json]` | Jeden Server wie ein Start starten, MCP initialize und tools/list, wieder stoppen: ok, oder Grund und Abhilfe (Exit-Status 1, wenn einer fehlschlug) |
+| `sandbox-ai mcp selftest [NAME...] [--backend podman\|bwrap] [--timeout SEKUNDEN] [--json]` | Der echte Test auf diesem Rechner: jeder Server wie ein Start gestartet (nft, nsenter, Image per Digest, Regeln, Ordner), MCP initialize, tools/list und die Smoke-Aufrufe des Katalogs, danach gestoppt; ein laufender wird nur nach seinen Tools gefragt; höchstens 90 s je Server, nichts wird gefragt: ok, oder Grund und Abhilfe (Exit-Status 0 nur wenn alle bestanden; `--json`: `[{"name","ok","seconds","tools","reason","fix"}]`) |
 | `sandbox-ai mcp update [NAME...] [--check] [--yes] [--no-pull] [--unsigned] [--mode MODUS] [-c KATALOG]... [--stop\|--restart] [--json]` | Das neuere Image nehmen, das der Katalog eines Servers pinnt (jeder Katalog neu gelesen, seine Signatur wie bei `add` geprüft, vorher gefragt); Ordner, Variablen, Limits und Netz bleiben |
 | `sandbox-ai mcp restart NAME [--older] [--json]` | Die laufenden Instanzen eines Servers an Ort und Stelle neu starten (nach `mcp update`): die Starts erreichen das neue Image mit ihrer nächsten Verbindung |
 | `sandbox-ai mcp start NAME [--backend podman\|bwrap] [--vpn PROFIL] [--for START [--restart]]`, `sandbox-ai mcp stop NAME` | MCP-Server-Sandbox starten oder stoppen (`--for`: für diesen Start, mit ihm verbunden; `stop NAME`: alle seine Instanzen, `NAME.HASH`: eine) |

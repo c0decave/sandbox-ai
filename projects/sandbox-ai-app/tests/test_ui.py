@@ -2366,7 +2366,7 @@ def test_approvals_of_every_host_are_one_table_answered_on_their_host(window, en
                          remote_question(id="1700000000-1-3", kind="browser", question="open a file",
                                          url="file:///etc/passwd")]}
 
-    def host_questions(name, timeout=30):
+    def host_questions(name, timeout=30, *_watch):
         reads.append(name)
         if name == "ct2":
             raise ValueError("ssh: connect to host 192.0.2.11 port 22: Connection timed out")
@@ -2887,7 +2887,7 @@ def test_a_slow_answer_on_another_host_holds_up_no_other_question(window, env, m
     ask(run, "1700000000-1-1", kind="dns", name="pypi.org")
     release, ran = threading.Event(), []
     monkeypatch.setattr(window.sai, "remote_hosts", lambda: ["ct1"])
-    monkeypatch.setattr(window.sai, "host_questions", lambda name, timeout=30: [
+    monkeypatch.setattr(window.sai, "host_questions", lambda name, timeout=30, *_watch: [
         remote_question(id="1700000000-9-1", kind="connect", question="connect to 192.0.2.7:443")])
     monkeypatch.setattr(window.sai, "host_run", lambda name, *args, timeout=120: ran.append((name, args)) or
                         (release.wait(120), (0, "ok", ""))[1])
@@ -3149,7 +3149,7 @@ def test_a_host_that_stops_answering_loses_its_questions_after_a_grace_and_an_an
     from sandbox_ai_app import pages
     failing, ran = [], []
 
-    def host_questions(name, timeout=30):
+    def host_questions(name, timeout=30, *_watch):
         if failing:
             raise ValueError("ssh: connection timed out")
         return [remote_question(id="1700000000-9-1", kind="browser", question="open a page", timeout=None,
@@ -3186,7 +3186,7 @@ def test_the_approvals_host_filter_and_a_removed_host(window, env, monkeypatch, 
     run = fake_run(env)
     ask(run, "1700000000-1-1", kind="dns", name="pypi.org")
     monkeypatch.setattr(window.sai, "remote_hosts", lambda: ["ct1"])
-    monkeypatch.setattr(window.sai, "host_questions", lambda name, timeout=30: [
+    monkeypatch.setattr(window.sai, "host_questions", lambda name, timeout=30, *_watch: [
         remote_question(id="1700000000-9-1", kind="connect", question="connect to 192.0.2.7:443")])
     page = window.approvals
     page.poll()

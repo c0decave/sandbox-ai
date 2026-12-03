@@ -532,35 +532,7 @@ SUBNET_RANGES = {4: [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0
                                                        "100.64.0.0/10")],
                  6: [ipaddress.ip_network("fc00::/7")]}
 ROUTE_FILES = (Path("/proc/net/route"), Path("/proc/net/ipv6_route"))
-DEFAULTS_KEYS = {"version", "subnet", "subnet6", "mode", "canaries", "keep_days", "telemetry", "preset_dirs",
-                 "safeguard_mute", "name_style", "desktop_notifications", "loop_guard", "llm_traffic",
-                 "llm_traffic_limit", "file_reads", "log_days", "connection_bodies", "ask_timeout",
-                 "monitor_interval", "budget", "checkpoint_start", "checkpoint_every", "checkpoint_mounts",
-                 "checkpoint_days", "checkpoint_count", "checkpoint_gb", "checkpoint_exclude", "update_mode",
-                 "update_window", "update_source", "hide_secrets",
-                 # the folder of your own privacy rules (privacy.py) for every start without --privacy-rules
-                 "privacy_rules",
-                 # which writes the privacy check's warnings are asked about (--privacy-writes): every, publish
-                 "privacy_writes",
-                 # what runs and has an update (outdated.py): off, notify (the default), ask, auto
-                 "mcp_update_mode", "toolchain_update_mode",
-                 # the storage check and its automatic rules (storage.py: Settings > Storage in the app)
-                 "storage_check", "storage_threshold_gb", "storage_growth_gb", "storage_caches_days",
-                 "storage_compact_days", "storage_pack_days", "storage_logs_days", "package_min_age_days",
-                 # one decision per kind of question (--decide): {"young-packages": "allow", "pushes": "deny"}
-                 "decide",
-                 # what a start lacks (fixes.py): one question for everything (all, the default) or one per fix (each)
-                 "fix_questions",
-                 # the agent's intro (intro.py): false starts without it (--intro turns it on for a start)
-                 "agent_intro",
-                 # what a run got that its project file lacks, when it is stopped (keep.py): ask, save or off
-                 "keep_at_stop",
-                 # what the last run released for the run, at a resume (keep.py): ask, yes or off
-                 "again_at_resume",
-                 # an address released because its name is (--address-by-name): verified (the default) or ask
-                 "address_by_name",
-                 # the DNS blocklists of a start without --dns-lists: false (none) or a list of ids (else the ticked ones)
-                 "dns_lists"}
+# DEFAULTS_KEYS (the keys of defaults.json) is configio.py's, assigned below once it is loaded
 PRIVACY_WRITES = ("every", "publish")  # privacy_writes' values, the default first (runtime.PRIVACY_WRITES: a test)
 KEEP_AT_STOP = ("ask", "save", "off")  # keep_at_stop's values, the default first (keep.py: a test keeps them alike)
 AGAIN_AT_RESUME = ("ask", "yes", "off")  # again_at_resume's values, the default first (keep.AGAIN_SETTINGS: alike)
@@ -612,7 +584,7 @@ NAME_STYLES = ("codename", "project")  # starts.NAME_STYLES: how a start without
 SESSION_NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}"
 # The directory of a start: its first name, with a suffix when that directory is taken (sessions.new_key).
 START_ID = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,47}"
-__version__ = "0.2.60"
+__version__ = "0.2.69"
 CONFIG_NAME = ".sandbox-ai.json"
 RULES_NAME = "rules.json"  # ~/.config/sandbox-ai/rules.json: your own rules, for every start
 # Label on session pods: the session's tmux directory, so a stale pod can be told apart from someone else's.
@@ -629,11 +601,11 @@ MCP_APPROVALS_DIR = "/sandbox/mcp-approvals"  # server side, read-only: the answ
 # The agent's hooks (rules for its own tools): the command the agents run before and after each tool, how long
 # they wait for it (the hook client gives up earlier: runtime.HOOK_TIMEOUT), and where Claude Code and Codex read
 # their managed configuration (mounted read-only from the session directory) and OpenCode its plugin.
-HOOK_COMMAND = "/usr/bin/python3 -I /sandbox/runtime.py --internal-hook {agent} {event}"
+HOOK_COMMAND = "/usr/bin/python3 -I /sandbox/agent_helpers.py --internal-hook {agent} {event}"
 HOOK_AGENT_TIMEOUT = 120
 # A kit's PreToolUse hook while rules hold: the wrapper runs it (within its own timeout, in seconds) and has a
 # rewritten tool input (updatedInput) checked by the rules before it reaches the agent (runtime.kit_hook).
-KIT_HOOK_COMMAND = "/usr/bin/python3 -I /sandbox/runtime.py --internal-kit-hook {agent} {timeout} {command}"
+KIT_HOOK_COMMAND = "/usr/bin/python3 -I /sandbox/agent_helpers.py --internal-kit-hook {agent} {timeout} {command}"
 KIT_HOOK_TIMEOUT = 60  # what Claude Code and Codex give a hook that names no timeout
 MANAGED_DIRS = {"claude": "/etc/claude-code", "codex": "/etc/codex"}
 OPENCODE_HOOK_PLUGIN = "/sandbox/session/opencode-hooks.js"
@@ -647,7 +619,7 @@ OPENCODE_HOOKS_JS = r'''// sandbox-ai: the rules for the agent's own tools (READ
 // goes wrong on the way, stops the call (the hook client exits with status 2 for both).
 import { spawn } from "node:child_process";
 
-const HOOK = ["/usr/bin/python3", "-I", "/sandbox/runtime.py", "--internal-hook", "opencode"];
+const HOOK = ["/usr/bin/python3", "-I", "/sandbox/agent_helpers.py", "--internal-hook", "opencode"];
 
 function hook(event, message) {
   return new Promise((resolve) => {
@@ -717,7 +689,14 @@ CONFIG_FORBIDDEN = ("--config", "--no-config", "--last-config", "--tmux-socket-d
 # Mutually exclusive auth choices: one given on the command line replaces the file's.
 AUTH_OPTIONS = {"--copy-auth": False, "--no-auth": False, "--auth-file": True, "--import-codex-auth": True,
                 "--auth-from-session": True}
-CONFIG_LIMIT = 1 << 20
+# (configio.py: shared with the commands that load no launcher - one implementation, these are its objects)
+_configio_spec = importlib.util.spec_from_file_location("sandbox_ai_configio", HERE / "configio.py")
+CONFIGIO = importlib.util.module_from_spec(_configio_spec)
+_configio_spec.loader.exec_module(CONFIGIO)
+CONFIG_LIMIT = CONFIGIO.CONFIG_LIMIT
+read_config_bytes = CONFIGIO.read_config_bytes
+defaults_file = CONFIGIO.defaults_file
+DEFAULTS_KEYS = CONFIGIO.DEFAULTS_KEYS  # (the keys of defaults.json: the same set as the commands that load no launcher read)
 # Claude's ~/.claude.json keeps per-project history and often exceeds CONFIG_LIMIT.
 CLAUDE_STATE_LIMIT = 64 << 20
 GUI_DISPLAY = ":99"
@@ -753,7 +732,7 @@ SHORT_OPTIONS = {
     "--copy-auth": "-ca", "--no-auth": "-na", "--auth-file": "-af", "--import-codex-auth": "-ic",
     "--auth-from-session": "-as",
     "--image-variant": "-iv", "--nested-containers": "-ct", "--service": "-sv",
-    "--copy": "-cp", "--state-dir": "-S", "--kit": "-k", "--kit-dir": "-K", "--no-default-kit": "-nk",
+    "--copy": "-cp", "--state-dir": "-S", "--kit": "-k", "--kit-dir": "-K", "--skip-kit": "-ks", "--no-default-kit": "-nk",
     "--no-memory": "-nm", "--no-plugins": "-np", "--intro": "-in", "--no-intro": "-ni", "--env": "-e", "--log-dir": "-l", "--gui": "-gu",
     "--gui-screen": "-gs", "--audio": "-au", "--gui-vnc": "-gv", "--gui-wayland": "-gw",
     "--browser": "-bw", "--browser-control": "-bc", "--browser-profile": "-bp", "--browser-tor-security": "-bt",
@@ -845,7 +824,7 @@ HELP_GROUPS = [  # --help: options by topic, in this order
                            "--api-key", "--publish"]),
     ("MCP servers and helpers", ["--mcp", "--mcp-limits", "--mcp-mount", "--mcp-env", "--mcp-service", "--helper",
                                  "--with", "--no-companion-tabs"]),
-    ("Kits, memory and plugins", ["--kit", "--kit-dir", "--no-default-kit", "--no-memory", "--no-plugins"]),
+    ("Kits, memory and plugins", ["--kit", "--kit-dir", "--skip-kit", "--no-default-kit", "--no-memory", "--no-plugins"]),
     ("Sessions and terminal", ["--name", "--name-style", "--project-name", "--keep", "--no-keep", "--session",
                                "--tmux", "--no-tmux"]),
     ("Display, sound and browser", ["--gui", "--gui-screen", "--gui-vnc", "--gui-wayland", "--audio", "--browser",
@@ -977,6 +956,22 @@ def spread_lists(tokens):
 
 
 _OPTION_ACTIONS = None
+_SHARED_PARSER = None
+_EXPLICIT_PARSER = None
+PARSER_LOCK = threading.RLock()
+
+
+def shared_parser(agent=None):
+    """The launcher's one parser for reading a start's options (built once per process: each build took 10 ms, and a
+    start built three), its usage line (what an error prints) naming AGENT as build_parser(AGENT)'s does. Parsing is
+    the same for every agent; only --help differs (its option groups), which parse_args reads with a parser of its own.
+    Whoever reads with it holds PARSER_LOCK and takes no default from it that it then changes (parse_args copies)."""
+    global _SHARED_PARSER
+    with PARSER_LOCK:
+        if _SHARED_PARSER is None:
+            _SHARED_PARSER = build_parser()
+        _SHARED_PARSER.usage = f"sandbox-ai {agent if agent in AUTH_TARGETS else 'AGENT'} [OPTIONS] [-- AGENT ARGS]"
+        return _SHARED_PARSER
 
 
 def option_actions():
@@ -985,8 +980,29 @@ def option_actions():
     looked several times)."""
     global _OPTION_ACTIONS
     if _OPTION_ACTIONS is None:
-        _OPTION_ACTIONS = build_parser()._option_string_actions
+        _OPTION_ACTIONS = shared_parser()._option_string_actions
     return _OPTION_ACTIONS
+
+
+def explicit_destinations(argv):
+    """The destinations (argparse dest) of the options ARGV (as on the command line, the agent first) gives: a parser
+    without defaults, built once, tells the options given from the ones left to their defaults."""
+    global _EXPLICIT_PARSER
+    with PARSER_LOCK:
+        if _EXPLICIT_PARSER is None:
+            _EXPLICIT_PARSER = build_parser()
+            for action in _EXPLICIT_PARSER._actions:
+                action.default = argparse.SUPPRESS
+        options = list(argv)
+        if "--" in options:
+            options = options[:options.index("--")]
+        return set(vars(_EXPLICIT_PARSER.parse_args(options)))
+
+
+def asks_for_help(argv):
+    """Whether ARGV holds -h or --help (also joined to other one-letter options: -vh)."""
+    return any(word == "--help" or (word.startswith("-") and not word.startswith("--") and "h" in word[1:])
+               for word in argv)
 
 
 def build_parser(agent=None):
@@ -1399,9 +1415,12 @@ def build_parser(agent=None):
                         "(egm: Claude only); repeatable")
     p.add_argument("--kit-dir", action="append", default=[], metavar="DIR",
                    help="Also use the kit in DIR/AGENT; repeatable")
+    p.add_argument("--skip-kit", action="append", default=[], metavar="NAME",
+                   help="Leave out one of the kits every start gets: superpowers, security-audit or hallmark; "
+                        "repeatable")
     p.add_argument("--no-default-kit", action="store_true",
-                   help="Leave out the default kit ~/.local/share/sandbox-ai/home/AGENT and the built-in "
-                        "skill sandbox-ai")
+                   help="Leave out the default kit ~/.local/share/sandbox-ai/home/AGENT, the built-in skill "
+                        "sandbox-ai and the kits every start gets (superpowers, security-audit, hallmark)")
     p.add_argument("--no-memory", action="store_true",
                    help="No project memory: the agent's memory file and Claude's auto memory are neither "
                         "loaded nor kept")
@@ -1536,8 +1555,8 @@ def build_parser(agent=None):
     p.add_argument("--mcp", action="append", default=[], metavar="NAME",
                    help="Connect a local MCP server running in its own sandbox; started if not running "
                         "(see sandbox-ai mcp list; built in: demo)")
-    p.add_argument("--mcp-limits", action="append", default=[], metavar="NAME:memory=SIZE,cpus=N,pids=N",
-                   help="Other limits for the --mcp server NAME in this start (each key optional; the server's own "
+    p.add_argument("--mcp-limits", action="append", default=[], metavar="NAME:memory=SIZE,cpus=N,pids=N,tmp=SIZE",
+                   help="Other limits for the --mcp server NAME in this start (each key optional, KEY=default: the server's own again; the server's own "
                         "are the default, sandbox-ai mcp list): it gets an instance of its own with them, shared with "
                         "the starts that ask for the same; repeatable")
     p.add_argument("--mcp-mount", action="append", default=[], metavar="NAME:TARGET=HOST[:ro|rw]",
@@ -1545,7 +1564,8 @@ def build_parser(agent=None):
                         "definition mounts already (sandbox-ai mcp list), e.g. engram:/data=~/brains/app:rw - one "
                         "memory per project. Never a target it has not, never a read-only one writable; a writable "
                         "folder that is not there is created; none inside a workspace. It gets an instance of its own, "
-                        "shared with the starts that give the same folders; repeatable")
+                        "shared with the starts that give the same folders; HOST default: the definition's folder "
+                        "again (/work: the start's workspace); repeatable")
     p.add_argument("--mcp-env", action="append", default=[], metavar="NAME:VAR=VALUE|NAME:VAR@SECRET",
                    help="A variable of the --mcp image server NAME for this start: VAR=VALUE a value that is no secret "
                         "(e.g. whatweb:ALLOW_PRIVATE_TARGETS=1; nothing of a secret's shape or name), VAR@SECRET the "
@@ -1745,10 +1765,10 @@ def logical_cwd():
 
 
 BACKENDS = ("podman", "bwrap")
-POLICY_FILE = Path("/etc/sandbox-ai/policy.json")
+POLICY_FILE = CONFIGIO.POLICY_FILE
 POLICY_KEYS = {"version", "forbid", "backends", "max_approval_scope", "allow_within", "allow_hosts", "mcp_network",
                "subnet", "subnet6", "subnet_within", "require_vpn", "require_signed_updates", "message", "rules",
-               "min_mode", "require_canaries", "forbid_keep", "lsm", "forbid_shared_wildcards"}
+               "min_mode", "require_canaries", "forbid_keep", "lsm", "forbid_shared_wildcards", "mcp_auto_update"}
 APPROVAL_SCOPES = ("once", "run", "always")
 
 
@@ -1802,6 +1822,9 @@ def load_policy(path=None):
     if not isinstance(policy.get("forbid_shared_wildcards", False), bool):
         raise ValueError(f"Policy {path}: forbid_shared_wildcards is true or false (no host wildcard below a shared "
                          "service such as *.blob.core.windows.net, confirmed or not)")
+    if not isinstance(policy.get("mcp_auto_update", True), bool):
+        raise ValueError(f"Policy {path}: mcp_auto_update is true or false (false: a start never updates an MCP server "
+                         "to the image its catalog pins; sandbox-ai mcp update does, asked)")
     if not isinstance(policy.get("forbid_keep", False), bool):
         raise ValueError(f"Policy {path}: forbid_keep is true or false (every start discards its HOME at the end)")
     if "lsm" in policy and not lsm_value_ok(policy["lsm"]):
@@ -1861,6 +1884,7 @@ def check_policy(a, policy, path=None):
     a.policy_rules = policy.get("rules")  # the first ruleset of every run (see load_rulesets)
     a.require_canaries = policy.get("require_canaries")  # canary.categories() applies it
     a.forbid_keep = policy.get("forbid_keep") is True
+    a.policy_mcp_auto_update = policy.get("mcp_auto_update")  # mcp_auto_update_on(): false turns the start's update off
     a.policy_lsm = policy.get("lsm")  # lsm_options, isolation_config: the supervisor refuses to run without it
     if not policy:
         return
@@ -3064,16 +3088,18 @@ def parse_args(argv, parser=None):
     if "--" in argv:
         pos = argv.index("--")
         argv, tail = argv[:pos], argv[pos + 1:]
-    if parser is None:
-        a = build_parser(argv[0] if argv else None).parse_args(argv)
+    if parser is None and asks_for_help(argv):
+        a = build_parser(argv[0] if argv else None).parse_args(argv)  # (its own --help: the agent's option groups)
     else:
-        a = parser.parse_args(argv)
-        # argparse hands out an option's default (and constant) itself: a list this function adds to below (a
-        # preset's hosts, a login's host) must be this reading's own, or the parser's next reading began with it.
-        for action in parser._actions:
-            value = getattr(a, action.dest, None)
-            if isinstance(value, (list, dict, set)) and (value is action.default or value is action.const):
-                setattr(a, action.dest, copy.deepcopy(value))
+        with PARSER_LOCK if parser is None else contextlib.nullcontext():
+            used = shared_parser(argv[0] if argv else None) if parser is None else parser
+            a = used.parse_args(argv)
+            # argparse hands out an option's default (and constant) itself: a list this function adds to below (a
+            # preset's hosts, a login's host) must be this reading's own, or the parser's next reading began with it.
+            for action in used._actions:
+                value = getattr(a, action.dest, None)
+                if isinstance(value, (list, dict, set)) and (value is action.default or value is action.const):
+                    setattr(a, action.dest, copy.deepcopy(value))
     expand_domains(a)
     expand_shared_wildcards(a)
     # Commas are invalid in workspace paths, so they can separate entries.
@@ -3649,10 +3675,6 @@ def host_routes(files=None):
     return routes
 
 
-def defaults_file():
-    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "sandbox-ai" / "defaults.json"
-
-
 def load_user_defaults(a):
     """Your own defaults ({} without the file): {"version": 1, "subnet": CIDR, "subnet6": CIDR}. Options and
     the project file win over them; the administrator's policy binds them like options."""
@@ -3779,6 +3801,9 @@ def load_user_defaults(a):
     if "connection_bodies" in document and document["connection_bodies"] not in RUNTIME.CONNECTION_BODIES:
         raise ValueError(f"{path}: connection_bodies is one of {', '.join(RUNTIME.CONNECTION_BODIES)} (text: a binary "
                          "answer is logged by its size, digest and first bytes; all: its first 64 KiB too)")
+    if "mcp_auto_update" in document and not isinstance(document["mcp_auto_update"], bool):
+        raise ValueError(f"{path}: mcp_auto_update is true or false (false: a start does not update an MCP server to "
+                         "the image its signed catalog pins; sandbox-ai mcp update does it when you ask)")
     if "agent_intro" in document and not isinstance(document["agent_intro"], bool):
         # (intro.py: /sandbox/session/INTRO.md and the line that names it in the agent's instructions)
         raise ValueError(f"{path}: agent_intro is true or false (false: a start tells its agent nothing about what its "
@@ -4190,7 +4215,7 @@ def git_token_value(credential, kind):
 # directory, which the sandbox sees read-only (the agent can read it) and which is removed when the run ends; this
 # helper, configured at every start, reads them when Git asks.
 RUNTIME_GIT_TOKENS = "git-tokens.json"
-RUNTIME_GIT_HELPER = "!python3 -I /sandbox/runtime.py --internal-git-credential"
+RUNTIME_GIT_HELPER = "!python3 -I /sandbox/agent_helpers.py --internal-git-credential"
 
 
 _git_logins_module = None
@@ -4436,28 +4461,6 @@ def config_key(path):
     """Trust key: the real directory plus the file name itself (never a link target)."""
     path = Path(path).expanduser().absolute()
     return path.parent.resolve() / path.name
-
-
-def read_config_bytes(path, limit=CONFIG_LIMIT):
-    """Contents of a regular, non-symlink file of bounded size, read once."""
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError as exc:
-        if exc.errno == 40:  # ELOOP: the final component is a symlink
-            raise ValueError(f"{path} is a symlink; refusing to use it as a configuration") from None
-        raise
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ValueError(f"{path} is not a regular file")
-        chunks, size = [], 0
-        while chunk := os.read(fd, 65536):
-            size += len(chunk)
-            if size > limit:
-                raise ValueError(f"{path} is larger than {limit} bytes")
-            chunks.append(chunk)
-        return b"".join(chunks)
-    finally:
-        os.close(fd)
 
 
 _filelock = None
@@ -5624,6 +5627,7 @@ def check_mcp_names(a):
         if images:
             raise missing_error(load_mcp_module().problems_text(images, about="this start"), a.image_fixes)
         return
+    mcp_auto_update(a, names)  # (before the definitions are read: they carry the image the start runs)
     servers = {**mcp.definitions(getattr(a, "project_document", None)),
                **(getattr(a, "helper_definitions", None) or {})}
     if offer_network_switch(a, mcp, names, servers):  # (an egress-all server kept to its target: read again)
@@ -5673,7 +5677,10 @@ def check_mcp_names(a):
 
     def present(image):
         answer = answers.get(image, present)  # (present: not asked; an exception: asked again, to raise it here)
-        return answer if answer is None or isinstance(answer, bool) else mcp.image_present(image)
+        answer = answer if answer is None or isinstance(answer, bool) else mcp.image_present(image)
+        if answer is True:  # (the start's servers do not ask Podman for it again: mcp.image_there_before)
+            a.mcp_images_there = {**getattr(a, "mcp_images_there", {}), image: time.monotonic()}
+        return answer
     found, instances, notes = mcp.start_problems(a, names, servers, present=present, fixes=fixes)
     problems += found
     if any(mcp.hostinit_module().MISSING in problem for problem in found):
@@ -5808,11 +5815,58 @@ def start_vpn_images(a):
     return found
 
 
+def image_checks_apply(a):
+    """Whether the start A asks Podman which of its images are there (start_image_checks)."""
+    return not (a.backend != "podman" or os.environ.get(IMAGE_CHECK_OFF) == "1" or getattr(a, "mcp_socket_dir", None)
+                or not shutil.which("podman"))
+
+
+_IMAGE_PREFETCH = {}  # {Podman command: (thread, outcome)}: `podman image exists` of the agent's image, asked ahead
+
+
+def image_exists_run(a, image, what):
+    """The answer of `podman image exists IMAGE`: {"result": CompletedProcess}, or {"error": the OSError or
+    SubprocessError that ended it}. Exit status 0: there, 1: not there; anything else is Podman failing to answer."""
+    try:
+        return {"result": logged_run("image", what, podman_command(a, "image", "exists", image), ok=(0, 1),
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                     text=True, timeout=30, check=False)}
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"error": exc}
+
+
+def prefetch_image_check(a):
+    """Begins the question whether the agent's image is there, in a thread of its own, at the start of validate: it
+    is answered while the other checks run (they take about as long as Podman does), and start_image_checks takes the
+    answer (once) instead of asking again - for the same command only; a start whose image changed meanwhile asks as
+    before. Nothing is asked where start_image_checks asks nothing. The command asked, or None."""
+    _IMAGE_PREFETCH.clear()  # (an answer of an earlier validate - a start that was refused and begins again - is stale)
+    image = getattr(a, "image", None)
+    if not image or not image_checks_apply(a):
+        return None
+    key = tuple(podman_command(a, "image", "exists", image))
+    outcome = {}
+    thread = threading.Thread(target=lambda: outcome.update(image_exists_run(a, image, f"is the image of {a.agent} there")),
+                              daemon=True)
+    _IMAGE_PREFETCH[key] = (thread, outcome)
+    thread.start()
+    return key
+
+
+def take_prefetched_image_check(a, image):
+    """The answer prefetch_image_check began for IMAGE (waited for), or None: none was asked for that command, or it
+    was taken already - an answer is used once, so that a later question (after a build) asks Podman again."""
+    entry = _IMAGE_PREFETCH.pop(tuple(podman_command(a, "image", "exists", image)), None)
+    if entry is None:
+        return None
+    entry[0].join()
+    return entry[1]
+
+
 def start_image_checks(a):
     """start_image_problems, its Podman calls begun now (each image in a thread of its own) and its problems returned
     by the function given back, once they are answered: other checks run meanwhile."""
-    if a.backend != "podman" or os.environ.get(IMAGE_CHECK_OFF) == "1" or getattr(a, "mcp_socket_dir", None) or \
-            not shutil.which("podman"):
+    if not image_checks_apply(a):
         def none():
             return []
         none.fixes = []
@@ -5838,12 +5892,11 @@ def start_image_checks(a):
     def exists(image):
         # Exit status 0: there, 1: not there; anything else is Podman failing to answer (its storage locked, its
         # user session missing, a remote connection down) - said as such, never as "not built".
-        try:
-            result = logged_run("image", f"is the image of {agent_of(image)} there", podman_command(a, "image", "exists", image),
-                             ok=(0, 1), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                             text=True, timeout=30, check=False)
-        except (OSError, subprocess.SubprocessError):
+        asked = take_prefetched_image_check(a, image) or image_exists_run(a, image,
+                                                                          f"is the image of {agent_of(image)} there")
+        if "error" in asked:
             return  # not known: the start says what Podman says (the failure is in launcher.log)
+        result = asked["result"]
         if result.returncode in (0, 1):
             answers[image] = result.returncode == 0
             if result.returncode == 1:
@@ -6520,12 +6573,22 @@ def mcp_volume(directory):
     return f"sandbox-ai-mcp-{name}-{digest}"
 
 
+# The agent's MCP bridge: its own small file, mounted read-only beside runtime.py exactly as that is (a bridge started
+# from runtime.py compiled its 1 MB at every start: 0.4 s of CPU per server; this file starts in 0.04 s). An agent
+# config written by an older sandbox-ai names /sandbox/runtime.py, which still runs the same bridge.
+MCP_BRIDGE_PATH = "/sandbox/mcp_bridge.py"
+# The agent's other small programs, mounted the same way (agent_helpers.py): its hooks (twice per tool call), the Git
+# credential helper, xdg-open and the privacy check. Their configs written by an older sandbox-ai name
+# /sandbox/runtime.py --internal-..., which runs the same functions.
+AGENT_HELPERS_PATH = "/sandbox/agent_helpers.py"
+
+
 def mcp_bridge_args(name):
     """python3's arguments of the stdio server NAME: the supervisor's relay of an --mcp server, or the browser's own
     server (BROWSER_MCP: browser_mcp.py, which speaks to the browser's control port itself)."""
     if name == BROWSER_MCP:
         return ["-I", BROWSER_MCP_PATH]
-    return ["-I", "/sandbox/runtime.py", "--internal-mcp-bridge", f"{MCP_AGENT_DIR}/{name}/server.sock"]
+    return ["-I", MCP_BRIDGE_PATH, "--internal-mcp-bridge", f"{MCP_AGENT_DIR}/{name}/server.sock"]
 
 
 def mcp_agent_args(a):
@@ -7155,6 +7218,7 @@ def wildcard_dns_note(a, domains):
 
 
 def validate(a):
+    prefetch_image_check(a)  # (Podman answers while the checks below run: start_image_checks takes the answer)
     if a.offline and (git_token_values(a) or a.git_credentials):
         raise ValueError("Git tokens need network access to their server; drop "
                          + (given_from(a, "--offline") if a.offline is True and "offline" not in (a.profile or [])
@@ -7276,6 +7340,10 @@ def validate(a):
     devices(a)
     for name in a.kit:
         load_kits_module().kit_path(name, a.agent)
+    for name in getattr(a, "skip_kit", ()):
+        if name not in load_kits_module().default_kits():
+            raise ValueError(f"--skip-kit {name}: not one of the kits every start gets "
+                             f"({', '.join(load_kits_module().default_kits())})")
     check_kits_there(a)
     for value in a.copy:
         if ":" in value:
@@ -7803,13 +7871,13 @@ def host_sources(a):
     return found
 
 
-def host_stores(a):
+def host_stores(a, own=None):
     """[(path, label)] of the stores no agent-writable tree may lie in either, whatever this start's agent and
     options (every sandbox reads them, or the next start of another agent does): the default kits of every agent,
     the kits directory, the project memory and the plugin store. The plugin installer's own start (own_folders: its
     HOME is the plugin store) is the store's only writer."""
     kits = load_kits_module()
-    own = own_folders(a)
+    own = own_folders(a) if own is None else own
     stores = [(kits.default_home(agent), f"the default kit of {agent}") for agent in kits.AGENTS]
     stores += [(kits.kits_dir(), "the kits directory"), (kits.state_root() / "memory", "the project memory")]
     for agent in kits.AGENTS:
@@ -7826,10 +7894,16 @@ def check_stores(trees, stores, warn=None):
     with a warning (WARN, default: warner) - the agent can change what every sandbox gets from it (or what its own
     next run reads back). [warning] of what was said."""
     said = []
+    if not trees:
+        return said
+    # (each store is made absolute and resolved once, not once for every tree: resolve walks the path with lstat)
+    named = []
+    for path, label in stores:
+        path = Path(os.path.normpath(Path(path).expanduser().absolute()))
+        named.append((path, label, path.resolve()))
     for tree in trees:
-        for path, label in stores:
-            path = Path(os.path.normpath(Path(path).expanduser().absolute()))
-            if tree == path or path in tree.parents or tree == path.resolve() or path.resolve() in tree.parents:
+        for path, label, resolved in named:
+            if tree == path or path in tree.parents or tree == resolved or resolved in tree.parents:
                 text = (f"{tree} lies inside {label} ({path}): the agent can change what every sandbox gets from it "
                         f"(and what its own next run reads back); {SAFER_READ_ONLY}, or choose another directory")
                 said.append(text)
@@ -7887,7 +7961,8 @@ def check_host_sources(a):
         check_host_source(a, path, label)
         if label != "--copy":  # a copy goes into the sandbox only; what the launcher reads for itself is held both ways
             check_held_both_ways(exposed_trees(a), path, label)
-    check_stores(exposed_trees(a), host_stores(a))
+    own = own_folders(a)  # (once for this function: host_stores, and the mounts below, read it)
+    check_stores(exposed_trees(a), host_stores(a, own))
     check_rules_readable(a)
     workspaces = [Path(w).expanduser().resolve() for w in a.workspaces]
     state = [a.state_dir.expanduser().resolve()] if a.state_dir else []
@@ -7907,7 +7982,6 @@ def check_host_sources(a):
     # The same for every other host path: a symlink planted in an earlier run, or a private location.
     before = exposed_before()
     check_host_source(a, exposed_registry(), "The registry of exposed directories (XDG_STATE_HOME)")
-    own = own_folders(a)
     for value, src, _, mode in mounts:
         check_planted(value.rsplit(":", 2)[0], "--mount", before)
         # Read-only too: a socket can be connected through it, a kernel file system read, sandbox-ai's own folders
@@ -9079,6 +9153,21 @@ def live_companion_refusal(a, agent, record):
     return None
 
 
+def claude_root_bypass(a):
+    """Whether Claude Code in A's sandbox may take its bypass mode as root (IS_SANDBOX=1): its sandbox is one, so for
+    every start - with -D, by its own settings or typed in the sandbox's shell (user 2026-12-03: "wir wollen natuerlich
+    dangerous feature auch wenn es mit root läuft"); not where -D is refused itself: the mode paranoid and the
+    administrator's policy (forbid --dangerously-skip-permissions). Without it Claude ended at once as root when its
+    settings asked for the mode, and the terminal showed the sandbox's shell."""
+    if getattr(a, "mode", None) == "paranoid":
+        return False
+    try:
+        forbidden = load_policy().get("forbid") or []
+    except (OSError, ValueError):
+        return False
+    return "--dangerously-skip-permissions" not in forbidden
+
+
 def live_companion_environment(a, agent):
     """The variables a start with --with AGENT (A: its arguments) gives AGENT of its own (agent_environment): its
     telemetry opt-outs at the run's level (telemetry_environment), its variable for --dangerously-skip-permissions,
@@ -9089,6 +9178,8 @@ def live_companion_environment(a, agent):
         env.update(TELEMETRY_ENV[agent]["strict"])
     if a.dangerously_skip_permissions:
         env.update(DANGER_ENV[agent])
+    if agent == "claude" and claude_root_bypass(a):
+        env["IS_SANDBOX"] = "1"
     if agent == "opencode":
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps(OPENCODE_TELEMETRY_CONFIG)
     if getattr(a, "llm", None):  # on the run's LLM server, as a start with --with AGENT sets it (other_agent_llm)
@@ -11366,7 +11457,7 @@ def write_privacy_helper(directory):
     which stay outside the sandbox (runtime.privacy_precheck)."""
     directory.mkdir(mode=0o755, exist_ok=True)
     path = directory / PRIVACY_HELPER
-    path.write_text('#!/bin/sh\nexec python3 -I /sandbox/runtime.py --internal-privacy-check "$@"\n')
+    path.write_text('#!/bin/sh\nexec python3 -I /sandbox/agent_helpers.py --internal-privacy-check "$@"\n')
     path.chmod(0o755)
     return path
 
@@ -11376,7 +11467,7 @@ def write_browser_shims(directory):
     directory.mkdir(mode=0o755, exist_ok=True)
     for name in BROWSER_SHIMS:
         path = directory / name
-        path.write_text('#!/bin/sh\nexec python3 -I /sandbox/runtime.py --internal-open "$@"\n')
+        path.write_text('#!/bin/sh\nexec python3 -I /sandbox/agent_helpers.py --internal-open "$@"\n')
         path.chmod(0o755)
 
 
@@ -13504,6 +13595,11 @@ def register_run(a, run, session):
         # The sandbox-ai that runs it: the app tells a run started before a change of behaviour (one prompt per
         # question since 0.1.86) by it.
         "version": __version__,
+        # Its sandbox has /sandbox/mcp_bridge.py (0.2.68): a server attached while it runs is bridged through it, a
+        # run without this through its /sandbox/runtime.py (mcp.bridge_module_mounted).
+        "mcp_bridge_module": True,
+        # (and /sandbox/agent_helpers.py, whose hooks, Git helper and wrappers its configs name; 0.2.68)
+        "agent_helpers_module": True,
         # The PID's start time: `sandbox-ai net stop` signals this process only, never a later one of that PID.
         "pid_start": process_start(os.getpid()),
         # Its PID namespace: only a process in the same one may conclude from a missing PID that this run ended
@@ -14339,6 +14435,8 @@ def agent_environment(a):
     if a.dangerously_skip_permissions:
         for agent in team(a):
             env.update(DANGER_ENV[agent])
+    if "claude" in team(a) and claude_root_bypass(a):  # its bypass mode as root too, not only with -D
+        env["IS_SANDBOX"] = "1"
     if companions(a):  # who else is here, for the agent (and the sandbox-ai skill)
         env["SANDBOX_AI_COMPANIONS"] = " ".join(companions(a))
     if getattr(a, "services", None):  # the services beside it (--service), for the agent: NAME=localhost:PORT,...
@@ -14898,6 +14996,8 @@ def pod_commands(a, name, session, home):
     if sys.stdin.isatty() and sys.stdout.isatty():
         run += ["--tty"]
     bindings = [(HERE / "runtime.py", "/sandbox/runtime.py", "ro"),
+                (HERE / "mcp_bridge.py", MCP_BRIDGE_PATH, "ro"),  # the agent's MCP bridge: runtime.py's, small
+                (HERE / "agent_helpers.py", AGENT_HELPERS_PATH, "ro"),  # its hooks, Git helper ...: runtime.py's, small
                 # The Public Suffix List beside it: the supervisor checks host wildcards against it (runtime.py).
                 *([(HERE / "public_suffix_list.dat", "/sandbox/public_suffix_list.dat", "ro")]
                   if (HERE / "public_suffix_list.dat").is_file() else []),
@@ -16229,9 +16329,11 @@ def engine_bind_note(a, engine):
             "be given to a sandbox this way (--device gives a single device)")
 
 
-def sandbox_ended(name, status, seconds):
+def sandbox_ended(name, status, seconds, by_supervisor=None):
     """(level, area, message) of the line saying that the sandbox NAME ended with STATUS after SECONDS: INFO when it
-    ended well or by a signal (stop, Ctrl-C), else WARNING - and "at once" says where its reason is."""
+    ended well or by a signal (stop, Ctrl-C), else WARNING - and "at once" says where its reason is. BY_SUPERVISOR:
+    whether its supervisor got the signal itself (True: a stop, the host; False: it got none - a SIGTERM or SIGHUP
+    came from a process in the sandbox or one aimed at it, a WARNING; None: not known)."""
     text = f"the sandbox of {name} ended with exit status {status} after {seconds:.0f} s"
     if not isinstance(status, int):
         return "INFO", "pod", text
@@ -16241,7 +16343,18 @@ def sandbox_ended(name, status, seconds):
     if signalled:
         number = -status if status < 0 else status - 128
         with contextlib.suppress(ValueError):
-            return "INFO", "pod", f"{text} (ended by {signal.Signals(number).name}: stopped, Ctrl-C or the host)"
+            signame = signal.Signals(number).name
+            if by_supervisor is False and number == signal.SIGKILL:  # (the OOM killer's, podman kill, kill -9)
+                return "WARNING", "pod", (f"{text} (ended by {signame}; its supervisor got no signal: the kernel's "
+                                          "OOM killer, a podman kill or a kill -9 in the sandbox - not known which; "
+                                          f"sandbox-ai why {name})")
+            if by_supervisor is False and number != signal.SIGINT:
+                return "WARNING", "pod", (f"{text} (ended by {signame} from a process in the sandbox or one aimed at "
+                                          "it - most likely not sandbox-ai's stop or the host: its supervisor got no signal; "
+                                          f"the agent's last commands: sandbox-ai why {name})")
+            if by_supervisor:
+                return "INFO", "pod", f"{text} (ended by {signame}: the supervisor got it - stopped, Ctrl-C or the host)"
+            return "INFO", "pod", f"{text} (ended by {signame}: stopped, Ctrl-C or the host)"
         return "INFO", "pod", text
     return "WARNING", "pod", text + (" - at once: the agent did not start or ended on its first step; its own "
                                      "message is on its terminal (a session's: supervisor.log)"
@@ -16350,7 +16463,8 @@ def run_pod(a, session, home):
                 threading.Thread(target=load_artex_module().forward, daemon=True,
                                  args=(a, name, lambda: child.poll() is None, launcher_namespace())).start()
         status = wait_child(child, heard=say_last_words)
-        LOG.log(*sandbox_ended(name, status, time.monotonic() - begun))
+        LOG.log(*sandbox_ended(name, status, time.monotonic() - begun,
+                               by_supervisor=bool(END_RECORD.get("said")) if END_RECORD.get("run") else None))
         if status != 0:
             a.pod_gone = pod_gone(a, name)  # removed from outside (podman pod rm, system reset or migrate)?
         note = engine_bind_note(a, "Podman") if status == 125 and time.monotonic() - begun < AT_ONCE_SECONDS \
@@ -16538,6 +16652,8 @@ def bwrap_command(a, session, home):
     for name in ("hosts", "resolv.conf", "nsswitch.conf", "passwd", "group"):
         cmd += ["--ro-bind", str(session / name), "/etc/" + name]
     cmd += ["--ro-bind", str(HERE / "runtime.py"), "/sandbox/runtime.py",
+            "--ro-bind", str(HERE / "mcp_bridge.py"), MCP_BRIDGE_PATH,  # the agent's MCP bridge (runtime.py's, small)
+            "--ro-bind", str(HERE / "agent_helpers.py"), AGENT_HELPERS_PATH,  # its hooks, Git helper ... (runtime.py's)
             "--ro-bind-try", str(HERE / "public_suffix_list.dat"), "/sandbox/public_suffix_list.dat",  # runtime.py's
             "--ro-bind", str(session), "/sandbox/session", "--bind", str(home), "/root"]
     for index, (src, dest) in enumerate(workspace_targets(a)):
@@ -16937,6 +17053,41 @@ def say_last_words(signum):
             LOG.warning("start", line)
         except Exception:  # noqa: BLE001 - nothing may keep the clean-up from running
             pass
+
+
+def end_commands(a, cause):
+    """[{"at", "command"}]: the agent's newest shell commands from its kept HOME (A's --state-dir: its transcripts)
+    since the run started, secrets in them masked, when CAUSE (endcause.at_end) is a signal its supervisor did not get
+    - a process in the sandbox (often the agent's own kill or pkill) or one aimed at it; [] for any other end
+    (user report 2026-12-03: "the agent was ended by SIGTERM: from whom is not known")."""
+    cause_module = load_endcause_module()
+    if not isinstance(cause, dict) or cause.get("ended_by") != "signal" \
+            or cause_module.AGENT_SIGNAL_TEXT not in str(cause.get("evidence") or ""):
+        return []
+    home = getattr(a, "state_dir", None)
+    if not home:
+        return []
+    facts = getattr(a, "start_facts", None) or {}
+    since = facts.get("started") if isinstance(facts.get("started"), (int, float)) else None
+    try:
+        found = cause_module.agent_commands(Path(home).expanduser(), since=since, width=4000)
+    except (OSError, ValueError, RuntimeError):
+        return []
+    return [{"at": entry["at"], "command": printable(RUNTIME.redact_log_line(entry["command"]))[:300]}
+            for entry in found]
+
+
+def start_failure(exc, seconds, supervisor):
+    """(level, text) of the launcher.log line of a start that failed with EXC after SECONDS: its terminal gone (EIO,
+    the window closed) is said as that - a WARNING for a start that only waited on a session, which runs on (user
+    report 2026-12-03: an ERROR "refused or failed after 80522.6 s: (5, 'Input/output error')"); SUPERVISOR: this
+    launcher is the run's supervisor, whose terminal gone ends the run (an ERROR)."""
+    if isinstance(exc, OSError) and exc.errno == errno.EIO:
+        if supervisor:
+            return "ERROR", f"its terminal went away after {seconds:.1f} s (input/output error): the run ends with it"
+        return "WARNING", (f"its terminal went away after {seconds:.1f} s (input/output error, the window closed): a "
+                           "session runs on without it (sandbox-ai attach NAME)")
+    return "ERROR", f"refused or failed after {seconds:.1f} s"
 
 
 def note_run_start(a, cleanup):
@@ -17517,7 +17668,8 @@ def main(argv):
     except Exception as exc:
         # What refused the start (an option, a missing image, a Podman failure ...): its message, as the terminal
         # says it, and where it came from.
-        LOG.error("start", f"refused or failed after {time.monotonic() - started:.1f} s", exc)
+        LOG.log(*(lambda level, text: (level, "start", text))(*start_failure(
+            exc, time.monotonic() - started, bool(END_RECORD.get("run")))), exc)
         LOG.debug("start", "where: " + " <- ".join(
             f"{Path(frame.filename).name}:{frame.lineno} {frame.name}"
             for frame in reversed(__import__("traceback").extract_tb(exc.__traceback__)[-6:])))
@@ -18227,6 +18379,35 @@ def mcp_newer(a):
     return found
 
 
+def mcp_auto_update_on(a):
+    """Whether the start A updates its catalog MCP servers by itself (mcp_auto_update): yes, unless the administrator's
+    policy says false (it wins) or your defaults do. Not in a dry run (nothing is pulled or written by a check)."""
+    return not getattr(a, "dry_run", False) and getattr(a, "policy_mcp_auto_update", None) is not False \
+        and getattr(a, "mcp_auto_update_default", None) is not False
+
+
+def mcp_auto_update(a, names):
+    """The start A's update of its --mcp servers NAMES of your mcp.json (not a project file's, not a helper's) whose
+    signed catalog pins a newer image (mcp.auto_update: pulled by its digest, the rest of the definition kept), each
+    said in one line on stderr; a failure is said with the old hint and never stops the start. In every security mode
+    (it is signed and reviewed; the same as mcp update)."""
+    if not mcp_auto_update_on(a):
+        return []
+    project = getattr(a, "project_document", None)
+    named = (project.get("mcp_servers") or {}) if isinstance(project, dict) else {}
+    own = [name for name in names if name not in named and name not in (getattr(a, "helper_definitions", None) or {})]
+    if not own:
+        return []
+    mcp = load_mcp_module()
+    try:
+        return mcp.auto_update(own, out=lambda line: print(f"agent-sandbox: {line}", file=sys.stderr),
+                               say=lambda line: print(f"agent-sandbox: {line}", file=sys.stderr),
+                               mode=getattr(a, "mode", None))
+    except Exception as exc:  # noqa: BLE001 - the start goes on with the images it has
+        LOG.warning("mcp", "the update of the MCP servers at the start did not happen", exc)
+        return []
+
+
 def mcp_update_notes(a):
     """What a start says of its MCP servers whose catalog pins a newer image (mcp_newer): the command that takes it."""
     return [load_mcp_module().newer_text(name, newer) for name, newer in mcp_newer(a)]
@@ -18452,6 +18633,7 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                                                           user_defaults.get("llm_traffic_limit"))
     a.name_style_default = user_defaults.get("name_style")  # name_start(): after --name-style
     a.intro_default = user_defaults.get("agent_intro")  # intro_on(): after --intro and --no-intro
+    a.mcp_auto_update_default = user_defaults.get("mcp_auto_update")  # mcp_auto_update_on(): false keeps the images
     a.budget_default = user_defaults.get("budget")  # run_budget(): after --budget (and the project file's)
     a.file_reads = user_defaults.get("file_reads") or "folders"  # the file log's reads (runtime.FileReads)
     a.connection_bodies = user_defaults.get("connection_bodies") or "text"  # runtime.binary_answer
@@ -19220,6 +19402,17 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                     status, sys.exc_info()[1], getattr(memory_watch, "oom_counted", 0) or 0,
                     list(getattr(memory_watch, "ended", None) or []),
                     words=cause.read_record(END_RECORD.get("dir"), cause.LAST_WORDS, run=a.run_id), facts=facts)
+                # A signal its supervisor did not get: the agent's last commands (often its own kill or pkill), in
+                # launcher.log, on the terminal and in exit.json (sandbox-ai why).
+                commands = end_commands(a, a.end_cause)
+                if commands:
+                    a.end_cause["last_commands"] = commands
+                    shown = "; ".join(f"[{entry['at']}] {entry['command']}" for entry in commands)
+                    LOG.warning("start", f"the agent's last commands before it ended: {shown}")
+                    print(f"agent-sandbox: {printable(a.end_cause['evidence'])}", file=sys.stderr)
+                    print("agent-sandbox: the agent's last commands before it ended:", file=sys.stderr)
+                    for entry in commands:
+                        print(f"agent-sandbox:   [{entry['at']}] {entry['command']}", file=sys.stderr)
             except Exception as exc:  # noqa: BLE001 - never in the way of the rest of the clean-up
                 LOG.debug("launcher", "why the run ended was not worked out", exc)
             try:

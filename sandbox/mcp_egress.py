@@ -234,10 +234,28 @@ def resolvers(text):
     return found
 
 
-def prerequisite_problem(engine, which=shutil.which):
+SBIN = ("/usr/local/sbin", "/usr/sbin", "/sbin")  # nft and nsenter on Debian and Ubuntu: not on a user's PATH
+
+
+def tool_path(name, which=shutil.which, sbin=SBIN):
+    """The full path of the program NAME: on your PATH, else in a sbin folder (an executable file there), else None
+    (user report 2026-12-03: "nft is not on this host" on a host whose nft is /usr/sbin/nft)."""
+    found = which(name)
+    if found:
+        return found
+    for folder in sbin:
+        candidate = os.path.join(folder, name)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def prerequisite_problem(engine, which=shutil.which, sbin=SBIN):
     """Why this host cannot give a server with network its egress rules (ENGINE podman or bwrap), or None: nft (and
-    for Podman nsenter) must be there; without them the server would reach your network, so it does not start."""
-    missing = [tool for tool in (("nft", "nsenter") if engine == "podman" else ("nft",)) if not which(tool)]
+    for Podman nsenter) must be there (tool_path: on your PATH or in a sbin folder); without them the server would
+    reach your network, so it does not start."""
+    missing = [tool for tool in (("nft", "nsenter") if engine == "podman" else ("nft",))
+               if not tool_path(tool, which, sbin)]
     if not missing:
         return None
     return (f"{' and '.join(missing)} {'is' if len(missing) == 1 else 'are'} not on this host: an MCP server with "
@@ -350,9 +368,11 @@ def guard(config, command, run=None, popen=None, own=None, lookup=None, read=Non
             with contextlib.suppress(OSError, UnicodeError):
                 text = read(resolv) if resolv else ""
             rules = rules_for(config, text, own, pins)
-            enter = [*podman, "unshare", "nsenter", f"--net={key}"]
-            checked(run, [*enter, "nft", "-f", "-"], "loading the egress rules", data=rules)
-            listing = checked(run, [*enter, "nft", "list", "table", "inet", runtime().EGRESS_TABLE],
+            # (by their full paths: podman unshare runs them with your PATH, which may not name /usr/sbin)
+            nsenter, nft = tool_path("nsenter") or "nsenter", tool_path("nft") or "nft"
+            enter = [*podman, "unshare", nsenter, f"--net={key}"]
+            checked(run, [*enter, nft, "-f", "-"], "loading the egress rules", data=rules)
+            listing = checked(run, [*enter, nft, "list", "table", "inet", runtime().EGRESS_TABLE],
                               "listing the egress rules").stdout
             problem = runtime().egress_problem(listing, config["kind"])
             if problem:
@@ -362,7 +382,8 @@ def guard(config, command, run=None, popen=None, own=None, lookup=None, read=Non
             forwarder = link_module().open_link(podman, config["link"], key, run=run, popen=popen)
         if not offline and config.get("log"):
             # What its rules refuse, logged; what you release while it runs, opened (in this namespace alone).
-            watch = Watch.started(config, [*podman, "unshare", "nsenter", f"--net={key}", sys.executable, "-I",
+            watch = Watch.started(config, [*podman, "unshare", tool_path("nsenter") or "nsenter", f"--net={key}",
+                                           sys.executable, "-I",
                                             str(HERE / "vpn_runtime.py"), "egress-watch"], popen=popen, lookup=lookup)
         process = (popen or subprocess.Popen)([*podman, "start", "--attach", "--interactive", server])
         forward = lambda signum, _frame: process.send_signal(signum)  # noqa: E731  (podman proxies it on)
@@ -738,7 +759,7 @@ def enter_namespaces(pid, libc=None, net_admin=True):
 def load_into_sandbox(pid, rules, kind, run=None, nft=None):
     """The egress RULES loaded into the network namespace of the bwrap sandbox PID (still blocked: nothing of the
     server runs yet) and listed back; ValueError when they are not in place."""
-    nft = nft or shutil.which("nft")
+    nft = nft or tool_path("nft")
     if not nft:
         raise ValueError(prerequisite_problem("bwrap"))
     if run is None:

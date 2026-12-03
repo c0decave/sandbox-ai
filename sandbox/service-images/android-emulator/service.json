@@ -1,6 +1,7 @@
 {
   "spec": "port=5555,port=5554,port=5550,port=5039,ready=5550,ready-timeout=600,data=/avd,memory=6g,cpus=2,pids=1024,device=/dev/kvm",
   "build_network": true,
+  "build_disk": "20g",
   "terms": "android-sdk-license",
   "arches": [
     "x86_64"

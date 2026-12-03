@@ -53,7 +53,7 @@ def test_open_here_relays_the_callback_of_another_hosts_question(window, monkeyp
                                **({"callback": callback} if callback else {}))
     ran, opened = [], []
     monkeypatch.setattr(window.sai, "remote_hosts", lambda: ["ct1"])
-    monkeypatch.setattr(window.sai, "host_questions", lambda name, timeout=30: [question])
+    monkeypatch.setattr(window.sai, "host_questions", lambda name, timeout=30, *_, **__: [question])
     monkeypatch.setattr(window.sai, "host_run", lambda name, *args, timeout=120: ran.append((name, args))
                         or (0, "ok", ""))
     real_call = window.sai.call

@@ -188,7 +188,8 @@ def test_rules_and_report_are_plain_mutable_records_without_a_hash():
 # --- the host modules' patterns are compiled at their first use (lazyre.py): 17 ms of every start -------------------
 
 LAZY_MODULES = ("approvals", "cloud_models", "devices", "helpstyle", "kits", "launchlog", "liveness", "mcp", "presets",
-                "progress", "remotefs", "secret_guard", "secret_store", "spend", "starts", "team", "vpn", "checkpoints")
+                "progress", "remotefs", "secret_guard", "secret_store", "spend", "starts", "team", "vpn", "checkpoints",
+                "toolchains", "updates", "schedule")
 # The module-level patterns that stay compiled at import, and why: another file or the desktop app takes them as they are
 # (re.fullmatch(MODEL_NAME, ...), the app hands approvals.ID and secret_store.NAME on as patterns), or a dict holds it.
 EAGER = {"approvals": {"ID", "URL", "HOST"}, "cloud_models": {"MODEL_NAME"}, "presets": {"ID"},

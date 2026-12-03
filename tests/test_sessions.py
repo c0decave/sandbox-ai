@@ -1,4 +1,5 @@
 """Happy/sad/edge contracts for named sessions; only process boundaries are mocked."""
+import threading
 import contextlib
 import importlib.util
 import json
@@ -1870,3 +1871,90 @@ def test_a_swap_of_a_session_on_your_own_home_says_why_not(tmp_path):
     stopped_session("own3", keep=True, own_home=str(tmp_path), options=["--state-dir", str(tmp_path)], mode="tmux")
     with pytest.raises(ValueError, match="your own HOME folder"):
         m.swap_plan("own3", "claude")
+
+
+def test_an_mcp_servers_folders_of_the_start_are_mapped_too():
+    """Review 0.2.61: a copy to another host left --mcp-mount NAME:TARGET=HOST[:ro|rw] unmapped (not among the path
+    options): the other host's MCP server got a folder of this one. TARGET=default names no folder."""
+    options = ["--mcp-mount", "radare2:/work=/srv/bins:ro", "--mcp-mount=brain:/data=/srv/brains/app",
+               "--mcp-mount", "radare2:/work=default"]
+    maps = m.parse_maps(["/srv=/data"])
+    assert m.map_options(options, maps) == [
+        "--mcp-mount", "radare2:/work=/data/bins:ro", "--mcp-mount=brain:/data=/data/brains/app",
+        "--mcp-mount", "radare2:/work=default"]
+    assert m.option_paths(options) == ["/srv/bins", "/srv/brains/app"]
+
+
+def test_a_browser_profile_folder_is_mapped_in_a_copy_but_fresh_and_session_are_no_folder():
+    """Review 0.2.61 round 2: --browser-profile DIR (a host folder, like --state-dir) was no path option: a copy left
+    it unmapped. fresh and session name no folder."""
+    maps = m.parse_maps(["/srv=/data"])
+    options = ["--browser", "chromium", "--browser-profile", "/srv/prof"]
+    assert m.map_options(options, maps) == ["--browser", "chromium", "--browser-profile", "/data/prof"]
+    assert m.map_options(["--browser-profile=/srv/prof"], maps) == ["--browser-profile=/data/prof"]
+    assert m.option_paths(options) == ["/srv/prof"]
+    for kept in ("fresh", "session"):
+        assert m.option_paths(["--browser-profile", kept]) == []
+        assert m.map_options(["--browser-profile", kept], maps) == ["--browser-profile", kept]
+
+
+def test_swap_hint_names_no_resume_option_that_a_rebirth_refuses():
+    """`resume NAME --no-config` is refused (REBIRTH_FIXED): the swap hint must not suggest it."""
+    hint = m.swap_hint('x is for codex (the project file\'s "agent"), and this start runs claude', "claude")
+    assert "resume NAME --no-config" not in hint and "anew with --no-config" in hint
+    assert "--no-config" in m.REBIRTH_FIXED
+    assert m.swap_hint("some other refusal", "claude") == ""
+
+
+def test_check_restart_makes_its_three_checks_at_once_and_says_the_first_refusal_in_order(monkeypatch):
+    """The restart's checks (servers, the launcher's dry run, room) are begun together (a barrier only all can pass),
+    and of several refusals the first in the old order is the one said; none is left running."""
+    stopped_session("conc", keep=True)
+    barrier = threading.Barrier(3, timeout=20)
+    seen = []
+
+    def make(name, refuse=None):
+        def check(*args, **kw):
+            seen.append(name)
+            barrier.wait()
+            if refuse:
+                raise ValueError(refuse)
+        return check
+    monkeypatch.setattr(m, "check_servers", make("servers"))
+    monkeypatch.setattr(m, "check_start", make("start"))
+    monkeypatch.setattr(m, "space_problem_for_restart", make("room"))
+    m.check_restart("conc")
+    assert sorted(seen) == ["room", "servers", "start"]
+    barrier = threading.Barrier(3, timeout=20)
+    monkeypatch.setattr(m, "check_start", make("start", "the dry run refused"))
+    monkeypatch.setattr(m, "space_problem_for_restart", make("room", "no room"))
+    with pytest.raises(ValueError, match="the dry run refused"):
+        m.check_restart("conc")
+    barrier = threading.Barrier(3, timeout=20)
+    monkeypatch.setattr(m, "check_servers", make("servers", "no server"))
+    with pytest.raises(ValueError, match="no server"):
+        m.check_restart("conc")
+
+
+def test_concurrently_gives_each_calls_exception_in_order():
+    done = []
+    answers = m.concurrently(lambda: done.append(1), lambda: (_ for _ in ()).throw(ValueError("x")))
+    found = answers()
+    assert found[0] is None and isinstance(found[1], ValueError) and done == [1]
+    assert m.concurrently()() == []
+
+
+def test_a_restart_that_was_checked_before_its_stop_does_not_make_the_dry_run_again(tmp_path, monkeypatch):
+    """resume --restart checked its start (check_restart) before it stopped the session; the resume after the stop
+    changes the options the same way and starts, without a second dry run of the launcher (CHECKED)."""
+    work = tmp_path / "w"
+    work.mkdir()
+    data = make_session("s")
+    data.update(options=["--workspace", str(work)], cwd=str(tmp_path), keep=True)
+    m.save("s", data)
+    launch, checked = Mock(return_value=0), []
+    monkeypatch.setattr(m, "launch", launch)
+    monkeypatch.setattr(m, "check_start", lambda name, d, **kw: checked.append(1))
+    assert m.resume("s", options=["--gui"], checked=True) == 0
+    assert checked == [] and launch.call_args.args[1]["options"] == ["--workspace", str(work), "--gui"]
+    assert m.resume("s", options=["--gui"]) == 0 and checked == [1]  # (not checked before: the dry run is made)

@@ -229,7 +229,7 @@ def test_a_session_life_is_in_the_log(session):
     assert "INFO    command: asked: sandbox-ai attach q1" in log
     assert "command: sandbox-ai attach q1: done after" in log and "detached from q1; it keeps running" in log
     assert "session: q1: stop: SIGTERM to its supervisor" in log
-    assert "ended by SIGTERM: stopped" in log
+    assert "ended by SIGTERM: the supervisor got it - stopped, Ctrl-C or the host" in log  # (0.2.62: who got it)
     assert "command: sandbox-ai stop q1: done after" in log and "session q1 stopped" in log
     assert "command: sandbox-ai delete q1 --yes: done after" in log and "session q1 deleted" in log
 

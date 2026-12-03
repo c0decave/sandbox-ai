@@ -7,7 +7,7 @@
   sandbox-ai why --hosts [--json]  also each host of `sandbox-ai hosts` (its own why, over SSH): starts on different
                                    hosts that ended within a minute of each other are said together
 
-What it reads: the start's exit.json ("ended_by", "evidence": its launcher's word at the end - the agent's exit, a
+What it reads: the start's exit.json ("ended_by", "evidence", "last_commands": its launcher's word at the end - the agent's exit, a
 signal, the kernel's OOM killer, the memory guard), stopped.json (who stopped it), tmux/ended (the agent's own exit
 status), its supervisor.log; and for starts that ended together: this host's boot time, the user session and
 linger, memory pressure, whether Podman and DNS answer now. What cannot be known after the fact or without root is
@@ -77,15 +77,40 @@ def answer(entry, tail_lines=8):
                 + found["evidence"] + f"; save your work in it, then: sandbox-ai stop {name}",
                 "supervisor_tail": tail.splitlines() if tail else []}
     provider = cause.provider_of(facts, run) if facts else None  # its model API's last answers (its connection log)
-    return {**result, "ended_by": found["ended_by"], "provider": provider,
+    commands = last_commands(found, record, facts, run, entry, data) if directory else []
+    return {**result, "ended_by": found["ended_by"], "provider": provider, "last_commands": commands,
             "evidence": found["evidence"] + (f"; {provider}" if provider else ""),
             "words": cause.WORDS[found["ended_by"]],
             # (the provider's help where its answers can be why: the agent ended by itself, or nothing else is known -
             # never over an end of the host's, yours or the memory's)
             "help": (cause.provider_help(provider, entry.get("agent") or "AGENT", name)
                      if found["ended_by"] in cause.PROVIDER_ENDS else None)
-            or cause.HELP[found["ended_by"]].format(name=name),
+            or cause.help_for(found, name, bool(commands)),
             "supervisor_tail": tail.splitlines() if tail else []}
+
+
+def last_commands(found, record, facts, run, entry, data):
+    """The agent's last shell commands when a signal its supervisor did not get ended it (endcause.AGENT_SIGNAL_TEXT):
+    those its launcher kept in exit.json, else read now from the start's kept HOME (a run before 0.2.62), since the
+    run started; secrets in them masked. [] for any other end."""
+    cause = module("endcause")
+    if found.get("ended_by") != "signal" or cause.AGENT_SIGNAL_TEXT not in str(found.get("evidence") or ""):
+        return []
+    if isinstance(record, dict) and isinstance(record.get("last_commands"), list) and record.get("run") in (None, run):
+        return [item for item in record["last_commands"] if isinstance(item, dict)]
+    s = starts()
+    try:
+        home = s.module("sessions").home_dir(entry["id"], data if isinstance(data, dict) else {})
+    except (ValueError, KeyError, OSError):
+        return []
+    since = (facts or {}).get("started")
+    try:  # (the agent's HOME is its own: whatever is in it, `why` still answers)
+        found_commands = cause.agent_commands(home, since=since if isinstance(since, (int, float)) else None,
+                                              width=4000)
+    except Exception:  # noqa: BLE001
+        return []
+    hide = getattr(getattr(s.launcher(), "RUNTIME", None), "redact_log_line", lambda text: text)
+    return [{"at": item["at"], "command": hide(item["command"])[:300]} for item in found_commands]
 
 
 def look(facts):
@@ -128,7 +153,7 @@ def podman_answers():
 
 
 def dns_answers():
-    lookup = starts().module("agent_sandbox").load_name_lookup_module()
+    lookup = starts().module("name_lookup")  # (what the launcher's load_name_lookup_module loads: by path, nothing else)
     return bool(lookup.resolved(lookup.look_up(["api.anthropic.com", "api.openai.com"], budget=4.0, name_time=3.0,
                                                tries=1)))
 
@@ -180,7 +205,7 @@ def main(argv, out=print):
                    "different hosts that ended within a minute of each other")
     args = p.parse_args(argv)
     s = starts()
-    printable = s.launcher().printable
+    printable = s.launcher_printable  # (sessions.printable: the launcher's, without loading it)
     found = s.entries(True)
     if args.name:
         entry = s.find(args.name, found)
@@ -193,6 +218,10 @@ def main(argv, out=print):
             return 0
         out(f"{printable(result['name'])} ended {printable(result.get('ended') or '(when: not recorded)')}: "
             f"{result['words']} - {printable(result['evidence'])}")
+        if result.get("last_commands"):
+            out("The agent's last commands (its transcript):")
+            for item in result["last_commands"]:
+                out(f"  [{printable(str(item.get('at') or '?'))}] {printable(str(item.get('command') or ''))}")
         if result["supervisor_tail"]:
             out("Its last lines (supervisor.log):")
             for line in result["supervisor_tail"]:

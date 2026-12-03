@@ -65,8 +65,17 @@ def module(name):
             spec = importlib.util.spec_from_file_location(f"sandbox_ai_{name}_for_mode", HERE / f"{name}.py")
             loaded = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(loaded)
-            if name != "agent_sandbox" and hasattr(loaded, "_launcher"):
-                loaded._launcher = module("agent_sandbox")
+            if name == "agent_sandbox":
+                for other in _modules.values():  # those loaded before it
+                    if getattr(other, "_launcher", False) is None:
+                        other._launcher = loaded
+            elif hasattr(loaded, "_launcher"):
+                if "agent_sandbox" in _modules:
+                    loaded._launcher = _modules["agent_sandbox"]
+                elif hasattr(loaded, "_launcher_source"):
+                    loaded._launcher_source = launcher  # (loaded when it needs it: showing a mode needs none)
+                else:
+                    loaded._launcher = module("agent_sandbox")
             _modules[name] = loaded
         return _modules[name]
 
@@ -76,11 +85,14 @@ def launcher():
 
 
 def modes():
-    return launcher().MODES
+    """modes.py: the launcher's once that is loaded, else one of its own (loaded by path: a table and small checks) -
+    showing a mode loads no launcher for it."""
+    return _modules["agent_sandbox"].MODES if "agent_sandbox" in _modules else module("modes")
 
 
 def printable(value):
-    return launcher().printable(str(value))
+    """launcher().printable, without loading the launcher for it (sessions.printable; a test keeps both the same)."""
+    return module("sessions").printable(str(value))
 
 
 def stamp():
@@ -770,7 +782,7 @@ def ask_restart(change, read=None):
 
 def show(name):
     """What `sandbox-ai mode [RUN]` says: the mode now and what it can change to (the module's docstring)."""
-    l, m = launcher(), modes()
+    m = modes()
     record = running(name)
     now = state(record)
     key, data = start_of(record)
@@ -778,13 +790,18 @@ def show(name):
     live_why = live_refusal(record) or (
         "it is a task without a kept start: its options are not kept" if key is None else None)
     restart_why = restart_refusal(record, key, data)
-    policy = l.load_policy()
+    configio = module("configio")
+    if configio.no_policy_file():  # (load_policy answers {} for exactly that: only a policy file is judged by the launcher)
+        policy, policy_file = {}, configio.POLICY_FILE
+    else:
+        l = launcher()
+        policy, policy_file = l.load_policy(), l.POLICY_FILE
     return {"name": shown_name(record), "run": record.get("run"), "mode": was, "started": now["started"] or was,
             "changed": now["changed"], "origin": now["origin"], "floor": now["floor"],
             "live": live_why is None, "live_why": live_why,
             "restartable": restart_why is None, "restart_why": restart_why, "pending": now["pending"],
             "modes": [{"name": other, "summary": m.MODES[other]["summary"], "direction": direction(was, other),
-                       "refused": m.switch_refusal(other, was, policy, l.POLICY_FILE, now["floor"])}
+                       "refused": m.switch_refusal(other, was, policy, policy_file, now["floor"])}
                       for other in m.NAMES]}
 
 

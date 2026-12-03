@@ -1050,7 +1050,12 @@ def test_path_normalisation_corpus(target, expected):
 
 
 class EchoAuthorization(Handler):
+    """Echoes the Authorization header it got - the proxy masks a login it added in the answer (the base64 of
+    USER:TOKEN), so a test reads what reached the server from SEEN."""
+    seen = []
+
     def do_GET(self):
+        EchoAuthorization.seen.append(self.headers.get("Authorization"))
         body = json.dumps({"authorization": self.headers.get("Authorization")}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
@@ -1070,7 +1075,8 @@ def test_token_proxy_adds_the_token_only_to_git_requests_of_its_server(tmp_path,
     def get(target, extra=b""):
         answer = https_request(proxy.port, pki["ca"], b"GET " + target + b" HTTP/1.1\r\nHost: example.test\r\n" + extra
                                + b"Connection: close\r\n\r\n")
-        return json.loads(answer.split(b"\r\n\r\n", 1)[1])["authorization"]
+        json.loads(answer.split(b"\r\n\r\n", 1)[1])
+        return EchoAuthorization.seen[-1]
     try:
         assert get(b"/o/r.git/info/refs?service=git-receive-pack") == f"Basic {expected}"
         assert get(b"/o/r.git/info/refs?service=git-upload-pack") == f"Basic {expected}"
@@ -1116,7 +1122,8 @@ def test_a_login_for_the_hosts_loopback_reaches_only_that_port_over_plain_http(t
     def get(target, extra=b""):
         answer = plain_request(proxy.port, b"GET " + target + b" HTTP/1.1\r\nHost: localhost:%d\r\n" % port + extra
                                + b"Connection: close\r\n\r\n")
-        return json.loads(answer.split(b"\r\n\r\n", 1)[1])["authorization"]
+        json.loads(answer.split(b"\r\n\r\n", 1)[1])
+        return EchoAuthorization.seen[-1]
     try:
         assert get(b"/ch/sandbox-ai.git/info/refs?service=git-receive-pack") == f"Basic {expected}"
         assert get(b"/api/v1/user") is None  # the agent's other requests: nothing
@@ -1359,6 +1366,28 @@ def test_an_answer_to_a_request_without_an_added_key_is_left_alone(tmp_path, pki
                                b"Authorization: Bearer agents-own\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n")
         assert EchoesCredentials.received == [("Bearer agents-own", "gzip")]  # its own choice of encoding stays
         assert answer.endswith(b"Bearer agents-own")
+    finally:
+        proxy.close()
+        upstream.shutdown()
+
+
+def test_an_answer_never_gives_the_agent_the_basic_login_the_proxy_built(tmp_path, pki):
+    """--api-key as the password of a Basic login (PyPI's __token__:TOKEN): a server that echoes the Authorization
+    header gives back the base64 of USER:KEY, from which the agent reads the key: that form is masked too."""
+    EchoesCredentials.received = []
+    upstream = serve(EchoesCredentials, pki["server"])
+    port = upstream.server_address[1]
+    key, placeholder = "registry-SECRET-0123456789abcdef", "sandbox-ai-api-key-placeholder-TOKEN"
+    proxy = Proxy(tmp_path, pki, port, {"api_keys": [{"host": "example.test", "port": port, "name": "TOKEN",
+                                                      "placeholder": placeholder, "key": key}]})
+    login = base64.b64encode(f"__token__:{placeholder}".encode()).decode()
+    wire = base64.b64encode(f"__token__:{key}".encode())
+    try:
+        answer = https_request(proxy.port, pki["ca"], f"GET /length HTTP/1.1\r\nHost: example.test\r\n"
+                               f"Authorization: Basic {login}\r\nConnection: close\r\n\r\n".encode())
+        assert EchoesCredentials.received[0][0] == f"Basic {wire.decode()}"  # the server got the key
+        assert wire not in answer
+        assert wire.decode() not in proxy.log.read_text()
     finally:
         proxy.close()
         upstream.shutdown()

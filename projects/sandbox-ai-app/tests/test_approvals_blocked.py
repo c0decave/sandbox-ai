@@ -10,6 +10,7 @@ QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 from PySide6.QtCore import QEvent, Qt  # noqa: E402
 from PySide6.QtGui import QKeyEvent  # noqa: E402
 
+from allowed_tree import count, entries, select, visible  # noqa: E402
 from sandbox_ai_app import approvals_sections as sections, backend, pages, widgets  # noqa: E402
 
 RULESET = "--rules tor-researcher.rules.json"
@@ -293,15 +294,10 @@ def test_allowed_now_lists_and_revokes(env, qapp, page, wait, monkeypatch):
     page.sections.setCurrentWidget(page.allowed)
     page.allowed.refresh()
     settle(qapp, page, wait)
-    destinations = [row[0] for row in rows(page.allowed.table)]
-    assert destinations == ["192.0.2.11", "pypi.org", "198.51.100.3:443", "192.0.2.0/24", "192.0.2.53",
+    destinations = [row[0] for row in entries(page.allowed)]
+    assert destinations == ["pypi.org", "192.0.2.11", "198.51.100.3:443", "192.0.2.0/24", "192.0.2.53",
                             "127.0.0.1:8080", "*.example.org"]
-    for row in range(page.allowed.table.rowCount()):
-        if page.allowed.table.item(row, 0).text() in ("pypi.org", "198.51.100.3:443"):
-            page.allowed.table.selectRow(row)
-    page.allowed.table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.MultiSelection)
-    page.allowed.table.selectRow(next(r for r in range(page.allowed.table.rowCount())
-                                      if page.allowed.table.item(r, 0).text() == "pypi.org"))
+    select(page.allowed, "pypi.org", "198.51.100.3:443")
     page.allowed.revoke_selected()
     assert wait(lambda: any(argv[:2] == ["net", "revoke"] for argv in called), 20)
     revoke = next(argv for argv in called if argv[:2] == ["net", "revoke"])
@@ -395,9 +391,10 @@ def test_allowed_now_keeps_rows_of_the_same_text_apart(env, qapp, page, wait, mo
     page.poll()
     page.set_active_tab({"kind": "run", "id": "opencode-1"})
     page.allowed.refresh()
-    assert wait(lambda: page.allowed.reading is None and page.allowed.table.rowCount() == 3, 20)
-    row = next(r for r in range(3) if page.allowed.table.item(r, 2).text() == "DNS (lookups)")
-    page.allowed.table.selectRow(row)
+    assert wait(lambda: page.allowed.reading is None and count(page.allowed) == 3, 20)
+    sections_item = next(n["item"] for n in page.allowed.nodes if n.get("kind") == "DNS (lookups)")
+    page.allowed.tree.clearSelection()
+    sections_item.setSelected(True)
     chosen = page.allowed.selected()
     assert [r["revoke"] for r in chosen] == [["--dns"]], chosen
 
@@ -420,11 +417,11 @@ def test_revoke_acts_on_the_run_its_rows_are_of(env, qapp, page, wait, monkeypat
     page.poll()
     page.set_active_tab({"kind": "run", "id": "opencode-1"})
     page.allowed.refresh()
-    assert wait(lambda: page.allowed.reading is None and page.allowed.table.rowCount() == 1, 20)
+    assert wait(lambda: page.allowed.reading is None and count(page.allowed) == 1, 20)
     page.header.choice.setCurrentIndex(page.header.choice.findData("opencode-2"))
     page.header.changed.emit()
     assert wait(lambda: ["net", "show", "opencode-2", "--json"] in called)
-    page.allowed.table.selectRow(0)
+    select(page.allowed, "pypi.org")
     page.allowed.revoke_selected()
     gate.set()
     assert wait(lambda: any(argv[:2] == ["net", "revoke"] for argv in called), 20)
@@ -470,17 +467,19 @@ def test_allowed_now_lists_what_its_start_opened_with_its_source(env, qapp, page
     page.poll()
     page.set_active_tab({"kind": "run", "id": "opencode-1"})
     page.allowed.refresh()
-    assert wait(lambda: page.allowed.reading is None and page.allowed.table.rowCount() == 4, 20)
-    table = page.allowed.table
-    got = [[table.item(r, c).text() for c in range(5)] for r in range(4)]
-    assert got[0][0] == "pypi.org" and got[0][3:] == ["allowed during this run", "until it ends"]
+    assert wait(lambda: page.allowed.reading is None and count(page.allowed) == 4, 20)
+    got = entries(page.allowed)
+    assert [row[0] for row in got] == ["pypi.org", "opencode.ai", "--allow-github", "192.0.2.4:22"]
+    assert got[0][3:] == ["allowed during this run", "until it ends"]
     assert got[1] == ["opencode.ai", "", "HTTPS (port 443)", "the agent's provider (opencode)", "this start"]
-    assert got[2] == ["github.com, api.github.com", "--allow-github", "HTTPS (port 443)",
-                      "the project file (/p/.sandbox-ai.json)", "every start of the project"]
+    assert got[2][0] == "--allow-github" and got[2][1] == "names: 2" and got[2][3:] == [
+        "the project file (/p/.sandbox-ai.json)", "every start of the project"]
+    assert [n["destination"] for n in page.allowed.nodes if n["destination"] in ("github.com", "api.github.com")] == [
+        "github.com", "api.github.com"], "the names of a preset hang under it, a domain before its subdomains"
     assert got[3][:4] == ["192.0.2.4:22", "", "TCP port", "the start's own options"]
     assert "1 destinations allowed during this run, 3 at its start" in page.allowed.summary.text()
-    for row in range(1, 4):
-        table.selectRow(row)
+    for row in got[1:]:
+        select(page.allowed, row[0])
         assert page.allowed.selected() == [], "a start's allowance is not revoked from here"
 
 
@@ -526,9 +525,8 @@ def test_revoke_takes_a_variable_back_with_secrets_revoke_and_the_rest_with_net_
     page.set_active_tab({"kind": "run", "id": "opencode-1"})
     page.sections.setCurrentWidget(page.allowed)
     page.allowed.refresh()
-    assert wait(lambda: page.allowed.reading is None and page.allowed.table.rowCount() == 4, 20)
-    page.allowed.table.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.MultiSelection)
-    page.allowed.table.selectAll()
+    assert wait(lambda: page.allowed.reading is None and count(page.allowed) == 4, 20)
+    page.allowed.tree.selectAll()
     page.allowed.revoke_selected()
     assert wait(lambda: ["secrets", "revoke", "opencode-1", "OPENAI_API_KEY"] in called, 20)
     assert ["net", "revoke", "opencode-1", "--allow-host", "pypi.org", "--git-token-secret",
@@ -550,8 +548,8 @@ def test_only_a_variable_selected_runs_only_secrets_revoke(env, qapp, page, wait
     page.set_active_tab({"kind": "run", "id": "opencode-1"})
     page.sections.setCurrentWidget(page.allowed)
     page.allowed.refresh()
-    assert wait(lambda: page.allowed.reading is None and page.allowed.table.rowCount() == 4, 20)
-    page.allowed.table.selectRow(next(r for r in range(4) if page.allowed.table.item(r, 0).text() == "OPENAI_API_KEY"))
+    assert wait(lambda: page.allowed.reading is None and count(page.allowed) == 4, 20)
+    select(page.allowed, "OPENAI_API_KEY")
     page.allowed.revoke_selected()
     assert wait(lambda: ["secrets", "revoke", "opencode-1", "OPENAI_API_KEY"] in called, 20)
     assert not any(argv[:2] == ["net", "revoke"] for argv in called)

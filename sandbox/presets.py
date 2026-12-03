@@ -904,12 +904,12 @@ def load(name):
     return presets[name]
 
 
-def parse_values(pairs):
+def parse_values(pairs, option="--preset-value"):
     values = {}
     for pair in pairs or []:
         key, sep, value = pair.partition("=")
         if not sep or not VALUE_NAME.fullmatch(key):
-            raise ValueError(f"--preset-value expects KEY=VALUE: {pair!r}")
+            raise ValueError(f"{option} expects KEY=VALUE: {pair!r}")
         values[key] = value
     return values
 
@@ -2030,7 +2030,7 @@ def main(argv, out=print):
                 describe(preset, out)
             return 0
         notes = []
-        found = missing(preset, parse_values(args.value), args.agent, notes=notes)
+        found = missing(preset, parse_values(args.value, "--value"), args.agent, notes=notes)
         for line in notes:
             out(printable(f"note: {line}"))
         if found:

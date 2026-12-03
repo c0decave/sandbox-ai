@@ -582,3 +582,17 @@ def test_an_mcp_servers_folders_say_whether_the_agent_sees_them_and_where(home, 
     assert "\n- fetch\n" in text
     assert "a path you pass to a server's tool is read in the server's own container" in text
     assert str(tmp_path) not in json.dumps(state) + text and "private-samples" not in text
+
+
+def test_a_refresh_keeps_the_folders_of_the_start_servers(tmp_path):
+    """A refresh (any attach) must not drop what a server's folders say: its /work is not the agent's /work."""
+    run, session = tmp_path / "run", tmp_path / "session"
+    run.mkdir()
+    session.mkdir()
+    record = {"run": "claude-1", "directory": str(run), "session_dir": str(session)}
+    folders = [{"target": "/work", "yours": None}]
+    target = with_intro(record, {**STATE, "toolchains": [], "mcp": [{"name": "binwalk", "folders": folders}]})
+    (run / "run.json").write_text(json.dumps({"run": "claude-1", "mcp_servers": ["binwalk", "fetch"]}))
+    I.refresh(record)
+    text = target.read_text()
+    assert "a folder of the host that you do not see" in text and "\n- fetch\n" in text

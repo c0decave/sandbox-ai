@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import inspect
 import json
 import os
 import re
@@ -33,7 +34,7 @@ from . import ask_choice as AC  # (each row of the Sandboxes tree: not imported 
 from .decide_field import DecideField as DecideFieldType  # (--decide's drop-downs: OptionsForm.values)
 from . import bridges as BR
 from .files import printable, printable_text
-from .host_choice import HostFollow, follow_note, on_host
+from .host_choice import HostFollow, follow_note, on_host, valid_host
 from .name_fields import NameField
 from .state import choose_folder
 from .i18n import N_, tr
@@ -3184,6 +3185,7 @@ STORAGE_FIRST_SECONDS = 120  # the storage check at the app's start: after this 
 # reads the catalogs at most every 6 hours itself (outdated.READ_EVERY), so most runs read nothing over the network.
 OUTDATED_FIRST_SECONDS = 180
 OUTDATED_EVERY_SECONDS = 1800
+OUTDATED_READ_EVERY = 6 * 3600  # sandbox-ai outdated --check reads its catalogs at most this often (outdated.READ_EVERY)
 OUTDATED_ASKED = "outdated-asked"  # state.json: the updates of what runs the app asked about already (mode ask)
 STORAGE_EVERY_SECONDS = 3600  # then whether it is due is asked this often
 
@@ -4158,14 +4160,22 @@ class SandboxesPage(SessionComponents, QWidget):
             self.hosts_again = False
             self.refresh_remote()
 
-    def read_host(self, name):
+    def read_host(self, name, wait=False):
         """[Instance] of host NAME in a thread; with "Ended" its starts that ended too, in a read of their own (each
         with its own time: both are sandbox-ai list there, one may take as long as the other)."""
         self.flights += 1
         token = self.remote_flight[name] = self.flights
-        background(self.sai.host_instances, name, REMOTE_WAIT, timeout=REMOTE_WAIT + 15,
+        # A host that knows `list --json --watch` is read by the long poll (WAIT: after a read that gave a stamp, it
+        # waits there for a change, at most WATCH_SECONDS): ~2 SSH commands a minute when nothing changes, the change
+        # shown within a second; one that does not is read as before, by the timer.
+        extra = backend.WATCH_SECONDS + backend.REMOTE_QUESTION_WAIT if wait else 0
+        if "watch" in inspect.signature(self.sai.host_instances).parameters:  # (a stand-in without the long poll:
+            args = (name, REMOTE_WAIT + extra, True, wait)  # the plain read)
+        else:
+            args = (name, REMOTE_WAIT)
+        background(self.sai.host_instances, *args, timeout=REMOTE_WAIT + 15 + extra,
                    done=lambda result, error, n=name, t=token: alive(self) and self.host_read(n, result, error, t))
-        if self.show_ended.isChecked():
+        if self.show_ended.isChecked() and not wait:
             self.read_ended(name)
 
     def read_ended(self, name):
@@ -4201,7 +4211,21 @@ class SandboxesPage(SessionComponents, QWidget):
         if name in self.remote_again:  # asked again meanwhile (an action there): a fresh read
             self.remote_again.discard(name)
             self.read_host(name)
+        elif error is None and self.list_watching(name):
+            self.read_host(name, wait=True)  # (the long poll: the next read waits there for a change)
+            if self.show_ended.isChecked() and self.sai_list_changed(name):
+                self.read_ended(name)
         self.merge_remote()
+
+    def sai_list_changed(self, name):
+        changed = getattr(self.sai, "list_changed", None)
+        return True if changed is None else bool(changed(name))
+
+    def list_watching(self, name):
+        """HOST is read by the long poll: its last read was a `list --json --watch` that gave a stamp, the window is
+        shown (in the tray or minimised the timer reads only what is quiet) and the host is still known."""
+        watching = getattr(self.sai, "list_watching", None)
+        return bool(watching and watching(name) is True and self.window_shown() and name in self.remote_names)
 
     def host_ended(self, name, found, error, token):
         if self.ended_flight.get(name) != token:
@@ -8859,7 +8883,19 @@ class McpPage(QWidget):
         self.check_all_button.setToolTip(tr("Check every server of the host shown (sandbox-ai mcp check --all): one "
                                             "after the other, a few seconds each"))
         self.check_all_button.clicked.connect(lambda _=False: self.check_servers(every=True))
-        self.server_buttons += [self.check_button, self.check_all_button, self.restart_button]
+        # Test / Test all…: the same for real (sandbox-ai mcp selftest, the user, 2026-12-03: "the MCPs fail all the
+        # time"): each server really started on the host shown, spoken MCP to, stopped again - a window with ok, or
+        # the reason and the fix, to copy.
+        self.test_button = QPushButton(tr("Test"))
+        self.test_button.setToolTip(tr("Really start the servers selected, speak MCP to them and stop them again "
+                                       "(sandbox-ai mcp selftest): ok, or why it failed and the fix"))
+        self.test_button.clicked.connect(lambda _=False: self.test_servers())
+        self.test_all_button = QPushButton(tr("Test all…"))
+        self.test_all_button.setToolTip(tr("Test every server of the host shown for real (sandbox-ai mcp selftest): "
+                                           "each is started, asked for its tools and stopped again, up to 90 s each"))
+        self.test_all_button.clicked.connect(lambda _=False: self.test_servers(every=True))
+        self.server_buttons += [self.check_button, self.check_all_button, self.test_button, self.test_all_button,
+                                self.restart_button]
         # Log…: what the server selected said and what went wrong, in one window (sandbox-ai mcp logs NAME on the
         # host shown) - the user, 2026-11-29: "weder in den mcp logs noch in anderen sieht man was das problem ist".
         self.log_button = QPushButton(tr("Log…"))
@@ -9103,6 +9139,46 @@ class McpPage(QWidget):
                                        if names else tr("every server")))
         background(lambda: self.sai.host_mcp_check(host, names), owner=self, work=True, source=self.server_buttons,
                    timeout=3700, done=lambda rows, error: alive(self) and self.checked(host, title, rows, error))
+
+    def test_servers(self, every=False):
+        """Test (the servers selected) or Test all… (EVERY): `sandbox-ai mcp selftest` on the host shown, in the
+        background; the result in a window of its own (ok, or the reason and the fix, to copy). It changes nothing
+        that stays (a server it started is stopped again), so nothing is asked first."""
+        names = [] if every else [name for name in widgets.selected_keys(self.servers)
+                                  if name and re.fullmatch(backend.MCP_NAME, name)]
+        title = tr("Test of the MCP servers")
+        if not every and not names:
+            inform(self, tr("Test"), tr("Select a server first."))
+            return
+        host = self.host()
+        applog.log("INFO", "mcp", f"mcp selftest: {', '.join(names) or 'all'} on {printable(host)}")
+        self.catalog_status.setText(tr("Testing {names}…", names=", ".join(printable(n) for n in names)
+                                       if names else tr("every server")))
+        background(lambda: self.sai.host_mcp_selftest(host, names), owner=self, work=True, source=self.server_buttons,
+                   timeout=7300, done=lambda rows, error: alive(self) and self.tested(host, title, rows, error))
+
+    def tested(self, host, title, rows, error):
+        if isinstance(error, backend.OlderSandboxAI):
+            error = tr("Update sandbox-ai on {host}: it does not know sandbox-ai mcp selftest yet", host=printable(host))
+        if error is not None:
+            self.catalog_status.setText(f"{title}: {printable_text(error)[:1500]}")
+            widgets.show_text_window(self, title, printable_text(error)[:3000])
+            return
+        lines = []
+        for row in rows or []:
+            if row["ok"]:
+                lines.append(f"{row['name']}: " + tr("ok, {count} tools, {seconds} s", count=row.get("tools") or 0,
+                                                       seconds=l10n.general(row.get("seconds") or 0)))
+            else:
+                lines.append(f"{row['name']}: " + tr("failed: {reason}", reason=row.get("reason") or "") + "\n    " +
+                             tr("Fix: {fix}", fix=row.get("fix") or ""))
+        failed = [row["name"] for row in rows or [] if not row["ok"]]
+        summary = tr("{ok} of {count} ok", ok=len(rows or []) - len(failed), count=len(rows or [])) + (
+            "; " + tr("failed: {names}", names=", ".join(printable(name) for name in failed)) if failed else "")
+        self.catalog_status.setText(summary)
+        if host != self.host():
+            return
+        self.test_window = widgets.show_text_window(self, title, "\n".join(lines + ["", summary]))
 
     def checked(self, host, title, rows, error):
         if error is not None:
@@ -10672,7 +10748,11 @@ def menu_text(text):
     return printable(text).replace("&", "&&")
 
 
-def project_entry(path):
+def project_entry(path, host=None):
+    """The tab of a project folder of this machine, or (HOST given) of a folder of that host of `sandbox-ai hosts`:
+    its path stays that host's as it is there - never resolved or looked at here - and the key names the host."""
+    if host and host != LOCAL:
+        return {"key": f"project:{host}:{path}", "kind": "project", "path": str(path), "host": host}
     path = os.path.realpath(os.path.expanduser(str(path)))
     return {"key": f"project:{path}", "kind": "project", "path": path}
 
@@ -10704,6 +10784,9 @@ def tab_entry(value):
         return None
     kind, path, name = value.get("kind"), value.get("path"), value.get("name")
     path = path if isinstance(path, str) and os.path.isabs(path) and "\0" not in path else ""
+    host = value.get("host")
+    if kind == "project" and host:  # a folder of another host: never looked at here
+        return project_entry(path, host) if path and valid_host(host) and host != LOCAL else None
     if kind == "project":  # kept while the disk does not answer at once (the tab looks again when shown)
         return project_entry(path) if path and backend.is_folder(path) is not False else None
     if kind in ("session", "run") and backend.valid_run(name):
@@ -10774,7 +10857,8 @@ class ProjectTabs(widgets.ArrowTabBar):
         if entry["kind"] == "project":
             self.setTabText(index, menu_text(Path(path).name or path))
             self.setTabIcon(index, theme.glyph("project", theme.colors()["text"], 16))
-            self.setTabToolTip(index, safe_tooltip(path))
+            self.setTabToolTip(index, safe_tooltip(tr("{folder} on {host}", folder=path, host=entry["host"])
+                                                   if entry.get("host") else path))
             return
         state = entry.get("state") or "stopped"
         details = ", ".join(filter(None, [entry.get("agent"), entry.get("backend")]))
@@ -11397,10 +11481,10 @@ class MainWindow(QMainWindow):
         # own (one prompt per question: this one, with its answers): a heartbeat every few seconds.
         self.heartbeat_timer = QTimer(self)
         self.heartbeat_timer.setInterval(5000)
-        self.heartbeat_timer.timeout.connect(self.watcher_heartbeat)
+        self.heartbeat_timer.timeout.connect(self.beat)
         if approvals_interval:
             self.heartbeat_timer.start()
-            QTimer.singleShot(0, self.watcher_heartbeat)
+            QTimer.singleShot(0, self.beat)
         # The running sandboxes' safeguards that refuse or end something: popups (grouped) and the Safeguards tab.
         from .safeguards_view import SafeguardAlerts
         self.safeguard_alerts = SafeguardAlerts(sai, self.safeguard_popup,
@@ -11643,6 +11727,7 @@ class MainWindow(QMainWindow):
                 action=(tr("Show the log"), lambda: self.set_panel("log", True)) if level != "success" else None))
         elif key == "board":
             page.opened.connect(self.project_opened)
+            page.opened_remote.connect(self.remote_project_opened)
             page.images_wanted.connect(self.show_your_images)  # a start refused for a service's image
             # A Team part's "Open on the Teams page": that team on the board's host
             page.team_wanted.connect(lambda name, host: (self.show_page("team"), self.team.show_named(host, name)))
@@ -13213,12 +13298,24 @@ class MainWindow(QMainWindow):
         """The Board or the Board page opened, reviewed or wrote a project folder: its tab is the current one."""
         if not directory:
             return
-        if not same_folder(directory, self.project):
+        current = self.tabs.entry(self.tabs.currentIndex())
+        if not same_folder(directory, self.project) or (current or {}).get("host"):  # (a host's tab shown: this one now)
             self.set_project(directory)
         else:
             self.show_project_state()
             self.launch.show_project_note()
             self.show_project_in("kits", self.project)  # (one made later shows it then)
+
+    def remote_project_opened(self, host, folder):
+        """The Board opened the folder of a project on HOST (new project there, Open project folder…): its tab (named
+        like the others) is the current one."""
+        if not host or not folder:
+            return
+        entry = project_entry(folder, host)
+        current = self.tabs.entry(self.tabs.currentIndex())
+        if current is not None and current["key"] == entry["key"]:
+            return
+        self.open_tab(entry)
 
     def set_project(self, path):
         """Open the project PATH in its tab (made the current tab; an open one is reused). False if PATH is not a
@@ -13267,6 +13364,10 @@ class MainWindow(QMainWindow):
         if approvals is not None and hasattr(approvals, "set_active_tab"):
             approvals.set_active_tab(entry)  # its Blocked and Allowed now follow the active tab
         path = entry.get("path")
+        if entry.get("host"):  # a folder of another host: the Board shows it there, this machine's folders are not it
+            self.show_host_project(entry["host"], path)
+            self.save_tabs()
+            return
         folder = backend.is_folder(path) if path else False
         if folder:
             self.show_tab_project(path)
@@ -13275,6 +13376,19 @@ class MainWindow(QMainWindow):
             background(os.path.isdir, path, timeout=STATE_WAIT,
                        done=lambda found, error: found and error is None and self.tab_folder_found(key, path))
         self.save_tabs()
+
+    def show_host_project(self, host, folder):
+        """The tab of HOST's project FOLDER was chosen: the Board shows it (the host chosen there, the folder opened)
+        unless it shows it already."""
+        board = self.board
+        self.setWindowTitle(" — ".join([printable(folder.rstrip("/").rsplit("/", 1)[-1] or folder),
+                                        printable(host), f"sandbox-ai {self.sai.version()}"]))
+        if board.remote_project == (host, folder) and board.host() == host:
+            return
+        if board.host() != host and not board.host_choice.choose(host):
+            warn(self, tr("Project"), tr("{host} is not among the hosts the Board starts on.", host=printable(host)))
+            return
+        board.open_remote_project(folder)
 
     def tab_folder_found(self, key, path):
         current = self.tabs.entry(self.tabs.currentIndex())
@@ -13296,6 +13410,10 @@ class MainWindow(QMainWindow):
         if entry is None:
             return False
         path = entry.get("path")
+        if entry.get("host"):  # a host's folder: no board of this machine is kept or dropped for it
+            self.tabs.removeTab(index)
+            self.save_tabs()
+            return True
 
         def last_of_its_project():
             return bool(path) and not [i for i in range(self.tabs.count()) if i != index
@@ -13336,7 +13454,8 @@ class MainWindow(QMainWindow):
             return
         entries = [self.tabs.entry(i) for i in range(self.tabs.count())]
         current = self.tabs.entry(self.tabs.currentIndex())
-        self.state.set("tabs", [{k: e[k] for k in ("kind", "path", "name", "id") if e.get(k)} for e in entries])
+        self.state.set("tabs", [{k: e[k] for k in ("kind", "path", "name", "id", "host") if e.get(k)}
+                                for e in entries])
         self.state.set("tab_current", current["key"] if current else None)
 
     def restore_tabs(self):
@@ -14100,7 +14219,23 @@ class MainWindow(QMainWindow):
         """Refresh the app's heartbeat while it runs: the questions wait on its Approvals page (and it notifies of
         them when its settings say so), so no launcher shows a notification of its own meanwhile - not for a
         question, nor a safeguard or a limit (approvals.desktop_notification), only a canary's alarm."""
-        self.heartbeat_on = self.sai.watcher_heartbeat(True)
+        self.heartbeat_written(self.sai.watcher_heartbeat(True))
+
+    def beat(self):
+        """The heartbeat timer's way: the file is written in a thread (a state folder on a disk that hangs must not hang
+        the window), one write at a time; watcher_heartbeat is the same on the calling thread."""
+        if getattr(self, "beating", False):
+            return
+        self.beating = True
+
+        def done(result, error):
+            self.beating = False
+            if self.heartbeat_timer.isActive():  # (not once the app is quitting: shutdown took the heartbeat away)
+                self.heartbeat_written(result is True and error is None)
+        background(self.sai.watcher_heartbeat, True, owner=self, timeout=30, what="the app's heartbeat", done=done)
+
+    def heartbeat_written(self, written):
+        self.heartbeat_on = written
         if not self.heartbeat_on and not getattr(self, "heartbeat_warned", False):
             # Said once: then every question comes twice - the app's notification and the launcher's own.
             self.heartbeat_warned = True
@@ -14318,6 +14453,8 @@ class MainWindow(QMainWindow):
         if not self.sai.has_update_mode():
             self.check_updates()
             return
+        if self.update_clock() < getattr(self, "update_known_until", 0):
+            return  # (the last read said no check is due before then: no Python start every hour to hear it again)
         background(self.sai.update_status, owner=self, timeout=90, what="update mode --json",
                    done=lambda data, error: self.update_mode_read(data, error))
 
@@ -14335,6 +14472,8 @@ class MainWindow(QMainWindow):
         last = data.get("last_check")
         if not isinstance(last, (int, float)) or not 0 <= self.update_clock() - last < 86400:
             self.check_updates()
+        else:
+            self.update_known_until = last + 86400  # (not due before: start_update_check does not ask until then)
 
     def check_updates(self):
         """A check the human asked for (Help > Check for updates, the System page's button): it answers in the
@@ -14423,6 +14562,8 @@ class MainWindow(QMainWindow):
     def start_outdated_check(self):
         if self.outdated_running or not getattr(self.sai, "has_outdated", lambda: False)():
             return
+        if self.update_clock() < getattr(self, "outdated_known_until", 0):
+            return  # (catalogs read lately and no mode auto to take an update in its window: nothing a run would do)
         self.outdated_running = True
         background(lambda: self.sai.outdated(check=True), owner=self, timeout=960, what="outdated --check",
                    done=lambda data, error: self.outdated_checked(data, error))
@@ -14435,6 +14576,9 @@ class MainWindow(QMainWindow):
             applog.log("INFO", "outdated", f"not checked: {printable_text(str(error))[:300]}")
             return
         self.outdated_found(data)
+        read = data.get("read")
+        self.outdated_known_until = read + OUTDATED_READ_EVERY if isinstance(read, (int, float)) and \
+            "auto" not in data["modes"].values() and not data["waiting"] else 0
         if data["told"]:
             self.notify(tr("New updates: {count}", count=len(data["told"])),
                         "; ".join(f"{item['name']}: {item['what']}" for item in data["told"][:6]), level="info",

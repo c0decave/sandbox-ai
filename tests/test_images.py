@@ -1080,3 +1080,27 @@ def test_the_android_emulator_helper():
     assert subprocess.run(["sh", "-n", str(ANDROID_DEV / "install.sh")]).returncode == 0
     usage = subprocess.run(["sh", str(ANDROID_DEV / "android-emulator")], capture_output=True, text=True)
     assert usage.returncode == 2 and "usage: android-emulator start|stop|status" in usage.stderr
+
+
+@pytest.mark.skipif(shutil.which("sha1sum") is None or shutil.which("sha256sum") is None,
+                    reason="needs coreutils' sha1sum and sha256sum")
+def test_install_sh_says_before_a_download_that_the_space_is_too_small(tmp_path):
+    """User report 2026-12-03: the emulator's image build fetched 2 GiB and then failed in unzip ("write error (disk
+    full?)") after 145 s. install.sh looks at the free space where it unpacks before each download: an archive whose
+    download and files (about 4 times its size) do not fit stops the build at once, saying what is needed and where."""
+    if os.uname().machine not in ("x86_64", "amd64"):
+        pytest.skip("install.sh refuses other machines")
+    downloads = tmp_path / "downloads"
+    downloads.mkdir()
+    shim = fake_sdk_tools(tmp_path, downloads)
+    (shim / "df").write_text("#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted on'\n"
+                             "echo '/dev/x 1000 999 1000 99% /'\n")
+    (shim / "df").chmod(0o755)
+    opt = tmp_path / "opt"
+    rows = [("system-images;android-37.0;google_apis;x86_64", "8", opt / "android-sdk/system-images/x", 2143899425,
+             "a" * 40, "-", "https://dl.google.com/android/repository/sys-img/google_apis/x86_64-37.0_r08.zip")]
+    done = run_install(tmp_path, rows, shim)
+    assert done.returncode == 1
+    assert "not enough space" in done.stderr and "x86_64-37.0_r08.zip" in done.stderr
+    assert "8240 MiB" in done.stderr and "free" in done.stderr and "podman system df" in done.stderr
+    assert "fetching" not in done.stdout, "nothing fetched"

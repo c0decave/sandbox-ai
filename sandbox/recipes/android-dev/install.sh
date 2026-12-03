@@ -35,6 +35,14 @@ while read -r package version dest size sha1 sha256 url rest; do
     [ "$sha1" != "-" ] || [ "$sha256" != "-" ] || fail "$url has no checksum in $lock"
     [ ! -e "$dest" ] || fail "$dest exists already"
     archive="$work/download.zip"
+    # Its download and its files (about 4 times the archive) where it is unpacked, looked at before it is fetched:
+    # a full disk said at once, not as unzip's "write error" after the download.
+    case "$size" in *[!0-9]*|'') fail "malformed size $size in $lock" ;; esac
+    needed=$((size / 1048576 * 4 + 64))
+    free=$(df -Pk "$work" 2>/dev/null | awk 'NR == 2 {print int($4 / 1024)}')
+    if [ -n "$free" ] && [ "$free" -lt "$needed" ]; then
+        fail "not enough space for $url: about $needed MiB are needed (the download and its files), $free MiB are free where the image is built (Podman's storage on the host: podman system df; podman image prune or podman system prune free space there)"
+    fi
     say "fetching $url ($size bytes)"
     curl --fail --location --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 --silent --show-error \
         --output "$archive" "$url" </dev/null || fail "$url: the download failed"

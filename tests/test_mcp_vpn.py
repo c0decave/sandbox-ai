@@ -312,11 +312,13 @@ def test_every_way_up_every_server_every_vpn(kind, source, vpn_kind, path, monke
         connection = bridge[bridge.index("--") + 1:]
         # Each connection under the watch (mcp.py --internal-watch DIR INSTANCE TMP MEMORY PIDS --), outside the
         # guard: what ends its processes is recorded, its network is the plan's alone.
-        assert connection[2:5] == [str(SANDBOX / "mcp.py"), "--internal-watch", str(m.state_dir(instance))], connection
-        assert connection[5] == instance and connection[9] == "--", connection
-        connection = connection[10:]
+        assert connection[2:6] == [str(SANDBOX / "runcached.py"), str(SANDBOX / "mcp.py"), "--internal-watch",
+                                   str(m.state_dir(instance))], connection  # (from its cached bytecode)
+        assert connection[6] == instance and connection[10] == "--", connection
+        connection = connection[11:]
         if want["vpn"] is None:
-            assert cmd[2:4] == [str(SANDBOX / "runtime.py"), "--internal-mcp-serve"], "no VPN wrapper"
+            assert cmd[2:5] == [str(SANDBOX / "runcached.py"), str(SANDBOX / "runtime.py"), "--internal-mcp-serve"], \
+                "no VPN wrapper"
             if kind != "image-none":
                 # With network: the egress guard loads its rules into the container's namespace before it runs.
                 assert connection[:4] == [sys.executable, "-I", str(SANDBOX / "mcp_egress.py"),

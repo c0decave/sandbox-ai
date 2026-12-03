@@ -282,7 +282,7 @@ import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const CONFIG = "/etc/pi/sandbox-ai.json";
-const HOOK = ["/usr/bin/python3", "-I", "/sandbox/runtime.py", "--internal-hook", "pi"];
+const HOOK = ["/usr/bin/python3", "-I", "/sandbox/agent_helpers.py", "--internal-hook", "pi"];
 
 // One call of the hook client: {code, reason}. A refusal, or anything that goes wrong on the way, is not 0.
 function hook(event, message) {

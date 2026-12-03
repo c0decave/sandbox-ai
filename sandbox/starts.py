@@ -188,7 +188,7 @@ def valid_name(name):
 def check_name(name, option="name"):
     if not valid_name(name):
         raise ValueError(f"{option}: 1-40 characters from letters, digits, '_', '.', '-', starting with a letter or "
-                         f"digit: {launcher().printable(str(name))!r}")
+                         f"digit: {launcher_printable(str(name))!r}")
     if name.startswith("mcp-"):
         raise ValueError(f"{option}: names starting with mcp- belong to the MCP server sandboxes")
 
@@ -254,10 +254,10 @@ def check_free(name, found=None, own=None):
         if entry is own or (own is not None and entry.get("id") == own.get("id")):
             continue
         if name in (entry.get("name"), entry.get("id"), entry.get("run")):
-            shown = launcher().printable(name)
+            shown = launcher_printable(name)
             if entry["state"] == "stopped":
                 # Its id or run id (renamed since: `list` shows another name): named as `list` shows it.
-                listed = launcher().printable(str(entry.get("name") or name))
+                listed = launcher_printable(str(entry.get("name") or name))
                 which = "a kept start (stopped" if listed == shown else \
                     f"the kept start {listed} (stopped; {shown} is its run id" if name == entry.get("run") else \
                     f"the kept start {listed} (stopped; {shown} is its id, the name it was started with"
@@ -273,7 +273,7 @@ def history_dir():
 
 def history_path(name):
     if not valid_name(name):
-        raise ValueError(f"no history for {launcher().printable(str(name))!r}: not a name")
+        raise ValueError(f"no history for {launcher_printable(str(name))!r}: not a name")
     return history_dir() / f"{name}.jsonl"
 
 
@@ -376,7 +376,8 @@ def run_event(control_dir, event, status=None, cause=None):
 def write_exit(key, run, status, cause=None):
     """exit.json in the directory of the start KEY: which run ended when, with which status (the start's last use
     and what sandbox-ai list shows of it) and - CAUSE, its launcher's word (endcause.at_end) - by what
-    ("ended_by", "evidence")."""
+    ("ended_by", "evidence"; "last_commands": the agent's newest shell commands when a signal from the sandbox ended
+    it)."""
     try:
         directory = module("sessions").session_dir(key)
     except ValueError:
@@ -392,7 +393,12 @@ def write_exit(key, run, status, cause=None):
             json.dump({"run": run, "status": status, "ended": now(),
                        **({"ended_by": str(cause.get("ended_by"))[:40],
                            "evidence": str(cause.get("evidence") or "")[:600]}
-                          if isinstance(cause, dict) and cause.get("ended_by") else {})}, stream)
+                          if isinstance(cause, dict) and cause.get("ended_by") else {}),
+                       **({"last_commands": [{"at": str(entry.get("at") or "")[:40],
+                                              "command": str(entry.get("command") or "")[:300]}
+                                             for entry in cause["last_commands"][:10] if isinstance(entry, dict)]}
+                          if isinstance(cause, dict) and isinstance(cause.get("last_commands"), list) else {})},
+                      stream)
         os.replace(temporary, directory / "exit.json")
     except BaseException:
         with contextlib.suppress(OSError):
@@ -604,7 +610,7 @@ def mode_started_of(record_):
     if not isinstance(mode, dict):
         return None
     started = text(mode.get("started")) or text(mode.get("name"))
-    return started if started in launcher().MODES.NAMES else None
+    return started if started in modes_module().NAMES else None
 
 
 def mode_pending_of(record_):
@@ -1152,7 +1158,7 @@ def show_folders(found, out=print, as_json=False):
     if not found:
         out("No folders: nothing runs or is kept here.")
         return
-    printable = launcher().printable
+    printable = launcher_printable
     rows = [("NAME", "KIND", "FOLDER")] + [(printable(entry["name"]), entry["kind"], printable(entry["path"]))
                                            for entry in found]
     widths = [max(len(row[index]) for row in rows) for index in range(2)]
@@ -1209,12 +1215,14 @@ def parents(found):
 def find(name, found=None):
     """The entry NAME stands for: a start's name, else its id or the id of its run."""
     found = entries(True) if found is None else found
-    shown = launcher().printable(str(name))
+    # (sessions.printable is the launcher's printable, without loading the launcher - 40 ms - for a lookup)
+    printable = module("sessions").printable
+    shown = printable(str(name))
     for key in ("name", "id", "run"):
         matches = [entry for entry in found if entry.get(key) == name]
         if len(matches) > 1:
             raise ValueError(f"several starts are named {shown}; name one by its run id: "
-                             + ", ".join(launcher().printable(str(e.get("run") or e["id"])) for e in matches))
+                             + ", ".join(printable(str(e.get("run") or e["id"])) for e in matches))
         if matches:
             return matches[0]
     raise ValueError(f"nothing named {shown} runs or is kept (see: sandbox-ai list)")
@@ -1244,7 +1252,7 @@ def rename(old, new=None, out=print):
     entry = find(old, found)
     if new is None:
         new = module("codenames").free_codename(names_taken(found))
-    printable = launcher().printable
+    printable = launcher_printable
     if entry["kind"] == "mcp":
         raise ValueError("MCP servers keep the name of their definition")
     if entry["state"] == "damaged":
@@ -1276,7 +1284,7 @@ def act(command, name, out=print, wait=None, yes=False, review=False, as_json=Fa
     start, OPTIONS (launcher options) and DROPPED (--drop-option) change its saved options; RESTART: a running one is
     stopped first. LAST_CONFIG (resume --last-config): it starts with the project file as its last start read it."""
     changing = bool(workspaces or mounts or mcp or restart or options or dropped)
-    printable = launcher().printable
+    printable = launcher_printable
     try:
         entry = find(name)
     except ValueError as exc:
@@ -1329,7 +1337,7 @@ def act(command, name, out=print, wait=None, yes=False, review=False, as_json=Fa
                 sessions.stop(key, by=f"sandbox-ai resume {entry['name']} --restart ({why})")
                 try:
                     return sessions.resume(key, list(workspaces), list(mounts), list(mcp), list(options),
-                                           list(dropped), again, **once)
+                                           list(dropped), again, checked=True, **once)
                 except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
                     LOG.warning("starts", f"resume {entry['name']} --restart: stopped, and its new start failed", exc)
                     raise sessions.restart_failed(key, why, exc) from None
@@ -1370,7 +1378,7 @@ def shell(name, command=(), tty=None, out=print):
     """`sandbox-ai shell NAME [-- COMMAND ...]`: a shell of the human (or COMMAND) in the running start NAME, under the
     agent's own rules (sessions.shell); its exit status. Only a start in tmux has the relay it goes through: the
     same starts as attach."""
-    printable = launcher().printable
+    printable = launcher_printable
     try:
         entry = find(name)
     except ValueError:
@@ -1412,7 +1420,7 @@ def stop_all(out=print, wait=None, yes=False, ask=None, inside=None, keep=None):
     them share - stopped one after another, each as `stop NAME` stops it (the same cleanup). Asked first with the list
     unless YES (no terminal to ask on: refused without --yes); refused inside a sandbox (INSIDE: liveness's
     inside_sandbox; it would see none of the host's and must not end them). 0 when every one ended, else 1."""
-    printable = launcher().printable
+    printable = launcher_printable
     if module("liveness").inside_sandbox() if inside is None else inside:
         raise ValueError("--all is refused inside a sandbox: run it on the host, where the starts run")
     targets = [entry for entry in entries() if entry.get("kind") != "mcp" and entry.get("state") in STOP_ALL_STATES]
@@ -1468,7 +1476,7 @@ def stray_pod(name):
 
 def stop_stray_pod(pod, wait, out=print):
     """End the running pod POD that no start knows, as asked by its name: stop it, then remove it."""
-    printable = launcher().printable
+    printable = launcher_printable
     print(f"sandbox-ai: warning: no start knows {printable(pod)} (its launcher is gone); stopping and removing the "
           "Podman pod as you asked", file=sys.stderr)
     stopped, said = module("liveness").stop_pod(pod, None, wait)
@@ -1481,7 +1489,7 @@ def stop_stray_pod(pod, wait, out=print):
 def stop_orphaned_run(entry, wait, out=print):
     """End the run ENTRY (no kept start) whose launcher is gone while its Podman pod runs on: stop and remove the pod,
     then record the end and remove the run's directory (net.running does, now that it has ended)."""
-    shown = launcher().printable(entry["name"])
+    shown = launcher_printable(entry["name"])
     orphans = {}
     module("net").running(orphans)
     record_ = orphans.get(entry["run"])
@@ -1494,7 +1502,7 @@ def stop_orphaned_run(entry, wait, out=print):
     out(f"{shown}: its launcher is gone; stopping its pod {pod} (up to {wait:g} s)")
     stopped, said = liveness.stop_pod(pod, url, wait)
     if not stopped:
-        raise ValueError(f"{shown}: its pod {pod} could not be stopped ({launcher().printable(said) or 'it still runs'});"
+        raise ValueError(f"{shown}: its pod {pod} could not be stopped ({launcher_printable(said) or 'it still runs'});"
                          f" try: podman pod stop {pod} && podman pod rm {pod}")
     module("net").running()  # ended now: its end is recorded and its directory goes (net.forget_ended)
     out(f"{shown}: stopped")
@@ -1504,7 +1512,7 @@ def stop_orphaned_run(entry, wait, out=print):
 def pause_run(entry, record_, freeze):
     """Freeze (FREEZE) or thaw a run that has no start directory: its pod with Podman, the processes below its
     launcher with bwrap (the launcher stays: it may hold a terminal). The launcher is checked first."""
-    shown = launcher().printable(entry["name"])
+    shown = launcher_printable(entry["name"])
     pid, _ = module("net").launcher_process(record_)
     marker = Path(record_["directory"]) / "paused"
     if freeze == marker.exists():
@@ -1900,6 +1908,12 @@ def expiry_notice(when=None):
             f"defaults){': ' + shown if shown else ''}. To keep them: resume them, or switch it off with: {EXPIRY_OFF}")
 
 
+def modes_module():
+    """modes.py: the launcher's once that is loaded, else one of its own (loaded by path: a table and small checks) -
+    a listing of runs that record their mode loads no launcher for its names."""
+    return _modules["agent_sandbox"].MODES if "agent_sandbox" in _modules else module("modes")
+
+
 def launcher_printable(value):
     """Text as the launcher prints it, without loading the launcher for it (sessions.printable)."""
     return module("sessions").printable(value)
@@ -2039,7 +2053,7 @@ def image_plan(level, groups=None):
 def show_image_plan(plan, verb, out=print, colour=None):
     """Podman images gc --images=LEVEL removes (or would), as a table with the total."""
     statedirs, t = module("statedirs"), module("textout")
-    size, printable = statedirs.human, launcher().printable
+    size, printable = statedirs.human, launcher_printable
     out(f"{verb} {len(plan)} Podman image(s) ({size(sum(image['bytes'] for image in plan))}):")
     t.grid(["SIZE", "IMAGE", "WHAT"], [[size(image["bytes"]), printable(", ".join(image["names"]) or image["id"]),
                                         statedirs.IMAGE_GROUPS[image["group"]][0]] for image in plan[:50]],
@@ -2059,7 +2073,7 @@ def chosen_homes(found, names=()):
     for name in names:
         matches = [entry for entry in found if name in (entry.get("name"), entry.get("id"))]
         if not matches:
-            raise ValueError(f"--home {launcher().printable(str(name))}: no stopped start keeps a HOME of that name "
+            raise ValueError(f"--home {launcher_printable(str(name))}: no stopped start keeps a HOME of that name "
                              "here (see: sandbox-ai list)")
         chosen += [entry for entry in matches if entry not in chosen]
     return chosen
@@ -2109,7 +2123,7 @@ def pack_candidates(found, days=None, names=()):
     for entry in chosen_homes(found, names):
         if not stopped_kept(entry):
             if names:
-                raise ValueError(f"{launcher().printable(entry['name'])} is {entry.get('state')}"
+                raise ValueError(f"{launcher_printable(entry['name'])} is {entry.get('state')}"
                                  + ("" if entry.get("keep") else " and keeps no HOME") + ": only the HOME of a "
                                  "stopped kept start is packed")
             continue
@@ -2131,7 +2145,7 @@ def pack_homes(found, out=print):
     packs = sessions.homepack()
     result = {"packed": [], "skipped": []}
     for entry in found:
-        shown = launcher().printable(entry["name"])
+        shown = launcher_printable(entry["name"])
         try:
             with sessions.session_lock(entry["id"]):
                 data = sessions.load(entry["id"])
@@ -2491,7 +2505,7 @@ def show_check(result, out=print, as_json=False, colour=None):
         return
     t, statedirs = module("textout"), module("statedirs")
     colour = t.colour_enabled() if colour is None else colour
-    size, printable = statedirs.human, launcher().printable
+    size, printable = statedirs.human, launcher_printable
     if result.get("name"):
         detail = result["detail"]["starts"][0]
         t.section(f"Storage of {printable(detail['name'])}: {size(detail['bytes'])}", out, colour,
@@ -2560,7 +2574,7 @@ def confirm(question, yes=False, ask=None):
 def show_home_items(items, verb, out=print, colour=None):
     """KINDS removed (or that would go) of the HOMEs as a table, the biggest first, with the total."""
     t, size = module("textout"), module("statedirs").human
-    printable = launcher().printable
+    printable = launcher_printable
     titles = {"build": "build output", "toolchains": "toolchain", "transcripts": "transcripts"}
     rows = [[size(item["bytes"]), printable(item["name"]), titles.get(item["kind"], item["kind"]),
              printable(item["path"]) + (f" ({item['files']} file(s))" if item.get("files") else "")
@@ -2610,7 +2624,10 @@ def leftover_lends(result, dry_run):
         pod = liveness.pod_of({"run": run})
         return pod is not None and liveness.pod_live(pod) is not False
     try:
-        result["lends"] = launcher().load_vpn_module().lend_leftovers(
+        # (the launcher's vpn.py when the launcher is loaded, else a vpn.py that asks for none: the folders of the
+        # lent tunnels are looked at and removed without it)
+        vpn = launcher().load_vpn_module() if "agent_sandbox" in _modules else module("vpn")
+        result["lends"] = vpn.lend_leftovers(
             alive, ["podman"] if sys.platform == "darwin" else None, remove=not dry_run)
     except (OSError, ValueError) as exc:
         LOG.warning("starts", "gc: the lent VPN tunnels' leftovers were not looked at", exc)
@@ -2648,7 +2665,7 @@ def show_gc(result, out=print, as_json=False):
     if as_json:
         out(json.dumps(result, indent=2))
         return
-    printable = launcher().printable
+    printable = launcher_printable
     verb = "would remove" if result["dry_run"] else "removed"
     for name in result["leftovers"]:
         out(f"{verb} the leftovers of {printable(name)} (ended; its HOME was not kept)")
@@ -2985,12 +3002,12 @@ def usage_summary(result):
 
 def home_entry(name, found):
     """The start NAME (a name or id) of FOUND (start_entries) whose HOME is kept, as (id, entry)."""
-    shown = launcher().printable(str(name))
+    shown = launcher_printable(str(name))
     for key in ("name", "id"):
         matches = [(ident, entry) for ident, entry in found.items() if entry.get(key) == name]
         if len(matches) > 1:
             raise ValueError(f"several starts are named {shown}; name one by its id: "
-                             + ", ".join(launcher().printable(ident) for ident, _ in matches))
+                             + ", ".join(launcher_printable(ident) for ident, _ in matches))
         if matches:
             return matches[0]
     raise ValueError(f"no start named {shown} keeps a HOME here (see: sandbox-ai list)")
@@ -3037,7 +3054,7 @@ def show_usage_detail(result, out=print, as_json=False, colour=None):
         return
     statedirs, t = module("statedirs"), module("textout")
     colour = t.colour_enabled() if colour is None else colour
-    size, printable = statedirs.human, launcher().printable
+    size, printable = statedirs.human, launcher_printable
     titles, scan = statedirs.HOME_KINDS, result["scan"]
 
     def big(value):
@@ -3111,7 +3128,7 @@ def show_usage(result, out=print, as_json=False, colour=None):
         return
     statedirs, t = module("statedirs"), module("textout")
     colour = t.colour_enabled() if colour is None else colour
-    size, printable = statedirs.human, launcher().printable
+    size, printable = statedirs.human, launcher_printable
     parts, scan = result["parts"], result["scan"]
     summary = result.get("summary") or usage_summary(result)
 
@@ -3472,7 +3489,7 @@ def show(found, out=print, as_json=False, colour=None, flat=False, marks=None, t
 
 def event_details(entry):
     """What a history entry says besides its event and run, as one line."""
-    printable = launcher().printable
+    printable = launcher_printable
     event = entry.get("event")
     if event == "exit":
         return f"status {entry['status']}" if isinstance(entry.get("status"), int) else "status unknown"
@@ -3507,12 +3524,94 @@ def show_history(name, out=print, as_json=False, colour=None):
         out(json.dumps(found, indent=2))
         return 0
     t = module("textout")
-    printable = launcher().printable
+    printable = launcher_printable
     t.table(["TIME (UTC)", "EVENT", "RUN", "DETAILS"],
             [[shown_time(e.get("time")), printable(str(e.get("event"))), printable(str(e.get("run") or "-")),
               event_details(e)] for e in found], out, indent=0, colour=colour,
             empty=f"no history of {printable(str(name))}")
     return 0
+
+
+# -- list --json --watch: a long poll for the starts --
+#
+# The app asked every host `list --json` every 10 s over SSH (a Python start there each time). `list --json --watch`
+# instead waits ON the host: it looks at the mtimes of the sessions' and the runs' files (a few stat calls, four times a
+# second) and lists again only when one changed - or every LIST_WATCH_FULL seconds whatever they say (a launcher that
+# died, a terminal that ended, a clock) - and answers when the listing differs from what the caller's STAMP describes,
+# or after at most the timeout. The listing is the one `list --json` prints (the same code).
+LIST_WATCH_TICK = 0.25  # seconds between two looks at the files' stamps
+LIST_WATCH_FULL = 5.0  # seconds after which the listing is made again whatever the files say
+LIST_WATCH_QUIET_NS = 50_000_000  # a file changed less than this long before a look may change again within the tick
+
+
+def list_watch_signal(now_ns=None):
+    """What the files the listing reads look like now (their dev, inode, size and mtime), or None while one changed
+    less than LIST_WATCH_QUIET_NS ago (look again): the sessions folder and each session's session.json and exit.json,
+    each runs folder and each run's folder and run.json."""
+    now_ns = time.time_ns() if now_ns is None else now_ns
+    seen = []
+
+    def look(path):
+        try:
+            info = os.stat(path)
+        except OSError:
+            seen.append((str(path), None))
+            return True
+        seen.append((str(path), info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns))
+        return now_ns - info.st_mtime_ns >= LIST_WATCH_QUIET_NS
+
+    quiet = True
+    groups = []
+    with contextlib.suppress(Exception):
+        groups.append((module("sessions").root(), ("session.json", "exit.json")))
+    with contextlib.suppress(Exception):
+        groups += [(directory, ("run.json",)) for directory in module("net").run_dirs()]
+    for folder, names in groups:
+        quiet = look(folder) and quiet
+        try:
+            children = sorted(os.listdir(folder))
+        except OSError:
+            continue
+        for child in children:
+            quiet = look(Path(folder) / child) and quiet
+            for name in names:
+                quiet = look(Path(folder) / child / name) and quiet
+    return tuple(seen) if quiet else None
+
+
+def list_stamp(found):
+    """A short word for FOUND (entries): the same starts in the same states give the same stamp."""
+    import hashlib
+    return hashlib.sha1(json.dumps(found, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def watched_entries(since=None, timeout=None, include_all=False, listing=None, sleep=time.sleep, clock=time.monotonic):
+    """(found, stamp): the listing `list --json` prints (LISTING(), default: entries with the storage sizes) as soon as
+    it differs from what SINCE (a stamp this returned before) describes - at once without a SINCE or with an old one -
+    else after TIMEOUT seconds (approvals.watch_timeout: at most 25) with the same stamp."""
+    approvals = module("approvals")
+    deadline = clock() + approvals.watch_timeout(approvals.WATCH_MAX if timeout is None else timeout)
+    listing = listing or (lambda: with_storage(entries(include_all)))
+    seen = list_watch_signal()
+    found = listing()
+    stamp = list_stamp(found)
+    if since != stamp:
+        return found, stamp
+    listed_at = clock()
+    while True:
+        left = deadline - clock()
+        if left <= 0:
+            return listing(), stamp
+        sleep(min(LIST_WATCH_TICK, left))
+        now = clock()
+        look = list_watch_signal()
+        if look is not None and look == seen and now - listed_at < LIST_WATCH_FULL:
+            continue
+        seen, listed_at = look, now
+        found = listing()
+        new = list_stamp(found)
+        if new != stamp:
+            return found, new
 
 
 LIST_COMMANDS = ("list", "ps")  # ps: another name for list, with its own parser (its usage and help name it)
@@ -3560,6 +3659,14 @@ def parser():
                                   "each kept start's (what the desktop app's Files page offers)")
         listing.add_argument("-j", "--json", action="store_true",
                              help="as JSON, for scripts and the desktop app (never coloured)")
+        listing.add_argument("-w", "--watch", action="store_true",
+                             help="with --json: wait until the starts change, then list them (a long poll): "
+                                  "{\"stamp\": ..., \"entries\": [the same list]}; --since and --timeout")
+        listing.add_argument("--since", metavar="STAMP",
+                             help="with --watch: the stamp of the last listing: wait while it still holds (without: "
+                                  "answers at once)")
+        listing.add_argument("--timeout", type=float, default=None, metavar="SECONDS",
+                             help="with --watch: wait at most this long (default and most: 25)")
         listing.add_argument("-f", "--flat", action="store_true",
                              help="one row per start and MCP server in start order, nothing grouped below a start")
         listing.add_argument("--color", dest="color", choices=["auto", "always", "never"], default="auto",
@@ -3779,7 +3886,7 @@ def pack_command(args, out=print, ask=None):
         raise ValueError(f"{'--unpack' if args.unpack else '--pack'} does only that: it goes without "
                          + ", ".join(others))
     statedirs, sessions = module("statedirs"), module("sessions")
-    size, printable = statedirs.human, launcher().printable
+    size, printable = statedirs.human, launcher_printable
     if args.unpack:
         if args.older_than is not None or args.home or args.dry_run or args.yes:
             raise ValueError("--unpack NAME goes without --older-than, --home, --dry-run and --yes")
@@ -3846,7 +3953,7 @@ def main(argv, out=print, ask=None, err=None):
         if args.command == "rename":
             if args.codename and args.new is not None:  # the name given wins; said, not refused
                 print(f"sandbox-ai rename: NEW given, so --codename is not used: the name is "
-                      f"{launcher().printable(args.new)}", file=sys.stderr)
+                      f"{launcher_printable(args.new)}", file=sys.stderr)
             return rename(args.old, args.new, out)
         if args.command == "gc":
             if args.older_than is not None and args.older_than < 0:
@@ -3941,7 +4048,7 @@ def main(argv, out=print, ask=None, err=None):
                         "before):")
                     module("textout").grid(
                         ["START", "STATE", "FILES", "SIZE", "FREES"],
-                        [[launcher().printable(item["name"]), item.get("state") or "?", str(item["files"]),
+                        [[launcher_printable(item["name"]), item.get("state") or "?", str(item["files"]),
                           size(item["bytes"]), "about " + size(item["saved"])] for item in planned],
                         right={2, 3, 4}, out=out)
                     if not confirm("Compact these (each is read back and compared before the original goes)?",
@@ -4010,6 +4117,12 @@ def main(argv, out=print, ask=None, err=None):
                 for entry in entries(include_all)])
         if args.history:
             return show_history(args.history, out, args.json, colour)
+        if args.watch or args.since is not None or args.timeout is not None:
+            if not (args.watch and args.json):
+                raise ValueError("--since and --timeout belong to --watch, which goes with --json")
+            found, stamp = watched_entries(args.since, args.timeout, args.all)
+            out(json.dumps({"stamp": stamp, "entries": found}, indent=2))
+            return 0
         found = entries(args.all)
         if args.json:
             found = with_storage(found)

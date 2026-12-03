@@ -397,3 +397,52 @@ def test_the_check_costs_a_read_nothing_and_a_large_issue_little(world):
         return best
     without, with_ = timed(False), timed(True)
     assert with_ < without * 1.5 + 0.05, (with_, without)
+
+
+def test_a_large_binary_release_asset_passes_as_binary_a_large_text_is_refused(world, monkeypatch):
+    """Live 0.2.55: an AppImage (> 32 MiB) uploaded to uploads.github.com was refused as "cannot be checked (its body
+    is larger than 32 MiB)", while a smaller binary passes recorded as not text. A body whose start is binary is not
+    text at any size: it passes as the smaller one does; a large text (or one the proxy would have to unpack) is still
+    refused."""
+    monkeypatch.setattr(rt, "PACKAGE_UPLOAD_LIMIT", 64 << 10)
+    world.start(asker=Asker())
+    asset = b"\x7fELF\x02\x01\x01\x00" + bytes(range(256)) * 1024  # 256 KiB, NULs in its start
+    path = "/repos/a/b/releases/1/assets?name=tool.AppImage"
+    answer = world.send("uploads.github.com", path, asset, headers=("Content-Type: application/octet-stream",))
+    assert answer.startswith(b"HTTP/1.1 200"), answer[:300]
+    privacy = world.last()["privacy"]
+    assert privacy["decision"] == "allow" and privacy["binary"] is True
+    assert privacy["unchecked"].startswith("its body is not text")
+    text = (CODENAME + "\n").encode() * ((200 << 10) // len(CODENAME))
+    assert "cannot be checked (its body is larger than 0 MiB)" in refused(world.send(
+        "uploads.github.com", path, text, headers=("Content-Type: application/octet-stream",)))
+    assert "cannot be checked" in refused(world.send(
+        "uploads.github.com", path, asset, headers=("Content-Type: application/octet-stream", "Content-Encoding: gzip")))
+
+
+def test_a_large_crate_is_no_binary_its_metadata_is_what_is_checked(world, monkeypatch):
+    """review 2026-12-03 r1: a cargo publish starts with a length (NULs): as "binary from its start" a crate above the
+    package limit passed unread, while a smaller one has its metadata (description, readme) checked. A crate is never
+    taken for a binary body: above the limit it is refused as it was."""
+    monkeypatch.setattr(rt, "PACKAGE_UPLOAD_LIMIT", 64 << 10)
+    world.start()
+    meta = json.dumps({"name": "toolkit", "vers": "1.0.0", "description": f"from {CODENAME}"}).encode()
+    crate = len(meta).to_bytes(4, "little") + meta + (200 << 10).to_bytes(4, "little") + bytes(200 << 10)
+    message = refused(world.send("crates.io", "/api/v1/crates/new", crate, method="PUT",
+                                 headers=("Content-Type: application/octet-stream",)))
+    assert "cannot be checked (its body is larger than 0 MiB)" in message
+    assert world.seen == []
+
+
+def test_a_body_is_binary_only_when_what_is_read_of_it_is(world, monkeypatch):
+    """review 2026-12-03 r1: a junk start (the first bytes not UTF-8, no NUL) followed by a large text passed as
+    "binary" at any size, while the same body below the limit is read as a whole: the text is read then. Binary means
+    that what was read of the body is, not only its start."""
+    monkeypatch.setattr(rt, "PACKAGE_UPLOAD_LIMIT", 64 << 10)
+    monkeypatch.setattr(rt, "PUBLISH_BINARY_START", 1024)
+    world.start(asker=Asker())
+    body = b"\xff" * 1024 + (CODENAME + "\n").encode() * ((300 << 10) // len(CODENAME))
+    message = refused(world.send("uploads.github.com", "/repos/a/b/releases/1/assets?name=x", body,
+                                 headers=("Content-Type: application/octet-stream",)))
+    assert "cannot be checked" in message
+    assert world.seen == []

@@ -517,3 +517,11 @@ def test_presets_show_json_carries_its_ruleset(capsys, own_config):
     assert p.main(["show", "ruled", "--json"]) == 0
     shown = json.loads(capsys.readouterr().out)
     assert shown["ruleset"] is None and "not valid JSON" in shown["ruleset_problem"]
+
+
+def test_parse_values_names_the_option_the_human_typed():
+    assert p.parse_values(["a=1", "a=2", "b="]) == {"a": "2", "b": ""}  # the later wins
+    with pytest.raises(ValueError, match="--preset-value expects KEY=VALUE"):
+        p.parse_values(["nokey"])
+    with pytest.raises(ValueError, match="--value expects KEY=VALUE"):
+        p.parse_values(["nokey"], "--value")

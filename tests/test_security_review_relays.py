@@ -280,6 +280,7 @@ case "$1" in
   -u) exit 0 ;;
   has-session) n=$(cat "$FAKE_STATE/asked" 2>/dev/null || echo 0); echo $((n + 1)) > "$FAKE_STATE/asked"
                [ "$n" -lt "${FAKE_ASKS:-40}" ] ;;
+  wait-for) sleep 1 ;;
   attach) printf 'attached\\r\\n' ;;
 esac
 """

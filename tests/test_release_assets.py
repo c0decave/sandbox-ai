@@ -88,7 +88,7 @@ def test_install_sh_and_the_updaters_read_the_same_bundle_name():
     pattern = re.search(r'^ASSET = re\.compile\(r"(.+)"\)$', installer, re.M)[1]
     assert pattern == assets.BUNDLE.pattern
     updates = (ROOT / "sandbox/updates.py").read_text()
-    assert 'VERSION = re.compile(r"' + assets.VERSION + '")' in updates
+    assert 'VERSION = LazyRegex(r"' + assets.VERSION + '")' in updates  # (0.2.67: compiled at its first use)
 
 
 def test_the_scripts_take_the_names_from_the_one_list():

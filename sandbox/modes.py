@@ -62,7 +62,6 @@ proxy and an MCP server's own sandbox change with a restart only.
 The launcher loads this module by path (launchers run with python -I) and passes itself as L; nothing here
 reads the launcher at import time.
 """
-import argparse
 import contextlib
 import os
 import re
@@ -224,13 +223,7 @@ def resolve(cli, project, project_path, defaults, defaults_path, policy, policy_
 
 def explicit(l, argv):
     """The destinations (argparse dest) of the options ARGV (as on the command line, the agent first) gives."""
-    parser = l.build_parser()
-    for action in parser._actions:
-        action.default = argparse.SUPPRESS
-    options = list(argv)
-    if "--" in options:
-        options = options[:options.index("--")]
-    return set(vars(parser.parse_args(options)))
+    return l.explicit_destinations(argv)
 
 
 def host_cpus():
@@ -374,6 +367,8 @@ RULES = [
      "it opens ports on the host (so does a Git token for a server on this host)"),
     (STRICT, lambda a, l: ("--nameserver " + " ".join(a.nameserver)) if a.nameserver else "--dns" if a.dns
      else None, "DNS lookups leave the sandbox"),
+    (STRICT, lambda a, l: "--vpn-check warn" if getattr(a, "vpn_check", None) == "warn" else None,
+     "a failed VPN check would only be said, and traffic found past the VPN during the run would not end it"),
     (STRICT, lambda a, l: "--no-proxy" if a.no_proxy else None,
      "without the proxy, connections are neither logged nor asked about, and pushes are not checked"),
     (STRICT, lambda a, l: _given(a.no_inspect, "--no-inspect"), "TLS to these hosts passes unchecked"),
@@ -412,7 +407,10 @@ RULES = [
     (STRICT, lambda a, l: _given([m for m in a.mount if m.rsplit(":", 1)[-1] == "rw"], "--mount"),
      "the agent could write a host folder"),
     # A start's own folder for an MCP server (a memory per project): what the agent has it keep there outlives the run.
-    (("paranoid",), lambda a, l: _given([m for m in getattr(a, "mcp_mount", None) or [] if not m.endswith(":ro")],
+    # TARGET=default is the definition's folder again: it adds no host folder, so it is no widening.
+    (("paranoid",), lambda a, l: _given([m for m in getattr(a, "mcp_mount", None) or []
+                                             if not m.endswith(":ro")
+                                             and m.partition(":")[2].partition("=")[2] != "default"],
                                         "--mcp-mount"),
      "an MCP server would keep what the agent gives it in a host folder, beyond the run"),
     (("paranoid",), lambda a, l: "--dangerously-skip-permissions" if a.dangerously_skip_permissions else None,

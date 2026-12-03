@@ -65,6 +65,8 @@ TEXTS = {
     'Services beside the agent (containers)': 'Usługi obok agenta (kontenery)',
     'Additional kits': 'Dodatkowe zestawy',
     'Kit folders': 'Foldery zestawów',
+    'Leave out a kit every start gets': 'Bez zestawu, który dostaje każde uruchomienie',
+    'Decisions per kind of question': 'Decyzje dla każdego rodzaju pytania',
     'No project memory': 'Bez pamięci projektu',
     'No plugins': 'Bez wtyczek',
     'OpenCode: local configuration only': 'OpenCode: tylko lokalna konfiguracja',

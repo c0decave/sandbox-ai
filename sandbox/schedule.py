@@ -54,7 +54,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import plistlib
 import re
 import shlex
 import shutil
@@ -73,8 +72,26 @@ except ImportError:  # pragma: no cover - Python 3.9 has it
 HERE = Path(__file__).resolve().parent
 LOADING = threading.RLock()
 VERSION = 1
-NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,23}")
-RUN_ID = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{4}")
+
+def _lazy_regex():
+    """LazyRegex (lazyre.py: a pattern compiled at its first use, not at import), the one copy of this process."""
+    import sys
+    loaded = sys.modules.get("sandbox_ai_lazyre")
+    if loaded is None:
+        import importlib.util
+        import os
+        spec = importlib.util.spec_from_file_location(
+            "sandbox_ai_lazyre", os.path.join(os.path.dirname(os.path.realpath(__file__)), "lazyre.py"))
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_lazyre", loaded)
+    return loaded.LazyRegex
+
+
+LazyRegex = _lazy_regex()
+
+NAME = LazyRegex(r"[a-z0-9][a-z0-9_-]{0,23}")
+RUN_ID = LazyRegex(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{4}")
 ASK_MODES = ("off", "allow", "on")
 MISSED = ("once", "skip")
 DEFAULT_LIMIT = 3600         # seconds a run may take
@@ -734,7 +751,7 @@ def main_command():
 
 # -- git: what the agent changed --------------------------------------------------------------------------------------
 
-DANGEROUS_CONFIG = re.compile(r"(credential\..*|core\.sshcommand|core\.gitproxy|core\.askpass|url\..*\.(push)?insteadof"
+DANGEROUS_CONFIG = LazyRegex(r"(credential\..*|core\.sshcommand|core\.gitproxy|core\.askpass|url\..*\.(push)?insteadof"
                               r"|remote\..*\.(receivepack|uploadpack|vcs|proxy)|include\.path|includeif\..*"
                               r"|http\..*|ssh\..*|protocol\..*|push\..*|gpg\..*|submodule\..*)", re.IGNORECASE)
 
@@ -1669,6 +1686,7 @@ def ours(path, timer=None):
     path = Path(path)
     if path.is_symlink() or not path.is_file():
         return False
+    import plistlib  # (2 ms: only a command that looks at the timer's file)
     try:
         if path.suffix == ".plist":
             data = plistlib.loads(path.read_bytes())
@@ -1723,6 +1741,7 @@ def launchd_plist(command=None, path=None, log=None, timer=None):
     command = command or timer["command"]
     path = path if path is not None else os.environ.get("PATH", "/usr/bin:/bin")
     log = str(log or timer["log"])
+    import plistlib
     return plistlib.dumps({"Label": timer["label"], "ProgramArguments": list(command),
                            "StartInterval": timer["interval"], "RunAtLoad": True, "AbandonProcessGroup": True,
                            "ProcessType": "Background", "EnvironmentVariables": {"PATH": path},

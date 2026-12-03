@@ -353,7 +353,7 @@ def test_claude_gets_managed_settings_with_its_hooks_only(with_rules):
         (group,) = settings["hooks"][event]
         assert group["matcher"] == "*" and group["hooks"] == [{
             "type": "command", "timeout": s.HOOK_AGENT_TIMEOUT,
-            "command": f"/usr/bin/python3 -I /sandbox/runtime.py --internal-hook claude {event}"}]
+            "command": f"/usr/bin/python3 -I /sandbox/agent_helpers.py --internal-hook claude {event}"}]
     assert s.hooks_config(a)["agent"] == "claude" and s.hooks_config(a)["rules"][0]["tool"][0]["id"] == "no-curl"
     assert s.hooks_config(a)["rules"][0]["untrusted"][0]["id"] == "search"
 
@@ -365,7 +365,7 @@ def test_codex_gets_requirements_with_managed_hooks_only(with_rules):
     for event in ("PreToolUse", "PostToolUse"):
         assert requirements["hooks"][event] == [{"matcher": "*", "hooks": [{
             "type": "command", "timeout": s.HOOK_AGENT_TIMEOUT,
-            "command": f"/usr/bin/python3 -I /sandbox/runtime.py --internal-hook codex {event}"}]}]
+            "command": f"/usr/bin/python3 -I /sandbox/agent_helpers.py --internal-hook codex {event}"}]}]
 
 
 def test_the_managed_directories_are_mounted_read_only(with_rules, tmp_path):
@@ -423,7 +423,7 @@ def test_the_opencode_plugin_refuses_and_fails_closed(tmp_path):
     hook.write_text(NODE_HOOK)
     plugin = tmp_path / "plugin.mjs"
     plugin.write_text(s.OPENCODE_HOOKS_JS.replace(
-        '["/usr/bin/python3", "-I", "/sandbox/runtime.py", "--internal-hook", "opencode"]',
+        '["/usr/bin/python3", "-I", "/sandbox/agent_helpers.py", "--internal-hook", "opencode"]',
         json.dumps([sys.executable, "-I", str(hook), str(tmp_path / "calls"), "opencode"])))
     missing = tmp_path / "missing.mjs"
     missing.write_text(s.OPENCODE_HOOKS_JS.replace("/usr/bin/python3", str(tmp_path / "no-such-python")))

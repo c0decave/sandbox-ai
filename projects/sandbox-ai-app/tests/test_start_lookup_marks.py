@@ -19,7 +19,8 @@ STARTED = [{"kind": "https", "what": "pypi.org", "source": "option",
 def test_allowed_now_marks_names_not_resolved_at_the_start():
     rows = approvals_sections.started_rows({"started": STARTED})
     assert rows[0]["destination"] == "pypi.org (not resolved yet)"
-    assert rows[1]["destination"] == "github.com, api.github.com (does not exist)"
+    assert rows[1]["destination"] == "--allow-github"  # a preset: one row, each name under it
+    assert [child["destination"] for child in rows[1]["children"]] == ["github.com", "api.github.com (does not exist)"]
     assert rows[2]["destination"] == "claude.ai"
 
 

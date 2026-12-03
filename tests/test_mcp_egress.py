@@ -311,9 +311,25 @@ def test_the_resolvers_of_a_resolv_conf():
 
 
 def test_a_host_without_nft_starts_no_networked_server():
-    assert eg.prerequisite_problem("podman", which=lambda tool: None).startswith("nft and nsenter are not")
-    assert "nft is not" in eg.prerequisite_problem("bwrap", which=lambda tool: None)
+    assert eg.prerequisite_problem("podman", which=lambda tool: None, sbin=()).startswith("nft and nsenter are not")
+    assert "nft is not" in eg.prerequisite_problem("bwrap", which=lambda tool: None, sbin=())
     assert eg.prerequisite_problem("podman", which=lambda tool: "/usr/bin/" + tool) is None
+
+
+def test_nft_in_sbin_is_found_though_your_path_does_not_name_it(tmp_path):
+    """User report 2026-12-03: "MCP server playwright: nft is not on this host" - on Debian and Ubuntu nft and nsenter
+    are in /usr/sbin, which a user's PATH does not name. They are found there and run by their full path (podman
+    unshare nsenter ... nft runs with your PATH too)."""
+    sbin = tmp_path / "sbin"
+    sbin.mkdir()
+    for tool in ("nft", "nsenter"):
+        (sbin / tool).write_text("#!/bin/sh\n")
+        (sbin / tool).chmod(0o755)
+    (sbin / "not-run").write_text("x")  # (not executable: never taken)
+    assert eg.tool_path("nft", which=lambda tool: None, sbin=(str(sbin),)) == str(sbin / "nft")
+    assert eg.tool_path("not-run", which=lambda tool: None, sbin=(str(sbin),)) is None
+    assert eg.tool_path("nft", which=lambda tool: "/usr/bin/nft", sbin=(str(sbin),)) == "/usr/bin/nft"
+    assert eg.prerequisite_problem("podman", which=lambda tool: None, sbin=(str(sbin),)) is None
 
 
 # --- the guard of each connection (Podman, no VPN) -------------------------------------------------------------------
@@ -341,7 +357,7 @@ class FakePodman:
         elif args[:1] == ["unshare"] and "list" in args:
             out = self.listing if self.listing is not None else (self.loaded or "")
         for word, status in self.fail.items():
-            if word in args[:3]:
+            if word in [os.path.basename(str(arg)) for arg in args[:3]]:  # (nsenter and nft by their full paths)
                 code = status
         return subprocess.CompletedProcess(command, code, out, "failed" if code else "")
 
@@ -367,7 +383,8 @@ def test_each_connection_gets_the_rules_before_the_server_runs():
     fake = FakePodman()
     assert guarded(fake, {"kind": "internet"}, run_line()) == 0
     assert fake.words() == ["create", "init", "inspect", "unshare", "unshare", "start", "rm"]
-    assert fake.calls[3][:3] == ["unshare", "nsenter", "--net=/run/user/1000/netns/netns-1"]
+    assert [fake.calls[3][0], os.path.basename(fake.calls[3][1]), fake.calls[3][2]] == \
+        ["unshare", "nsenter", "--net=/run/user/1000/netns/netns-1"]
     assert fake.calls[5] == ["start", "--attach", "--interactive", SERVER_ID]
     assert verdict(fake.loaded, "169.254.169.254", "tcp", 80) == "reject"
     assert verdict(fake.loaded, "192.168.1.1", "tcp", 80) == "reject"

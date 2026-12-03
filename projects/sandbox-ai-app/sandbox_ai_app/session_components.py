@@ -18,6 +18,7 @@ now; an MCP server: Remove now), and Show on the Board for every row - the sessi
 selected (board_active)."""
 from __future__ import annotations
 
+import re
 import time
 
 from . import applog, backend, board_icons, dns_lists_view, tor_view
@@ -27,6 +28,12 @@ from .widgets import background, local_time, on_screen
 
 LOCAL = "local"
 FRESH = 30.0  # seconds what runs for a start is shown again without asking anew
+# A read that found what the one before found: the next waits longer (FRESH, then 2x, then 3x at most) - what runs for a
+# start changes by what the human does (an action asks at once) or rarely otherwise. The DNS blocklist hits are asked
+# at the same pace only while there are some (or none were read yet): else every DNS_FRESH seconds.
+UNCHANGED_FACTOR = 3
+DNS_FRESH = 120.0
+AT_ONCE = 3  # reads of what runs open together: a page with many open starts does not start one process per start
 RUNNING = ("running", "paused")
 STARTS = ("session", "run")  # what has parts of its own (not an MCP server's sandbox)
 ELSEWHERE = ("mcp", "helper", "companion")  # the tree's own rows show them (start_tree.related)
@@ -223,28 +230,77 @@ class SessionComponents:
             rows.append((start_id, ident, "part", None, fields))
         return rows
 
-    def wants_components(self, host, instance, row):
+    def wants_components(self, host, instance, row, capped=True):
         """Whether what runs for INSTANCE is read now: its group open (ROW: its row id), the page on the screen, no
-        read on its way, the last one older than FRESH seconds (or of another run)."""
+        read on its way, the last one older than FRESH seconds (or of another run). CAPPED: not while AT_ONCE reads
+        are open (the starts of one host are read together by one command: read_components_all)."""
         if not self.has_components(instance) or (host, instance.key) in self.components_reading:
             return False
         if not self.open_groups.get(row, self.starts_open):
             return False
+        room = len(self.components_reading) < AT_ONCE or not capped
         known = self.components.get((host, instance.key))
-        return known is None or known.get("run") != getattr(instance, "run", None) or \
-            time.monotonic() - known.get("when", 0) >= FRESH
+        if known is None or known.get("run") != getattr(instance, "run", None):
+            return room
+        wait = FRESH * min(1 + known.get("same", 0), UNCHANGED_FACTOR) if known.get("when") else 0
+        return time.monotonic() - known.get("when", 0) >= wait and room
+
+    def parts_batched(self, host):
+        """Whether the starts of HOST are read together (`session parts --all`): another host whose sandbox-ai has it."""
+        return host != LOCAL and host not in getattr(self, "parts_all_unknown", set()) and \
+            callable(getattr(self.sai, "session_parts_all", None))
 
     def read_components(self, force=False):
-        """What runs for each start whose group is open, in the background (see the module's text)."""
+        """What runs for each start whose group is open, in the background (see the module's text). The starts of
+        another host that are due together are read by one command there (when its sandbox-ai has it), else each by one."""
         if not on_screen(self):
             return
         from .start_tree import row_id
+        batched = {}
         for instance in list(getattr(self, "rows", {}).values()):
             host = getattr(instance, "host", LOCAL) or LOCAL
             if force and (host, instance.key) in self.components:
                 self.components[(host, instance.key)]["when"] = 0
-            if self.wants_components(host, instance, row_id(host, instance.key)):
+            row = row_id(host, instance.key)
+            if self.parts_batched(host):
+                if self.wants_components(host, instance, row, capped=False):
+                    batched.setdefault(host, []).append(instance)
+            elif self.wants_components(host, instance, row):
                 self.read_components_of(host, instance)
+        for host, group in batched.items():
+            if len(group) >= 2:
+                self.read_components_all(host, group)
+            else:
+                self.read_components_of(host, group[0])
+
+    def read_components_all(self, host, group):
+        """What runs for each of GROUP (starts of HOST) by one `session parts --all` there."""
+        targets = {}
+        for instance in group:
+            target = self.component_target(instance)
+            if backend.valid_run(str(target or "")):
+                targets[instance.key] = (instance, target, getattr(instance, "run", None))
+        keys = {(host, key) for key in targets}
+        if not keys:
+            return
+        self.components_reading |= keys
+
+        def done(data, error):
+            self.components_reading -= keys
+            if isinstance(error, backend.HostTooOld) or error is not None and \
+                    re.search(r"unrecognized arguments|invalid choice", str(error)):
+                self.parts_all_unknown = {*getattr(self, "parts_all_unknown", set()), host}  # (each by itself then)
+                self.show_instances()
+                return
+            found, failed = data if error is None else ({}, {})
+            for instance, target, run in targets.values():
+                one = found.get(printable(target)[:80])
+                why = error if error is not None else None if one is not None else \
+                    ValueError(failed.get(printable(target)[:80]) or "not listed by the host")
+                self.finish_components(host, instance, target, run, one, why, redraw=False)
+            self.show_instances()
+        background(self.sai.session_parts_all, host, owner=self, timeout=240, work=False,
+                   what="session parts --all (the Sessions page)", done=done)
 
     def read_components_of(self, host, instance):
         key, run, target = (host, instance.key), getattr(instance, "run", None), self.component_target(instance)
@@ -254,19 +310,38 @@ class SessionComponents:
 
         def done(data, error):
             self.components_reading.discard(key)
-            if error is not None:
-                applog.log("INFO", "sandboxes", f"what runs for {printable(target)} on {printable(host)} not read: "
-                                                f"{applog.error_text(error)}")
-            self.components[key] = {"run": run, "data": data if error is None else None, "error": error,
-                                    "when": time.monotonic()}
-            if error is None and any(isinstance(c, dict) and c.get("kind") == "tor"
-                                     for c in (data or {}).get("components") or []):
-                self.read_tor_of(host, instance)  # (what its tor says: the Tor part's row)
-            if error is None:
-                self.read_dns_of(host, instance)  # (the names a ticked DNS blocklist refused: its row, if any)
-            self.show_instances()
+            self.finish_components(host, instance, target, run, data, error)
         background(self.sai.session_parts, host, target, owner=self, timeout=180, work=False,
                    what="session parts (the Sessions page)", done=done)
+
+    def finish_components(self, host, instance, target, run, data, error, redraw=True):
+        """What runs for INSTANCE was read (DATA) or not (ERROR): kept, the follow-up reads started, the list shown."""
+        key = (host, instance.key)
+        if error is not None:
+            applog.log("INFO", "sandboxes", f"what runs for {printable(target)} on {printable(host)} not read: "
+                                            f"{applog.error_text(error)}")
+        before = self.components.get(key) or {}
+        now = data if error is None else None
+        same = before.get("run") == run and before.get("data") == now and \
+            str(before.get("error")) == str(error)  # (the same failure again counts as the same too)
+        self.components[key] = {"run": run, "data": now, "error": error, "when": time.monotonic(),
+                                "same": before.get("same", 0) + 1 if same else 0}
+        if error is None and any(isinstance(c, dict) and c.get("kind") == "tor"
+                                 for c in (data or {}).get("components") or []):
+            self.read_tor_of(host, instance)  # (what its tor says: the Tor part's row)
+        if error is None and self.dns_due(key, run, same):
+            self.read_dns_of(host, instance)  # (the names a ticked DNS blocklist refused: its row, if any)
+        if redraw:
+            self.show_instances()
+
+    def dns_due(self, key, run, unchanged):
+        """Whether the DNS blocklist hits of the start KEY are read with this read of its parts: when none were read for
+        this run yet, when some were found (their count grows), when its parts changed, else every DNS_FRESH seconds."""
+        known = self.dns_summaries.get(key)
+        if known is None or known.get("run") != run or not unchanged or \
+                (known.get("summary") and dns_lists_view.sessions_line(known["summary"]) is not None):
+            return True
+        return time.monotonic() - known.get("when", 0) >= DNS_FRESH
 
     def read_tor_of(self, host, instance):
         """What the tor of INSTANCE says of itself (sandbox-ai tor status, read from tor), in the background: the Tor

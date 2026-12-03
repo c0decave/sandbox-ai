@@ -182,9 +182,9 @@ def test_approved_plugin_hooks_run_after_the_rule_hooks(m, tmp_path):  # noqa: F
     assert f"plugin {PLUGIN}: 1 approved hook(s)" in run.err
     settings = json.loads(s.hook_files(run.a)["claude-code/managed-settings.json"])
     commands = [h["command"] for g in settings["hooks"]["PreToolUse"] for h in g["hooks"]]
-    assert commands[0] == "/usr/bin/python3 -I /sandbox/runtime.py --internal-hook claude PreToolUse"
+    assert commands[0] == "/usr/bin/python3 -I /sandbox/agent_helpers.py --internal-hook claude PreToolUse"
     # Wrapped like a kit's PreToolUse hook: a rewritten input goes past the rules too.
-    assert commands[1].startswith("/usr/bin/python3 -I /sandbox/runtime.py --internal-kit-hook claude 20 ")
+    assert commands[1].startswith("/usr/bin/python3 -I /sandbox/agent_helpers.py --internal-kit-hook claude 20 ")
     copy = "/sandbox/session/kits/plugin-hooks/1"  # (the plugin's folder as copied for the run: see below)
     assert shlex.split(commands[1])[-1] == f"export CLAUDE_PLUGIN_ROOT={copy}; {copy}/scripts/check.sh"
 

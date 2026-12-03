@@ -18,7 +18,7 @@ import sys
 
 from PySide6.QtCore import QObject, QTimer, QUrl, Qt, Signal, Slot
 from PySide6.QtGui import QClipboard, QDesktopServices, QGuiApplication
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QToolButton
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QToolButton
 
 from . import terminal_text as T
 from .backend import setting
@@ -67,6 +67,8 @@ class TerminalBar(QFrame):
         super().__init__(parent)
         self.setObjectName("terminalBar")
         self.setFrameShape(QFrame.Shape.StyledPanel)
+        # Never taller than its text needs (it had half a tab's height, 20 rows, beside a terminal that did not stretch)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         self.row = QHBoxLayout(self)
         self.row.setContentsMargins(6, 2, 2, 2)
         self.label = QLabel()
@@ -74,7 +76,7 @@ class TerminalBar(QFrame):
         self.label.setWordWrap(True)
         self.label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.row.addWidget(self.label, 1)
-        self.buttons, self.cancelled = [], None
+        self.buttons, self.cancelled, self.full, self.compact = [], None, "", False
         self.close_button = QToolButton()
         self.close_button.setText("×")
         self.close_button.setToolTip(tr("Hide this message"))
@@ -91,9 +93,11 @@ class TerminalBar(QFrame):
             widget.deleteLater()
         self.buttons = []
 
-    def ask(self, text, choices, cancelled=None, level="warn"):
-        """TEXT with CHOICES ([(label, callback)]; the first is the default). CANCELLED(): called when it goes
-        without a choice (×, Esc, replaced)."""
+    def ask(self, text, choices, cancelled=None, level="warn", compact=False):
+        """TEXT with CHOICES ([(label, callback)]; the first is the default, focused: Return chooses it). CANCELLED():
+        called when it goes without a choice (×, Esc, replaced). COMPACT: one line, a longer TEXT cut with … (all of it
+        in the tooltip) - a question that comes often must not take the terminal's rows (it took 20 beside its
+        buttons)."""
         self.finish()
         self.timer.stop()
         if self.logged:
@@ -101,7 +105,13 @@ class TerminalBar(QFrame):
             applog.log({"error": "WARNING", "warn": "INFO"}.get(level, "INFO" if choices else "DEBUG"),
                        "terminal", f"bar: {for_log(text)[:600]}"
                        + (f" [{', '.join(str(label) for label, _ in choices)}]" if choices else ""))
-        self.label.setText(str(text))
+        self.full, self.compact = str(text), compact
+        self.label.setWordWrap(not compact)
+        self.label.setSizePolicy(QSizePolicy.Policy.Ignored if compact else QSizePolicy.Policy.Preferred,
+                                 QSizePolicy.Policy.Preferred)
+        from .widgets import safe_tooltip  # (a program's text: shown, never read as markup)
+        self.label.setToolTip(safe_tooltip(self.full) if compact else "")
+        self.label.setText(self.full)
         self.setProperty("level", level)
         for index, (label, callback) in enumerate(choices):
             button = QPushButton(str(label))
@@ -114,6 +124,24 @@ class TerminalBar(QFrame):
         self.show()
         if self.buttons:
             self.buttons[0].setFocus()
+            first = self.buttons[0]
+            # (again once the event loop ran: the terminal's page can take the focus back as the bar shows)
+            QTimer.singleShot(0, lambda: first in self.buttons and first.isVisible() and first.setFocus())
+        if compact:
+            self.elide()
+
+    def elide(self):
+        """The compact question's TEXT cut to the label's width (one line; … where it is cut)."""
+        if not self.compact:
+            return
+        width = max(self.label.width(), 40)
+        line = " ".join(self.full.split())
+        self.label.setText(self.label.fontMetrics().elidedText(line, Qt.TextElideMode.ElideRight, width))
+
+    def resizeEvent(self, event):  # noqa: N802 - Qt's name
+        super().resizeEvent(event)
+        if self.compact:
+            QTimer.singleShot(0, self.elide)  # (after the layout gave the label its width)
 
     def say(self, text, seconds=6, level="info"):
         """A note that goes after SECONDS (0: stays until closed)."""
@@ -143,6 +171,8 @@ class TerminalBar(QFrame):
 
     def hide_bar(self):
         self.clear_buttons()
+        self.full, self.compact = "", False
+        self.label.setToolTip("")
         self.label.setText("")
         self.hide()
 
@@ -150,10 +180,14 @@ class TerminalBar(QFrame):
         if event.key() == Qt.Key.Key_Escape:
             self.dismiss()
             return
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.buttons:
+            self.buttons[0].click()  # (the focus on the label or the bar itself: Return is the default still)
+            return
         super().keyPressEvent(event)
 
     def text(self):
-        return self.label.text() if not self.isHidden() else ""
+        """The whole sentence shown (a compact one: not cut)."""
+        return (self.full or self.label.text()) if not self.isHidden() else ""
 
     def choices(self):
         return [button.text() for button in self.buttons]
@@ -336,7 +370,8 @@ class TerminalHelper(QObject):
         self.view.bar.ask(tr("The program in this tab wants to put {count} characters on the clipboard: “{text}”",
                              count=len(text), text=preview(text)),
                           [(tr("Copy to the clipboard"), lambda: self.copy_text(text)),
-                           (tr("Always for this tab"), always), (tr("Ignore"), lambda: None)], level="info")
+                           (tr("Always for this tab"), always), (tr("Ignore"), lambda: None)], level="info",
+                          compact=True)
 
 
 def shortcut_names(platform=None):

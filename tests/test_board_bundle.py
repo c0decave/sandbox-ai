@@ -784,6 +784,14 @@ def test_a_default_folder_with_a_mode_after_it_is_still_a_private_location(here)
             bb.apply_import(plan, None, bb.Choices())
 
 
+def test_mcp_mount_default_is_no_folder_of_the_bundle(here):
+    """Review 0.2.61: --mcp-mount NAME:TARGET=default (the definition's folder again) took "default" for a host folder:
+    the bundle asked for a placeholder to be mapped and the import wrote the chosen folder in its place."""
+    assert bb.option_path("--mcp-mount", "srv:/data=default") is None
+    assert bb.option_path("--mcp-mount", "srv:/data=/srv/b:rw") == "/srv/b"
+    assert bb.option_path("--mcp-mount", "srv:/data=~/b") == "~/b"
+
+
 def test_board_show_reads_the_board_kept_here_never_a_file_of_this_folder(here, monkeypatch, capsys):
     kept = {"schema": "sandbox-ai-board", "version": 1, "name": "demo", "agent": "claude", "options": ["--offline"],
             "agent_args": []}

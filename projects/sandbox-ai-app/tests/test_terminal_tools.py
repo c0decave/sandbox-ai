@@ -476,3 +476,42 @@ def test_open_login_falls_back_to_the_system_browser_without_chromiums_sandbox(t
         assert window is not None and window.isVisible() and window.sign.flow.kind == "code"
     finally:
         window.close()
+
+
+def test_osc52_question_is_one_line_and_return_copies(terminal, web, wait, settings, qapp):
+    """The user (2026-12-03): Copy is chosen already, so Return alone copies; and the question takes one line, not
+    20 (a long text is cut with … - the whole of it in the tooltip)."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    view = open_view(terminal, web, wait, ["sh", "-c", "sleep 30"])
+    try:
+        view.resize(420, 300)
+        view.show()
+        view.view.setFocus()
+        clipboard().setText("mine")
+        long_text = "word " * 200
+        view.bridge._send(osc52(long_text))
+        assert wait(lambda: not view.bar.isHidden())
+        qapp.processEvents()
+        assert "1000 characters" in view.bar.text()  # (the whole sentence for whoever reads it)
+        line = view.bar.label.fontMetrics().height()
+        assert wait(lambda: view.bar.label.height() < 2 * line + 8), (view.bar.label.height(), view.bar.height())
+        assert view.bar.height() < 3 * line + 16, view.bar.height()
+        assert view.bar.label.text().endswith("…") and "1000 characters" in view.bar.label.toolTip()
+        focus = QApplication.focusWidget()
+        assert focus is view.bar.buttons[0] and focus.text() == "Copy to the clipboard"
+        QTest.keyClick(focus, Qt.Key.Key_Return)
+        assert clipboard().text() == long_text and not view.bar.choices()  # (a short "Copied" note, no question)
+        # Return also when the focus went back elsewhere in the bar (its label: selectable).
+        view.bridge._send(osc52("again"))
+        assert wait(lambda: "again" in view.bar.text() and view.bar.choices())
+        QTest.keyClick(view.bar, Qt.Key.Key_Enter)
+        assert clipboard().text() == "again"
+        # Any other message of the bar (wrapped, not cut): no taller than its text, the terminal keeps the rest.
+        view.bar.say("x " * 300, seconds=0)
+        qapp.processEvents()
+        assert wait(lambda: view.bar.height() <= view.bar.sizeHint().height() and view.view.height() > 150), (
+            view.bar.height(), view.view.height())
+    finally:
+        view.close_terminal()

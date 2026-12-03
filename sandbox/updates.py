@@ -52,7 +52,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import urllib.parse
@@ -73,8 +72,26 @@ MIN_WINDOW = 15                        # minutes a window lasts at least (one ti
 DEFAULT_SOURCE = "https://github.com/c0decave/sandbox-ai"  # install.sh's DEFAULT_SOURCE
 PENDING = "update-pending"             # below the installation's data folder: what download fetched
 KEYS = ("update_mode", "update_window", "update_source")   # in defaults.json
-WINDOW = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])(?:-([01][0-9]|2[0-3]):([0-5][0-9]))?")
-VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[.+-][0-9A-Za-z.+-]+)?")
+
+def _lazy_regex():
+    """LazyRegex (lazyre.py: a pattern compiled at its first use, not at import), the one copy of this process."""
+    import sys
+    loaded = sys.modules.get("sandbox_ai_lazyre")
+    if loaded is None:
+        import importlib.util
+        import os
+        spec = importlib.util.spec_from_file_location(
+            "sandbox_ai_lazyre", os.path.join(os.path.dirname(os.path.realpath(__file__)), "lazyre.py"))
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_lazyre", loaded)
+    return loaded.LazyRegex
+
+
+LazyRegex = _lazy_regex()
+
+WINDOW = LazyRegex(r"([01][0-9]|2[0-3]):([0-5][0-9])(?:-([01][0-9]|2[0-3]):([0-5][0-9]))?")
+VERSION = LazyRegex(r"[0-9]+\.[0-9]+\.[0-9]+(?:[.+-][0-9A-Za-z.+-]+)?")
 HOMES = ("/home/", "/root/", "/Users/", "/var/home/")
 PACKAGES = {"pyz": "sandbox-ai.pyz", "appimage": "the AppImage (sandbox-ai-ARCH.AppImage)",
             "macos-app": "the macOS app (sandbox-ai-ARCH.dmg)"}
@@ -517,6 +534,7 @@ def check_with_installer(info, source, runner=subprocess.run):
     with a data folder of nothing (its tree's keys). {"available", "signature", "signer", "error"}."""
     script = installer(info)
     command = [find_bash(), str(script), "--check", "--source", source, *install_args(info)]
+    import tempfile  # (1.6 ms: only a check of a downloaded release)
     with tempfile.TemporaryDirectory(prefix="sandbox-ai-check.") as empty:
         env = dict(os.environ)
         if info["kind"] not in ("user", "system"):

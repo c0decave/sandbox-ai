@@ -36,21 +36,21 @@
       "kind": "folder",
       "default": "~/sandbox-ai/showcase/data",
       "create": true,
-      "hint": "put the input to read there; made (empty) when it is not there. Another folder of this computer: its path here, not a path inside the sandbox"
+      "hint": "put the input to read there; made (empty) when it is not there. Another folder of the machine the sandbox starts on (a host of sandbox-ai hosts: that host's, never this computer's): its path there, not a path inside the sandbox"
     },
     "reference": {
       "label": "A second folder to read (/mnt/reference, read-only)",
       "kind": "folder",
       "default": "~/sandbox-ai/showcase/reference",
       "create": true,
-      "hint": "put a second folder's files to compare with there; made (empty) when it is not there. Another folder of this computer: its path here, not a path inside the sandbox"
+      "hint": "put a second folder's files to compare with there; made (empty) when it is not there. Another folder of the machine the sandbox starts on (a host of sandbox-ai hosts: that host's, never this computer's): its path there, not a path inside the sandbox"
     },
     "docs": {
       "label": "A third folder to read (/mnt/docs, read-only)",
       "kind": "folder",
       "default": "~/sandbox-ai/showcase/docs",
       "create": true,
-      "hint": "put documentation or specifications there; made (empty) when it is not there. Another folder of this computer: its path here, not a path inside the sandbox"
+      "hint": "put documentation or specifications there; made (empty) when it is not there. Another folder of the machine the sandbox starts on (a host of sandbox-ai hosts: that host's, never this computer's): its path there, not a path inside the sandbox"
     },
     "port": {
       "label": "Port of a service on this computer (reached at 127.0.0.1:PORT inside)",

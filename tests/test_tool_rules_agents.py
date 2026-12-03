@@ -238,7 +238,7 @@ def started(agent, rules, *more):
 
 
 def rule_command(agent, event):
-    return f"/usr/bin/python3 -I /sandbox/runtime.py --internal-hook {agent} {event}"
+    return f"/usr/bin/python3 -I /sandbox/agent_helpers.py --internal-hook {agent} {event}"
 
 
 def test_qwen_gets_its_hooks_in_its_system_settings(with_rules):
@@ -438,7 +438,7 @@ def hook_calls(log):
 
 
 needs_node = pytest.mark.skipif(not shutil.which("node"), reason="needs node")
-PI_HOOK = '["/usr/bin/python3", "-I", "/sandbox/runtime.py", "--internal-hook", "pi"]'
+PI_HOOK = '["/usr/bin/python3", "-I", "/sandbox/agent_helpers.py", "--internal-hook", "pi"]'
 # Pi 1.4.0's extension API as the extension uses it (packages/coding-agent/src/core/extensions/runner.ts):
 # handlers per event in registration order; a tool_call result with block stops the call; a handler that throws
 # blocks it too (agent-session.ts: "Extension failed, blocking execution").
@@ -521,7 +521,7 @@ def test_pi_gets_the_rules_in_its_extensions_settings(with_rules):
     s.load_pi_module().check(a, hooks_active=True)  # no refusal
 
 
-OPENCODE2_HOOK = '["/usr/bin/python3", "-I", "/sandbox/runtime.py", "--internal-hook", "opencode2"]'
+OPENCODE2_HOOK = '["/usr/bin/python3", "-I", "/sandbox/agent_helpers.py", "--internal-hook", "opencode2"]'
 # OpenCode 2.2.5's plugin host as the plugin uses it (packages/core/src/plugin/hooks.ts, tool.ts): execute.before
 # callbacks in registration order on one event object; a rejection refuses the call; the tool then runs with
 # event.tool and event.input as the callbacks left them.
@@ -597,7 +597,7 @@ def test_opencode2_gets_its_hooks_plugin(with_rules):
     assert "plugins" not in json.loads(s.agent_environment(s.parse_args(["opencode2"]))["OPENCODE_CONFIG_CONTENT"])
 
 
-DSH_HOOK = '["/usr/bin/python3", "-I", "/sandbox/runtime.py", "--internal-hook", "dsh"]'
+DSH_HOOK = '["/usr/bin/python3", "-I", "/sandbox/agent_helpers.py", "--internal-hook", "dsh"]'
 # DSH 0.2.1-rc.5's tool registry as the plugin uses it (packages/core/tools/src/index.ts, prepareExecution): the
 # tools/pre-execute waterfall (each listener gets next(); the innermost default is allow), then, for an allow, the
 # monotonic guards on the same execution object; a deny's reason is the call's error.

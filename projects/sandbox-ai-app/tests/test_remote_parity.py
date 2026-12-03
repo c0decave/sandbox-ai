@@ -8,6 +8,7 @@ import os
 import pytest
 
 QtWidgets = pytest.importorskip("PySide6.QtWidgets", reason="PySide6 is not installed")
+from allowed_tree import select  # noqa: E402
 from sandbox_ai_app import backend, widgets  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not os.environ.get("SANDBOX_AI_HOME") and not backend.shutil.which("sandbox-ai"),
@@ -417,8 +418,8 @@ def test_allowed_now_of_a_start_of_the_host_is_read_and_revoked_there(approvals,
     _header, _blocked, allowed = approvals
     allowed.refresh()
     assert ("net", "show", "wild-dromouse", "--json") in asked(sai)
-    assert allowed.table.rowCount() >= 1
-    allowed.table.selectRow(0)
+    assert allowed.nodes and allowed.rows
+    select(allowed, "pypi.org")
     allowed.revoke_selected()
     revoke = [args for args in asked(sai) if args[:2] == ("net", "revoke")]
     assert revoke and revoke[-1][2] == "wild-dromouse"

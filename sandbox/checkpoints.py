@@ -114,6 +114,7 @@ DEPTH_LIMIT = 256           # folders deeper than this are not looked into (name
 WORKERS = 8                 # large files read (a checkpoint) or written (a restore) at once: the disk's queue
 LARGE = 4 << 20             # files from this size on go to the pool; smaller ones are done in place (a thread per
                             # small file costs more in hand-offs than its read)
+LISTING_AFTER = 16          # digests asked of one object folder of the store one by one, before it is listed (Walk.has_object)
 IN_FLIGHT = 64              # files opened for the readers at most (descriptors held)
 LOCK_TIMEOUT = 1800         # seconds a checkpoint, restore or prune waits for another one of the same project
 LISTED = 2000               # paths per kind of change in a JSON answer (the counts are complete)
@@ -613,13 +614,24 @@ FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | getattr(os, "O_NONBLOC
 
 
 class Excluder:
+    """Which names and paths a checkpoint leaves out (the patterns of checkpoint_exclude, fnmatch's, case-sensitive).
+    A name without a wildcard is one set lookup, the others one compiled expression each (the same answers as
+    fnmatch.fnmatchcase gave, without translating the pattern again for every file)."""
+
+    WILD = frozenset("*?[")
+
     def __init__(self, patterns):
-        self.names = [p for p in patterns if "/" not in p.strip("/")]
+        names = [p for p in patterns if "/" not in p.strip("/")]
         self.paths = [p.strip("/") for p in patterns if "/" in p.strip("/")]
+        self.names = names
+        self.literal = frozenset(p for p in names if not self.WILD.intersection(p))
+        self.name_globs = [re.compile(fnmatch.translate(p)).match for p in names if self.WILD.intersection(p)]
+        self.path_globs = [re.compile(fnmatch.translate(p)).match for p in self.paths]
 
     def __call__(self, name, rel):
-        return any(fnmatch.fnmatchcase(name, p) for p in self.names) or \
-            any(fnmatch.fnmatchcase(rel, p) for p in self.paths)
+        if name in self.literal:
+            return True
+        return any(match(name) for match in self.name_globs) or any(match(rel) for match in self.path_globs)
 
 
 def protected_dirs():
@@ -657,9 +669,32 @@ class Walk:
         self.entries, self.excluded, self.skipped, self.torn = [], [], [], []
         self.files = self.dirs = self.links = self.bytes = self.new_bytes = 0
         self.kind = None
+        self.listed, self.asked = {}, {}  # the store's object folders as listed, and how often each was asked (has_object)
         self.waiting, self.slots, self.pool = [], threading.BoundedSemaphore(IN_FLIGHT), None
         self.unchecked = SPACE_STEP  # bytes read since the store's free space was looked at (at the first file too)
         self.queued, self.queue_lock = 0, threading.Lock()  # bytes of the files the pool reads now (not written yet)
+
+    def has_object(self, digest):
+        """The store holds a regular file for DIGEST (Store.has). The first LISTING_AFTER digests of a folder of the
+        store are asked one by one; a folder asked for more is listed once (one scan instead of a system call for
+        each unchanged file of a large workspace)."""
+        folder = digest[:2]
+        names = self.listed.get(folder)
+        if names is None:
+            asked = self.asked[folder] = self.asked.get(folder, 0) + 1
+            if asked <= LISTING_AFTER:
+                return self.store.has(digest)
+            names = set()
+            try:
+                with os.scandir(f"{self.store.base}/{folder}") as found:
+                    for item in found:
+                        with contextlib.suppress(OSError):
+                            if item.is_file(follow_symlinks=False):
+                                names.add(item.name)
+            except OSError:
+                pass
+            self.listed[folder] = names
+        return digest[2:] in names
 
     def run(self):
         if self.store is None:
@@ -776,7 +811,7 @@ class Walk:
         earlier = self.previous.get(rel)
         if earlier is not None and earlier[0] == "f" and earlier[4] == info.st_size and \
                 earlier[3] == info.st_mtime_ns and earlier[6] == info.st_ino and earlier[7] == info.st_ctime_ns and \
-                earlier[7] and self.store.has(earlier[5]):
+                earlier[7] and self.has_object(earlier[5]):
             self.entries.append(["f", rel, stat.S_IMODE(info.st_mode), info.st_mtime_ns, info.st_size, earlier[5],
                                  info.st_ino, info.st_ctime_ns])
             return

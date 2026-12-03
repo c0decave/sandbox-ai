@@ -299,7 +299,7 @@ def test_a_targets_connection_is_watched_before_the_server_starts(tmp_path):
                     lookup=lambda name, port: ["192.168.1.10"]) == 0
     assert fake.words() == ["create", "init", "inspect", "unshare", "unshare", "watch", "start", "rm"]
     watched = fake.popened[0]
-    assert watched[:3] == ["podman", "unshare", "nsenter"] and watched[3] == "--net=/run/user/1000/netns/netns-1"
+    assert watched[:2] == ["podman", "unshare"] and os.path.basename(watched[2]) == "nsenter" and watched[3] == "--net=/run/user/1000/netns/netns-1"
     assert watched[-2:] == [str(SANDBOX / "vpn_runtime.py"), "egress-watch"]
     assert verdict(fake.loaded, "192.168.1.10", "tcp", 3000) == "accept"
     assert verdict(fake.loaded, "192.168.1.33", "tcp", 27042) == "accept"

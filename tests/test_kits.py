@@ -146,7 +146,9 @@ def test_sources_order_and_errors(tmp_path):
     make(data() / "kits/b/claude", {"skills/one/SKILL.md": "x"})
     make(tmp_path / "mine/claude", {"commands/c.md": "x"})
     a = args(tmp_path, "claude", "--kit", "b", "--kit-dir", str(tmp_path / "mine"), "--kit", "b")
-    assert [label for label, _ in k.sources(a)] == ["built-in", "home", "kit b", f"kit-dir {tmp_path / 'mine'}"]
+    assert [label for label, _ in k.sources(a)] == ["built-in", "built-in kit hallmark", "built-in kit security-audit",
+                                                    "built-in kit superpowers", "home", "kit b",
+                                                    f"kit-dir {tmp_path / 'mine'}"]
     a = args(tmp_path, "claude", "--no-default-kit", "--kit", "b")
     assert [label for label, _ in k.sources(a)] == ["kit b"]  # without the built-in skill too
     with pytest.raises(ValueError, match="no codex/ directory"):
@@ -936,7 +938,8 @@ def test_run_mounts_kits_read_only_and_keeps_project_memory(backend, tmp_path, m
         mounts = {dest: (Path(src), mode) for src, dest, mode in a.kit_mounts}
         assert all(mode == "ro" for _, mode in mounts.values())
         skills = mounts["/root/.claude/skills"][0]
-        assert sorted(p.name for p in skills.iterdir()) == ["review", "sandbox-ai", "sandbox-example"]
+        # The kit's, sandbox-ai's own and those of the kits every start gets (superpowers, security-audit, hallmark).
+        assert sorted(p.name for p in skills.iterdir()) == ["brainstorming", "dispatching-parallel-agents", "executing-plans", "finishing-a-development-branch", "hallmark", "receiving-code-review", "requesting-code-review", "review", "sandbox-ai", "sandbox-example", "security-audit", "subagent-driven-development", "systematic-debugging", "test-driven-development", "using-git-worktrees", "using-superpowers", "verification-before-completion", "writing-plans", "writing-skills"]
         assert (mounts["/root/.claude/agents"][0] / "reviewer.md").read_text() == "r"
         assert mounts["/sandbox/marketplace"][0] == k.MARKETPLACE
         # The backend gets the same mounts on its command line.
@@ -998,13 +1001,14 @@ def test_login_and_mcp_sandboxes_get_no_kits(tmp_path, monkeypatch):
 def test_dry_run_shows_the_plan_and_creates_nothing(tmp_path, capsys):
     assert s.launch(["claude", "--workspace", str(tmp_path / "work"), "--no-auth", "--dry-run"]) == 0
     plan = json.loads(capsys.readouterr().out)["kits"]
-    assert [source["kit"] for source in plan["sources"]] == ["built-in"]
+    assert [source["kit"] for source in plan["sources"]] == ["built-in", *(f"built-in kit {name}" for name in DEFAULT_ON)]
     assert plan["plugins"] == {"marketplaces": [], "enabled": [], "missing": []}
     assert not (data() / "home").exists()
     k.ensure_default_home("claude")
     assert s.launch(["claude", "--workspace", str(tmp_path / "work"), "--no-auth", "--dry-run"]) == 0
     plan = json.loads(capsys.readouterr().out)["kits"]
-    assert plan["entries"] == {"skills": ["sandbox-ai", "sandbox-example"]} and plan["memory_template"] == "home"
+    assert {"sandbox-ai", "sandbox-example", "brainstorming", "security-audit", "hallmark"} <= set(plan["entries"]["skills"])
+    assert list(plan["entries"]) == ["skills"] and plan["memory_template"] == "home"
     assert plan["plugins"]["missing"] == ["sandcastle@sandbox-ai"]
     assert not (Path(os.environ["HOME"]) / ".local/state/sandbox-ai/memory").exists()
 
@@ -1251,3 +1255,46 @@ def test_the_sandbox_ai_skill_says_the_same_to_every_agent():
         text = (k.BUILTIN / agent / "skills/sandbox-ai/SKILL.md").read_text()
         for needed in ("--allow-domain DOMAIN", "--browser", "## What to ask the human for"):
             assert needed in text and needed in reference, (agent, needed)
+
+
+# --- the kits every start gets (kit.json "default": "on") --------------------------------------------------------
+
+DEFAULT_ON = ["hallmark", "security-audit", "superpowers"]
+
+
+def test_superpowers_security_audit_and_hallmark_are_part_of_every_start_of_every_agent(tmp_path):
+    """The user's decision (2026-12-03): these three built-in kits are in every agent by default. They come after the
+    built-in skill and before the default kit, so a kit of the user's can replace one of their entries."""
+    assert k.default_kits() == DEFAULT_ON
+    for agent in k.AGENTS:
+        if not (k.BUILTIN / agent).is_dir():
+            continue
+        labels = [label for label, _ in k.sources(args(tmp_path, agent))]
+        assert labels[:4] == ["built-in", *(f"built-in kit {name}" for name in DEFAULT_ON)], (agent, labels)
+        assert dict(k.sources(args(tmp_path, agent)))["built-in kit superpowers"] == k.BUILTIN_KITS / "superpowers" / agent
+        plan = k.scan(agent, k.sources(args(tmp_path, agent)))
+        assert {"brainstorming", "security-audit", "hallmark"} <= set(plan["entries"]["skills"]), agent
+
+
+def test_a_default_kit_is_left_out_one_by_one_or_all_and_never_comes_twice(tmp_path):
+    labels = lambda *options: [label for label, _ in k.sources(args(tmp_path, "claude", *options))]
+    assert labels("--skip-kit", "hallmark") == ["built-in", "built-in kit security-audit", "built-in kit superpowers"]
+    assert labels("--no-default-kit") == []
+    # Named with --kit too: it comes once, as the kit given.
+    assert labels("--kit", "superpowers") == ["built-in", "built-in kit hallmark", "built-in kit security-audit",
+                                              "kit superpowers"]
+    # Upstream's plugin brings the same skills: the vendored copy stays out.
+    assert "built-in kit superpowers" not in labels("--kit", "superpowers-plugin")
+    with pytest.raises(ValueError, match="--skip-kit tdd: not one of the kits every start gets"):
+        s.validate(s.parse_args(["claude", "--workspace", str(tmp_path / "w"), "--skip-kit", "tdd"]))
+
+
+def test_a_kit_of_the_users_replaces_a_default_kits_entry_instead_of_failing_the_start(tmp_path):
+    make(data() / "home/claude", {"skills/brainstorming/SKILL.md": "mine"})
+    plan = k.scan("claude", k.sources(args(tmp_path, "claude")))
+    assert plan["entries"]["skills"]["brainstorming"] == ("home", data() / "home/claude/skills/brainstorming")
+    assert "home: skill brainstorming replaces the one of the built-in kit superpowers" in plan["notes"]
+    # Two kits of the user's with one name are still an error.
+    make(data() / "kits/b/claude", {"skills/brainstorming/SKILL.md": "x"})
+    with pytest.raises(ValueError, match="comes from both home and kit b"):
+        k.scan("claude", k.sources(args(tmp_path, "claude", "--kit", "b")))

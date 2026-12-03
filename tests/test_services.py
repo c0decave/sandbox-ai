@@ -875,9 +875,92 @@ def test_launch_waits_for_the_supervisor_and_answers(config, tmp_path):
     answer = sv.launch(a, "agent-x", tmp_path, lambda: True, s, userns_answers(fake), sleep=sleep, out=said.append,
                        readlink=same_userns)
     assert answer == {"ok": True, "services": ["cache", "two"]}
-    assert [c[1] for c in calls] == ["create", "init", "start"] * 2  # each created, initialised, then started
+    verbs = [c[1] for c in calls]  # all made at once (their order between them is not fixed), then started in order
+    assert sorted(verbs[:4]) == ["create", "create", "init", "init"] and verbs[4:] == ["start", "start"]
+    assert [c[-1] for c in calls[4:]] == ["agent-x-service-cache", "agent-x-service-two"]
     assert json.loads((a.control_dir / s.RUNTIME.SERVICES_STARTED).read_text()) == answer
     assert "podman logs agent-x-service-cache" in said[0]
+
+
+def test_members_are_prepared_at_once_and_started_in_order(config, tmp_path):
+    """Each member's creation, init and checks run concurrently (a barrier only all four can pass proves it); their
+    starts follow one after another in the order of the start."""
+    add_redis()
+    a = start("--service", "a:image=redis", "--service", "b:image=redis", "--service", "c:image=redis",
+              "--service", "d:image=redis")
+    sv.check(a, s)
+    a.control_dir = tmp_path / "run"
+    a.control_dir.mkdir()
+    (a.control_dir / s.RUNTIME.SERVICES_GO).touch()
+    barrier = threading.Barrier(4, timeout=20)
+    calls = []
+
+    def fake(argv, **kwargs):
+        calls.append(argv)
+        if argv[1] == "create":
+            barrier.wait()  # (all four creations are in flight together, or the barrier breaks)
+        return subprocess.CompletedProcess(argv, 0, "id\n", "")
+    answer = sv.launch(a, "agent-x", tmp_path, lambda: True, s, userns_answers(fake), out=lambda _: None,
+                       readlink=same_userns)
+    assert answer == {"ok": True, "services": ["a", "b", "c", "d"]}
+    verbs = [c[1] for c in calls]
+    assert verbs[-4:] == ["start"] * 4 and "start" not in verbs[:-4]
+    assert [c[-1] for c in calls[-4:]] == [f"agent-x-service-{n}" for n in "abcd"]
+
+
+def test_a_failed_member_is_named_the_others_made_are_removed_and_nothing_is_started(config, tmp_path):
+    """Of several members that fail the first in order is named, a member made meanwhile is removed again, and no
+    member is started when one could not be made."""
+    add_redis()
+    a = start("--service", "a:image=redis", "--service", "b:image=redis", "--service", "c:image=redis")
+    sv.check(a, s)
+    a.control_dir = tmp_path / "run"
+    a.control_dir.mkdir()
+    (a.control_dir / s.RUNTIME.SERVICES_GO).touch()
+    calls = []
+
+    def fake(argv, **kwargs):
+        calls.append(argv)
+        if argv[1] == "create" and argv[-1] != "agent-x-service-a" and any(
+                part.endswith(("-service-b", "-service-c")) for part in argv):
+            return subprocess.CompletedProcess(argv, 125, "", "Error: nope " + argv[argv.index("--name") + 1][-1:]
+                                               if "--name" in argv else "Error: nope")
+        return subprocess.CompletedProcess(argv, 0, "id\n", "")
+    answer = sv.launch(a, "agent-x", tmp_path, lambda: True, s, userns_answers(fake), out=lambda _: None,
+                       readlink=same_userns)
+    assert answer["ok"] is False and "the service b did not start" in answer["error"], answer
+    assert "start" not in [c[1] for c in calls]
+    assert ["podman", "rm", "--force", "--time", "0", "agent-x-service-a"] in calls
+
+
+def test_poll_delays_back_off_to_their_cap(config):
+    first = s.RUNTIME.poll_delays(0.01, 0.1)
+    assert [round(next(first), 3) for _ in range(6)] == [0.01, 0.02, 0.04, 0.08, 0.1, 0.1]
+
+
+def test_the_waits_of_the_services_start_back_off(config, tmp_path):
+    """The launcher waits for the supervisor's go, and the supervisor for the answer and each port, with growing waits
+    (a thing there at once is seen at once), never above the old fixed ones."""
+    add_redis()
+    a = start("--service", "cache:image=redis")
+    sv.check(a, s)
+    a.control_dir = tmp_path / "run"
+    a.control_dir.mkdir()
+    slept = []
+
+    def sleep(seconds):
+        slept.append(seconds)
+        if len(slept) == 8:
+            (a.control_dir / s.RUNTIME.SERVICES_GO).touch()
+    sv.launch(a, "agent-x", tmp_path, lambda: True, s,
+              userns_answers(lambda argv, **k: subprocess.CompletedProcess(argv, 0, "id\n", "")), sleep=sleep,
+              out=lambda _: None, readlink=same_userns)
+    assert slept == sorted(slept) and slept[0] < 0.05 and max(slept) == 0.1 and len(slept) == 8
+    (a.control_dir / s.RUNTIME.SERVICES_STARTED).write_text('{"ok": true}')
+    waits, opened = [], iter([False] * 9 + [True])
+    assert s.RUNTIME.await_services([{"name": "x", "ready": 5432, "timeout": 60}], a.control_dir,
+                                    opened=lambda port: next(opened), sleep=waits.append) is None
+    assert waits == sorted(waits) and waits[0] < 0.05 and max(waits) == 0.25 and len(waits) == 9
 
 
 def test_launch_answers_when_the_limits_cannot_be_read(config, tmp_path, monkeypatch):

@@ -607,6 +607,7 @@ never listed, a Tab must not unlock the keyring).
 | `sandbox-ai claude\|codex\|opencode\|opencode2\|hermes\|dsh\|qwen\|goose\|openhands\|nanobot\|letta\|pi [options] [-- args]` | | start an agent; with `--session NAME` of a session that runs already, on a terminal: attach to it |
 | `sandbox-ai list [--stopped] [--mcp] [--all] [--flat] [--no-color] [--json]` | `sandbox-ai ps` | what runs, as `docker ps`: the starts that run, are paused or orphaned, each with its helpers below it; `--stopped` adds the stopped starts whose HOME is kept, `--mcp` the MCP server sandboxes, `--all` (`-a`) everything; a line below says what is not shown; `--json` lists everything as before; `--flat` one row each; coloured on a terminal ([every start](#every-start-names-detach-keep-resume)) |
 | `sandbox-ai list --history NAME [--json]`, `sandbox-ai rename OLD [NEW]` | | what happened to a start (start, exit with status, pause, resume, stop, rebirth, rename); give a start another name, or without NEW a fresh codename (its run id stays) |
+| `sandbox-ai list --json --watch [--since STAMP] [--timeout SECONDS]` | | a long poll: waits (at most 25 s) until the starts or their states differ from STAMP, then prints `{"stamp", "entries"}` (the entries are what `list --json` prints); the app asks another host this way: one SSH command per change instead of one every 10 s |
 | `sandbox-ai help [COMMAND]` | | the commands with what each does; with COMMAND that command's help (the same as `sandbox-ai COMMAND --help`) |
 | `sandbox-ai attach\|pause\|resume\|stop\|delete NAME` | `sandbox-ai session …` | any start by its name or run id: attach this terminal (detach with Ctrl-b d or by closing it; a session still starting is waited for), freeze and thaw, end, remove a stopped one with its HOME |
 | `sandbox-ai shell NAME [-n] [-- COMMAND ...]` | | a shell of yours in a running start (one in tmux), or COMMAND run there with its exit status passed on: under exactly the agent's rules (its user, `/work`, environment, firewall, proxy and CA, no capability, its mounts only); `-n`/`--no-tty` without a terminal, for scripts; recorded in its activity ([a shell in a start](#a-shell-in-a-running-start)) |
@@ -665,7 +666,7 @@ never listed, a Tab must not unlock the keyring).
 | `sandbox-ai tor status\|new-identity\|log NAME [--circuits] [--json]` | | whether the Tor of a running start works: its bootstrap, circuits with their relays and countries, streams and warnings, read from tor itself ([Is Tor working right now?](#tor-status)) |
 | `sandbox-ai service add\|remove NAME ...` | | a service beside a running start, now ([adding to a running sandbox](#adding-to-a-running-sandbox)) |
 | `sandbox-ai workspace list\|add\|remove [RUN] DIR\|FILE [--ro] [--name NAME] [--force]` | | a host directory (or a single file) added to a running sandbox at `/workspaces/<name>` (or `/workspaces/NAME`), with the checks of a start, and taken back ([workspaces and mounts](#workspaces-and-mounts)) |
-| `sandbox-ai approvals list\|show\|allow\|deny\|ask-again\|blocked\|decided\|history\|remembered\|forget …` | | answer what running sandboxes ask, change an answer during the run, see what a run refused; what was allowed always ([approvals](#approvals-and-browser-requests)) |
+| `sandbox-ai approvals list\|watch\|show\|allow\|deny\|ask-again\|blocked\|decided\|history\|remembered\|forget …` | | answer what running sandboxes ask, change an answer during the run, see what a run refused; what was allowed always ([approvals](#approvals-and-browser-requests)) |
 | `sandbox-ai mode [RUN] [MODE] [--restart] [--dry-run] [--yes] [--json]` | | the security mode of a running sandbox: shown, changed while it runs (stricter at once, laxer asked), or with a restart ([changing the mode](#changing-the-mode-of-a-running-sandbox-sandbox-ai-mode)) |
 | `sandbox-ai rules check\|show\|reload …` | | check ruleset files, show a start's rulesets with where each comes from, make a running start read its HTTP rules anew ([rulesets](#rulesets)) |
 | `sandbox-ai canaries list [RUN]`, `sandbox-ai canaries resume RUN` | | the decoy files of the runs and what happened to them; continue a sandbox a canary paused ([canary files](#canary-files)) |
@@ -3238,8 +3239,11 @@ without plugin or hook, for every agent (below). More tools that were asked for
 sandbox-ai ships reviewed copies of third-party skills as **built-in kits**, the same files for every agent. Each kit holds the files of one upstream commit, unchanged and at least 14 days old (`kit.json` lists
 every file with its SHA-256 and git blob id; `NOTICE` and the upstream `LICENSE` beside it), and a start copies its
 skills read-only into the agent's skills folder (`~/.claude/skills`, `~/.agents/skills`, ...): nothing is
-installed or fetched at run time. They are **off** until a start names them - each skill's description steers every
-session, and some are tools for security testing or bring services:
+installed or fetched at run time. **`superpowers`, `security-audit` and `hallmark` are part of every start of every
+agent** (their `kit.json` says `"default": "on"`); leave one out with `--skip-kit NAME`, all of them with
+`--no-default-kit`, and a skill of your own kit with the same name replaces theirs (the start says so). `--kit
+superpowers-plugin` replaces the copy of superpowers. The others are **off** until a start names them - each
+skill's description steers every session, and some are tools for security testing or bring services:
 
 | Kit | Skills | Upstream (licence) |
 |---|---|---|
@@ -3256,7 +3260,8 @@ session, and some are tools for security testing or bring services:
 
 ```bash
 sandbox-ai claude --kit hallmark                    # or any other agent; several --kit at once
-sandbox-ai codex --kit superpowers --kit tdd        # both TDD skills: different names, each switchable
+sandbox-ai codex --kit tdd                          # and superpowers' TDD skill: different names, each switchable
+sandbox-ai claude --skip-kit hallmark               # every start's kits but hallmark
 sandbox-ai kits show hyperframes                    # what it brings per agent
 ```
 
@@ -6347,6 +6352,20 @@ the extension jar of the new image too (load it in Burp again). What does this b
 runs](#what-runs-mcp-servers-toolchains-images-sandbox-ai-outdated). The app's MCP page has Update and Update all
 (buttons and right-click), the web interface's MCP page an Update button per server.
 
+**A start updates its servers itself** (`mcp_auto_update`, on by default). Before the start's checks, every `--mcp`
+server of your `mcp.json` that was added from a **signed** catalog entry (never one built here with `mcp add --build`,
+never your own definition, a project file's or a helper's or team's server) whose catalog - as last read here - pins a
+newer image is updated as `sandbox-ai mcp update NAME --yes` does it: the catalog read again, its signature checked, the
+image pulled by its digest, the folders, variables, limits, network and VPN kept. The start says one line: `MCP server
+radare2: updated at the start to the newer image its signed catalog pins (image 15a6546aacad -> bf203fe63591; ...)`.
+A pull or a read that fails (offline, registry down, a signature that no longer verifies) never fails the start: it goes
+on with the image it has and says the old hint with why it did not update. The new image's tools are pinned as always:
+a changed tool is asked at its first connection (nothing is approved by the update). A server that runs for other starts
+runs on with the old image until it is restarted (`sandbox-ai mcp restart NAME`); the definition is the new one, so this
+start gets an instance of its own (NAME.HASH) with the new image, and says so. It applies in every security mode (signed
+and reviewed, as `mcp update`); a dry run changes nothing. `sandbox-ai defaults set mcp_auto_update false` keeps the old
+behaviour (the hint only); the administrator's policy `"mcp_auto_update": false` turns it off for everyone and wins.
+
 **How long the agent waits for a call** (`tool_timeout`): every agent but Letta Code gets, for each `--mcp` server, how long it
 waits for one of its calls - Codex (`tool_timeout_sec`, its own default was 60 s and cut off longer tools such as
 `exec`'s commands), Claude Code (each server's `timeout`, `MCP_TOOL_TIMEOUT` for older versions), OpenCode, OpenCode 2, Hermes,
@@ -8266,7 +8285,7 @@ is kept; the agent continues." The full inventory with both ratings:
 [docs/design/runtime-components.md](docs/design/runtime-components.md).
 
 What a running start's sandbox has now, part by part, and each option's verdict:
-`sandbox-ai session parts NAME [--json]` - each part as the start option it is
+`sandbox-ai session parts NAME [--json]`, `sandbox-ai session parts --all --json` (every running start in one process: `{"starts": [...]}`, the app asks a host this way) - each part as the start option it is
 (`--toolchain go`), from its start (`start`, recorded in run.json at the start:
 its command line with its project file's; a value of `--env` and `--mcp-env` is
 never recorded) or given while it runs (`added`); what was taken out again is
@@ -10237,6 +10256,7 @@ sandbox-ai approvals list                     # ID  RUN  what is asked (open: wa
 sandbox-ai approvals list --state timeout     # nobody answered in time: still open, an answer counts for the next try
 sandbox-ai approvals list --state all [--json]   # open, timed out, allowed and refused (also --state allowed|refused)
 sandbox-ai approvals list --state allowed --no-ended   # only the sandboxes that run: the answers of ended runs are listed too (marked ended, 30 days)
+sandbox-ai approvals watch [--json] [--since STAMP] [--timeout SECONDS]   # a long poll: waits (at most 25 s) until the questions or their states differ from STAMP, then prints what `list --state all --json` prints as {"stamp", "entries"}; the app asks another host this way: one SSH command per change instead of one every 5 s
 sandbox-ai approvals show ID                  # one question in full: a tool call's arguments (MCP or the agent's own) as the call will send them
 sandbox-ai approvals allow ID --scope run     # once (default), run, always
 sandbox-ai approvals allow ID --no-open       # a browser question: allowed, the page not opened on this host (open it where you are)
@@ -12165,7 +12185,9 @@ trusted key ([signed updates](#installation-and-updates)). `forbid_keep: true`
 makes every start discard its HOME when it ends, as `--no-keep` does: `--keep`
 (and a project file's `"keep": true`) is ignored with a note, `--session` (a
 kept session by definition) is refused, and kept starts from before cannot be
-brought back (`sandbox-ai resume` refuses; `delete` removes them). `--state-dir`
+brought back (`sandbox-ai resume` refuses; `delete` removes them). `mcp_auto_update: false` stops a start from
+updating its MCP servers to the image their signed catalog pins ([a start updates its
+servers itself](#servers-from-an-mcp-catalog)); `sandbox-ai mcp update` still works. `--state-dir`
 is not covered: sandbox-ai's own logins, plugins and MCP servers use it; add it
 to `forbid` to keep users from choosing a HOME of their own.
 `forbid_shared_wildcards: true` refuses every host wildcard below a shared service
@@ -12532,7 +12554,8 @@ See [Authentication and state](#authentication-and-state).
 |---|---|
 | `-k`, `--kit NAME` | Also use the kit `~/.local/share/sandbox-ai/kits/NAME/AGENT`, else sandbox-ai's built-in kit NAME (`egm` and `hallmark-hook`, Claude only; the [third-party skills](#third-party-skills-built-in-kits-for-every-agent) `hallmark`, `superpowers`, `playwright-skill`, `hyperframes`, `security-audit`, `design-system`, `ffuf`, `tdd`, `bughunter`); repeatable |
 | `-K`, `--kit-dir DIR` | Also use the kit in `DIR/AGENT`; repeatable |
-| `-nk`, `--no-default-kit` | Leave out the default kit `~/.local/share/sandbox-ai/home/AGENT` and the built-in skill `sandbox-ai` |
+| `-ks`, `--skip-kit NAME` | Leave out one of the kits every start gets: `superpowers`, `security-audit` or `hallmark`; repeatable |
+| `-nk`, `--no-default-kit` | Leave out the default kit `~/.local/share/sandbox-ai/home/AGENT`, the built-in skill `sandbox-ai` and the kits every start gets (`superpowers`, `security-audit`, `hallmark`) |
 | `-nm`, `--no-memory` | No project memory (memory file and Claude's auto memory neither loaded nor kept) |
 | `-np`, `--no-plugins` | No plugins from the plugin store (Claude) or the kits (OpenCode); a reused Claude HOME loses the plugin settings of earlier runs |
 
@@ -12772,6 +12795,7 @@ See [Project configuration](#project-configuration-and-wizard) and
 | `sandbox-ai mcp burp extension\|check [--as NAME] [--json]` | Burp Suite (see [Burp Suite as an MCP server](#burp-suite-as-an-mcp-server)): the extension jar for your Burp (its path and SHA-256); does the extension in your Burp answer, Community or Professional |
 | `sandbox-ai mcp set NAME [-M SIZE] [-C N] [-p N] [-t SIZE] [--recommended] [-n none\|full] [-m TARGET=HOST[:ro\|rw]]... [--no-mounts] [-e VAR]... [--no-env] [-v VPN \| --no-vpn] [-T SECONDS\|default] [--stop] [--json]` | Change a server of yours: its limits for every start (`default`: back to the default), network, folders, variables, VPN, how long an agent waits for one of its calls (`--tool-timeout`, 10-3600 s), checked as `add` checks them |
 | `sandbox-ai mcp check [NAME...\|--all] [--vpn PROFILE] [--backend podman\|bwrap] [--timeout SECONDS] [--json]` | Start each server as a start would, MCP initialize and tools/list, stop it again: ok, or the reason and the fix (exit status 1 when one failed) |
+| `sandbox-ai mcp selftest [NAME...] [--backend podman\|bwrap] [--timeout SECONDS] [--json]` | The real test on this host: each server started as a start starts it (nft, nsenter, image by digest, rules, folders), MCP initialize, tools/list and the catalog's own smoke calls, stopped again; a running one is only asked for its tools; at most 90 s each, nothing asked: ok, or the reason and the fix (exit status 0 only if all passed; `--json`: `[{"name","ok","seconds","tools","reason","fix"}]`) |
 | `sandbox-ai mcp update [NAME...] [--check] [--yes] [--no-pull] [--unsigned] [--mode MODE] [-c CATALOG]... [--stop\|--restart] [--json]` | Take the newer image a server's catalog pins (each catalog read again, its signature checked as `add` checks it, asked first); its folders, variables, limits and network stay |
 | `sandbox-ai mcp restart NAME [--older] [--json]` | Restart a server's running instances in place (after `mcp update`): the starts reach the new image with their next connection |
 | `sandbox-ai mcp start NAME [--backend podman\|bwrap] [--vpn PROFILE] [--for START [--restart]]`, `sandbox-ai mcp stop NAME` | Start or stop an MCP server sandbox (`--for`: for that start, attached to it; `stop NAME`: all of its instances, `NAME.HASH`: one) |

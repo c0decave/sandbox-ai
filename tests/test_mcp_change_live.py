@@ -410,3 +410,108 @@ def test_review24_an_instance_started_for_a_change_the_supervisor_refuses_is_sto
     with pytest.raises(c.Refused, match="its supervisor"):
         c.change("demo", "guarded", limits="memory=3g", out=live.out)
     assert shared not in live.stopped
+
+
+def test_a_folder_given_back_to_its_default_leaves_no_option():
+    """Live 0.2.55: `mcp change radare2 RUN --mount /work=default` was refused; default takes the start's own folder
+    back, so the options kept for the server (effective_words, what --keep writes) name none for that target."""
+    a = s.parse_args(["codex", "--mcp", "radare2", "--mcp-mount", "radare2:/work=/srv/bins:ro",
+                      "--mcp-mount", "radare2:/work=default"])
+    assert c.effective_words(a, "radare2") == []
+    assert c.words("radare2", None, ["/work=default"]) == ["--mcp-mount", "radare2:/work=default"]
+
+
+def test_the_agents_bridge_reaches_the_new_instance_without_a_restart_of_the_agent(tmp_path):
+    """Live 0.2.60 (Codex, radare2): after `mcp change` every call answered "Transport closed": the switch ended the
+    bridge's connection, the bridge ended with it, and an agent never starts an MCP server's stdio command again. The
+    bridge connects again, replays the agent's initialize (its answer stays with the bridge) and initialized, says the
+    tools may have changed (notifications/tools/list_changed), and the agent's next call reaches the new instance."""
+    import queue
+    import subprocess
+    import sys
+    short = Path(tempfile.mkdtemp(prefix="sw-", dir="/tmp"))
+    stops, bridge = [], None
+    try:
+        old, new = short / "demo" / "sock", short / "demo.1a2b3c4d" / "sock"
+        stops += [fake_server(old), fake_server(new)]
+        relays = rt.McpRelays(run_dir=short / "relays", upstream_dir=short / "up", log=short / "calls.jsonl",
+                              live=True)
+        relays.open("demo", {"server": "demo", "rules": []}, os.open(old, os.O_PATH | os.O_DIRECTORY))
+        relay_socket = relays.run_dir / "demo" / "server.sock"
+        bridge = subprocess.Popen([sys.executable, "-I", str(ROOT / "sandbox" / "runtime.py"), "--internal-mcp-bridge",
+                                   str(relay_socket)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        lines = queue.Queue()
+        threading.Thread(target=lambda: [lines.put(json.loads(line)) for line in bridge.stdout], daemon=True).start()
+
+        def send(message):
+            bridge.stdin.write((json.dumps({"jsonrpc": "2.0", **message}) + "\n").encode())
+            bridge.stdin.flush()
+
+        send({"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                                                          "clientInfo": {"name": "codex", "version": "1"}}})
+        assert lines.get(timeout=10)["result"]["instance"] == "demo"
+        send({"method": "notifications/initialized"})
+        send({"id": 2, "method": "tools/list", "params": {}})
+        assert lines.get(timeout=10)["result"]["instance"] == "demo"
+        assert relays.switch("demo", os.open(new, os.O_PATH | os.O_DIRECTORY)) is True
+        changed = lines.get(timeout=10)
+        assert changed == {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}, changed
+        send({"id": 3, "method": "tools/list", "params": {}})
+        answer = lines.get(timeout=10)
+        assert answer["id"] == 3 and answer["result"]["instance"] == "demo.1a2b3c4d", answer
+        assert bridge.poll() is None, "the bridge goes on"
+        assert lines.empty(), "the replayed initialize's answer is the bridge's"
+        bridge.stdin.close()
+        assert bridge.wait(10) == 0, "the agent's end of its input still ends the bridge"
+        relays.detach("demo")
+    finally:
+        if bridge and bridge.poll() is None:
+            bridge.kill()
+        for stop, thread in stops:
+            stop.set()
+            thread.join(5)
+        import shutil
+        shutil.rmtree(short, ignore_errors=True)
+
+
+def test_a_connection_made_while_the_relay_is_switched_reaches_the_new_instance():
+    """review 2026-12-03 r1: McpRelay.connect makes its connection (it may wait for the server) without the lock; a switch in
+    that time ended only the connections already made, and this one served the agent from the old instance."""
+    from types import SimpleNamespace
+    gateway = SimpleNamespace(lock=threading.Lock(), era="modern")
+    old_fd, new_fd = os.open("/tmp", os.O_PATH | os.O_DIRECTORY), os.open("/tmp", os.O_PATH | os.O_DIRECTORY)
+    relay = rt.McpRelay(gateway, old_fd)
+    made = []
+
+    class Stub:
+        def close(self):
+            self.closed = True
+
+        def __init__(self, name, fd=None):
+            made.append(self)
+            self.sock, self.peer = socket.socketpair()
+            self.closed = False
+            if len(made) == 1:  # the switch comes while the first connection is being made
+                relay.switch(new_fd, "switched")
+
+    real = rt.McpSocket
+    rt.McpSocket = Stub
+    try:
+        connection = relay.connect()
+    finally:
+        rt.McpSocket = real
+    assert len(made) == 2 and connection is made[1], "made again for the new instance"
+    assert getattr(connection, "ended_why", None) is None
+    assert made[0].closed, "the first one was given up"
+    relay.close()
+
+
+def test_review64_a_value_given_back_to_the_default_stays_back_at_the_next_change(live):
+    """A start's own --mcp-limits memory=3g given back with memory=default: the next change (pids) must not bring the
+    start's 3g back (the run's record of the change names the default again, as the change's own words)."""
+    run, relays = live.make(options=("--mcp-limits", "demo:memory=3g"))
+    first = c.change("demo", "web", limits="memory=default", out=live.out)
+    assert first["changed"] and first["instance"] == "demo"
+    second = c.change("demo", "web", limits="pids=256", out=live.out)
+    instance, _ = start_plan(live, "demo", "--mcp-limits", "demo:pids=256")
+    assert second["instance"] == instance, "pids=256 alone, not with the start's memory=3g again"

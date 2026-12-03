@@ -1497,6 +1497,8 @@ DEFAULT_KEYS = ("ask_timeout", "budget", "canaries", "checkpoint_count", "checkp
                 "agent_intro",
                 # the update modes of what runs (outdated.py; /outdated-mode sets them, asked first)
                 "mcp_update_mode", "toolchain_update_mode",
+                # MCP servers take the newer image their signed catalog pins at the start (mcp.auto_update)
+                "mcp_auto_update",
                 # the folder of your own privacy rules (privacy.py; that host checks it, a removal is asked first)
                 "privacy_rules",
                 # which writes the privacy check's warnings are asked about (every, publish: asked first)

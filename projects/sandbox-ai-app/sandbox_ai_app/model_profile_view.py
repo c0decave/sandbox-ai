@@ -152,8 +152,6 @@ def mark_combo(combo, sai, model_of=None, agent=None):
     without a model (the agent's provider, a server's name alone) is left as it is. Nothing without a sandbox-ai that
     has the traffic light."""
     from .model_profile import light_accessible, light_summary, support_of, table
-    if table(sai) is None:
-        return
     from . import wizard_llm as WL
     from .widgets import safe_tooltip
 
@@ -163,6 +161,10 @@ def mark_combo(combo, sai, model_of=None, agent=None):
             return None
         return WL.parse_value(value)[1].split(",")[0] or None  # NAME:MODEL,MODEL...: the agent's (the first)
     model_of = model_of or default
+    # No entry with a model (no server registered: the window's start): nothing to mark, and the profiles table (read
+    # and checked whole, 65 ms) is not loaded for it.
+    if not any(model_of(index) for index in range(combo.count())) or table(sai) is None:
+        return
     lights = {}
     for index in range(combo.count()):
         model = model_of(index)

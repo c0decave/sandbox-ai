@@ -35,6 +35,9 @@ dns_lists (the DNS blocklists a start enforces without --dns-lists: false - none
 of the lists you ticked; without it the ticked ones; `sandbox-ai dns-lists`),
 agent_intro (false: no start tells its agent what its sandbox has - no /sandbox/session/INTRO.md, no line in its
 instructions; --intro turns it on for one start, --no-intro off; the default true),
+mcp_auto_update (false: a start does not update its MCP servers of a signed catalog to the image that catalog pins now -
+it only says the hint; the default true: updated before the start, as `sandbox-ai mcp update NAME --yes`; the
+administrator's policy mcp_auto_update false wins),
 fix_questions (what a start lacks and sandbox-ai can provide - its image not built, an MCP server not added, a
 toolchain not in the store: all, the default - the start lists everything and asks once, Fix all / Choose / Cancel -
 or each - one question per fix; --fix does it without asking, and without a terminal nothing is asked),
@@ -108,7 +111,23 @@ def launcher():
 
 
 def keys():
-    return sorted(launcher().DEFAULTS_KEYS - {"version"})
+    """The keys of defaults.json (configio.DEFAULTS_KEYS, the launcher's set: no launcher is loaded for them)."""
+    return sorted(configio().DEFAULTS_KEYS - {"version"})
+
+
+_configio = None
+
+
+def configio():
+    global _configio
+    if _configio is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_configio_for_defaults", HERE / "configio.py")
+        with LOADING:
+            if _configio is None:
+                loaded = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(loaded)
+                _configio = loaded
+    return _configio
 
 
 _filelock = None

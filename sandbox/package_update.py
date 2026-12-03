@@ -35,7 +35,6 @@ import tempfile
 import time
 import urllib.error
 import urllib.parse
-import urllib.request
 
 HERE = Path(__file__).resolve().parent
 PACKAGES = ("pyz", "appimage", "macos-app")        # PACKAGING beside sandbox/ (main.py's PACKAGES)
@@ -263,18 +262,38 @@ def loopback(host):
         return False
 
 
-class SameHostRedirect(urllib.request.HTTPRedirectHandler):
-    """Follow redirects, but never carry the token to another host, nor over plain http but to this machine."""
+def same_host_redirect():
+    """The redirect handler class SameHostRedirect: built when a request is made, as urllib.request (36 ms to import)
+    is for the network only - `sandbox-ai update mode` and the checks that read a file load none of it."""
+    global _redirect_class
+    if _redirect_class is None:
+        import urllib.request
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        new = super().redirect_request(req, fp, code, msg, headers, newurl)
-        target_url, origin = urllib.parse.urlsplit(newurl), urllib.parse.urlsplit(req.full_url)
-        if new is not None and target_url.scheme not in ("http", "https"):
-            raise UpdateError(f"{origin.netloc} redirects to {printable(newurl, 120)}: not followed")
-        if new is not None and (target_url.netloc != origin.netloc
-                                or (target_url.scheme != "https" and not loopback(target_url.hostname or ""))):
-            new.remove_header("Authorization")
-        return new
+        class SameHostRedirect(urllib.request.HTTPRedirectHandler):
+            """Follow redirects, but never carry the token to another host, nor over plain http but to this
+            machine."""
+
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                new = super().redirect_request(req, fp, code, msg, headers, newurl)
+                target_url, origin = urllib.parse.urlsplit(newurl), urllib.parse.urlsplit(req.full_url)
+                if new is not None and target_url.scheme not in ("http", "https"):
+                    raise UpdateError(f"{origin.netloc} redirects to {printable(newurl, 120)}: not followed")
+                if new is not None and (target_url.netloc != origin.netloc or (
+                        target_url.scheme != "https" and not loopback(target_url.hostname or ""))):
+                    new.remove_header("Authorization")
+                return new
+
+        _redirect_class = SameHostRedirect
+    return _redirect_class
+
+
+_redirect_class = None
+
+
+def __getattr__(name):  # (PEP 562) SameHostRedirect, as the tests and callers know it, built on first use
+    if name == "SameHostRedirect":
+        return same_host_redirect()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class NotFound(LookupError):
@@ -283,6 +302,7 @@ class NotFound(LookupError):
 
 def open_url(url, token_host, accept="application/json", environ=None, timeout=60):
     """The open response of URL. SANDBOX_AI_TOKEN goes along only when URL's host is TOKEN_HOST."""
+    import urllib.request
     environ = os.environ if environ is None else environ
     request = urllib.request.Request(url, headers={"Accept": accept, "User-Agent": "sandbox-ai-update"})
     parts = urllib.parse.urlsplit(url)
@@ -295,7 +315,7 @@ def open_url(url, token_host, accept="application/json", environ=None, timeout=6
         if not re.fullmatch(r"[A-Za-z0-9_.~+/=-]{8,512}", token):
             raise UpdateError("SANDBOX_AI_TOKEN does not look like an access token")
         request.add_header("Authorization", f"token {token}")
-    opener = urllib.request.build_opener(SameHostRedirect)
+    opener = urllib.request.build_opener(same_host_redirect())
     try:
         return opener.open(request, timeout=timeout)
     except urllib.error.HTTPError as exc:

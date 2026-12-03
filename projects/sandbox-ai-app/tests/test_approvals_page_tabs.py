@@ -14,6 +14,7 @@ QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 from PySide6.QtCore import QEvent, Qt  # noqa: E402
 from PySide6.QtGui import QKeyEvent  # noqa: E402
 
+from allowed_tree import count  # noqa: E402
 from sandbox_ai_app import backend, pages, short_notices, widgets  # noqa: E402
 
 
@@ -172,7 +173,7 @@ def test_allowed_now_untaints_keeps_for_later_starts_and_copies_the_plain_text(e
     page.show_reach("local", "opencode-1")
     assert page.page_tabs.currentWidget() is page.inspection and page.sections.currentWidget() is page.allowed
     allowed = page.allowed
-    assert wait(lambda: allowed.reading is None and allowed.table.rowCount() == 2, 20)
+    assert wait(lambda: allowed.reading is None and count(allowed) == 2, 20)
     assert "tainted since 2026-11-24T05:00:00Z" in allowed.summary.text()
     assert allowed.untaint.isEnabled() and allowed.keep.isEnabled() and allowed.keep_all.isEnabled()
     allowed.untaint.click()
@@ -192,12 +193,12 @@ def test_untaint_is_off_for_a_run_that_is_not_tainted_and_nothing_acts_on_all(en
     page.poll()
     page.show_reach("local", "opencode-1")
     allowed = page.allowed
-    assert wait(lambda: allowed.reading is None and allowed.table.rowCount() == 2, 20)
+    assert wait(lambda: allowed.reading is None and count(allowed) == 2, 20)
     assert not allowed.untaint.isEnabled() and "not tainted" in allowed.untaint.toolTip()
     assert allowed.copy.isEnabled()
     page.header.choice.setCurrentIndex(page.header.choice.findData("all"))
     page.header.changed.emit()
-    assert wait(lambda: allowed.reading is None and allowed.table.rowCount() == 0, 20)
+    assert wait(lambda: allowed.reading is None and count(allowed) == 0, 20)
     assert not any(button.isEnabled() for button in (allowed.untaint, allowed.keep, allowed.keep_all, allowed.copy))
 
 
@@ -211,7 +212,7 @@ def test_what_it_may_reach_of_a_start_on_a_host_is_read_and_changed_there(env, q
     page.show_reach("ct1", "web")
     assert page.header.remote_target() == ("ct1", "web")
     allowed = page.allowed
-    assert wait(lambda: allowed.reading is None and allowed.table.rowCount() == 2, 20)
+    assert wait(lambda: allowed.reading is None and count(allowed) == 2, 20)
     assert ("ct1", ("net", "show", "web", "--json")) in ran
     allowed.untaint.click()
     assert wait(lambda: ("ct1", ("net", "untaint", "web")) in ran, 20)
@@ -230,12 +231,12 @@ def test_resume_writes_lifts_a_pause_of_the_runs_writes_asked_first(env, qapp, p
     page.poll()
     page.show_reach("local", "opencode-1")
     allowed = page.allowed
-    assert wait(lambda: allowed.reading is None and allowed.table.rowCount() == 2, 20)
+    assert wait(lambda: allowed.reading is None and count(allowed) == 2, 20)
     assert "Writes paused by the privacy check until 2026-11-27T10:15:00Z" in allowed.summary.text()
     assert allowed.resume_writes.isEnabled()
     allowed.resume_writes.click()
     assert wait(lambda: ("net", "resume-writes", "opencode-1") in called, 20) and asked == ["net-resume-writes"]
     fake_net(page, monkeypatch, SHOWN)
     allowed.refresh()
-    assert wait(lambda: allowed.reading is None and allowed.table.rowCount() == 2, 20)
+    assert wait(lambda: allowed.reading is None and count(allowed) == 2, 20)
     assert not allowed.resume_writes.isEnabled() and "not paused" in allowed.resume_writes.toolTip()

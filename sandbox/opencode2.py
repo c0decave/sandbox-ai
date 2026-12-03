@@ -373,7 +373,7 @@ import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const CONFIG = "/etc/opencode2/sandbox-ai-hooks/config.json";
-const HOOK = ["/usr/bin/python3", "-I", "/sandbox/runtime.py", "--internal-hook", "opencode2"];
+const HOOK = ["/usr/bin/python3", "-I", "/sandbox/agent_helpers.py", "--internal-hook", "opencode2"];
 
 function readConfig() {
   try {

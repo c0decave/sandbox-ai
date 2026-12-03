@@ -1626,6 +1626,7 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
 
     PREREQUISITE_LOG = "board"
     opened = Signal(str)  # a project folder was opened
+    opened_remote = Signal(str, str)  # HOST, FOLDER: a folder of another host was opened (its path as it is there)
     server_properties = Signal(str, str)  # an MCP server's Properties (its defaults for every start): name, host
     operator_wanted = Signal(str, str)  # the agent part's "Operator mode": (host, the board's project folder)
     # The same with a board's values filled in ({limits, variables}), for OK to make them the server's defaults
@@ -6432,7 +6433,10 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
                        "(0.1.245 and newer do).")], False
         lines, groups = [], {}
         for row in AS.started_rows({"started": found["opened"]}):
-            what = B.registry_shown(row["names"]) if row["names"] else row["destination"]
+            # (a row of several names - a preset, a registry's list - names its entry as destination, the count
+            # as names: the entry is what this line says)
+            entry = row["destination"] if row.get("children") else row["names"]
+            what = B.registry_shown(entry) if entry else row["destination"]
             groups.setdefault(row["why"], []).append(what)
         for source, what in groups.items():  # (a source is a name - "toolchain go" -, one line: printable)
             lines.append(tr("{what} - opened by {why}", what=printable(", ".join(dict.fromkeys(what))),
@@ -7181,6 +7185,7 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
         self.load(board, None)
         self.remote_project = (host, folder)
         self.show_folder()
+        self.opened_remote.emit(host, folder)
         if isinstance(document, dict):
             text = tr("The board of {path} on {host}: it starts there as shown (--no-config).", path=printable(path),
                       host=printable(host)) if trusted else \

@@ -79,7 +79,7 @@ def test_every_list_of_the_app_offers_its_pages_actions(window):
         *button_texts(a.deny_button, a.deny_once_button), "All of this kind", *button_texts(a.block_button)]
     assert texts(a.always)[0] == "Forget…"
     assert texts(a.blocked.table)[:4] == button_texts(*a.blocked.buttons.values())
-    assert texts(a.allowed.table)[0] == "Revoke…"
+    assert texts(a.allowed.tree)[0] == "Revoke…"
     m = window.mcp
     assert set(button_texts(*m.server_buttons)) <= set(texts(m.servers))
     assert {"Add", "Details"} & set(texts(m.catalog)) or texts(m.catalog)

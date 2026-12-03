@@ -59,7 +59,7 @@ CLI_MODULES = ("hermes_cli.main", "hermes_cli")  # python -m MODULE: Hermes' com
 HOOKS_MARKER = MANAGED_DIR + "/sandbox-ai-hooks.json"
 SAFE_MODE_MESSAGE = ("Hermes then registers no shell hook, and the rules for its own tools (a ruleset's \"tool\" "
                      "rules) hold through them")
-HOOK_COMMAND = ["/usr/bin/python3", "-I", "/sandbox/runtime.py", "--internal-hook", "hermes", "PreToolUse"]
+HOOK_COMMAND = ["/usr/bin/python3", "-I", "/sandbox/agent_helpers.py", "--internal-hook", "hermes", "PreToolUse"]
 HOOK_WAIT = 130  # seconds: the hook client's own wait (runtime.HOOK_TIMEOUT) and a margin
 
 

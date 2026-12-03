@@ -690,6 +690,7 @@ def mounts(a, session, l=None, ca=None):
     session = Path(session)
     found = [(session / "resolv.conf", "/etc/resolv.conf", "ro"), (session / "hosts", "/etc/hosts", "ro"),
              (HERE / "runtime.py", f"{MOUNT}/runtime.py", "ro"),
+             (HERE / "agent_helpers.py", f"{MOUNT}/agent_helpers.py", "ro"),  # runtime.py loads it beside itself
              (HERE / "browser_runtime.py", f"{MOUNT}/browser_runtime.py", "ro"),
              (HERE / "pid1.py", f"{MOUNT}/pid1.py", "ro"),  # its PID 1: sandbox-ai's own init, nothing of the host
              (HERE / "x11_size.py", f"{MOUNT}/x11_size.py", "ro"),  # its display's size, changed while it runs

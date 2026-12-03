@@ -59,6 +59,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import shlex
 import subprocess
 import sys
@@ -630,7 +631,7 @@ def builtin_images():
     return found
 
 
-TEMPLATE_KEYS = frozenset({"spec", "build_network", "terms", "arches", "context", "about", "root"})
+TEMPLATE_KEYS = frozenset({"spec", "build_network", "terms", "arches", "context", "about", "root", "build_disk"})
 TEMPLATE_LIMIT = 64 << 10
 
 
@@ -640,7 +641,8 @@ def template_info(template):
     limits) -, "build_network" (its RUN steps fetch: built with the network), "terms" (the license its downloads are
     under: toolchain_recipes.TERMS, accepted before it is built), "arches" (the machines it can be built on),
     "context" (files of sandbox/ its build takes besides its own folder's, found there as shared/NAME), "about",
-    "root" (why its service runs as the container's root, when it does).
+    "root" (why its service runs as the container's root, when it does), "build_disk" (the space its build takes in
+    Podman's storage, 20g: bytes here, 0 when it does not say; build_space looks at it first).
     ValueError for a file that is not that: it comes with sandbox-ai, but its spec becomes podman's arguments."""
     path = BUILTIN_IMAGES / str(template) / "service.json"
     if not re.fullmatch(NAME, str(template)) or not path.is_file():
@@ -664,7 +666,10 @@ def template_info(template):
                 isinstance(item, str) and re.fullmatch(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+){0,5}", item)
                 and ".." not in item.split("/") for item in context):
         raise ValueError(f"{path}: arches and context are lists of names")
-    return {"spec": spec, "build_network": info.get("build_network") is True, "terms": info.get("terms"),
+    disk = re.fullmatch(r"([0-9]{1,4})g", str(info.get("build_disk", "0g")))
+    if not disk:
+        raise ValueError(f"{path}: build_disk is a size in GiB (20g)")
+    return {"build_disk": int(disk.group(1)) << 30, "spec": spec, "build_network": info.get("build_network") is True, "terms": info.get("terms"),
             "arches": list(arches), "context": list(context), "about": str(info.get("about") or ""),
             "root": str(info.get("root") or "")}
 
@@ -767,6 +772,32 @@ def composed_context(folder, shared, scratch):
     return target
 
 
+def build_space(builtin, info, podman, run):
+    """None, or why the service image BUILTIN (its template_info INFO: "build_disk") cannot be built here: less free
+    in Podman's storage (podman info: GraphRoot) than its build takes - said before anything is pulled or fetched
+    (user report 2026-12-03: unzip's "write error (disk full?)" after 2 GiB fetched). Nothing said when Podman does
+    not name its storage."""
+    wanted = info.get("build_disk") or 0
+    if not wanted:
+        return None
+    try:
+        found = run_podman([*podman, "info", "--format", "{{.Store.GraphRoot}}"], run, timeout=60)
+    except (ValueError, OSError, subprocess.SubprocessError):  # (no Podman here: said where it is needed, as before)
+        return None
+    store = (found.stdout or "").strip() if found.returncode == 0 and isinstance(found.stdout, str) else ""
+    if not store.startswith("/"):
+        return None
+    try:
+        free = shutil.disk_usage(store).free
+    except OSError:
+        return None
+    if free >= wanted:
+        return None
+    return (f"the service image {builtin} needs about {wanted >> 30} GiB free in Podman's storage while it is built "
+            f"({store}); {free >> 30} GiB are free there: podman system df shows what takes it, podman image prune or "
+            "podman system prune frees space - then build it again")
+
+
 def build(name, file, context=None, replace=False, podman=None, run=None, out=print, trust_agent_written=False,
           network=False, builtin=None, derived=None, accepted=False, mode=None, terminal=None, read=None,
           machine=None):
@@ -793,6 +824,13 @@ def build(name, file, context=None, replace=False, podman=None, run=None, out=pr
         if info.get("arches") and arch not in info["arches"]:
             raise ValueError(f"--builtin {builtin}: it is built for {', '.join(info['arches'])} only, this machine is "
                              f"{arch}" + (f" ({info['about']})" if info.get("about") else ""))
+        try:  # (no Podman here: said where it is needed, as before)
+            engine = podman or images.podman()
+        except ValueError:
+            engine = None
+        refused = build_space(builtin, info, engine, run) if engine else None
+        if refused:
+            raise ValueError(refused)
         terms = template_terms(builtin)
         if terms:
             how = recipes_module().accept(
@@ -1804,9 +1842,18 @@ def check_userns(a, pod, service, l, run, readlink=os.readlink):
 def start_member(a, pod, service, session, l, run, limits, readlink=None):
     """SERVICE (one of members) in POD: its data volumes made, its container created, initialised (its namespaces
     made, nothing of the image run: podman init), proven to be in the pod's user namespace (and behind the VPN's
-    kill switch), and only then started. A start's launch does this for each member; `sandbox-ai browser start`
-    (browser_live.py) for the browser added while the run goes on - the same steps, the same container. ValueError
-    when one fails (a half-made container removed)."""
+    kill switch), and only then started. `sandbox-ai browser start` (browser_live.py) does this for the browser added
+    while the run goes on - the same steps, the same container; a start's launch does it for all its members with
+    prepare_member (concurrently) and begin_member (in order). ValueError when one fails (a half-made container
+    removed)."""
+    prepare_member(a, pod, service, session, l, run, limits, readlink)
+    begin_member(a, pod, service, l, run)
+
+
+def prepare_member(a, pod, service, session, l, run, limits, readlink=None):
+    """The first half of start_member: SERVICE's data volumes made, its container created, initialised and proven
+    (user namespace, VPN) - nothing of it runs yet. Independent of every other member's (their own containers and
+    volumes), so launch does them at once. ValueError when one fails (a half-made container removed)."""
     for path, kind, volume in data_mounts(a, service):
         if kind == "volume" and run(l.podman_command(a, "volume", "exists", volume), stdin=subprocess.DEVNULL,
                                     capture_output=True, timeout=60).returncode != 0:
@@ -1836,6 +1883,17 @@ def start_member(a, pod, service, session, l, run, limits, readlink=None):
         check_userns(a, pod, service, l, run, readlink or os.readlink)
         step = "before its start"
         check_vpn(a, pod, service, l, run, started=False)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        remove_container(a, pod, service, l, run)
+        raise ValueError(f"{step} ({exc}); it was removed" if step.startswith("it ") else
+                         f"{exc} ({step}); it was removed") from None
+
+
+def begin_member(a, pod, service, l, run):
+    """The second half of start_member: the prepared container of SERVICE started, and its VPN checked again. Run in
+    the order of members (a service that needs another one up at its start finds it). ValueError when it fails (the
+    container removed)."""
+    try:
         step = "it could not be started"
         done = run(l.podman_command(a, "start", container_name(pod, service)), stdin=subprocess.DEVNULL,
                    capture_output=True, text=True, timeout=300)
@@ -1849,6 +1907,35 @@ def start_member(a, pod, service, session, l, run, limits, readlink=None):
                          f"{exc} ({step}); it was removed") from None
 
 
+def prepare_members(a, pod, every, session, l, run, limits, readlink=None):
+    """[(service, None or the exception)] in the order of EVERY (members): each prepare_member, all at once in threads
+    (one member: in place). A member prepared while another failed is removed again (never started). Never raises
+    for a member's failure: that is its entry."""
+    outcome = {}
+
+    def one(service):
+        try:
+            prepare_member(a, pod, service, session, l, run, limits, readlink)
+            outcome[service["name"]] = None
+        except Exception as exc:  # noqa: BLE001 - handed back with its member
+            outcome[service["name"]] = exc
+    if len(every) == 1:
+        one(every[0])
+    else:
+        threads = [threading.Thread(target=one, args=(service,), daemon=True) for service in every]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    result = [(service, outcome.get(service["name"])) for service in every]
+    if any(problem is not None for _, problem in result):
+        for service, problem in result:
+            if problem is None:  # (made, never started)
+                with contextlib.suppress(Exception):
+                    remove_container(a, pod, service, l, run)
+    return result
+
+
 def launch(a, pod, session, alive, l=None, run=None, sleep=time.sleep, out=None, readlink=None):
     """The launcher's half of the services' start (the supervisor's: runtime.await_services). Waits for the
     supervisor's SERVICES_GO in the run's directory (its firewall and proxy are up), then starts each service in POD
@@ -1859,21 +1946,30 @@ def launch(a, pod, session, alive, l=None, run=None, sleep=time.sleep, out=None,
     out = out or (lambda text: print(f"agent-sandbox: {text}", file=sys.stderr))
     directory = Path(a.control_dir)
     # As long as the run starts: its supervisor writes SERVICES_GO before its agent runs, or ends.
+    delays = l.RUNTIME.poll_delays(0.01, 0.1)
     while not (directory / l.RUNTIME.SERVICES_GO).exists():
         if not alive():
             return None
-        sleep(0.1)
-    started = []
+        sleep(next(delays))
+    started, failing = [], []
     try:
         limits = enforceable(a, l)  # (in here: whatever fails, the supervisor gets its answer)
-        for service in members(a):
-            start_member(a, pod, service, session, l, run, limits, readlink)
+        every = members(a)
+        # Each member's volumes, creation, init and checks are its own (nothing shared but the pod): all at once;
+        # then their starts one after another, in order. The first member (in order) that failed is the one named.
+        for service, problem in prepare_members(a, pod, every, session, l, run, limits, readlink):
+            if problem is not None:
+                failing.append(service["name"])
+                raise problem
+        for service in every:
+            failing[:] = [service["name"]]
+            begin_member(a, pod, service, l, run)
             started.append(service["name"])
             out(f"service {service['name']} started ({container_name(pod, service)}; logs: podman logs "
                 f"{container_name(pod, service)})")
         answer = {"ok": True, "services": started}
     except Exception as exc:  # noqa: BLE001 - whatever went wrong, the supervisor gets an answer (never waits on)
-        name = next((s["name"] for s in members(a) if s["name"] not in started), "?")
+        name = failing[0] if failing else next((s["name"] for s in members(a) if s["name"] not in started), "?")
         answer = {"ok": False, "error": l.printable(f"the service {name} did not start: {exc}")[:600]}
     try:
         write_answer(directory, answer, l)

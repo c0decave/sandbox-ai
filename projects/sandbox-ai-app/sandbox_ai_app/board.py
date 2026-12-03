@@ -81,7 +81,7 @@ KINDS = {kind.key: kind for kind in (
                                         "--auth-from-session", "--import-codex-auth"), column=0,
          help=N_("The agent's HOME in the sandbox - the start's own, or a folder of yours that stays - and where "
                  "its login comes from (the stored one, a file, another session, none)")),
-    Kind("kits", N_("Kits, memory, plugins"), ("--kit", "--kit-dir", "--no-default-kit", "--no-memory",
+    Kind("kits", N_("Kits, memory, plugins"), ("--kit", "--kit-dir", "--skip-kit", "--no-default-kit", "--no-memory",
                                                "--no-plugins"), column=0,
          help=N_("Kits give the agent skills, commands, subagents and hooks (read-only in its HOME); project memory "
                  "keeps its notes for this project between runs; plugins come from sandbox-ai's plugin store")),

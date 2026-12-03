@@ -349,7 +349,6 @@ def label(run, record):
 def who(record, run=None):
     """"RUN (NAME)": the run's id and the name of its start as `sandbox-ai list` shows it (RUN alone when they are
     the same) - what every message about a credential given to a run names."""
-    printable = launcher().printable
     run = record.get("run") or run or "?"
     name = label(run, record)
     return f"{printable(run)} ({printable(str(name))})" if name and name != run else printable(run)
@@ -385,7 +384,6 @@ def given_variables(record):
 def list_given(run, kind, out=print, as_json=False, prog="net"):
     """`git-logins list --run RUN` (KIND "git") and `secrets list --run RUN` (KIND "api_keys"): what the running RUN
     was given during the run, by name (never a token or a key)."""
-    printable = launcher().printable
     try:
         record = choose(running(), run, command=f"{prog} list")
         found = given_credentials(record)[kind]
@@ -534,7 +532,6 @@ def list_table(runs, out=print, wide=False, colour=None):
 
 def running_names(runs):
     """"running: A, B" (the names `sandbox-ai list` shows), or "nothing runs"."""
-    printable = launcher().printable
     shown = [printable(str(name)) for name in labels(runs).values()]
     return f"running: {', '.join(shown)}" if shown else "nothing runs"
 
@@ -609,8 +606,7 @@ def not_running(name, runs, command=None):
     """The NotRunning for NAME, which names none of the running RUNS: what it is (a stopped kept start, an MCP server
     that does not run, a start whose HOME was discarded, nothing), what COMMAND ("workspace add", "net allow", ...:
     STOPPED_HINTS) can do instead, and for an unknown name the running ones by the names `sandbox-ai list` shows."""
-    printable = launcher().printable
-    shown = printable(str(name))
+    shown = printable(str(name))  # (this module's printable: the launcher's, without loading it)
     entry, last = None, None
     try:
         starts = starts_module()
@@ -652,8 +648,7 @@ def choose(runs, name, cwd=None, command=None):
     NAME is what `sandbox-ai list` (ps) shows: the name of its start (also after a rename), its start's id, or its run
     id. A name of none of them raises NotRunning, which says what NAME is and what COMMAND can do instead
     (not_running); one several running sandboxes share names them by their run ids."""
-    printable = launcher().printable
-    if name is not None:
+    if name is not None:  # (printable: this module's, the launcher's without loading it)
         if name in runs:
             return runs[name]
         named = [record for run, record in runs.items()
@@ -2116,7 +2111,6 @@ def show(result, out=print, names=None, run=None, as_json=False, logins=(), wild
     from a question's right-click menu (a name; a domain and its *.DOMAIN), said so. ADDED_WILDCARDS: the wildcards
     added during the run (net revoke takes them back), for --json. VARIABLES (given_variables): the secrets given as
     variables while it runs, by name."""
-    printable = launcher().printable
     names = names or {}
     from_questions = from_questions or {}
     started = resolved_since(started, names)  # a name pinned since its start: no longer marked
@@ -2181,7 +2175,6 @@ def show(result, out=print, names=None, run=None, as_json=False, logins=(), wild
             out(t.style(f"  lift it: sandbox-ai net cut {printable(run) if run else '[RUN]'} off", "muted"))
         out("")
     if taint is not None:
-        printable = launcher().printable
         line = printable(tainted_text(taint))
         out(t.style(f"  untrusted content: {line}", "warn" if taint.get("tainted") else "muted"))
         if taint.get("tainted") and hints:
@@ -3526,6 +3519,13 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
         wildcards = request.pop("wildcards", [])
         shared = request.pop("shared_wildcards", [])
         ports = request.get("host_ports", [])
+        key_hosts = sorted({host for host, _, _ in keys}) if args.command == "allow" else []
+        if key_hosts:
+            # The hosts of the keys given (as the start's --api-key: modes._beyond_provider) and their addresses: what
+            # a strict mode opens for them alone (runtime.mode_refusal, against the keys its proxy has).
+            request["api_key_hosts"] = key_hosts
+            request["api_key_https"] = sorted({address for host in key_hosts for address in names.get(host, [])}
+                                              | set(launcher().host_networks(key_hosts)))
         network = request["nets"] or request["https"] or request["tcp"] or request.get("dns") or hosts or ports
         if not (network or logins or wildcards or keys):
             raise ValueError(f"nothing to {args.command}: give --allow-host, --allow-domain, --allow-tcp, --allow-net, "
@@ -3551,7 +3551,8 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
             inside_subnet(record, request)
             # The run's security mode (run.json): what it refuses at the start stays closed during the run. The
             # supervisor checks it as well.
-            own_hosts = [h for h in args.allow_host if h not in args.domain_hosts and h not in shared]
+            own_hosts = [h for h in args.allow_host if h not in args.domain_hosts and h not in shared
+                         and h not in key_hosts]
             wanted = (["--allow-shared-wildcard"] if shared else []) + \
                 (["--allow"] if args.allow else []) + (["--allow-host"] if own_hosts else []) + \
                 (["--allow-domain"] if args.allow_domain else []) + \

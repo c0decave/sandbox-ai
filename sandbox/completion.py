@@ -512,6 +512,11 @@ def kit_names():
     return quietly(lambda: sorted(set(module("kits").available_kits())))
 
 
+def default_kit_names():
+    """--skip-kit: the kits every start gets (kits.default_kits)."""
+    return quietly(lambda: module("kits").default_kits())
+
+
 def plugin_kit_names():
     """The kits whose plugins and marketplaces sandbox-ai kits changes: yours and the default kit."""
     return quietly(lambda: sorted(set(module("kits").available_kits(builtin=False)) | {"default"}))
@@ -676,7 +681,7 @@ NAMED = {
     ("approvals", "relay", "id"): answered_ids, ("approvals", "callback", "id"): answered_ids,
     ("approvals", "decided", "run"): run_names,
     ("hosts", "update", "names"): host_names, ("mcp", "update", "names"): mcp_names,
-    ("mcp", "check", "names"): mcp_names,
+    ("mcp", "check", "names"): mcp_names, ("mcp", "selftest", "names"): mcp_names,
     ("mcp", "attach", "start"): start_names, ("mcp", "change", "start"): start_names,
     ("mcp", "detach", "start"): start_names, ("rules", "show", "name"): start_names,
     ("rules", "reload", "name"): start_names, ("presets", "show", "name"): preset_names,
@@ -883,7 +888,7 @@ VALUES = {"--size": lambda: browser_sizes(),  # browser start: its display (any 
           "--hide": lambda: hide_globs(),  # the suggested globs (any other is yours)
           # a start's --decide: CATEGORY=VALUE (runtime.DECIDE_CATEGORIES and DECIDE_VALUES: the launcher's own lists)
           "--decide": lambda: decide_pairs(),
-          "--kit": kit_names, "--mcp": mcp_names, "--llm": llm_names, "--vpn": vpn_names, "--preset": preset_names, "--dns-lists": dns_list_ids, "--in-list": dns_list_ids,
+          "--kit": kit_names, "--skip-kit": default_kit_names, "--mcp": mcp_names, "--llm": llm_names, "--vpn": vpn_names, "--preset": preset_names, "--dns-lists": dns_list_ids, "--in-list": dns_list_ids,
           "--board": lambda: board_names(),
           "--server": llm_names, "--use-case": use_case_names,  # llm recommend, a start's --use-case
           "--to": lambda: ["local", *(host_names() or [])],  # mcp copy: the target host

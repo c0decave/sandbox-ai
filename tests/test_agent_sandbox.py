@@ -242,14 +242,14 @@ class SandboxTests(unittest.TestCase):
         env = s.agent_environment(s.parse_args(["opencode", "--dangerously-skip-permissions"]))
         self.assertEqual(json.loads(env["OPENCODE_PERMISSION"]), {"*": "allow"})
         self.assertEqual(s.agent_environment(s.parse_args(["claude", "--privacy-check", "off", "--no-proxy"])),
-                         {**s.TELEMETRY_ENV["claude"]["off"], **helper})
+                         {**s.TELEMETRY_ENV["claude"]["off"], **helper, "IS_SANDBOX": "1"})  # (claude_root_bypass)
         # With the proxy (the default) TLS libraries are pointed at the bundle with the session CA.
         env = s.agent_environment(s.parse_args(["claude", "--privacy-check", "off"]))
         self.assertEqual(env["SSL_CERT_FILE"], "/run/sandbox-ca/bundle.pem")
         self.assertEqual(env["GIT_SSL_CAINFO"], "/run/sandbox-ca/bundle.pem")
         self.assertEqual(env["NODE_EXTRA_CA_CERTS"], "/run/sandbox-ca/ca.pem")
         self.assertEqual(s.agent_environment(s.parse_args(["claude", "--privacy-check", "off", "--offline"])),
-                         {**s.TELEMETRY_ENV["claude"]["off"], **helper})
+                         {**s.TELEMETRY_ENV["claude"]["off"], **helper, "IS_SANDBOX": "1"})
 
     def test_dangerously_skip_permissions_not_duplicated_or_used_in_probe(self):
         a = s.parse_args(["claude", "--dangerously-skip-permissions", "--", "--dangerously-skip-permissions", "-p", "x"])

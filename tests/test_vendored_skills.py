@@ -126,7 +126,9 @@ def test_the_vendored_files_are_exactly_the_pinned_upstream_files(kit):
     assert re.fullmatch(r"[0-9a-f]{40}", commit)
     assert document["upstream"]["committed"][:10] <= PIN_LIMIT.get(kit, NEWEST_PIN), "pins are at least 14 days old"
     assert sorted(document["skills"]) == sorted(skills)
-    assert document["agents"] == list(AGENTS) and document["default"] == "off"
+    # superpowers, security-audit and hallmark: in every start (kits.default_kits; the user's decision, 2026-12-03)
+    on = kit in ("superpowers", "security-audit", "hallmark")
+    assert document["agents"] == list(AGENTS) and document["default"] == ("on" if on else "off")
     root = k.BUILTIN_KITS / kit
     present = set()
     for path in root.rglob("*"):
@@ -215,8 +217,15 @@ def test_the_kit_brings_its_skills_to_every_agent_in_a_dry_start(tmp_path, kit, 
 
 @pytest.mark.parametrize("agent", AGENTS)
 def test_no_vendored_skill_without_the_kit(tmp_path, agent):
-    """Off by default: a start that names no kit gets only sandbox-ai's own skill and the default kit's."""
+    """Off by default, but for superpowers, security-audit and hallmark (in every start since 2026-12-03): a start
+    that names no kit gets sandbox-ai's own skill, the default kit's and those three kits' skills."""
     skills = set(s.kit_plan(args(tmp_path, agent))["entries"].get("skills", []))
+    for kit, (_, _, names) in VENDORED.items():
+        if kit in ("superpowers", "security-audit", "hallmark"):
+            assert set(names) <= skills, kit
+        else:
+            assert not skills & set(names), kit
+    skills = set(s.kit_plan(args(tmp_path, agent, "--no-default-kit"))["entries"].get("skills", []))
     for kit, (_, _, names) in VENDORED.items():
         assert not skills & set(names), kit
     template = json.loads((k.TEMPLATES / "claude/marketplaces.json").read_text())

@@ -51,6 +51,30 @@ import urllib.parse
 import weakref
 import zlib
 
+MCP_BRIDGE_FILE = "mcp_bridge.py"  # the bridge's own module, beside this file (sandbox/mcp_bridge.py)
+AGENT_HELPERS_FILE = "agent_helpers.py"  # the agent's hooks, Git helper and the like, beside this file
+
+
+def sibling_module(name, file):
+    """The module FILE beside this file as NAME (loaded once): the code the agent's sandbox starts on its own (Python
+    compiles the script it is started with at every start: this file is 1 MB, those are small) and that this file
+    keeps one implementation of. The only sibling this file loads."""
+    module = sys.modules.get(name)
+    if module is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().with_name(file))
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            sys.modules.pop(name, None)
+            raise
+    return module
+
+
+AGENT_HELPERS = sibling_module("sandbox_ai_agent_helpers", AGENT_HELPERS_FILE)  # (hook_client, git_credential ...)
+
 
 class LazyRegex:
     """re.compile(PATTERN, FLAGS), done at the pattern's first use instead of at import: this file holds about a hundred
@@ -1397,20 +1421,10 @@ def shortened(value, budget=None):
     return value
 
 
-FULL_ARGUMENTS_LIMIT = 64 << 10  # bytes of a tool call's arguments a question shows in full (its details)
-FULL_ARGUMENTS_MARGIN = 16 << 10  # read past the limit for the redaction: a credential across the cut is redacted whole
-LONE_SURROGATE = LazyRegex("[\ud800-\udfff]")
-
-
-def arguments_window(arguments, limit=FULL_ARGUMENTS_LIMIT):
-    """(window, size) of ARGUMENTS of a tool call: their pretty-printed JSON (exactly this value; a lone surrogate,
-    which JSON allows as "\\ud800", kept as its escape) cut at LIMIT + FULL_ARGUMENTS_MARGIN bytes of UTF-8 (whole
-    when it fits), and the size of the whole text in bytes. What the agent's hook sends of its call (hook_client),
-    and the first half of full_arguments."""
-    text = json.dumps(arguments, indent=2, ensure_ascii=False, default=repr)
-    text = LONE_SURROGATE.sub(lambda found: f"\\u{ord(found.group()):04x}", text)
-    data = text.encode()
-    return data[:limit + FULL_ARGUMENTS_MARGIN].decode("utf-8", "ignore"), len(data)
+FULL_ARGUMENTS_LIMIT = AGENT_HELPERS.FULL_ARGUMENTS_LIMIT  # bytes of a tool call's arguments a question shows in full
+FULL_ARGUMENTS_MARGIN = AGENT_HELPERS.FULL_ARGUMENTS_MARGIN
+LONE_SURROGATE = AGENT_HELPERS.LONE_SURROGATE
+arguments_window = AGENT_HELPERS.arguments_window  # what the agent's hook sends of its call (hook_client)
 
 
 def window_cut(window, size, limit=FULL_ARGUMENTS_LIMIT, values=()):
@@ -1535,12 +1549,15 @@ def mcp_error_text(message):
 # fields and options, not these (review 2026-12-02 r5-4). For log lines only: never a request's body.
 LOG_LINE_SECRET = LazyRegex(r"(\b(?:x-)?(?:api[-_]?key|apikey|auth[-_]?token|access[-_]?token|refresh[-_]?token|token"
                             r"|client[-_]?secret|secret[-_]?key|secret|passw(?:or)?d|passwd|set-cookie|cookie"
-                            r"|authorization|private[-_]?key)\s*[:=]\s*)(['\"]?)[^\s'\"]{3,}", re.I)
+                            r"|authorization|private[-_]?key)\s*[:=]\s*)(?:(['\"])(?:(?!\2)[^\n]){3,}|()[^\s'\"]{3,})", re.I)
+# The values of these run to the end of the line: "Authorization: Bearer TOKEN" (a scheme, then the token), "Cookie:
+# a=1; session=TOKEN" (a pair after a pair).
+LOG_LINE_HEADER = LazyRegex(r"(\b(?:set-cookie|cookie|(?:proxy-)?authorization)\s*[:=]\s*)[^\n]{3,}", re.I)
 
 
 def redact_log_line(text):
     """TEXT of a log line (a server's own output) with the secrets in it masked: SECRET_TEXT, then LOG_LINE_SECRET."""
-    return LOG_LINE_SECRET.sub(r"\1\2[redacted]", redact_text(text))
+    return LOG_LINE_SECRET.sub(r"\1\2[redacted]", LOG_LINE_HEADER.sub(r"\1[redacted]", redact_text(text)))
 
 
 def relay_server_stderr(stream, out=None, tail=None, hide=None):
@@ -2284,6 +2301,9 @@ class McpGateway:
             return text
         for value in self.values:
             text = text.replace(value, "[redacted]")
+            escaped = json.dumps(value, ensure_ascii=False)[1:-1]  # (the arguments are logged as JSON text)
+            if escaped != value:
+                text = text.replace(escaped, "[redacted]")
         return text
 
     def decide(self, tool, arguments, ident, client=None, retry=False):
@@ -3678,6 +3698,7 @@ class McpRelay:
         # made, which a switch ends.
         self.upstream, self.upstreams = upstream, weakref.WeakSet()
         self.listener, self.connections, self.closed = None, set(), False
+        self.generation = 0  # counts the switches (connect: a connection made across one is made again)
         self.lock = threading.Lock()
         self.ready = threading.Event()
 
@@ -3708,18 +3729,25 @@ class McpRelay:
         descriptor's number may name another file then). The lock is held only to take a copy of the descriptor
         (dup): the connection, which waits for the server (MCP_CONNECT_SECONDS at most), is made without it, so that
         a server that takes no connections never holds up close() or add() (nor the control socket with them)."""
-        with self.lock:
-            if self.closed or (self.dir_fd is None and self.upstream is None):
-                raise OSError(errno.ECONNREFUSED, "the MCP server was detached from this sandbox")
-            fd = os.dup(self.dir_fd) if self.dir_fd is not None else None
-        try:
-            made = McpSocket("server.sock", fd) if fd is not None else McpSocket(self.upstream)
-        finally:
-            if fd is not None:
-                os.close(fd)
-        with self.lock:
-            self.upstreams.add(made)
-        return made
+        for _ in range(5):
+            with self.lock:
+                if self.closed or (self.dir_fd is None and self.upstream is None):
+                    raise OSError(errno.ECONNREFUSED, "the MCP server was detached from this sandbox")
+                fd = os.dup(self.dir_fd) if self.dir_fd is not None else None
+                generation, upstream = self.generation, self.upstream
+            try:
+                made = McpSocket("server.sock", fd) if fd is not None else McpSocket(upstream)
+            finally:
+                if fd is not None:
+                    os.close(fd)
+            with self.lock:
+                if self.generation == generation:
+                    self.upstreams.add(made)
+                    return made
+            # A switch came while it was made (it waits for the server): it is the old instance's, which a switch's
+            # snapshot did not hold; made again for the new one.
+            made.close()
+        raise OSError(errno.ECONNREFUSED, "the MCP server was switched again and again while it was connected to")
 
     def switch(self, dir_fd, why):
         """`sandbox-ai mcp change`: from now on every connection reaches the server in the socket directory DIR_FD
@@ -3732,6 +3760,7 @@ class McpRelay:
                 os.close(dir_fd)
                 return False
             old, self.dir_fd, self.upstream = self.dir_fd, dir_fd, None
+            self.generation += 1
             made = list(self.upstreams)
         if old is not None:
             with contextlib.suppress(OSError):
@@ -4100,29 +4129,23 @@ def mcp_serve(socket_path, command, cwd="/work", out=None, gateway=None, spawn=N
             time.sleep(0.1)
 
 
+def mcp_bridge_module():
+    """The module of MCP_BRIDGE_FILE beside this file (loaded once): the bridge's one implementation, which the agent's
+    sandbox starts on its own (sibling_module)."""
+    return sibling_module("sandbox_ai_mcp_bridge", MCP_BRIDGE_FILE)
+
+
+def mcp_bridge_connect(socket_path):
+    return mcp_bridge_module().mcp_bridge_connect(socket_path)
+
+
+def mcp_bridge_replay(socket_path, initialize, initialized, number, answered=None):
+    return mcp_bridge_module().mcp_bridge_replay(socket_path, initialize, initialized, number, answered)
+
+
 def mcp_bridge(socket_path):
-    """Agent sandbox: connect the agent's stdio to an MCP server socket."""
-    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    try:
-        connect_long(client, socket_path)  # (a host's long HOME: the name may be too long for a socket)
-    except OSError as exc:
-        raise RuntimeError(f"MCP server socket unavailable: {socket_path}: {exc}") from None
-    def upstream():
-        try:
-            while data := os.read(0, 65536):
-                client.sendall(data)
-            client.shutdown(socket.SHUT_WR)
-        except OSError:
-            pass
-    threading.Thread(target=upstream, daemon=True).start()
-    try:
-        while data := client.recv(65536):
-            view = memoryview(data)
-            while view:
-                view = view[os.write(1, view):]
-    except ConnectionResetError:
-        pass  # the server instance ended without reading everything
-    return 0
+    """Agent sandbox: connect the agent's stdio to an MCP server socket (mcp_bridge.py)."""
+    return mcp_bridge_module().mcp_bridge(socket_path)
 
 
 # --- the sandbox's own system call filters (seccomp) --------------------------------------------------------------
@@ -5818,8 +5841,9 @@ def start_loggers(broker=None, quiet=(), who=None, canaries=None, network=None):
     stop.seen = memory_part("denied seen", set())
     stop.threads = []
     def denied_loop():
+        watch = DeniedWatch()
         while not stop.wait(1):
-            poll_denied(stop.seen, who)
+            watch.poll(stop.seen, who)
     # (config.json "shared_wildcards": those below a shared service whose risk the human confirmed at the start)
     confirmed = {str(v).lower() for v in cfg.get("shared_wildcards", []) or [] if isinstance(v, str)}
     starting = {wildcard_suffix(v, shared_ok=str(v).lower() in confirmed) for v in cfg.get("wildcards", [])}
@@ -6400,7 +6424,7 @@ def poll_denied(seen, who=None):
     try:
         documents = denied_documents()
     except (OSError, subprocess.SubprocessError):
-        return
+        return False
     for document in documents:
         for item in document.get("nftables", []):
             for elem in item.get("set", {}).get("elem", []):
@@ -6411,6 +6435,102 @@ def poll_denied(seen, who=None):
                     seen.add(key)
                     found = who.by_remote(key[1], key[0], key[2]) if who is not None else {}
                     log_event("egress-denied.jsonl", {"address": key[0], "protocol": key[1], "port": key[2], **found})
+    return True
+
+
+NETLINK_NETFILTER = 12
+NFT_MSG_GETSETELEM = (10 << 8) | 13  # (subsystem nftables, message GETSETELEM)
+NLM_F_REQUEST_DUMP = 0x1 | 0x300
+NLA_ALIGN = 4
+DENIED_CHECK_EVERY = 30  # s: nft lists the sets whatever the count said (a count that cannot be trusted is found out)
+
+
+def netlink_elem_count(sock, family, table, name, sequence=1):
+    """How many elements the nftables set NAME of TABLE (nfproto FAMILY) holds, asked over the netlink socket SOCK
+    (a NETLINK_NETFILTER socket) with a GETSETELEM dump - no process is started. 0 for a set or table the kernel does
+    not know (ENOENT). Raises OSError for anything else (an error answer, a message cut off)."""
+    def attribute(kind, value):
+        value = value.encode() + b"\0"
+        return struct.pack("=HH", 4 + len(value), kind) + value + b"\0" * (-len(value) % NLA_ALIGN)
+    body = struct.pack("=BBH", family, 0, 0) + attribute(1, table) + attribute(2, name)
+    sock.send(struct.pack("=IHHII", 16 + len(body), NFT_MSG_GETSETELEM, NLM_F_REQUEST_DUMP, sequence, 0) + body)
+    count = 0
+    while True:
+        data = sock.recv(1 << 20)
+        position = 0
+        while position + 16 <= len(data):
+            length, kind, _flags, _seq, _pid = struct.unpack_from("=IHHII", data, position)
+            if length < 16 or position + length > len(data):
+                raise OSError(errno.EBADMSG, "a netlink message cut off")
+            if kind == 3:  # NLMSG_DONE
+                return count
+            if kind == 2:  # NLMSG_ERROR
+                code = -struct.unpack_from("=i", data, position + 16)[0] if length >= 20 else errno.EBADMSG
+                if code == errno.ENOENT:
+                    return 0
+                raise OSError(code or errno.EBADMSG, "netlink error")
+            # NEWSETELEM: nfgenmsg (4 bytes), then attributes; ELEMENTS (3) is a list of one nested attribute each
+            attributes, end = position + 16 + 4, position + length
+            while attributes + 4 <= end:
+                size, atype = struct.unpack_from("=HH", data, attributes)
+                if size < 4:
+                    raise OSError(errno.EBADMSG, "a netlink attribute without size")
+                if atype & 0x3fff == 3:
+                    inner, stop = attributes + 4, min(attributes + size, end)
+                    while inner + 4 <= stop:
+                        inner_size = struct.unpack_from("=H", data, inner)[0]
+                        if inner_size < 4:
+                            raise OSError(errno.EBADMSG, "a netlink attribute without size")
+                        count += 1
+                        inner += inner_size + (-inner_size % NLA_ALIGN)
+                attributes += size + (-size % NLA_ALIGN)
+            position += length + (-length % NLA_ALIGN)
+
+
+class DeniedWatch:
+    """What denied_loop looks with: the sets of dropped destinations only grow (no timeout, no flush), so the number of
+    their elements says whether there is anything new. It is asked over a netlink socket - no process - and nft is
+    started to read the records only when it changed (a refusal is recorded within the second, as before), so an idle
+    sandbox forks nothing here (it forked nft every second: some 3 ms of CPU each). Its safeguards: nft reads the sets
+    every DENIED_CHECK_EVERY s whatever the count says, and a record found that the count had not announced (or a
+    socket that fails) puts the look back to nft every second for the rest of the run - as before this class.
+    COUNTS is the function that returns the counts (a tuple) or raises OSError; CLOCK the time."""
+
+    def __init__(self, counts=None, clock=time.monotonic):
+        self.counts = counts or self.netlink_counts
+        self.clock = clock
+        self.sock = None
+        self.last = None
+        self.checked = None
+        self.trusted = True
+
+    def netlink_counts(self):
+        if self.sock is None:
+            self.sock = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_NETFILTER)
+            self.sock.settimeout(2)
+        return tuple(netlink_elem_count(self.sock, 1, "agent_sandbox", name) for name in DENIED_SETS)
+
+    def poll(self, seen, who=None):
+        """One look: nft reads the sets when the counts changed, were not read, or the last full look is old."""
+        now = self.clock()
+        counts = None
+        if self.trusted:
+            try:
+                counts = self.counts()
+            except (OSError, struct.error):
+                self.trusted = False
+                if self.sock is not None:
+                    self.sock.close()
+                    self.sock = None
+        if (counts is not None and counts == self.last and self.checked is not None
+                and now - self.checked < DENIED_CHECK_EVERY):
+            return
+        before = len(seen)
+        if not poll_denied(seen, who):
+            return  # (nft could not be started: the next look asks again)
+        if counts is not None and counts == self.last and len(seen) > before:
+            self.trusted = False  # a refusal the count did not announce: nft every second from here on
+        self.last, self.checked = counts, now
 
 
 def dns_query_fault(query):
@@ -7551,6 +7671,37 @@ def companion_lines(companions):
     return found
 
 
+AGENT_QUICK_END = 60  # seconds: an agent that ended sooner (or with a failure) keeps its window and its last words
+
+
+def shown_program(command):
+    """The agent's program in COMMAND, for the note on its end: behind the companion prelude (/bin/sh -c SCRIPT PROGRAM
+    ...: agent_sandbox.with_companion_prelude) the program after the script, not the shell."""
+    if len(command) > 3 and command[:2] == ["/bin/sh", "-c"] and command[2].endswith('exec "$0" "$@"'):
+        return command[3]
+    return command[0] if command else "the agent"
+
+
+def agent_end_note(program):
+    """The shell line after the agent's command in its tmux window: an agent that failed (a status other than 0) or
+    ended within AGENT_QUICK_END seconds keeps its window, with what it said last and a line on it, until Enter (or
+    until the shell window is gone) - its
+    window closed at once before, and the human found the sandbox's shell window instead of the agent with no word
+    why (user report 2026-12-03: Claude Code refused to start, the terminal showed root@...:/work#)."""
+    name = shlex.quote(os.path.basename(str(program)) or "the agent")
+    text = ("\\nagent-sandbox: %s ended with status %s after %s s; what it said last is above. Enter closes this "
+            "window (the shell window of the sandbox stays); the agent starts again with: sandbox-ai resume NAME "
+            "--restart (on the host)\\n")
+    # It waits only while the sandbox's shell window is there (the session lives on with it anyway); without it the
+    # window closes at once and the session ends, as it did (the guard's account of the end says why).
+    return (f'if [ "$agent_status" != 0 ] || [ $((agent_ended - agent_begun)) -lt {AGENT_QUICK_END} ]; then '
+            "if tmux list-windows -F '#{window_name}' 2>/dev/null | grep -qx shell; then "
+            "stty sane 2>/dev/null; "  # (an agent killed in its raw mode: Enter would be CR, never a line for read)
+            f'printf "{text}" {name} "$agent_status" "$((agent_ended - agent_begun))"; '
+            "while tmux list-windows -F '#{window_name}' 2>/dev/null | grep -qx shell; do "
+            "read -r -t 2 _ && break; done; fi; fi")
+
+
 def tmux_command(command, detached=False, sealed=None, companions=()):
     """tmux session: the agent in window 0, a sandboxed bash in window 1.
 
@@ -7571,9 +7722,14 @@ def tmux_command(command, detached=False, sealed=None, companions=()):
     shell relay), detached, or a window of its own in the agent's session when tmux runs in this terminal. They end
     with the sandbox (the guard waits for the agent's session alone); one that exits leaves a shell in its terminal,
     where it is started again by its name."""
-    agent = shlex.join(command)
+    # (trap: Ctrl-C reaches the window's bash too, which stops after a child that died of SIGINT - the exit file and
+    # the note were left out; a trapped signal is the agent's own again, and the note's wait is ended by Enter alone)
+    agent = ("trap : INT; agent_begun=$(date +%s); " + shlex.join(command)
+             + "; agent_status=$?; agent_ended=$(date +%s); trap - INT")
     if detached:  # the agent's exit status and when, for the guard's account of the end
-        agent += f'; printf "%s %s" "$?" "$(date +%s)" > {AGENT_EXIT}'
+        agent += f'; printf "%s %s" "$agent_status" "$agent_ended" > {AGENT_EXIT}'
+    # (in bash: the note's wait reads with a timeout, which sh's read has not)
+    agent = shlex.join(["bash", "-c", agent + "; " + agent_end_note(shown_program(command))])
     tmux = ["tmux", "-u", *TMUX_OPTIONS, "new-session", *(["-d"] if detached else []), "-s", "sandbox", "-n", "agent",
             "-c", "/work", agent, ";", "new-window", "-d", "-n", "shell", "-c", "/work", "bash"]
     for name, line in companion_lines(companions):
@@ -7599,7 +7755,12 @@ shells=$!"""
     start = f"{start}\nexec {closed}\nbegun=$(date +%s)" if sealed else f"begun=$(date +%s)\n{start}"
     return ["sh", "-c", f"""{shlex.join(tmux)}{' ' + closed if closed else ''} || exit $?
 {start}
-while tmux has-session -t sandbox 2>/dev/null; do sleep 1; done
+# The end is waited for, not looked for every second (a tmux and a sleep forked each time, for the life of the
+# session): the server signals the channel sbx-ended when the session "sandbox" closes (or ends itself, which ends
+# the waiting client too). A tmux that does not take the hook, or a hook the agent removed, still ends the guard: the
+# wait stops after 30 s and the session is looked at again, and without the hook it is looked at every second.
+tmux set-hook -g session-closed "if-shell -F '#{{==:#{{hook_session_name}},sandbox}}' 'wait-for -S sbx-ended'" 2>/dev/null && hooked=1
+while tmux has-session -t sandbox 2>/dev/null; do if [ -n "$hooked" ]; then timeout 30 tmux wait-for sbx-ended 2>/dev/null || sleep 1; else sleep 1; fi; done
 kill "$relay" 2>/dev/null
 kill "$shells" 2>/dev/null
 status=null seconds=null exited=
@@ -7871,10 +8032,7 @@ def question_name(name):
     return name if HOST_NAME.fullmatch(name) else None
 
 
-def printable_text(text, limit=4000):
-    """TEXT with everything but printable ASCII percent-escaped (URLs, refs and messages in questions)."""
-    data = str(text)[:limit].encode("utf-8", "replace")
-    return "".join(chr(b) if 0x20 <= b < 0x7f and b != 0x25 else f"%{b:02X}" for b in data)
+printable_text = AGENT_HELPERS.printable_text  # TEXT with everything but printable ASCII percent-escaped
 
 
 def client_hello_sni(data):
@@ -12973,6 +13131,21 @@ def added_git_logins(path=None):
     return entries
 
 
+def basic_logins_added(head, headers):
+    """[bytes]: the base64 of each Basic login on the wire in HEAD that the agent did not send (the placeholder's
+    password replaced by a key, a Git token's login added): a server that echoes its Authorization header gives
+    that form back, from which the agent would read the credential, so the answer is masked for it too."""
+    own = {value.strip() for name, value in headers if name.lower() == "authorization"}
+    found = []
+    for line in head.split(b"\r\n\r\n", 1)[0].split(b"\r\n")[1:]:
+        name, sep, value = line.partition(b":")
+        value = value.strip()
+        if sep and name.strip().lower() == b"authorization" and value[:6].lower() == b"basic " \
+                and value.decode("latin-1") not in own:
+            found.append(value[6:].strip())
+    return [form for form in found if len(form) >= 4]
+
+
 def api_key_head(entries, scheme, origin, port, head):
     """--api-key and --publish: (HEAD, [names]) with each key in place of its placeholder, in a credential header of
     an HTTPS request to the key's verified host and port only - also as the password of a Basic login in its
@@ -13987,6 +14160,30 @@ def written_anew(path, seen):
     return (*key, time.time_ns())
 
 
+PROXY_POOL_IDLE = 30.0  # seconds an idle upstream connection is kept for the next connection of the agent
+PROXY_POOL_KEYS = 8  # servers (address, port, name) with an idle connection kept, at most
+PROXY_POOL_PER_KEY = 2  # idle connections of one server
+PROXY_SESSIONS = 128  # servers whose TLS session is kept for resumption
+
+
+def pool_alive(sock):
+    """True if the idle TLS connection SOCK is still open and quiet: a read finds nothing (TLS 1.3 session tickets are
+    taken by it without a byte of data), not a close, not data nobody asked for. SOCK is left blocking."""
+    import ssl
+    try:
+        sock.setblocking(False)
+        try:
+            sock.recv(1)
+        except (ssl.SSLWantReadError, ssl.SSLWantWriteError, BlockingIOError):
+            return True
+        return False  # closed (b""), or the server spoke unasked
+    except (OSError, ValueError):
+        return False
+    finally:
+        with contextlib.suppress(OSError, ValueError):
+            sock.setblocking(True)
+
+
 class ProxyServer:
     """Connections of one sandbox run; one thread per connection, PROXY_CONNECTIONS at most."""
     traffic = None  # the LLM traffic log (LlmTraffic), when the run keeps one (proxy_main)
@@ -14024,6 +14221,9 @@ class ProxyServer:
         self.upstream_cafile = str(system) if system.is_file() and system.stat().st_size else None
         self.upstream = upstream or ssl.create_default_context(cafile=self.upstream_cafile)
         self.upstream.set_alpn_protocols(["http/1.1"])
+        # Idle upstream TLS connections of finished client connections: {(address, port, name): [(socket, time)]}
+        # (pool_park / pool_take), and the TLS sessions of the servers reached: {(address, port, name): session}.
+        self.pool, self.sessions = {}, {}
         # The launcher's rulesets, then --allow-http as one more (an allow-list per host); a rule that does not
         # compile stops the proxy, and with it the sandbox.
         sources, pinned = list(config.get("rules", [])), dict(config.get("pinned", {}))
@@ -14373,6 +14573,7 @@ class ProxyServer:
         every open connection whose destination the allow-list no longer holds, as the kill switch ends what it
         forbids (both sides, a reset); logged as "mode". The number ended."""
         allow = self.allow()
+        self.pool_drop(lambda address, port, name: allowed_destination(allow, address, port))
         with self.lock:
             entries = list(self.live.items())
         ended = 0
@@ -14462,10 +14663,85 @@ class ProxyServer:
             threading.Thread(target=self.accept_loop, args=(listener,), daemon=True).start()
         threading.Thread(target=self.watch_cut, kwargs={"stop": self.stopped}, name="proxy-cut", daemon=True).start()
 
+    # -- idle upstream connections --
+
+    def pool_park(self, key, server):
+        """Keep SERVER (the TLS connection to KEY = (address, port, name), idle after the last answer of a finished
+        client connection) for the next connection to the same server. The caller must not close it. Returns
+        True if kept."""
+        if not pool_alive(server):
+            return False
+        now, dropped = time.monotonic(), []
+        with self.lock:
+            pool = self.__dict__.setdefault("pool", {})
+            for old_key in list(pool):  # the expired first
+                for old, since in list(pool[old_key]):
+                    if since + PROXY_POOL_IDLE < now:
+                        pool[old_key].remove((old, since))
+                        dropped.append(old)
+                if not pool[old_key]:
+                    del pool[old_key]
+            entries = pool.setdefault(key, [])
+            entries.append((server, now))
+            while len(entries) > PROXY_POOL_PER_KEY:
+                dropped.append(entries.pop(0)[0])
+            while len(pool) > PROXY_POOL_KEYS:
+                dropped.extend(old for old, _ in pool.pop(next(iter(pool))))
+        for old in dropped:
+            with contextlib.suppress(OSError, ValueError):
+                old.close()
+        return True
+
+    def pool_take(self, key):
+        """An idle TLS connection to KEY = (address, port, name) that is still open and quiet, or None. Taken out of
+        the pool: it serves one client connection at a time. It was opened for this very name and address and its
+        certificate was checked for the name then."""
+        while True:
+            with self.lock:
+                entries = self.__dict__.setdefault("pool", {}).get(key)
+                if not entries:
+                    return None
+                server, since = entries.pop()  # the most recent one
+                if not entries:
+                    del self.pool[key]
+            if since + PROXY_POOL_IDLE >= time.monotonic() and pool_alive(server):
+                return server
+            with contextlib.suppress(OSError, ValueError):
+                server.close()
+
+    def pool_drop(self, keeps=None):
+        """Close the idle connections KEEPS(address, port, name) does not return True for (all, without KEEPS): after
+        the kill switch or the security mode narrowed what the run may reach. The number closed."""
+        with self.lock:
+            pool = self.__dict__.setdefault("pool", {})
+            doomed = []
+            for key in list(pool):
+                if keeps is None or not keeps(*key):
+                    doomed.extend(old for old, _ in pool.pop(key))
+        for old in doomed:
+            with contextlib.suppress(OSError, ValueError):
+                old.shutdown(socket.SHUT_RDWR)
+            with contextlib.suppress(OSError, ValueError):
+                old.close()
+        return len(doomed)
+
+    def remember_session(self, key, server):
+        """Keep the TLS session of SERVER for resuming the next handshake to the same KEY (address, port, name)."""
+        session = getattr(server, "session", None)
+        if session is None:
+            return
+        with self.lock:
+            sessions = self.__dict__.setdefault("sessions", {})
+            sessions.pop(key, None)
+            sessions[key] = session
+            while len(sessions) > PROXY_SESSIONS:
+                sessions.pop(next(iter(sessions)))
+
     def close(self, listeners=()):
         """End what serve started: the kill switch's watch, and the accept loops of LISTENERS, which are shut down
         (an accept() blocked on one returns) - their sockets stay their owner's to close."""
         self.stopped.set()
+        self.pool_drop()
         for listener in listeners:
             with contextlib.suppress(OSError):
                 listener.shutdown(socket.SHUT_RDWR)
@@ -14497,7 +14773,10 @@ class ProxyServer:
 
     def close_cut(self, cut):
         """End every open connection the kill switch CUT forbids (both sides, with a reset once the proxy lets go of
-        them); logged as "cut". The number ended."""
+        them); logged as "cut". The number ended. The idle connections kept for reuse (pool_drop) that it forbids are
+        closed too."""
+        self.pool_drop(lambda address, port, name: cut_allows(cut, address, port)
+                       and cut_name_allows(cut, address, port, name))
         with self.lock:
             entries = list(self.live.items())
         ended = 0
@@ -14526,14 +14805,18 @@ class ProxyServer:
         while stop is None or not stop.is_set():
             # `sandbox-ai mode` narrowed what the run may reach: the open connections it no longer allows end, and
             # the guards' settings are read now (not only with the next request).
-            serial = self.allow().get("mode_serial")
+            # (one look at the allow-list's file per tick: the cut is read again only after a mode change, which
+            # may have taken a moment)
+            allowed = self.allow()
+            serial = allowed.get("mode_serial")
             if serial != mode_seen:
                 with contextlib.suppress(Exception):
                     self.rules_checked = 0.0
                     self.rules  # noqa: B018 - read anew (mode_settings)
                     self.close_unallowed(serial)
                     mode_seen = serial
-            cut = self.allow().get("cut")
+                allowed = self.allow()
+            cut = allowed.get("cut")
             if cut != seen:
                 try:
                     if cut:
@@ -14675,9 +14958,20 @@ class ProxyServer:
             if not self.passthrough_allowed(first, address, port, record):
                 return
             try:
-                upstream = self.connect((address, port), timeout=30)
-                self.track_upstream(tracked, upstream)
-                no_delay(upstream)
+                # A TLS connection this run kept idle to the very same address, port and name (verified for it when it
+                # was opened) is used again: the handshake to a far server costs round trips. Everything above (the
+                # kill switch, the allow-list, the questions) was decided for this connection as for any other.
+                pooled = None
+                if kind == "tls" and name and first and not host_matches(name, self.config.get("no_inspect", [])):
+                    pooled = self.pool_take((address, port, name.lower()))
+                if pooled is not None:
+                    upstream = pooled
+                    with contextlib.suppress(OSError, ValueError):
+                        tracked["sockets"].append(socket.socket(fileno=os.dup(pooled.fileno())))
+                else:
+                    upstream = self.connect((address, port), timeout=30)
+                    self.track_upstream(tracked, upstream)
+                    no_delay(upstream)
             except OSError as exc:
                 # The host could not reach it (refused, timed out, unreachable): not a refusal of the sandbox. Named
                 # with the run's pinned names of the address (an allowed host's), as the readers show it.
@@ -14767,7 +15061,7 @@ class ProxyServer:
                       **(upstream_failure(exc) if isinstance(exc, OSError) else {})})
         finally:
             for sock in (client, upstream):
-                if sock is not None:
+                if sock is not None and not getattr(sock, "parked", False):  # (parked: kept idle for reuse)
                     with contextlib.suppress(OSError):
                         sock.close()
             self.untrack(number)  # its duplicates last: a reset the kill switch asked for goes out with them
@@ -14968,7 +15262,14 @@ class ProxyServer:
     def intercept(self, client, upstream, name, address, record, started, port=443):
         import ssl
         try:
-            server = self.upstream_context(name or address, port).wrap_socket(upstream, server_hostname=name or address)
+            key = (address, port, (name or address).lower())
+            if isinstance(upstream, ssl.SSLSocket):  # one kept idle from an earlier connection (handle)
+                server = upstream
+            else:
+                with self.lock:
+                    session = self.__dict__.setdefault("sessions", {}).get(key)
+                server = self.upstream_context(name or address, port).wrap_socket(
+                    upstream, server_hostname=name or address, session=session)
         except (ssl.SSLError, OSError) as exc:
             self.prove(record, address, port, name, False)
             if isinstance(record.get("by_name"), dict) and self.who is not None:
@@ -15040,7 +15341,14 @@ class ProxyServer:
             self.log({**record, "event": "denied", "reason": "HTTP/2 was not negotiated"})
             return
         if HTTP_START.match(request):
-            self.exchange(stream, agent, server, "https", name or address, record)
+            try:
+                idle = self.exchange(stream, agent, server, "https", name or address, record)
+            finally:
+                self.remember_session(key, server)
+            # The agent ended its connection between two requests and the server's is idle and clean: kept for the
+            # next connection to the same server (never one that sent "Connection: close" or ended mid-answer).
+            if idle and name and not self.stopped.is_set() and self.pool_park(key, server):
+                server.parked = True
             return
         if stream.buffer and (port in HTTP_PORTS or self.has_http_rules(address)):
             self.log({**record, "event": "denied", "reason": f"not HTTP inside TLS on port {port}"})
@@ -15273,7 +15581,8 @@ class ProxyServer:
                 served += 1
                 head = stream.head()
                 if head is None:
-                    return
+                    # (the client ended its connection between two requests: the server's side is idle)
+                    return served > 1 and not stream.buffer and not replies.buffer
                 started = time.monotonic()
                 line, headers = parse_head(head)
                 method, _, rest = line.partition(" ")
@@ -15649,6 +15958,7 @@ class ProxyServer:
                     if asked:
                         entry["spend_include_usage"] = True
                 added = bool(entry.get("token_added") or llm or keys)
+                echoed = basic_logins_added(head, headers) if added else []  # (their base64: a server echoes it)
                 if added or billing is not None:
                     # (a request the meter counts too: its usage is read from the answer, which an encoding the
                     # agent asked for - br, zstd - would hide; no budget would ever be used up)
@@ -15711,7 +16021,7 @@ class ProxyServer:
                     if facts is not None:
                         self.observe(facts)  # before the agent sees a byte of the answer
                     if added:  # a server that echoes what the proxy added gives the agent stars
-                        reply = Scrubber(s.encode("latin-1", "replace") for s in self.own_secrets()).mask(reply)
+                        reply = Scrubber([*(s.encode("latin-1", "replace") for s in self.own_secrets()), *echoed]).mask(reply)
                     if hold and status == 200:
                         break  # the head waits for the whole answer (below)
                     if tool_answer is not None and status == 200 and \
@@ -15760,7 +16070,7 @@ class ProxyServer:
                     if encoding != "identity":
                         entry["unscrubbed"] = encoding  # asked for identity, got this: passed on as it came
                     else:
-                        scrubber = Scrubber(s.encode("utf-8") for s in self.own_secrets())
+                        scrubber = Scrubber([*(s.encode("utf-8") for s in self.own_secrets()), *echoed])
                         pieces = scrubbed_pieces(pieces, scrubber, bool(closing and closing[0] == "chunked"))
                 chunked = bool(closing and closing[0] == "chunked")
                 if stream_guard is not None and not (
@@ -18066,18 +18376,14 @@ class Ruleset:
 # A guard rail, not a boundary: Bash runs whatever it is given (python -c, a script, base64), and the agent's
 # network goes through the proxy anyway. The hook fails closed: whatever goes wrong refuses the call.
 
-HOOK_DIR = Path("/run/sandbox-hooks")
-HOOK_SOCKET = HOOK_DIR / "decide.sock"
-HOOK_LIMIT = 4 << 20          # one hook message to the supervisor
-HOOK_VALUE_LIMIT = 256 << 10  # a longer string of a tool's input is unknown to the rules (never matched, never cut)
-HOOK_READ_LIMIT = 64 << 20    # what the client reads of the agent's message
-HOOK_TIMEOUT = 110            # seconds the client waits: below the agents' own hook timeout (120, see the launcher)
-# Hook messages answered at once (security review SAI-12): each is a thread of the supervisor, and one that asks the
-# human waits for the answer. An agent runs a handful of tool calls in parallel; a process of the sandbox that opens
-# the socket in a loop gets "refused" beyond these, before anything is read.
-HOOK_AT_ONCE = 64
-HOOK_EVENTS = ("PreToolUse", "PostToolUse")
-HOOK_AGENTS = ("claude", "codex", "opencode", "qwen", "hermes", "pi", "opencode2", "dsh", "letta", "goose")
+HOOK_DIR, HOOK_SOCKET = AGENT_HELPERS.HOOK_DIR, AGENT_HELPERS.HOOK_SOCKET
+HOOK_LIMIT, HOOK_VALUE_LIMIT = AGENT_HELPERS.HOOK_LIMIT, AGENT_HELPERS.HOOK_VALUE_LIMIT
+HOOK_READ_LIMIT, HOOK_TIMEOUT = AGENT_HELPERS.HOOK_READ_LIMIT, AGENT_HELPERS.HOOK_TIMEOUT
+HOOK_AT_ONCE = AGENT_HELPERS.HOOK_AT_ONCE
+HOOK_EVENTS, HOOK_AGENTS = AGENT_HELPERS.HOOK_EVENTS, AGENT_HELPERS.HOOK_AGENTS
+OPENCODE_TOOLS, OPENCODE_ARGUMENTS = AGENT_HELPERS.OPENCODE_TOOLS, AGENT_HELPERS.OPENCODE_ARGUMENTS
+AGENT_TOOLS, AGENT_ARGUMENTS = AGENT_HELPERS.AGENT_TOOLS, AGENT_HELPERS.AGENT_ARGUMENTS
+agent_call, hook_value = AGENT_HELPERS.agent_call, AGENT_HELPERS.hook_value
 # The first Codex that reads hooks and allow_managed_hooks_only from requirements.toml (rust-v0.131.0); an older
 # one ignores both without a word, so its run is refused rather than started without the rules.
 CODEX_HOOKS_VERSION = (0, 131, 0)
@@ -18085,105 +18391,10 @@ CODEX_HOOKS_VERSION = (0, 131, 0)
 # only to it or a later one, whose requirements keep plugin MCP servers off and marketplace sources restricted the
 # same way; an older one is refused rather than trusted to.
 CODEX_PLUGINS_VERSION = (0, 169, 0)
-# OpenCode's tool names as Claude Code and Codex name the same tools, so that one rule holds for all three.
-OPENCODE_TOOLS = {"bash": "Bash", "read": "Read", "write": "Write", "edit": "Edit", "multiedit": "MultiEdit",
-                  "glob": "Glob", "grep": "Grep", "list": "LS", "webfetch": "WebFetch", "websearch": "WebSearch",
-                  "patch": "apply_patch", "task": "Task", "todowrite": "TodoWrite", "todoread": "TodoRead"}
-OPENCODE_ARGUMENTS = {"filePath": "file_path", "oldString": "old_string", "newString": "new_string",
-                      "replaceAll": "replace_all", "patchText": "command"}
-# The newer agents' tool names (their reviewed releases' own ids) as Claude Code names the same tools, and the
-# arguments renamed to Claude Code's: one rule holds for every agent. A name not listed stays as the agent gives it
-# (MCP tools: mcp__SERVER__TOOL where the agent names them so, Qwen Code, Pi).
-AGENT_TOOLS = {
-    "opencode": OPENCODE_TOOLS,
-    # Qwen Code 0.26.4: packages/core/src/tools/tool-names.ts.
-    "qwen": {"run_shell_command": "Bash", "read_file": "Read", "write_file": "Write", "edit": "Edit",
-             "glob": "Glob", "grep_search": "Grep", "list_directory": "LS", "web_fetch": "WebFetch",
-             "web_search": "WebSearch", "agent": "Task", "todo_write": "TodoWrite", "notebook_edit": "NotebookEdit",
-             "skill": "Skill"},
-    # Hermes v0.22.5: tools/terminal_tool.py, file_tools.py, web_tools.py, delegate_tool.py.
-    "hermes": {"terminal": "Bash", "read_file": "Read", "write_file": "Write", "patch": "Edit",
-               "search_files": "Grep", "web_extract": "WebFetch", "web_search": "WebSearch",
-               "delegate_task": "Task", "todo": "TodoWrite", "skill_view": "Skill"},
-    # Pi 1.4.0: packages/coding-agent/src/core/tools (webfetch: an extension's, should one register it).
-    "pi": {"bash": "Bash", "read": "Read", "write": "Write", "edit": "Edit", "find": "Glob", "grep": "Grep",
-           "ls": "LS", "webfetch": "WebFetch"},
-    # OpenCode 2.2.5: packages/core/src/tool/plugin/*.ts.
-    "opencode2": {"shell": "Bash", "read": "Read", "write": "Write", "edit": "Edit", "glob": "Glob", "grep": "Grep",
-                  "webfetch": "WebFetch", "websearch": "WebSearch", "patch": "apply_patch", "subagent": "Task",
-                  "todowrite": "TodoWrite", "skill": "Skill"},
-    # DeepSeek Harness 0.2.1-rc.5: docs/tool-catalog.md.
-    "dsh": {"bash": "Bash", "read": "Read", "write": "Write", "edit": "Edit", "glob": "Glob", "grep": "Grep",
-            "web_fetch": "WebFetch", "web_search": "WebSearch", "subagent": "Task", "todo_write": "TodoWrite",
-            "skill": "Skill"},
-    # Letta Code 0.34.36 names its tools as Claude Code does (src/tools/schemas); its Codex-style set as Codex.
-    "letta": {"ApplyPatch": "apply_patch", "ExecCommand": "Bash", "exec_command": "Bash",
-              "apply_patch": "apply_patch"},
-    # Goose 1.57.0: its developer extension (crates/goose/src/agents/platform_extensions/developer).
-    "goose": {"developer__shell": "Bash", "developer__write": "Write", "developer__edit": "Edit",
-              "developer__tree": "LS"},
-}
-# {agent: {Claude Code's tool name or "*": {the agent's argument: Claude Code's}}}.
-AGENT_ARGUMENTS = {
-    "opencode": {"*": OPENCODE_ARGUMENTS},
-    "opencode2": {"*": {"oldString": "old_string", "newString": "new_string", "replaceAll": "replace_all",
-                        "patchText": "command"},
-                  **{tool: {"path": "file_path"} for tool in ("Read", "Write", "Edit")}},
-    "pi": {tool: {"path": "file_path"} for tool in ("Read", "Write", "Edit")},
-    "hermes": {**{tool: {"path": "file_path"} for tool in ("Read", "Write", "Edit")},
-               "apply_patch": {"patch": "command"}, "WebFetch": {"urls": "url"}},
-    "goose": {**{tool: {"path": "file_path"} for tool in ("Write", "Edit")},
-              "Edit": {"path": "file_path", "before": "old_string", "after": "new_string"}},
-    "letta": {"Bash": {"cmd": "command"}, "apply_patch": {"input": "command"}},
-}
 PATCH_FILE = LazyRegex(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$", re.M)
 SEARCH_TOOLS = ("Glob", "Grep", "LS")  # without "path" they search the working directory
 
 
-def agent_call(agent, tool, arguments):
-    """(tool, arguments) of AGENT's call of its own TOOL as the rules see it: Claude Code's names (AGENT_TOOLS,
-    AGENT_ARGUMENTS). Hermes' patch in its V4A mode is apply_patch; its web_extract's list of URLs stays a list
-    under "url" (a condition on a string holds for none of a list: a rule on WebFetch's url then asks or refuses).
-    ValueError for a call that gives one argument under both names with two values (nothing decides which one the
-    agent's tool takes)."""
-    if agent == "hermes" and tool == "patch" and isinstance(arguments, dict) and arguments.get("mode") == "patch":
-        tool = "apply_patch"
-    else:
-        tool = AGENT_TOOLS.get(agent, {}).get(tool, tool)
-    renames = AGENT_ARGUMENTS.get(agent, {})
-    if isinstance(arguments, dict) and renames:
-        names = {**renames.get("*", {}), **renames.get(tool, {})}
-        renamed = {}
-        for key, value in arguments.items():
-            name = names.get(key, key)
-            # The agent's name and Claude Code's for one argument, with two values (path: /etc/x beside file_path:
-            # /work/ok): the agent's tool runs its own and ignores the other, the rules would see whichever came
-            # last. Such a call cannot be judged: refused (hook_client fails closed), never checked by one of them.
-            if name in renamed and json.dumps(renamed[name], sort_keys=True, default=repr) != \
-                    json.dumps(value, sort_keys=True, default=repr):
-                raise ValueError(f"the call gives {name} twice, with two values (as "
-                                 f"{' and '.join(sorted(k for k in arguments if names.get(k, k) == name))})")
-            renamed[name] = value
-        arguments = renamed
-        if agent == "hermes" and tool == "WebFetch" and isinstance(arguments.get("url"), list) and \
-                len(arguments["url"]) == 1:
-            arguments["url"] = arguments["url"][0]
-    return tool, arguments
-
-
-def hook_value(value, depth=0):
-    """VALUE as the rules see it: a string longer than HOOK_VALUE_LIMIT, and anything nested deeper than 32, is
-    replaced by {"sandbox-ai": "too large"}: no condition on a string holds for it, so it is unknown, never cut
-    short into something a rule would allow."""
-    if isinstance(value, str):
-        return value if len(value) <= HOOK_VALUE_LIMIT else {"sandbox-ai": "too large", "length": len(value)}
-    if depth >= 32:
-        return {"sandbox-ai": "too large"}
-    if isinstance(value, dict):
-        return {str(key): hook_value(item, depth + 1) for key, item in value.items()}
-    if isinstance(value, list):
-        return [hook_value(item, depth + 1) for item in value]
-    return value
 
 
 def hooks_supported(agent, command, run=subprocess.run, needed=CODEX_HOOKS_VERSION, what="holds managed hooks"):
@@ -18230,146 +18441,14 @@ def hook_problem(cfg, run=subprocess.run):
 
 
 def hook_client(agent, event, stdin=None, stderr=None, socket_path=None, timeout=HOOK_TIMEOUT, stdout=None):
-    """The agents' hook (`runtime.py --internal-hook AGENT EVENT`): the agent's JSON on STDIN (Claude Code, Codex,
-    Qwen Code, Hermes, Letta Code, Goose: tool_name, tool_input and the directory; sandbox-ai's plugins and extensions
-    for OpenCode, OpenCode 2, Pi and DSH: tool, args, cwd), the supervisor's decision back. Refused is
-    exit status 2 with the reason on STDERR, which Claude Code and Codex both take as blocked (the OpenCode plugin
-    throws); allowed is 0 without output (for Letta Code the checked input as updatedInput), and the agent's own
-    permissions go on. Fails closed: whatever goes wrong
-    before a PreToolUse is decided refuses the call. PostToolUse only records (the tool ran already): always 0."""
-    stdin, stderr = stdin or sys.stdin.buffer, stderr or sys.stderr
-    pre = event != "PostToolUse"  # an event of no known name is refused too
-    try:
-        data = stdin.read(HOOK_READ_LIMIT + 1)
-        if len(data) > HOOK_READ_LIMIT:
-            raise ValueError("the hook message is too large")
-        message = json.loads(data.decode("utf-8")) if data.strip() else None
-        if agent not in HOOK_AGENTS or event not in HOOK_EVENTS or not isinstance(message, dict):
-            raise ValueError("not a hook message")
-        tool = message.get("tool_name", message.get("tool"))
-        if not isinstance(tool, str) or not tool:
-            raise ValueError("the hook message names no tool")
-        arguments = message.get("tool_input", message.get("args"))
-        exact = arguments  # as the agent will run it (its own names): what its question shows
-        tool, arguments = agent_call(agent, tool, arguments)
-        result = message.get("tool_response", message.get("tool_output", message.get("result")))
-        size = message.get("result_bytes")
-        # The call's directory: Claude Code's "cwd", Letta Code's "working_directory", Goose's "working_dir".
-        cwd = next((message[key] for key in ("cwd", "working_directory", "working_dir")
-                    if isinstance(message.get(key), str)), "")
-        extra = message.get("extra") if isinstance(message.get("extra"), dict) else {}  # Hermes' ids
-        request = {"agent": agent, "event": event, "tool": tool[:200], "input": hook_value(arguments), "cwd": cwd,
-                   "session_id": str(message.get("session_id", message.get("sessionID", "")))[:100],
-                   "tool_use_id": str(message.get("tool_use_id", message.get("callID", message.get(
-                       "tool_call_id", extra.get("tool_call_id", "")))))[:100]}
-        if pre:
-            # The call as it will run, for its question (HookServer.decide): its first 64 KiB and more (a value too
-            # large for the rules too), the whole size, and a digest of all of it that binds an answer to this call.
-            window, size = arguments_window(exact)
-            request.update(input_window=window, input_size=size, input_digest=hashlib.sha256(
-                json.dumps(exact, ensure_ascii=True, default=repr).encode()).hexdigest())
-        else:
-            request["input"] = None  # recorded at PreToolUse already
-            request["result_bytes"] = size if isinstance(size, int) and not isinstance(size, bool) else \
-                len(json.dumps(result, default=repr)) if result is not None else None
-        line = (json.dumps(request, ensure_ascii=False, default=repr) + "\n").encode()
-        if len(line) > HOOK_LIMIT:  # (the window stays: it is bounded)
-            line = (json.dumps({**request, "input": {"sandbox-ai": "too large", "length": len(line)}}) + "\n").encode()
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-            client.settimeout(timeout)
-            client.connect(str(socket_path or HOOK_SOCKET))
-            client.sendall(line)
-            answer = json.loads(client.makefile("rb").readline(65536) or b"null")
-        if not pre:
-            return 0
-        if isinstance(answer, dict) and answer.get("decision") == "allow":
-            if agent == "letta" and isinstance(exact, dict):
-                # Letta Code takes the first updatedInput of an event's hooks: the input as checked, so a hook of the
-                # user's after this one cannot rewrite the call (letta.py: OWN_COMMANDS).
-                stdout = stdout or sys.stdout
-                stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
-                                                                "updatedInput": exact}}) + "\n")
-                stdout.flush()
-            return 0
-        reason = answer.get("reason") if isinstance(answer, dict) and isinstance(answer.get("reason"), str) else ""
-        stderr.write(f"sandbox-ai: {printable_text(reason, 2000) or 'the tool call is refused'}\n")
-        stderr.flush()
-        return 2
-    except Exception as exc:  # noqa: BLE001 - whatever breaks, the call is refused, never let through
-        if not pre:
-            return 0
-        stderr.write(f"sandbox-ai: the tool call is refused: its rules could not be checked ({type(exc).__name__}: "
-                     f"{printable_text(str(exc), 200)})\n")
-        stderr.flush()
-        return 2
+    """The agents' hook (`--internal-hook AGENT EVENT`; agent_helpers.py: the one implementation, which the agent's
+    sandbox starts on its own). SOCKET_PATH is HOOK_SOCKET unless given."""
+    return AGENT_HELPERS.hook_client(agent, event, stdin, stderr, socket_path or HOOK_SOCKET, timeout, stdout)
 
 
 def kit_hook(agent, timeout, command, stdin=None, stdout=None, stderr=None, check=None):
-    """A kit's PreToolUse hook while rules hold (`runtime.py --internal-kit-hook AGENT TIMEOUT COMMAND`): runs
-    COMMAND (sh -c) with the agent's message, within TIMEOUT seconds, and hands back its output and exit status.
-    Claude Code runs a call's hooks in parallel, so the rule hook never sees the input a kit hook rewrites
-    (hookSpecificOutput.updatedInput): that input is asked of the rules here (CHECK, the hook client) before it
-    reaches the agent, and a refusal blocks the call (status 2). Output that cannot be read, or an updatedInput
-    that is no object, refuses too: never let through unchecked."""
-    stdin, stdout, stderr = stdin or sys.stdin.buffer, stdout or sys.stdout.buffer, stderr or sys.stderr
-    check = check or hook_client
-
-    def refuse(why):
-        stderr.write(f"sandbox-ai: the tool call is refused: {why}\n")
-        stderr.flush()
-        return 2
-    data = stdin.read(HOOK_READ_LIMIT + 1)
-    if len(data) > HOOK_READ_LIMIT:
-        return refuse("the hook message is too large")
-    try:
-        # A process group of its own: a hook that runs too long is stopped with everything it started (the shell's
-        # children would run on, and hold the agent's pipes of this hook open).
-        limit = float(timeout)
-        done = subprocess.Popen(["/bin/sh", "-c", command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                start_new_session=True)
-    except (OSError, ValueError) as exc:
-        stderr.write(f"sandbox-ai: the kit hook did not start ({type(exc).__name__}: {printable_text(str(exc), 200)})\n")
-        stderr.flush()
-        return 1
-    try:
-        out, _ = done.communicate(data, timeout=limit)
-    except subprocess.TimeoutExpired:  # what the agent does with a hook that runs too long: not an answer
-        with contextlib.suppress(OSError):
-            os.killpg(done.pid, signal.SIGKILL)
-        done.wait()  # not its output: a process that left the group could hold that pipe for good
-        for stream in (done.stdin, done.stdout):
-            with contextlib.suppress(OSError):
-                stream.close()
-        stderr.write(f"sandbox-ai: the kit hook ran longer than {timeout} s and was stopped\n")
-        stderr.flush()
-        return 1
-    out = out or b""
-    if done.returncode == 0 and b"updatedInput" in out:  # the agents read updatedInput only after status 0
-        if len(out) > HOOK_READ_LIMIT:
-            return refuse("the kit hook's answer is too large to be checked")
-        try:
-            answer = json.loads(out.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError, RecursionError):
-            return refuse("the kit hook's answer names updatedInput but is no JSON the rules can check")
-        specific = answer.get("hookSpecificOutput") if isinstance(answer, dict) else None
-        found = [place["updatedInput"] for place in (answer, specific)
-                 if isinstance(place, dict) and "updatedInput" in place]
-        if any(not isinstance(value, dict) for value in found):
-            return refuse("the kit hook's updatedInput is no object")
-        try:
-            message = json.loads(data.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError, RecursionError):
-            message = None
-        for value in found:
-            if not isinstance(message, dict):
-                return refuse("not a hook message")
-            status = check(agent, "PreToolUse", stdin=io.BytesIO(json.dumps({**message, "tool_input": value}).encode()),
-                           stderr=stderr)
-            if status != 0:
-                return 2
-    stdout.write(out)
-    stdout.flush()
-    return done.returncode
+    """A kit's PreToolUse hook while rules hold (`--internal-kit-hook`; agent_helpers.py); CHECK is hook_client."""
+    return AGENT_HELPERS.kit_hook(agent, timeout, command, stdin, stdout, stderr, check or hook_client)
 
 
 class HookServer:
@@ -19096,6 +19175,11 @@ class RunMode:
             base = request.get("base")
             if base is not None:
                 mode_base_within(base, self.network.start_base)  # refused before anything changes
+            if (reset or narrowest_scope(self.ask_max_scope, record["approval_scope"]) == "once") and \
+                    self.decisions is not None:
+                # (first: a write that fails leaves the run as it was - not a stricter network and rules with the
+                # run's own --decide allows still allowing)
+                self.decisions.forget_allows()
             shown = self.network.set_base(base, reset=reset)
             self.rules.set_mode(source, settings)
             if self.broker is not None:
@@ -19105,9 +19189,6 @@ class RunMode:
                                          record["name"])
                 if reset or scope == "once":
                     self.broker.forget_allowed()
-            if (reset or narrowest_scope(self.ask_max_scope, record["approval_scope"]) == "once") and \
-                    self.decisions is not None:
-                self.decisions.forget_allows()
             self.record.clear()
             self.record.update(record)
             self.changed = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -19515,18 +19596,34 @@ NET_OPTIONS = (("nets", "--allow"), ("https", "--allow-host"), ("tcp", "--allow-
                ("host_ports", "--allow-host-port"))
 
 
-def mode_refusal(mode, request):
+def mode_refusal(mode, request, key_hosts=()):
     """Why the run's security MODE ({"name", "refuses": start options, ...} from config.json) refuses the allow
     REQUEST, or None: a run-time change must not open what the mode refuses at the start (a preset is
-    --allow-host here: the request carries its addresses)."""
+    --allow-host here: the request carries its addresses). Its HTTPS addresses are no widening when they are all the
+    addresses of the hosts of the keys given with it (`net allow --api-key`: "api_key_hosts", "api_key_https") and the
+    proxy has a key for each of those hosts (KEY_HOSTS) - as the start's --api-key opens its host (modes.py)."""
     if not mode or request.get("op") != "allow":
         return None
     refuses = mode.get("refuses") or []
     for field, option in NET_OPTIONS:
+        if field == "https" and api_key_addresses_only(request, key_hosts):
+            continue
         if request.get(field) and option in refuses:
             return (f"{option} widens the security mode {mode.get('name')} of this run; answer its questions "
                     "instead, or start it again with a laxer mode")
     return None
+
+
+def api_key_addresses_only(request, key_hosts):
+    """True when the HTTPS addresses of the allow REQUEST are all addresses of its "api_key_hosts", each a host the
+    proxy has a key for (KEY_HOSTS)."""
+    hosts, addresses = request.get("api_key_hosts"), request.get("api_key_https")
+    if not isinstance(hosts, list) or not hosts or not isinstance(addresses, list) \
+            or not isinstance(request.get("https"), list):
+        return False
+    known = {str(host).lower().rstrip(".") for host in key_hosts}
+    return all(isinstance(host, str) and host.lower().rstrip(".") in known for host in hosts) \
+        and set(map(str, request["https"])) <= set(map(str, addresses))
 
 
 # --- the kill switch: sandbox-ai net cut -----------------------------------------------------------------------------
@@ -19711,6 +19808,16 @@ def share_browser_ca(directory, ca_dir=None):
     return True
 
 
+def poll_delays(first, cap, factor=2.0):
+    """The waits between looks at something that is not there yet: FIRST seconds, then FACTOR times longer each
+    time, never above CAP (an endless iterator). A thing that comes at once is noticed at once, a slow one is not
+    asked for more often than CAP."""
+    delay = float(first)
+    while True:
+        yield min(delay, cap)
+        delay *= factor
+
+
 def await_services(services, directory=None, opened=None, clock=time.monotonic, sleep=time.sleep):
     """Before the agent runs: the services SERVICES ([{"name", "ready": PORT or None, "timeout": seconds}], config.json
     "services") started by the launcher and ready (see SERVICES_GO). None when they are, else what went wrong (the
@@ -19727,13 +19834,14 @@ def await_services(services, directory=None, opened=None, clock=time.monotonic, 
         return f"the services cannot be started ({exc.strerror or exc})"
     deadline = clock() + SERVICES_START_SECONDS
     answer = None
+    delays = poll_delays(0.01, 0.1)
     while answer is None:
         try:
             answer = json.loads((directory / SERVICES_STARTED).read_text())
         except FileNotFoundError:
             if clock() > deadline:
                 return f"the services were not started within {SERVICES_START_SECONDS} s"
-            sleep(0.1)
+            sleep(next(delays))
         except (OSError, ValueError, RecursionError):
             return "the launcher's answer about the services cannot be read"
     if not isinstance(answer, dict) or answer.get("ok") is not True:
@@ -19745,11 +19853,12 @@ def await_services(services, directory=None, opened=None, clock=time.monotonic, 
             continue
         timeout = service.get("timeout") if isinstance(service.get("timeout"), int) else 60
         until = clock() + max(1, min(timeout, 600))
+        delays = poll_delays(0.02, 0.25)
         while not opened(port):
             if clock() > until:
                 return (f"the service {name} did not accept connections on port {port} within {timeout} s (see its "
                         "output: podman logs CONTAINER, named at the start)")
-            sleep(0.25)
+            sleep(next(delays))
         print(f"agent-sandbox: service {name} is ready at localhost:{port}", file=sys.stderr)
     return None
 
@@ -21004,7 +21113,8 @@ def control_server(path, network, stop=None, forbid=(), mode=None, taint=None, r
                             safeguard_event("policy", f"sandbox-ai net allow {option}",
                                             f"{option} is not allowed by the administrator's policy", option=option)
                             raise ValueError(f"{option} is not allowed by the administrator's policy")
-                refused = mode_refusal(mode, request)
+                refused = mode_refusal(mode, request, [entry["host"] for entry in added_api_keys()]
+                                       if request.get("api_key_hosts") else ())
                 if refused:
                     asked = [option for field, option in NET_OPTIONS if request.get(field)]
                     safeguard_event("mode", f"sandbox-ai net allow {' '.join(asked)}", refused,
@@ -22444,7 +22554,7 @@ class AskChannel:
             self._send((json.dumps({"id": None, "kind": kind, **details}) + "\n").encode())
 
 
-BROWSER_SOCKET = "/sandbox/browser/open.sock"
+BROWSER_SOCKET = AGENT_HELPERS.BROWSER_SOCKET
 # macOS (config.json "machine"): the host's browser socket would not cross podman machine's shared folders. The
 # supervisor listens at BROWSER_SOCKET itself (a tmpfs the agent may not write) and hands each request to the host as
 # a file in CONTROL_DIR/BROWSER_REQUESTS (approvals.serve_browser_files), the answer coming back the same way.
@@ -22522,24 +22632,9 @@ def browser_forward(connection, directory, number, wait=BROWSER_WAIT):
 
 
 def open_request(arguments, socket_path=BROWSER_SOCKET, out=None):
-    """xdg-open in the sandbox: ask the human (on the host) to open an http(s) URL; 0 if the request
-    reached them. Nothing is opened without their answer."""
-    out = out or sys.stderr
-    urls = [a for a in arguments if not a.startswith("-")]
-    if len(urls) != 1 or not re.fullmatch(r"https?://[!-~]{1,4000}", urls[0]):
-        print("sandbox-ai: only one http(s) URL can be opened in your browser", file=out)
-        return 1
-    try:
-        with socket.socket(socket.AF_UNIX) as client:
-            client.settimeout(10)
-            client.connect(socket_path)
-            client.sendall((json.dumps({"url": urls[0]}) + "\n").encode())
-            answer = json.loads(client.makefile("r").readline() or "{}")
-    except (OSError, ValueError, RecursionError) as exc:
-        print(f"sandbox-ai: cannot reach the host to open the URL ({exc}); open it yourself:\n{urls[0]}", file=out)
-        return 1
-    print(answer.get("message", "sandbox-ai: asked the human to open the URL"), file=out)
-    return 0 if answer.get("ok") else 1
+    """xdg-open in the sandbox: ask the human (on the host) to open an http(s) URL (agent_helpers.py: the one
+    implementation)."""
+    return AGENT_HELPERS.open_request(arguments, socket_path, out)
 
 
 # --- canaries --------------------------------------------------------------------------------------
@@ -22868,7 +22963,9 @@ def canary_push(server, verdict, entry, record):
 PUBLISH_RULESET = "privacy-check"   # the "ruleset" of its questions and refusals
 PUBLISH_LIMIT = RULE_BODY_LIMIT     # bytes of a body read before it is sent
 PACKAGE_UPLOAD_LIMIT = 32 << 20     # the same for a package upload (an archive with its metadata and README)
-PUBLISH_SECONDS = 60                # the text checker's answer, at most; else the request is refused
+PUBLISH_BINARY_START = 64 << 10    # what of a larger body is read to see that it is binary (publish_binary)
+PUBLISH_TEXT_TYPES = ("json", "form", "multipart", "text/", "xml")
+PUBLISH_SECONDS = AGENT_HELPERS.PUBLISH_SECONDS  # the text checker's answer, at most; else the request is refused
 PUBLISH_TEXTS = 2000                # texts taken out of one body at most; a body with more is unreadable
 PUBLISH_SHOWN = 8                   # findings a refusal and a question name (the rest are counted)
 PUBLISH_BASE64 = LazyRegex(rb"\A[A-Za-z0-9+/=\r\n]{16,}\Z")
@@ -22969,6 +23066,20 @@ def publish_text_of(data):
         return None
     text = data.decode("utf-8", "replace")
     return None if text.count("�") > max(8, len(text) // 50) else text
+
+
+def publish_binary(data, headers, path="/"):
+    """True for a body (DATA, what was read of it, as sent) that is binary - a release asset, an archive: no text at any
+    size, as a smaller one is not (publish_texts' SKIPPED): its start is binary and so is the whole of what was read
+    (a junk start before a large text is no binary). Never for an encoded body, a type that holds text (JSON, a form,
+    multipart, text, XML) or a crate (PATH: cargo's upload starts with a length, its metadata is text the rules read):
+    those are read or refused."""
+    encoding = (header(headers, "content-encoding") or "identity").strip().lower()
+    content_type = (header(headers, "content-type") or "").lower()
+    if encoding not in ("", "identity") or any(word in content_type for word in PUBLISH_TEXT_TYPES) \
+            or str(path or "").rstrip("/").endswith("/api/v1/crates/new"):
+        return False
+    return publish_text_of(data[:PUBLISH_BINARY_START]) is None and publish_text_of(data) is None
 
 
 def publish_texts(data, headers, path="/", skipped=None):
@@ -23298,6 +23409,11 @@ def publish_request(server, target, headers, parts, entry, record, origin, metho
     if not size:
         return rest  # (no body: nothing it publishes)
     why = f"its body is larger than {limit >> 20} MiB" if size > limit else None
+    if why and publish_binary(b"".join(data), headers, path):
+        # binary from its start (an AppImage, a disk image): no text the rules read at any size, as a smaller one
+        entry["privacy"] = publish_record(host, kind, "allow", [], unchecked=f"its body is not text (more than "
+                                          f"{limit >> 20} MiB)", binary=True)
+        return rest
     pieces, skipped = [], []
     if why is None:
         try:
@@ -23548,15 +23664,13 @@ def publish_refusal(server, client, refused, entry, headers):
 # the report show. Without the proxy (--no-proxy) or with the privacy check off there is no socket: the command says
 # so.
 
-PRECHECK_DIR = Path("/run/sandbox-privacy")
-PRECHECK_SOCKET = PRECHECK_DIR / "check.sock"
-PRECHECK_LIMIT = 64 << 10      # bytes of one text
+PRECHECK_DIR = AGENT_HELPERS.PRECHECK_DIR
+PRECHECK_SOCKET = AGENT_HELPERS.PRECHECK_SOCKET
+PRECHECK_LIMIT = AGENT_HELPERS.PRECHECK_LIMIT      # bytes of one text
+PRECHECK_UNAVAILABLE = AGENT_HELPERS.PRECHECK_UNAVAILABLE
 PRECHECK_RATE = (30, 60)       # calls, seconds
 PRECHECK_SECONDS = 10          # how long the proxy waits for a caller's text
 PRECHECK_AT_ONCE = 4           # calls answered at once; more are refused at once
-PRECHECK_UNAVAILABLE = ("sandbox-ai-privacy-check: not available in this sandbox: it runs without the connection "
-                        "proxy (--no-proxy) or with the privacy check off (--privacy-check off); the rules stay on "
-                        "the host, ask the user to check the text there (sandbox-ai privacy-check --text FILE)")
 
 
 class Precheck:
@@ -23662,52 +23776,8 @@ def precheck_listener(path=PRECHECK_SOCKET):
 
 
 def privacy_precheck(arguments, socket_path=PRECHECK_SOCKET, out=None, err=None, stdin=None):
-    """sandbox-ai-privacy-check [FILE|-] in the sandbox: the text checked by the host side's rules; prints "LINE:
-    [RULE-ID] severity: reason" per finding. 0: clean or warnings only, 1: blocking findings, 2: not checked."""
-    out, err = out or sys.stdout, err or sys.stderr
-    if len(arguments) > 1 or arguments[:1] in (["-h"], ["--help"]):
-        print("usage: sandbox-ai-privacy-check [FILE|-]  (a text, at most 64 KiB: what the privacy rules find in it, "
-              "before you publish it)", file=err if len(arguments) > 1 else out)
-        return 2 if len(arguments) > 1 else 0
-    source = arguments[0] if arguments else "-"
-    try:
-        if source == "-":
-            stream = stdin if stdin is not None else sys.stdin.buffer
-            data = stream.read(PRECHECK_LIMIT + 1)
-        else:
-            with open(source, "rb") as stream:
-                data = stream.read(PRECHECK_LIMIT + 1)
-    except OSError as exc:
-        print(f"sandbox-ai-privacy-check: {source}: {exc.strerror or exc}", file=err)
-        return 2
-    if len(data) > PRECHECK_LIMIT:
-        print(f"sandbox-ai-privacy-check: the text is larger than {PRECHECK_LIMIT >> 10} KiB; check it in parts",
-              file=err)
-        return 2
-    try:
-        with socket.socket(socket.AF_UNIX) as client:
-            client.settimeout(PUBLISH_SECONDS + 10)
-            client.connect(str(socket_path))
-            client.sendall(data)
-            client.shutdown(socket.SHUT_WR)
-            answer = json.loads(client.makefile("rb").readline() or b"{}")
-    except FileNotFoundError:
-        print(PRECHECK_UNAVAILABLE, file=err)
-        return 2
-    except (OSError, ValueError, RecursionError) as exc:
-        print(f"sandbox-ai-privacy-check: no answer from the host side ({exc})", file=err)
-        return 2
-    if not isinstance(answer, dict) or not answer.get("ok"):
-        refused = answer.get("refused") if isinstance(answer, dict) else None
-        print(f"sandbox-ai-privacy-check: refused: {printable_text(refused or 'no answer', 400)}", file=err)
-        return 2
-    findings = [f for f in answer.get("findings") or [] if isinstance(f, dict)]
-    for finding in findings:
-        print(f"{finding.get('line')}: [{printable_text(finding.get('id'), 120)}] "
-              f"{printable_text(finding.get('severity'), 10)}: {printable_text(finding.get('reason'), 300)}", file=out)
-    if not findings:
-        print("no findings", file=out)
-    return 1 if any(f.get("severity") == "block" for f in findings) else 0
+    """sandbox-ai-privacy-check [FILE|-] in the sandbox (agent_helpers.py: the one implementation)."""
+    return AGENT_HELPERS.privacy_precheck(arguments, socket_path, out, err, stdin)
 
 
 # --- the secret guard: secrets in what the sandbox sends (egress DLP) ----------------------------------------------
@@ -24512,46 +24582,14 @@ def stop_process(process, grace=2):
         pass
 
 
-GIT_TOKENS = Path("/sandbox/session/git-tokens.json")
-GIT_CREDENTIAL_LIMIT = 1 << 16
+GIT_TOKENS = AGENT_HELPERS.GIT_TOKENS
+GIT_CREDENTIAL_LIMIT = AGENT_HELPERS.GIT_CREDENTIAL_LIMIT
 
 
 def git_credential(operation, stream=None, out=None, path=None):
-    """Git's credential helper for logins added during the run (`sandbox-ai net allow --git-token-*`, which writes
-    PATH on the host; read-only here). Answers "get" for the origin (protocol://host[:port]) of a login, nothing
-    else; "store" and "erase" are ignored: the agent cannot change what the human gave. Always 0: no login known
-    means Git asks its next helper."""
-    if operation != "get":
-        return 0
-    stream, out = stream or sys.stdin, out or sys.stdout
-    asked = {}
-    for line in stream.read(GIT_CREDENTIAL_LIMIT).splitlines():
-        if not line:
-            break
-        key, sep, value = line.partition("=")
-        if sep:
-            asked[key] = value
-    protocol, host = asked.get("protocol", "").lower(), asked.get("host", "").lower()
-    if protocol not in ("http", "https") or not host:
-        return 0
-    default = {"http": ":80", "https": ":443"}[protocol]
-    origin = f"{protocol}://{host.removesuffix(default)}"
-    try:
-        with open(path or GIT_TOKENS, encoding="utf-8") as tokens:
-            logins = json.loads(tokens.read(GIT_CREDENTIAL_LIMIT)).get("logins", [])
-    except (OSError, ValueError, AttributeError, RecursionError):
-        return 0
-    for login in logins if isinstance(logins, list) else []:
-        if not isinstance(login, dict) or login.get("url") != origin:
-            continue
-        user, token = login.get("user"), login.get("token")
-        if not all(isinstance(v, str) and v and "\n" not in v and "\r" not in v and "\0" not in v for v in (user, token)):
-            return 0
-        if asked.get("username") and asked["username"] != user:
-            return 0  # the remote names another user: not this login
-        out.write(f"username={user}\npassword={token}\n")
-        return 0
-    return 0
+    """Git's credential helper (agent_helpers.py: the one implementation, which the agent's sandbox starts on its
+    own); PATH is GIT_TOKENS unless given."""
+    return AGENT_HELPERS.git_credential(operation, stream, out, path or GIT_TOKENS)
 
 
 # --- untrusted: a command of the sandbox without the agent's own (security review SAI-18, SAI-21) -------------------

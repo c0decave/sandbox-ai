@@ -108,7 +108,7 @@ MULLVAD_PORT = 51820
 READY_TIMEOUT = 120
 LOGIN_TIMEOUT = 300
 FILE_LIMIT = 1 << 20
-_runtime = _launcher = None
+_runtime = _launcher = _launcher_source = None  # _launcher_source: starts.py's launcher(), asked only when needed
 
 
 def runtime():
@@ -127,6 +127,8 @@ def runtime():
 def launcher():
     """The launcher module; agent_sandbox.load_vpn_module() replaces this with the running launcher."""
     global _launcher
+    if _launcher is None and _launcher_source is not None:
+        _launcher = _launcher_source()
     if _launcher is None:
         spec = importlib.util.spec_from_file_location("agent_sandbox_for_vpn", HERE / "agent_sandbox.py")
         with LOADING:  # published only once loaded: another thread never sees a half-made module
@@ -576,6 +578,13 @@ def blocks_closed_plainly(text):
     return True
 
 
+def directive_shown(word):
+    """WORD of a configuration line as an error may quote it: a directive's name, never the first characters of a key
+    or certificate that was pasted without its tags."""
+    return word if re.fullmatch(r"-{0,2}[A-Za-z][A-Za-z0-9-]{0,39}", word) and not re.fullmatch(r"[A-Za-z0-9]{30,}", word) \
+        else "a line that is no directive"
+
+
 def parse_openvpn(text, directory=None):
     """(configuration, info, credentials, notes) of an OpenVPN client configuration. Only a fixed set of directives
     passes; whatever runs programs, reads or writes other files, or detours the tunnel is refused. Files the
@@ -613,7 +622,7 @@ def parse_openvpn(text, directory=None):
         try:
             words = shlex.split(raw, comments=False, posix=True)
         except ValueError:
-            raise ValueError(f"cannot read the line {raw[:80]!r}") from None
+            raise ValueError(f"cannot read the line {directive_shown(raw.split(None, 1)[0])!r}") from None
         name, args = words[0].lower().removeprefix("--"), words[1:]
         if name in OVPN_REFUSED:
             raise ValueError(f"{name}: not allowed, it {OVPN_REFUSED[name]}")
@@ -658,7 +667,7 @@ def parse_openvpn(text, directory=None):
                 raise ValueError(f"{name}: invalid value")
             lines.append(" ".join([name, *map(ovpn_quote, args)]))
         else:
-            raise ValueError(f"{name}: not supported by sandbox-ai's OpenVPN import")
+            raise ValueError(f"{directive_shown(name)}: not supported by sandbox-ai's OpenVPN import")
     if not remotes:
         raise ValueError("the configuration has no remote")
     if len(remotes) > 16:
@@ -1826,7 +1835,8 @@ class Tunnel:
         while True:
             event = self.next_event(deadline)
             if event is None:
-                self.process.wait(timeout=10)
+                with contextlib.suppress(subprocess.TimeoutExpired):  # (output closed, still alive: close() ends it)
+                    self.process.wait(timeout=10)
                 self.errors.seek(0)
                 tail = runtime().redact(self.errors.read()[-2000:].decode("utf-8", "replace").strip())
                 missing = "image not known" in tail or "no such image" in tail.lower()
@@ -2403,6 +2413,15 @@ def check_policy(a, policy, where=""):
     if isinstance(required, list) and a.vpn not in required:
         raise ValueError(f"--vpn {a.vpn} is not among the VPN profiles the administrator's policy allows "
                          f"({', '.join(required)}){where}")
+    profile = getattr(a, "vpn_profile", None)  # (set by validate, which may run later: then the profile is read here)
+    if profile is None:
+        with contextlib.suppress(ValueError):  # (a profile that is not there or damaged: validate says so)
+            profile = load_profile(a.vpn)
+    if isinstance(profile, dict) and profile.get("type") == "tailscale" and \
+            not (profile.get("tailscale") or {}).get("exit_node"):
+        raise ValueError(f"--vpn {a.vpn} is a Tailscale profile without an exit node: only the tailnet goes through "
+                         "it and every other connection leaves from this host's own address, which is no VPN in the "
+                         f"sense of the administrator's policy{where}: use a profile with an exit node")
     if getattr(a, "vpn_check", "stop") != "stop":
         raise ValueError(f"--vpn-check {a.vpn_check}: the administrator's policy requires a VPN, so a failed check "
                          f"stops the start{where}")

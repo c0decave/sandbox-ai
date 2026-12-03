@@ -15,7 +15,7 @@
   "letta",
   "pi"
  ],
- "default": "off",
+ "default": "on",
  "upstream": {
   "repository": "https://github.com/Nutlope/hallmark",
   "commit": "8f6969f8922caabde9de1784959eae11ddf68073",

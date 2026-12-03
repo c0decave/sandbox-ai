@@ -111,7 +111,7 @@ GROUPS = {
                         "--log-dir", "--log-debug", "--budget"],
     "Git": ["--identity", "--git-identity", "--git-token-env", "--git-token-file", "--git-token-secret", "--git-logins",
             "--token-proxy", "--git-credentials"],
-    "Agent": ["--model", "--effort", "--show-thinking", "--preset", "--preset-value", "--dangerously-skip-permissions", "--mcp", "--mcp-limits", "--mcp-mount", "--mcp-env", "--mcp-service", "--service", "--helper", "--with", "--no-companion-tabs", "--kit", "--kit-dir", "--no-default-kit",
+    "Agent": ["--model", "--effort", "--show-thinking", "--preset", "--preset-value", "--dangerously-skip-permissions", "--mcp", "--mcp-limits", "--mcp-mount", "--mcp-env", "--mcp-service", "--service", "--helper", "--with", "--no-companion-tabs", "--kit", "--kit-dir", "--skip-kit", "--no-default-kit",
               "--no-memory", "--no-plugins", "--intro", "--no-intro", "--local-config", "--env", "--secret-env",
               "--api-key", "--publish",
               "--hermes-enable", "--qwen-enable", "--goose-enable", "--openhands-enable", "--nanobot-enable", "--letta-enable",
@@ -138,6 +138,7 @@ HIDDEN = {"--session", "--dry-run", "--help", "--version", "--yes", "--fix", "--
 AS_GIVEN = "--workspaces-as-given"
 SCOPES = ("once", "run", "always")
 REMOTE_QUESTION_WAIT = 30  # seconds a host may take to list its open questions (over SSH)
+WATCH_SECONDS = 25  # seconds one `approvals watch` waits on a host for a change of its questions (its own most)
 # The Files page's folders of a host's sandboxes (host_file_roots: `sandbox-ai list --folders --json` there): how long
 # the host has to answer, what each entry is (as file_roots names this machine's), how many are taken.
 HOST_FOLDERS_WAIT = 20
@@ -293,6 +294,14 @@ class FoldersScan:
             return listed
 
 
+class OlderSandboxAI(ValueError):
+    """The sandbox-ai of a host does not know a command (an older one): its host's name."""
+
+    def __init__(self, host):
+        super().__init__(host)
+        self.host = host
+
+
 class SandboxAI:
     """One sandbox-ai installation."""
 
@@ -387,9 +396,7 @@ class SandboxAI:
             # build_parser() - here, for that call, the one built before (the app's own copy of the module; one
             # call at a time).
             with self._canonical_lock:
-                if self._canonical_parser is None or self._canonical_parser[0] is not launcher:
-                    self._canonical_parser = (launcher, launcher.build_parser())
-                parser, original = self._canonical_parser[1], launcher.build_parser
+                parser, original = self.launcher_parser(), launcher.build_parser
                 launcher.build_parser = lambda: parser
                 try:
                     found = tuple(launcher.canonical_options(list(key)))
@@ -590,8 +597,17 @@ class SandboxAI:
         launcher = self.launcher
         cached = getattr(self, "_parser_actions", None)
         if cached is None or cached[0] is not launcher:
-            cached = self._parser_actions = (launcher, tuple(launcher.build_parser()._actions))
+            cached = self._parser_actions = (launcher, tuple(self.launcher_parser()._actions))
         return cached[1]
+
+    def launcher_parser(self):
+        """The launcher's option parser, built once per launcher (parser_actions and canonical_options read the same
+        one: each build is 20 ms of the window's start)."""
+        launcher = self.launcher
+        built = self.__dict__.get("_launcher_parser")
+        if built is None or built[0] is not launcher:
+            built = self.__dict__["_launcher_parser"] = (launcher, launcher.build_parser())
+        return built[1]
 
     @property
     def agents(self):
@@ -3108,11 +3124,57 @@ class SandboxAI:
         return list(argv) if argv and isinstance(argv, (list, tuple)) and all(isinstance(a, str) for a in argv) \
             else None
 
-    def host_instances(self, name, timeout=60):
+    def host_instances(self, name, timeout=60, watch=False, wait=False):
         """The starts on host NAME (`sandbox-ai list --json` there, over SSH) as [Instance] with HOST set: what the
-        Sessions page lists beside this account's own."""
-        return [i for i in (listed_instance(name, entry) for entry in self.host_json(name, "list", "--json",
-                                                                                  timeout=timeout)) if i is not None]
+        Sessions page lists beside this account's own.
+
+        WATCH: `list --json --watch` there instead (one SSH command that answers at once with the listing and a
+        stamp); WAIT (with WATCH, after a read that gave a stamp): it waits there for a change of the starts, at most
+        WATCH_SECONDS - one command per change or per WATCH_SECONDS instead of one every 10 s. A host whose sandbox-ai
+        does not know `--watch` is read as before (list_watching(HOST) says which)."""
+        if watch and name not in getattr(self, "_list_unknown", set()):
+            try:
+                return self.watched_instances(name, timeout, wait)
+            except ValueError as exc:
+                self._list_stamps.pop(name, None)  # (the next read starts at once, without a stamp)
+                if not re.search(r"invalid choice|unrecognized arguments", str(exc)):
+                    raise
+                self._list_unknown = {*getattr(self, "_list_unknown", set()), name}
+        data = self.host_json(name, "list", "--json", timeout=timeout)
+        return [i for i in (listed_instance(name, entry) for entry in data) if i is not None]
+
+    @property
+    def _list_stamps(self):
+        stamps = self.__dict__.get("_list_stamps_kept")
+        if stamps is None:
+            stamps = self.__dict__["_list_stamps_kept"] = {}
+        return stamps
+
+    def list_watching(self, name):
+        """True while the last read of the starts of host NAME was a `list --json --watch` that gave a stamp: its
+        next read can wait there for a change (host_instances(watch=True, wait=True))."""
+        return name in self._list_stamps
+
+    def list_changed(self, name):
+        """Whether the last watched read of host NAME's starts differed from the one before (True when not known)."""
+        return self.__dict__.get("_list_changed", {}).get(name, True)
+
+    def watched_instances(self, name, timeout, wait):
+        """[Instance] of `sandbox-ai list --json --watch [--since STAMP --timeout WATCH_SECONDS]` on host NAME; the
+        stamp is kept for the next read. ValueError: not answered, or no `--watch` there (the text of the refusal)."""
+        stamp = self._list_stamps.get(name) if wait else None
+        argv = ["list", "--json", "--watch"]
+        if stamp:
+            argv += ["--since", stamp, "--timeout", str(WATCH_SECONDS)]
+            timeout = max(timeout, WATCH_SECONDS + REMOTE_QUESTION_WAIT)
+        data = self.host_json(name, *argv, timeout=timeout)
+        if not isinstance(data, dict) or not isinstance(data.get("entries"), list) \
+                or not isinstance(data.get("stamp"), str) or not 0 < len(data["stamp"]) <= 64 \
+                or not re.fullmatch(r"[0-9a-zA-Z]+", data["stamp"]):
+            raise ValueError(f"{name}: not a list of starts")
+        self.__dict__.setdefault("_list_changed", {})[name] = data["stamp"] != self._list_stamps.get(name)
+        self._list_stamps[name] = data["stamp"]
+        return [i for i in (listed_instance(name, entry) for entry in data["entries"]) if i is not None]
 
     def ended_starts(self, name="local"):
         """The starts that ended on host NAME (this machine for "local"), as `sandbox-ai list --all --json` there lists
@@ -3582,12 +3644,25 @@ class SandboxAI:
             return []
         return [e["name"] for e in self.host_entries() if e.get("kind") != "local" and e.get("name") != "local"]
 
-    def host_questions(self, name, timeout=REMOTE_QUESTION_WAIT):
+    def host_questions(self, name, timeout=REMOTE_QUESTION_WAIT, watch=False, wait=False):
         """The questions of the sandboxes on host NAME in every state (`sandbox-ai approvals list --state all --json`
         there, over SSH; an older sandbox-ai there, which knows no --state: its open ones) as [RemoteQuestion]; what
         does not look like a question of sandbox-ai is left out. ValueError: no answer. Their time left counts from
         when the read STARTED: that host said "seconds_left" somewhere during the SSH round trip, so a slow read never
-        shows more time than there is."""
+        shows more time than there is.
+
+        WATCH: `approvals watch` there instead (one SSH command that answers at once with the listing and a stamp);
+        WAIT (with WATCH, after a read that gave a stamp): it waits there for a change of the questions, at most
+        WATCH_SECONDS - one command per change or per WATCH_SECONDS instead of one every few seconds. A host whose
+        sandbox-ai does not know `watch` is read as before (watching(HOST) says which)."""
+        if watch and name not in getattr(self, "_watch_unknown", set()):
+            try:
+                return self.watched_questions(name, timeout, wait)
+            except ValueError as exc:
+                self._watch_stamps.pop(name, None)  # (the next read starts at once, without a stamp)
+                if not re.search(r"invalid choice|unrecognized arguments", str(exc)):
+                    raise
+                self._watch_unknown = {*getattr(self, "_watch_unknown", set()), name}
         started = time.time()
         if name in getattr(self, "_states_unknown", set()):
             data = self.host_json(name, "approvals", "list", "--json", timeout=timeout)
@@ -3602,6 +3677,39 @@ class SandboxAI:
         if not isinstance(data, list):
             raise ValueError(f"{name}: not a list of questions")
         return remote_questions(name, data, self.question_id, read_at=started)
+
+    @property
+    def _watch_stamps(self):
+        stamps = self.__dict__.get("_watch_stamps_kept")
+        if stamps is None:
+            stamps = self.__dict__["_watch_stamps_kept"] = {}
+        return stamps
+
+    def questions_watched(self, name):
+        """True while the last read of host NAME was an `approvals watch` that gave a stamp: its next read can wait
+        there for a change (host_questions(watch=True, wait=True)). (Named so: `watching` is the command runner's
+        context manager above - 0.2.68 named this one so too and took that one away: every command window failed.)"""
+        return name in self._watch_stamps
+
+    def watched_questions(self, name, timeout, wait):
+        """[RemoteQuestion] of `sandbox-ai approvals watch --json [--since STAMP --timeout WATCH_SECONDS]` on host NAME;
+        the stamp is kept for the next read. ValueError: not answered, or no `watch` there (the text of the refusal)."""
+        stamp = self._watch_stamps.get(name) if wait else None
+        argv = ["approvals", "watch", "--json"]
+        if stamp:
+            argv += ["--since", stamp, "--timeout", str(WATCH_SECONDS)]
+            timeout = max(timeout, WATCH_SECONDS + REMOTE_QUESTION_WAIT)
+        started = time.time()
+        data = self.host_json(name, *argv, timeout=timeout)
+        ended = time.time()
+        if not isinstance(data, dict) or not isinstance(data.get("entries"), list) \
+                or not isinstance(data.get("stamp"), str) or not 0 < len(data["stamp"]) <= 64 \
+                or not re.fullmatch(r"[0-9a-zA-Z]+", data["stamp"]):
+            raise ValueError(f"{name}: not a list of questions")
+        self._watch_stamps[name] = data["stamp"]
+        # The host listed at the END of its wait: the time left counts from about then (a plain read: from its start).
+        return remote_questions(name, data["entries"], self.question_id,
+                                read_at=ended - min(1.0, ended - started) if stamp else started)
 
     def limits_shown(self, run, host="local"):
         """{"memory", "memory_high", "cpus", "pids"} (None: no limit) of the running sandbox RUN on HOST, from
@@ -3724,9 +3832,12 @@ class SandboxAI:
                                 host=printable(name)))
         raise ValueError(said[-500:] or f"exit status {status}")
 
-    def host_terminal(self, name, *args):
-        """argv of `sandbox-ai ARGS` on host NAME in a terminal (ssh -tt for another host)."""
+    def host_terminal(self, name, *args, env=None):
+        """argv of `sandbox-ai ARGS` on host NAME in a terminal (ssh -tt for another host); ENV: variables the command
+        there gets (hosts.REMOTE_ENV: the start's app tab)."""
         no_empty_command(args)
+        if env:
+            return list(self.module("hosts").argv(name, list(args), tty=True, env=env))
         return list(self.module("hosts").argv(name, list(args), tty=True))
 
     def host_update_supported(self):
@@ -5624,7 +5735,37 @@ class SandboxAI:
                 raise HostTooOld(host, ("session", "parts"), ["parts"], needs=self.version()
                                  if hasattr(self, "version") else None)
             raise ValueError(printable((text.splitlines() or [f"exit status {status}"])[-1])[:500])
+        return self.shaped_parts(data, start)
 
+    def session_parts_all(self, host):
+        """`sandbox-ai session parts --all --json` on HOST: every running start's parts in one command, as ({start name:
+        what session_parts gives}, {start name: why it could not be read}). HostTooOld for a sandbox-ai there without
+        `--all`; ValueError for anything else."""
+        status, out, err = self.host_run(host, "session", "parts", "--all", "--json", timeout=180)
+        try:
+            data = json.loads(out) if status == 0 else None
+        except (ValueError, RecursionError):
+            data = None
+        if not isinstance(data, dict) or not isinstance(data.get("starts"), list):
+            text = (err or out or "").strip()
+            if host != "local" and (re.search(r"unrecognized arguments|invalid choice", text)
+                                    or self.TOO_OLD.search(text)):
+                raise HostTooOld(host, ("session", "parts", "--all"), ["--all"], needs=self.version()
+                                 if hasattr(self, "version") else None)
+            raise ValueError(printable((text.splitlines() or [f"exit status {status}"])[-1])[:500])
+        found, failed = {}, {}
+        for item in data["starts"][:200]:
+            if not isinstance(item, dict) or not isinstance(item.get("start"), str):
+                continue
+            name = printable(item["start"])[:80]
+            if isinstance(item.get("parts"), list):
+                found[name] = self.shaped_parts(item, name)
+            else:
+                failed[name] = printable(str(item.get("error") or "no answer"))[:500]
+        return found, failed
+
+    def shaped_parts(self, data, start):
+        """session parts' DATA (one start) with every text escaped and bounded (session_parts' answer)."""
         def words(value):
             return [printable(str(word))[:2000] for word in value] if isinstance(value, list) and \
                 all(isinstance(word, str) for word in value) else None
@@ -6107,6 +6248,33 @@ class SandboxAI:
                           "seconds": row.get("seconds") if isinstance(row.get("seconds"), (int, float)) else None,
                           **{key: printable_text(str(row.get(key) or ""))[:1500] or None
                              for key in ("reason", "fix", "note", "log")}})
+        return found
+
+    def host_mcp_selftest(self, host, names=()):
+        """`sandbox-ai mcp selftest NAMES --json` on HOST (no names: every server): each server really started, spoken
+        MCP to and stopped again. [{"name", "ok", "seconds", "tools", "reason", "fix"}] (texts printable, bounded);
+        ValueError when it gave no rows, OlderSandboxAI when HOST's sandbox-ai does not know the command."""
+        names = [str(name) for name in names]
+        if not all(re.fullmatch(MCP_NAME, name) for name in names):
+            raise ValueError("not an MCP server's name")
+        status, out, err = self.host_run(host, "mcp", "selftest", *names, "--json",
+                                         timeout=120 + 100 * max(len(names), 1) if names else 7200)
+        try:
+            rows = json.loads(out)
+        except (ValueError, RecursionError):
+            rows = None
+        if not isinstance(rows, list):
+            if status == 2 or "invalid choice" in err or "unrecognized arguments" in err:
+                raise OlderSandboxAI(host)
+            raise ValueError(printable_text((err or out).strip()[-1500:] or f"exit status {status}"))
+        found = []
+        for row in rows:
+            if not isinstance(row, dict) or not re.fullmatch(MCP_NAME, str(row.get("name") or "")):
+                continue
+            found.append({"name": row["name"], "ok": row.get("ok") is True,
+                          "tools": row.get("tools") if isinstance(row.get("tools"), int) else None,
+                          "seconds": row.get("seconds") if isinstance(row.get("seconds"), (int, float)) else None,
+                          **{key: printable_text(str(row.get(key) or ""))[:1500] or None for key in ("reason", "fix")}})
         return found
 
     def host_mcp_list(self, name):
@@ -7336,6 +7504,8 @@ def needs_confirm(action, detail=None):
         return None
     if action == "session-replace" and detail.get("replace") is False:  # a copy without --replace deletes nothing
         return None
+    if action == "net-allow" and detail.get("asked") is True:  # Allow everything…: its own question (for this run
+        return None  # or kept) was the confirmation
     if action == "start-stop" and detail.get("asked") is True:  # the human chose Stop in a question of its own
         return None  # (a terminal tab's Close): only the list of what to save is asked then (stop_keep)
     # A browser only you drive gives the agent nothing; a dialog of the action's own was the question (the browser's

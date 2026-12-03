@@ -100,6 +100,7 @@ def world(tmp_path, monkeypatch):
             "run": f"session-{key}", "agent": agent, "kind": "agent", "backend": "podman", "workspace": str(folder),
             "pid": os.getpid(), "start": key, "session": f"agent-session-{key}", "mcp_servers": [],
             "mcp_live": True, "agent_home": str(home), "log_dir": str(logs), "net_cut": 1,
+            "mcp_bridge_module": True,  # (as a start of 0.2.68 on records it: /sandbox/mcp_bridge.py is mounted)
             "mode": {"name": "medium", "refuses": []},
             # What it started with, as a start records it (a bridge's half where its kept start is not: run_arguments)
             "start_options": ["--backend", "podman"], "project_file": {"path": None, "sha256": None},
@@ -446,7 +447,7 @@ def test_add_attaches_both_sides_and_revoke_takes_it_away(world):
     assert tools(alpha, "bridge-beta") == ["info", "send_message", "list_files", "read_file"]
     assert tools(beta, "bridge-alpha") == ["info", "inbox"]
     config = json.loads((alpha.home / ".claude.json").read_text())["mcpServers"]["bridge-beta"]
-    assert config["args"] == s.mcp_bridge_args("bridge-beta")
+    assert config["args"] == s.mcp_bridge_args("bridge-beta") and config["args"][1] == "/sandbox/mcp_bridge.py"
     # Not kept for a later start: a bridge is never restored on resume.
     assert "bridge-beta" not in world.sessions.load("alpha")["options"]
     assert b.listing()[0]["id"] == ident and b.listing()[0]["state"] == "active"

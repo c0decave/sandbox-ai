@@ -1130,7 +1130,7 @@ def check_mcp_network(servers=None, problem=None):
     notes = [printable(entry["egress_note"]) for entry in networked if entry.get("egress_note")]
     if notes:
         return "warn", "MCP network", detail, " | ".join(notes)
-    return "ok", "MCP network", detail, ""
+    return "ok", "MCP network", detail, "test the servers for real: sandbox-ai mcp selftest"
 
 
 def check_mcp_service_link(release=None, has_pidfd=None):

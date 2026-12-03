@@ -1875,6 +1875,66 @@ def test_agent_environment(scenario, monkeypatch):
         assert (env.get("OPENCODE_DISABLE_PROJECT_CONFIG") == "1") == (scenario == "edge")
 
 
+def test_agent_end_note(scenario, tmp_path):
+    """The agent's window after it ended (user report 2026-12-03: Claude refused to start and the terminal showed the
+    sandbox's shell, with no word why): a failure or an end within AGENT_QUICK_END seconds keeps the window - what it
+    said and a line on it - until Enter; a long run that ended well closes it as before."""
+    import subprocess
+    note = s.RUNTIME.agent_end_note("/usr/local/bin/claude")
+    shim = tmp_path / "bin"
+    shim.mkdir()
+    (shim / "tmux").write_text("#!/bin/sh\necho agent\n[ -e \"$SHELL_WINDOW\" ] && echo shell\nexit 0\n")
+    (shim / "tmux").chmod(0o755)
+    flag = tmp_path / "shell-window"
+    flag.touch()
+    env = {**os.environ, "PATH": f"{shim}:{os.environ['PATH']}", "SHELL_WINDOW": str(flag)}
+
+    def run(status, seconds):
+        script = f"agent_begun=100; agent_status={status}; agent_ended={100 + seconds}; {note}"
+        return subprocess.run(["bash", "-c", script], input="\n", capture_output=True, text=True, timeout=10, env=env)
+    if scenario == "happy":
+        done = run(1, 3)
+        assert "agent-sandbox: claude ended with status 1 after 3 s" in done.stdout
+        assert "Enter closes this window" in done.stdout and "sandbox-ai resume NAME --restart" in done.stdout
+    elif scenario == "sad":
+        assert run(0, 3600).stdout == ""  # a long run that ended well: closed at once
+    else:
+        assert "ended with status 0 after 5 s" in run(0, 5).stdout  # quick, even when it ended well
+        flag.unlink()  # no shell window: the window closes at once, the session ends as it did
+        assert run(1, 3).stdout == ""
+        assert "it''s" not in s.RUNTIME.agent_end_note("it's")  # (quoted for the shell)
+
+
+def test_shown_program(scenario):
+    """The program the note on an agent's end names: the agent itself, also behind the companion prelude."""
+    if scenario == "happy":
+        assert s.RUNTIME.shown_program(["claude", "--x"]) == "claude"
+    elif scenario == "sad":
+        assert s.RUNTIME.shown_program([]) == "the agent"
+    else:
+        assert s.RUNTIME.shown_program(["/bin/sh", "-c", 'exec "$0" "$@"', "codex", "-c", "x"]) == "codex"
+        assert s.RUNTIME.shown_program(["/bin/sh", "-c", "echo hi"]) == "/bin/sh"  # not the prelude's form
+
+
+def test_claude_root_bypass(scenario, monkeypatch):
+    """Claude Code refuses its bypass mode as root without IS_SANDBOX (user report 2026-12-03: a start without -D whose
+    Claude settings asked for it ended at once; "we want the dangerous feature also as root"): given for every start,
+    not only with -D - except where -D is refused itself (the mode paranoid, the administrator's policy)."""
+    monkeypatch.setattr(s, "load_policy", lambda *a, **k: {})
+    if scenario == "happy":
+        assert s.claude_root_bypass(s.parse_args(["claude"])) is True
+        assert s.claude_root_bypass(s.parse_args(["claude", "-D"])) is True
+    elif scenario == "sad":
+        assert s.claude_root_bypass(argparse.Namespace(mode="paranoid", dangerously_skip_permissions=False)) is False
+        monkeypatch.setattr(s, "load_policy", lambda *a, **k: {"forbid": ["--dangerously-skip-permissions"]})
+        assert s.claude_root_bypass(s.parse_args(["claude"])) is False
+    else:
+        assert s.claude_root_bypass(argparse.Namespace()) is True  # (a namespace without a mode: the default's)
+        env = s.agent_environment(s.parse_args(["claude", "--privacy-check", "off", "--no-proxy"]))
+        assert env["IS_SANDBOX"] == "1"
+        assert s.live_companion_environment(s.parse_args(["codex", "--with", "claude"]), "claude")["IS_SANDBOX"] == "1"
+
+
 def test_agent_command(scenario):
     if scenario == "sad":
         args = s.parse_args(["codex", "--", "exec", "--sandbox=read-only", "task"])
@@ -1959,6 +2019,13 @@ def test_pod_commands(scenario, tmp_path, monkeypatch):
         assert [create[i + 1] for i, v in enumerate(create) if v == "--label"] == [
             f"{s.SESSION_LABEL}={(tmp_path / 'sess' / 'tmux').resolve()}", f"{s.RUN_LABEL}=session-x"]
     assert f"type=bind,src={tmp_path},dst=/work,{'ro' if scenario == 'edge' else 'rw'},nodev,nosuid" in run
+    # The agent's MCP bridge is mounted read-only exactly as runtime.py is (same options, file beside it).
+    runtime_mount = next(v for v in run if v.endswith("dst=/sandbox/runtime.py,ro,nodev,nosuid"))
+    assert runtime_mount.replace("runtime.py", "mcp_bridge.py") in run
+    assert f"type=bind,src={s.HERE / 'mcp_bridge.py'},dst=/sandbox/mcp_bridge.py,ro,nodev,nosuid" in run
+    # ... and the agent's hooks, Git helper and wrappers (agent_helpers.py) the same way.
+    assert runtime_mount.replace("runtime.py", "agent_helpers.py") in run
+    assert f"type=bind,src={s.HERE / 'agent_helpers.py'},dst=/sandbox/agent_helpers.py,ro,nodev,nosuid" in run
     assert "--device" not in run
     if scenario == "happy":
         # Single devices and CDI names through --device; directories as bind mounts, so replugged devices show.
@@ -2019,6 +2086,57 @@ def test_sandbox_ended(scenario):
         for status in (-15, 143, 130):
             level, _, text = s.sandbox_ended("agent-x", status, 3)
             assert level == "INFO" and "ended by SIG" in text
+        # user report 2026-12-03: its supervisor got no signal - not sandbox-ai, not the host: said so, a warning
+        level, _, text = s.sandbox_ended("agent-x", 143, 3, by_supervisor=False)
+        assert level == "WARNING" and "a process in the sandbox" in text and "sandbox-ai why" in text
+        assert "the supervisor got it" in s.sandbox_ended("agent-x", 143, 3, by_supervisor=True)[2]
+        assert "Ctrl-C" in s.sandbox_ended("agent-x", 130, 3, by_supervisor=False)[2]  # (Ctrl-C reaches the agent)
+        # SIGKILL with no signal at the supervisor may be the kernel's OOM killer: never "not the host"
+        level, _, text = s.sandbox_ended("agent-x", -9, 3, by_supervisor=False)
+        assert level == "WARNING" and "OOM" in text and "not the host" not in text
+
+
+def test_end_commands(scenario, tmp_path):
+    """The agent's last commands said at an end by a signal its supervisor did not get (user report 2026-12-03),
+    secrets in them masked; none for any other end or without a kept HOME."""
+    claude = tmp_path / "home" / ".claude" / "projects" / "-work"
+    claude.mkdir(parents=True)
+    (claude / "t.jsonl").write_text(json.dumps({"type": "assistant", "timestamp": "2026-12-03T09:25:59Z", "message": {
+        "content": [{"type": "tool_use", "name": "Bash", "input": {
+            "command": "export API_TOKEN=sk-live-abcdef0123456789; pkill -f node"}}]}}) + "\n")
+    inside = s.load_endcause_module().at_end(143)
+    a = argparse.Namespace(state_dir=tmp_path / "home", start_facts={"started": 0})
+    if scenario == "happy":
+        found = s.end_commands(a, inside)
+        assert len(found) == 1 and "pkill -f node" in found[0]["command"]
+        assert "sk-live-abcdef0123456789" not in found[0]["command"]
+    elif scenario == "sad":
+        assert s.end_commands(a, {"ended_by": "signal", "evidence": "the supervisor got SIGTERM"}) == []
+        assert s.end_commands(a, {"ended_by": "agent-exit", "evidence": "x"}) == []
+    else:
+        assert s.end_commands(argparse.Namespace(state_dir=None, start_facts={}), inside) == []
+        assert s.end_commands(argparse.Namespace(state_dir=tmp_path / "home", start_facts={"started": 2e9}),
+                              inside) == []  # none since the run started
+        # a secret across the 300th character is masked whole before the cut; a planted stamp is no text
+        (claude / "t.jsonl").write_text(json.dumps({"type": "assistant", "timestamp": "\x1b]0;x\x07", "message": {
+            "content": [{"type": "tool_use", "name": "Bash", "input": {
+                "command": "echo " + "x" * 280 + " Bearer abcdefgh12345678"}}]}}) + "\n")
+        found = s.end_commands(argparse.Namespace(state_dir=tmp_path / "home", start_facts={}), inside)
+        assert found[0]["at"] == "" and "abcd" not in found[0]["command"]
+
+
+def test_start_failure(scenario):
+    """The launcher.log line of a start that failed: a start's terminal gone (EIO) is no failure of a session that
+    runs on (user report 2026-12-03: "ERROR start: refused or failed after 80522.6 s: (5, 'Input/output error')")."""
+    if scenario == "happy":
+        level, text = s.start_failure(OSError(5, "Input/output error"), 80522.6, supervisor=False)
+        assert level == "WARNING" and "terminal" in text and "runs on" in text and "80522.6 s" in text
+    elif scenario == "sad":
+        level, text = s.start_failure(ValueError("no such image"), 1.0, supervisor=False)
+        assert level == "ERROR" and text == "refused or failed after 1.0 s"
+    else:  # the run's own supervisor: its terminal gone ends the run - said as what it is, still an error
+        level, text = s.start_failure(OSError(5, "Input/output error"), 9.0, supervisor=True)
+        assert level == "ERROR" and "terminal" in text and "runs on" not in text
 
 
 def test_bwrap_command(scenario, tmp_path, monkeypatch):
@@ -2031,6 +2149,9 @@ def test_bwrap_command(scenario, tmp_path, monkeypatch):
         args.workspace_ro = scenario == "edge"
         cmd = s.bwrap_command(args, tmp_path, tmp_path)
         assert "--share-net" not in cmd and "--clearenv" in cmd
+        for name in ("runtime.py", "mcp_bridge.py", "agent_helpers.py"):  # all read-only, the others as runtime.py is
+            at = cmd.index(f"/sandbox/{name}")
+            assert cmd[at - 2:at + 1] == ["--ro-bind", str(s.HERE / name), f"/sandbox/{name}"]
         position = cmd.index("/work")
         assert cmd[position - 2] == ("--ro-bind" if scenario == "edge" else "--bind")
         assert "--dev-bind" not in cmd
@@ -3342,7 +3463,9 @@ def test_tmux_command(scenario):
     assert cmd[:2] == ["tmux", "-u"] and cmd[2:2 + len(options)] == options
     cmd = cmd[:2] + cmd[2 + len(options):]
     assert cmd[:8] == ["tmux", "-u", "new-session", "-s", "sandbox", "-n", "agent", "-c"]
-    assert shlex.split(cmd[9]) == command
+    inner = shlex.split(cmd[9])
+    assert inner[:2] == ["bash", "-c"] and "Enter closes this window" in inner[2]
+    assert shlex.split(inner[2].removeprefix("trap : INT; agent_begun=$(date +%s); ").split("; agent_status=$?")[0]) == command
     assert cmd[10:] == [";", "new-window", "-d", "-n", "shell", "-c", "/work", "bash"]
     # Detached sessions: the guard keeps running while the tmux session exists, and no longer (its relay ends too:
     # tests/test_live_regressions.py runs it with a real tmux).
@@ -3354,10 +3477,14 @@ def test_tmux_command(scenario):
     assert words[2:2 + len(options)] == options
     words = words[:2] + words[2 + len(options):]
     assert words[:4] == ["tmux", "-u", "new-session", "-d"]
-    # The agent's window records its exit status for the account of the end.
-    agent, _, record = words[10].rpartition("; printf ")
-    assert shlex.split(agent) == command and record.endswith("> /sandbox/tmux/agent-exit")
-    assert "while tmux has-session -t sandbox 2>/dev/null; do sleep 1; done" in lines
+    # The agent's window records its exit status for the account of the end, then keeps a quick end's words.
+    inner = shlex.split(words[10])
+    assert inner[:2] == ["bash", "-c"] and inner[2].startswith("trap : INT; agent_begun=$(date +%s); ")
+    assert '> /sandbox/tmux/agent-exit' in inner[2] and "Enter closes this window" in inner[2]
+    agent = inner[2].removeprefix("trap : INT; agent_begun=$(date +%s); ").split("; agent_status=$?")[0]
+    assert shlex.split(agent) == command
+    assert "while tmux has-session -t sandbox 2>/dev/null; do if [ -n \"$hooked\" ]; then timeout 30 tmux wait-for sbx-ended 2>/dev/null || sleep 1; else sleep 1; fi; done" in lines
+    assert any(line.startswith("tmux set-hook -g session-closed") and "wait-for -S sbx-ended" in line for line in lines)
     assert 'kill "$relay" 2>/dev/null' in lines
     # The relay that terminals attach through starts inside the same confinement.
     assert any("--internal-attach-relay /sandbox/tmux/attach.sock &" == line[-len("--internal-attach-relay "
@@ -4919,7 +5046,7 @@ def test_mcp_plan(scenario, tmp_path, monkeypatch):
 
 def test_mcp_bridge_args(scenario):
     name = {"happy": "demo", "sad": "x", "edge": "a_b-1"}[scenario]
-    assert s.mcp_bridge_args(name) == ["-I", "/sandbox/runtime.py", "--internal-mcp-bridge",
+    assert s.mcp_bridge_args(name) == ["-I", "/sandbox/mcp_bridge.py", "--internal-mcp-bridge",
                                        f"/run/sandbox-mcp/{name}/server.sock"]
 
 
@@ -5061,6 +5188,98 @@ def test_mcp_answer_refused(scenario):
             s.RUNTIME.mcp_answer_refused(ours, "why", wait=0.2)
             assert time.monotonic() - started < 3
             assert theirs.makefile("rb").read() == b""
+
+
+def test_sibling_module(scenario, monkeypatch):
+    """The one loader of the files beside runtime.py (the bridge's, the agent helpers'): once, by name."""
+    if scenario == "happy":
+        module = s.RUNTIME.sibling_module("sandbox_ai_agent_helpers", "agent_helpers.py")
+        assert module is s.RUNTIME.AGENT_HELPERS and module.__file__ == str(s.HERE / "agent_helpers.py")
+        assert s.RUNTIME.hook_client.__module__ == s.RUNTIME.__name__ and callable(module.hook_client)
+    elif scenario == "sad":
+        monkeypatch.delitem(sys.modules, "sandbox_ai_absent", raising=False)
+        with pytest.raises(FileNotFoundError):
+            s.RUNTIME.sibling_module("sandbox_ai_absent", "absent_module.py")
+        assert "sandbox_ai_absent" not in sys.modules  # (a failed load is not kept)
+    else:
+        # The bridge's module is the same one (a name is loaded once, wherever it is asked for).
+        assert s.RUNTIME.sibling_module("sandbox_ai_mcp_bridge", s.RUNTIME.MCP_BRIDGE_FILE) is s.RUNTIME.mcp_bridge_module()
+
+
+def test_mcp_bridge_module(scenario, monkeypatch):
+    """runtime.py's bridge is mcp_bridge.py's: one module, loaded once, beside runtime.py."""
+    if scenario == "happy":
+        module = s.RUNTIME.mcp_bridge_module()
+        assert s.RUNTIME.mcp_bridge_module() is module and module.__file__ == str(s.HERE / "mcp_bridge.py")
+        assert callable(module.mcp_bridge) and module.MCP_SWITCHED == s.RUNTIME.MCP_SWITCHED
+    elif scenario == "sad":
+        monkeypatch.delitem(sys.modules, "sandbox_ai_mcp_bridge", raising=False)
+        monkeypatch.setattr(s.RUNTIME, "MCP_BRIDGE_FILE", "absent_bridge.py")
+        with pytest.raises(FileNotFoundError):
+            s.RUNTIME.mcp_bridge_module()
+        assert "sandbox_ai_mcp_bridge" not in sys.modules  # (a failed load is not kept)
+    else:
+        import inspect
+        source = inspect.getsource(s.RUNTIME.mcp_bridge_module().connect_long)
+        assert source == inspect.getsource(s.RUNTIME.connect_long)  # (the copy the module needs stays equal)
+
+
+def test_mcp_bridge_connect(scenario, tmp_path):
+    if scenario == "sad":
+        with pytest.raises(RuntimeError, match="unavailable"):
+            s.RUNTIME.mcp_bridge_connect(str(tmp_path / "absent.sock"))
+        return
+    path = tmp_path / ("x" * 120 if scenario == "edge" else "c.sock")
+    if scenario == "edge":
+        path.mkdir()
+        path = path / "c.sock"
+    server = s.RUNTIME.listen_unix(str(path))
+    try:
+        client = s.RUNTIME.mcp_bridge_connect(str(path))
+        client.close()
+    finally:
+        server.close()
+
+
+def test_mcp_bridge_replay(scenario, tmp_path, monkeypatch):
+    import threading
+    monkeypatch.setattr(s.RUNTIME.mcp_bridge_module(), "MCP_BRIDGE_REPLAY_SECONDS", 2)
+    path = tmp_path / "r.sock"
+    server = s.RUNTIME.listen_unix(str(path))
+    seen = []
+
+    def answer():
+        connection, _ = server.accept()
+        with connection:
+            reader = connection.makefile("rb")
+            request = json.loads(reader.readline())
+            seen.append(request)
+            if scenario == "sad":
+                reply = {"jsonrpc": "2.0", "id": request["id"], "error": {"code": -1, "message": "no"}}
+            else:
+                reply = {"jsonrpc": "2.0", "id": request["id"], "result": {}}
+            connection.sendall(b'{"jsonrpc": "2.0", "method": "notifications/message"}\n' +
+                               (json.dumps(reply) + "\n").encode() + (b"after" if scenario == "edge" else b""))
+            seen.append(reader.readline())
+    threading.Thread(target=answer, daemon=True).start()
+    initialize = {"jsonrpc": "2.0", "method": "initialize", "params": {"clientInfo": {"name": "codex"}}}
+    kept = []
+    result = s.RUNTIME.mcp_bridge_replay(str(path), initialize, b'{"method": "notifications/initialized"}\n', 7, kept)
+    try:
+        if scenario == "sad":
+            assert result is None
+            return
+        client, rest = result
+        assert kept == [{"jsonrpc": "2.0", "id": "sandbox-ai-bridge-7", "result": {}}]
+        assert rest == (b"after" if scenario == "edge" else b"")
+        client.close()
+        deadline = time.monotonic() + 5
+        while len(seen) < 2 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert seen[0]["id"] == "sandbox-ai-bridge-7" and seen[0]["params"]["clientInfo"]["name"] == "codex"
+        assert seen[1] == b'{"method": "notifications/initialized"}\n'
+    finally:
+        server.close()
 
 
 def test_mcp_bridge(scenario, tmp_path, monkeypatch):
@@ -6005,9 +6224,12 @@ def test_has_controlling_terminal(scenario, monkeypatch):
         monkeypatch.setattr(s.os, "open", Mock(side_effect=OSError(6, "No such device or address")))
         assert s.has_controlling_terminal() is False
     elif scenario == "happy":
-        monkeypatch.setattr(s.os, "open", Mock(return_value=99))
-        monkeypatch.setattr(s.os, "close", Mock())
-        assert s.has_controlling_terminal() is True
+        # Only /dev/tty and its fd: os is the one module, and pytest's own cleanup of tmp folders uses it too.
+        real_open, real_close, closed = os.open, os.close, []
+        monkeypatch.setattr(s.os, "open", lambda path, *rest, **kw: 99 if str(path) == "/dev/tty"
+                            else real_open(path, *rest, **kw))
+        monkeypatch.setattr(s.os, "close", lambda fd: closed.append(fd) if fd == 99 else real_close(fd))
+        assert s.has_controlling_terminal() is True and closed == [99]
     else:
         # bwrap with every standard stream redirected still checks TIOCSTI when a controlling terminal exists.
         monkeypatch.setattr(s, "has_controlling_terminal", lambda: True)
@@ -6145,7 +6367,9 @@ def test_load_runtime(scenario):
         source = (ROOT / "sandbox/runtime.py").read_text()
         code = source.split('"""', 2)[2]
         # Standalone inside the sandbox: it never loads the launcher or any other sibling.
-        assert "agent_sandbox.py" not in code and "spec_from_file_location" not in code
+        assert "agent_sandbox.py" not in code
+        # (the one sibling it loads, and only when a bridge runs: mcp_bridge.py, the bridge's one implementation)
+        assert code.count("spec_from_file_location") == 1 and "MCP_BRIDGE_FILE" in code
     else:
         assert runtime is not s.RUNTIME and runtime.ATTACH_SOCKET == s.ATTACH_SOCKET
 
@@ -7513,7 +7737,9 @@ def test_kit_plan(scenario, tmp_path):
                                                    "commands/check.md": "check"})
     if scenario == "happy":
         plan = s.kit_plan(kit_args(tmp_path, "claude", "--kit", "review"))
-        assert plan["entries"] == {"skills": ["review", "sandbox-ai"], "commands": ["check.md"]}
+        # The kit's, sandbox-ai's own and those of the kits every start gets (kits.default_kits).
+        assert plan["entries"]["commands"] == ["check.md"] and list(plan["entries"]) == ["skills", "commands"]
+        assert {"review", "sandbox-ai", "brainstorming", "security-audit", "hallmark"} <= set(plan["entries"]["skills"])
         assert plan["memory"].startswith(str(Path(os.environ["HOME"]) / ".local/state/sandbox-ai/memory/work-"))
         assert any("created with examples on the first start" in note for note in plan["notes"])
         assert not (data_home() / "home").exists()  # planning changes nothing
@@ -11600,6 +11826,11 @@ def test_redact_log_line(scenario):
     else:
         assert rt.redact_log_line("client_secret: 'abc'") == "client_secret: '[redacted]'"
         assert "hunter22" not in rt.redact_log_line("password=hunter22")
+        # the whole header value (a scheme and a token, every cookie of the line), a quoted value with spaces
+        assert "abc123tokenvalue" not in rt.redact_log_line("Authorization: Bearer abc123tokenvalue")
+        assert "SECRETVAL" not in rt.redact_log_line("Cookie: a=1; session=SECRETVAL; b=2")
+        assert "SECRETVAL" not in rt.redact_log_line("Set-Cookie: sid=SECRETVAL; Path=/")
+        assert "secret pass" not in rt.redact_log_line("password: 'my secret pass' ok")
 
 
 def test_verified_authority(scenario):
@@ -11644,6 +11875,24 @@ def test_api_key_head(scenario):
         assert rt.api_key_head(None, "https", "dev.to", 443, head) == (head, [])
         plain = b"GET / HTTP/1.1\r\nHost: dev.to\r\n\r\n"
         assert rt.api_key_head(entries, "https", "dev.to", 443, plain) == (plain, [])
+
+
+def test_basic_logins_added(scenario):
+    import base64
+    own = base64.b64encode(b"agent:own").decode()
+    added = base64.b64encode(b"__token__:real-key").decode()
+    head = b"GET / HTTP/1.1\r\nHost: h\r\nAuthorization: Basic " + added.encode() + b"\r\n\r\n"
+    if scenario == "happy":
+        assert rt.basic_logins_added(head, [("Host", "h")]) == [added.encode()]
+    elif scenario == "sad":
+        # The agent's own login, a Bearer value and a head without one: nothing the proxy built.
+        assert rt.basic_logins_added(head, [("authorization", f"Basic {added}")]) == []
+        assert rt.basic_logins_added(head.replace(b"Basic", b"Bearer"), []) == []
+        assert rt.basic_logins_added(b"GET / HTTP/1.1\r\nHost: h\r\n\r\n", []) == []
+    else:
+        assert rt.basic_logins_added(b"", []) == []
+        assert rt.basic_logins_added(head.replace(added.encode(), b"ab"), []) == []  # too short to mask
+        assert rt.basic_logins_added(head, [("Authorization", f"Basic {own}")]) == [added.encode()]
 
 
 def test_basic_with_key(scenario):
@@ -12517,6 +12766,25 @@ def test_mode_refusal(scenario):
             high, {"op": "allow", "tcp": [["192.0.2.1", 22]]})
     else:  # empty fields open nothing
         assert s.RUNTIME.mode_refusal(high, {"op": "allow", "nets": [], "https": [], "tcp": []}) is None
+        # an --api-key's own host (its addresses alone, a key the proxy has): as at the start
+        keyed = {"op": "allow", "https": ["192.0.2.1"], "api_key_hosts": ["openrouter.ai"],
+                 "api_key_https": ["192.0.2.1"]}
+        assert s.RUNTIME.mode_refusal(high, keyed, ["openrouter.ai"]) is None
+        assert "--allow-host widens" in s.RUNTIME.mode_refusal(high, keyed)  # no key given to the proxy
+        assert "--allow-host widens" in s.RUNTIME.mode_refusal(high, {**keyed, "https": ["192.0.2.1", "198.51.100.7"]},
+                                                               ["openrouter.ai"])  # another address with it
+
+
+def test_api_key_addresses_only(scenario):
+    request = {"https": ["192.0.2.1"], "api_key_hosts": ["OpenRouter.ai."], "api_key_https": ["192.0.2.1", "192.0.2.2"]}
+    if scenario == "happy":
+        assert s.RUNTIME.api_key_addresses_only(request, ["openrouter.ai"]) is True
+    elif scenario == "sad":
+        assert s.RUNTIME.api_key_addresses_only(request, ["other.example"]) is False
+        assert s.RUNTIME.api_key_addresses_only({**request, "https": ["192.0.2.9"]}, ["openrouter.ai"]) is False
+    else:
+        assert s.RUNTIME.api_key_addresses_only({**request, "api_key_hosts": []}, ["openrouter.ai"]) is False
+        assert s.RUNTIME.api_key_addresses_only({**request, "api_key_https": "192.0.2.1"}, ["openrouter.ai"]) is False
 
 
 def test_narrowest_scope(scenario):
@@ -13085,7 +13353,7 @@ def test_kit_handler(scenario):
     a = SimpleNamespace(agent="claude")
     if scenario == "happy":
         handler = s.kit_handler(a, {"type": "command", "command": "/k/check.sh", "timeout": 5})
-        assert handler["command"] == "/usr/bin/python3 -I /sandbox/runtime.py --internal-kit-hook claude 5 /k/check.sh"
+        assert handler["command"] == "/usr/bin/python3 -I /sandbox/agent_helpers.py --internal-kit-hook claude 5 /k/check.sh"
         assert handler["timeout"] == 5 + s.HOOK_AGENT_TIMEOUT
     elif scenario == "sad":  # a command with spaces and quotes stays one argument
         handler = s.kit_handler(a, {"type": "command", "command": "/k/a b.sh 'x'"})
@@ -16640,6 +16908,47 @@ def test_mcp_update_notes(scenario, monkeypatch):
         assert len(notes) == 1 and "radare2" in notes[0] and "sandbox-ai mcp update radare2" in notes[0]
     else:  # nothing newer (sad: an unreadable mcp.json gives mcp_newer nothing either): no note
         assert notes == []
+
+
+def test_mcp_auto_update_on(scenario):
+    """Whether a start updates its catalog MCP servers itself: yes; no by the policy, your defaults, a dry run."""
+    a = s.parse_args(["claude", "--mcp", "radare2"])
+    if scenario == "happy":
+        assert s.mcp_auto_update_on(a) is True
+    elif scenario == "sad":  # the policy wins over your defaults' true
+        a.mcp_auto_update_default, a.policy_mcp_auto_update = True, False
+        assert s.mcp_auto_update_on(a) is False
+    else:  # edge: your defaults' false, and a dry run, keep it off
+        a.mcp_auto_update_default = False
+        assert s.mcp_auto_update_on(a) is False
+        a.mcp_auto_update_default, a.dry_run = None, True
+        assert s.mcp_auto_update_on(a) is False
+
+
+def test_mcp_auto_update(scenario, monkeypatch, capsys):
+    """The start's update of its mcp.json servers: each said on stderr; never a project file's or a helper's server;
+    a failure of the update never stops the start."""
+    seen = []
+
+    class Mcp:
+        def auto_update(self, names, out, say, mode=None):
+            seen.append(list(names))
+            if scenario == "sad":
+                raise RuntimeError("boom")
+            say("MCP server radare2: updated at the start")
+            return list(names)
+    monkeypatch.setattr(s, "load_mcp_module", lambda: Mcp())
+    a = s.parse_args(["claude", "--mcp", "radare2"])
+    if scenario == "edge":
+        a.project_document = {"mcp_servers": {"radare2": {}}}
+    found = s.mcp_auto_update(a, ["radare2"])
+    if scenario == "happy":
+        assert found == ["radare2"] and seen == [["radare2"]]
+        assert "agent-sandbox: MCP server radare2: updated at the start" in capsys.readouterr().err
+    elif scenario == "sad":
+        assert found == [] and seen == [["radare2"]]
+    else:
+        assert found == [] and seen == []
 
 
 def test_check_artex(scenario, monkeypatch):
@@ -23079,9 +23388,10 @@ def test_live_companion_environment(scenario):
         env = s.live_companion_environment(s.parse_args(["claude", "--with", "codex"]), "codex")
         assert all(env[k] == v for k, v in s.TELEMETRY_ENV["codex"]["off"].items())
         assert env["SANDBOX_AI_COMPANIONS"] == "codex"
-    elif scenario == "sad":  # nothing of the lead's own arguments, no danger switch unasked
-        env = s.live_companion_environment(s.parse_args(["codex", "--with", "claude"]), "claude")
-        assert "IS_SANDBOX" not in env
+    elif scenario == "sad":  # nothing of the lead's own arguments, no danger switch unasked (IS_SANDBOX is none:
+        # it only lets Claude take its bypass mode as root, claude_root_bypass; OpenCode's allow-all is one)
+        env = s.live_companion_environment(s.parse_args(["codex", "--with", "opencode"]), "opencode")
+        assert "OPENCODE_PERMISSION" not in env
     else:  # OpenCode: its configuration layer with telemetry off; skip-permissions its own switch
         env = s.live_companion_environment(s.parse_args(["claude", "--with", "opencode",
                                                          "--dangerously-skip-permissions"]), "opencode")
@@ -23330,6 +23640,21 @@ def test_publish_decoded(scenario):
         assert rt.publish_decoded(b"x", [["Content-Encoding", "identity"]]) == b"x"
         compressed = zlib.compress(b"deflated")
         assert rt.publish_decoded(compressed, [["Content-Encoding", "deflate"]]) == b"deflated"
+
+
+def test_publish_binary(scenario):
+    octet = [["Content-Type", "application/octet-stream"]]
+    if scenario == "happy":
+        assert rt.publish_binary(b"\x7fELF\x02\x01\x01\x00" + bytes(256), octet) is True
+        assert rt.publish_binary(b"PK\x03\x04\x00\x00zip", []) is True
+    elif scenario == "sad":
+        assert rt.publish_binary(b"plain text " * 100, octet) is False
+        assert rt.publish_binary(bytes(256), [["Content-Type", "application/json"]]) is False
+        assert rt.publish_binary(bytes(256), [*octet, ["Content-Encoding", "gzip"]]) is False
+    else:
+        assert rt.publish_binary(b"", octet) is False
+        assert rt.publish_binary(bytes(256), octet, "/api/v1/crates/new") is False  # a crate: its metadata is read
+        assert rt.publish_binary(b"\xff" * 100 + b"text " * 4000, octet) is False  # a junk start before text
 
 
 def test_publish_text_of(scenario):
@@ -23612,7 +23937,7 @@ def test_write_privacy_helper(scenario, tmp_path):
     path = s.write_privacy_helper(directory)
     if scenario == "happy":
         assert path == directory / "sandbox-ai-privacy-check"
-        assert path.read_text() == '#!/bin/sh\nexec python3 -I /sandbox/runtime.py --internal-privacy-check "$@"\n'
+        assert path.read_text() == '#!/bin/sh\nexec python3 -I /sandbox/agent_helpers.py --internal-privacy-check "$@"\n'
     else:  # again: unchanged, executable
         s.write_privacy_helper(directory)
         assert stat.S_IMODE(path.stat().st_mode) == 0o755 and len(list(directory.iterdir())) == 1
@@ -25055,3 +25380,206 @@ def test_live_socket_at_a_path_beyond_the_unix_limit_review_2026_12_02_r4_8():
         assert text and said == [text] and "could not be tried" in text and "may" in text
     finally:
         shutil.rmtree(root, ignore_errors=True)
+
+
+# --- performance round 1 of 0.2.65: what a start does before the sandbox runs ----------------------------------------
+
+def test_image_checks_apply(scenario, tmp_path, monkeypatch):
+    monkeypatch.delenv("SANDBOX_AI_MCP_NO_IMAGE_CHECK", raising=False)
+    monkeypatch.delenv(s.IMAGE_CHECK_OFF, raising=False)
+    monkeypatch.setattr(s.shutil, "which", lambda name: "/usr/bin/" + name)
+    a = s.parse_args(["claude", "--workspace", str(tmp_path)])
+    if scenario == "happy":
+        assert s.image_checks_apply(a) is True
+    elif scenario == "sad":
+        monkeypatch.setenv(s.IMAGE_CHECK_OFF, "1")
+        assert s.image_checks_apply(a) is False
+        monkeypatch.delenv(s.IMAGE_CHECK_OFF)
+        monkeypatch.setattr(s.shutil, "which", lambda name: None)  # no Podman here
+        assert s.image_checks_apply(a) is False
+    else:
+        a.mcp_socket_dir = tmp_path  # an MCP server's own sandbox asks nothing
+        assert s.image_checks_apply(a) is False
+        a.mcp_socket_dir = None
+        a.backend = "bwrap"
+        assert s.image_checks_apply(a) is False
+
+
+def test_image_exists_run(scenario, tmp_path, monkeypatch):
+    a = s.parse_args(["claude", "--workspace", str(tmp_path)])
+    seen = []
+
+    def run(command, **kwargs):
+        seen.append(command)
+        if scenario == "sad":
+            raise OSError("no podman")
+        return subprocess.CompletedProcess(command, 1 if scenario == "edge" else 0, "", "")
+    monkeypatch.setattr(s.subprocess, "run", run)
+    answer = s.image_exists_run(a, "localhost/x:1", "is it there")
+    assert seen == [["podman", "image", "exists", "localhost/x:1"]]
+    if scenario == "happy":
+        assert answer["result"].returncode == 0 and "error" not in answer
+    elif scenario == "sad":
+        assert isinstance(answer["error"], OSError) and "result" not in answer
+    else:
+        assert answer["result"].returncode == 1  # not there: an answer, not an error
+
+
+def prefetch_host(tmp_path, monkeypatch):
+    monkeypatch.delenv("SANDBOX_AI_MCP_NO_IMAGE_CHECK", raising=False)
+    monkeypatch.delenv(s.IMAGE_CHECK_OFF, raising=False)
+    monkeypatch.setattr(s.shutil, "which", lambda name: "/usr/bin/" + name)
+    asked = []
+    monkeypatch.setattr(s.subprocess, "run", lambda command, **kwargs: asked.append(command) or
+                        subprocess.CompletedProcess(command, 0, "", ""))
+    return s.parse_args(["claude", "--workspace", str(tmp_path)]), asked
+
+
+def test_prefetch_image_check(scenario, tmp_path, monkeypatch):
+    a, asked = prefetch_host(tmp_path, monkeypatch)
+    if scenario == "happy":
+        key = s.prefetch_image_check(a)
+        assert key == ("podman", "image", "exists", a.image)
+        assert s.take_prefetched_image_check(a, a.image)["result"].returncode == 0 and len(asked) == 1
+    elif scenario == "sad":
+        monkeypatch.setenv(s.IMAGE_CHECK_OFF, "1")
+        assert s.prefetch_image_check(a) is None and asked == []  # where nothing is asked, nothing is asked ahead
+    else:
+        s.prefetch_image_check(a)
+        again = s.prefetch_image_check(a)  # begun again: the earlier answer is dropped, not kept
+        assert again and list(s._IMAGE_PREFETCH) == [again]
+        s.take_prefetched_image_check(a, a.image)
+
+
+def test_take_prefetched_image_check(scenario, tmp_path, monkeypatch):
+    a, asked = prefetch_host(tmp_path, monkeypatch)
+    if scenario == "happy":
+        s.prefetch_image_check(a)
+        assert s.take_prefetched_image_check(a, a.image) is not None
+    elif scenario == "sad":
+        assert s.take_prefetched_image_check(a, "localhost/never-asked:1") is None  # nothing begun for it
+    else:
+        s.prefetch_image_check(a)
+        assert s.take_prefetched_image_check(a, a.image) is not None
+        assert s.take_prefetched_image_check(a, a.image) is None  # used once: a later question asks Podman again
+        assert s.take_prefetched_image_check(a, "localhost/other:1") is None
+
+
+def test_shared_parser(scenario, tmp_path, capsys):
+    first = s.shared_parser("claude")
+    if scenario == "happy":
+        assert s.shared_parser("codex") is first and first.usage == "sandbox-ai codex [OPTIONS] [-- AGENT ARGS]"
+        assert s.option_actions() is s.option_actions()
+    elif scenario == "sad":
+        with pytest.raises(SystemExit):
+            first.parse_args(["claude", "--no-such-option"])
+        assert "usage: sandbox-ai claude [OPTIONS]" in capsys.readouterr().err
+    else:
+        assert s.shared_parser("not-an-agent").usage == "sandbox-ai AGENT [OPTIONS] [-- AGENT ARGS]"
+        assert s.shared_parser().usage == "sandbox-ai AGENT [OPTIONS] [-- AGENT ARGS]"
+
+
+def test_explicit_destinations(scenario):
+    if scenario == "happy":
+        assert s.explicit_destinations(["claude", "--mode", "high", "--allow-host", "a.example.org"]) == {
+            "agent", "mode", "allow_host"}
+    elif scenario == "sad":
+        with pytest.raises(SystemExit):
+            s.explicit_destinations(["claude", "--no-such-option"])
+    else:
+        assert s.explicit_destinations(["claude"]) == {"agent"}
+        assert s.explicit_destinations(["claude", "--", "--mode", "high"]) == {"agent"}  # after "--": the agent's
+        assert s.explicit_destinations(["claude"]) == {"agent"}  # (the parser used again reads as a new one)
+
+
+def test_asks_for_help(scenario):
+    if scenario == "happy":
+        assert s.asks_for_help(["claude", "--help"]) and s.asks_for_help(["claude", "-h"])
+    elif scenario == "sad":
+        assert not s.asks_for_help(["claude", "--workspace", "x"]) and not s.asks_for_help([])
+    else:
+        assert s.asks_for_help(["claude", "-vh"])  # joined one-letter options
+        assert not s.asks_for_help(["claude", "--helper", "codex", "--home"])
+
+
+def test_poll_delays(scenario):
+    rt_ = s.RUNTIME
+    if scenario == "happy":  # first wait short, doubling, held at the cap
+        delays = rt_.poll_delays(0.01, 0.1)
+        assert [round(next(delays), 3) for _ in range(6)] == [0.01, 0.02, 0.04, 0.08, 0.1, 0.1]
+    elif scenario == "sad":  # a first wait above the cap never exceeds it; a factor of 1 stays level
+        assert next(rt_.poll_delays(5, 0.25)) == 0.25
+        level = rt_.poll_delays(0.1, 1, factor=1)
+        assert [next(level) for _ in range(3)] == [0.1, 0.1, 0.1]
+    else:  # endless: far past the cap it still answers, never growing
+        delays = rt_.poll_delays(0.001, 0.25)
+        assert {next(delays) for _ in range(2000)} <= {0.001, 0.002, 0.004, 0.008, 0.016, 0.032, 0.064, 0.128, 0.25}
+
+
+def test_pool_alive(scenario):
+    """An idle kept TLS connection counts as usable only while it is open and quiet."""
+    runtime = s.load_runtime()
+    left, right = socket.socketpair()
+    try:
+        if scenario == "happy":
+            assert runtime.pool_alive(left) is True and left.getblocking()
+        elif scenario == "sad":
+            right.sendall(b"x")  # the server spoke unasked
+            assert runtime.pool_alive(left) is False
+        else:
+            right.close()  # closed by the server
+            assert runtime.pool_alive(left) is False
+            left.close()
+            assert runtime.pool_alive(left) is False  # (already closed here: no error)
+    finally:
+        left.close()
+        right.close()
+
+
+def netlink_reply(kind, payload=b"", flags=2):
+    import struct
+    return struct.pack("=IHHII", 16 + len(payload), kind, flags, 1, 0) + payload + b"\0" * (-len(payload) % 4)
+
+
+def netlink_elements(count):
+    """A NEWSETELEM message the way the kernel dumps COUNT elements: nfgenmsg, table, set, the nested list."""
+    import struct
+    one = struct.pack("=HH", 8, 0x8001) + struct.pack("=HH", 4, 1)
+    table = struct.pack("=HH", 4 + 14, 1) + b"agent_sandbox\0\0\0\0"[:14] + b"\0\0"
+    return netlink_reply(12 | (10 << 8), struct.pack("=BBH", 1, 0, 0) + table
+                         + struct.pack("=HH", 4 + len(one) * count, 0x8003) + one * count)
+
+
+class FakeNetlink:
+    def __init__(self, *answers):
+        self.answers, self.sent = list(answers), []
+
+    def send(self, data):
+        self.sent.append(data)
+
+    def recv(self, size):
+        return self.answers.pop(0)
+
+
+def test_netlink_elem_count(scenario):
+    """The elements of an nftables set counted over netlink (no nft process): the dump's pieces added, 0 for a set the
+    kernel does not know, an error for any other answer."""
+    import struct
+    done = netlink_reply(3, struct.pack("=i", 0))
+    if scenario == "happy":
+        sock = FakeNetlink(netlink_elements(2) + netlink_elements(3) + done)
+        assert s.RUNTIME.netlink_elem_count(sock, 1, "agent_sandbox", "denied4") == 5
+        assert sock.sent and b"agent_sandbox" in sock.sent[0] and b"denied4" in sock.sent[0]
+        assert struct.unpack_from("=HH", sock.sent[0], 4)[0] == (10 << 8) | 13
+    elif scenario == "sad":
+        for code, expected in ((2, 0), (1, OSError)):
+            sock = FakeNetlink(netlink_reply(2, struct.pack("=i", -code)))
+            if expected == 0:
+                assert s.RUNTIME.netlink_elem_count(sock, 1, "agent_sandbox", "denied4") == 0
+            else:
+                with pytest.raises(OSError):
+                    s.RUNTIME.netlink_elem_count(sock, 1, "agent_sandbox", "denied4")
+    else:  # an empty set, and a message cut off
+        assert s.RUNTIME.netlink_elem_count(FakeNetlink(done), 1, "agent_sandbox", "denied6") == 0
+        with pytest.raises(OSError):
+            s.RUNTIME.netlink_elem_count(FakeNetlink(netlink_elements(1)[:20]), 1, "agent_sandbox", "denied6")

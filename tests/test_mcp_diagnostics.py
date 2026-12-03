@@ -219,3 +219,14 @@ def test_a_secret_a_server_prints_in_a_headers_or_a_configurations_form_is_maske
     out = io.StringIO()
     rt.relay_server_stderr(io.BytesIO((line + "\nlistening on port 8080\n").encode()), out)
     assert kept not in out.getvalue() and "[redacted]" in out.getvalue() and "port 8080" in out.getvalue()
+
+
+def test_a_secret_value_with_quotes_or_newlines_is_masked_in_its_json_form():
+    """The log shows a call's arguments as JSON text: a value with a quote, a backslash or a newline (a key file) is
+    written escaped there, and was not found by a plain replace."""
+    import json as _json
+    value = 'line-one\nline "two" \\ three'
+    gate = rt.McpGateway({"server": "files"}, io.StringIO(), values=[value])
+    shown = _json.dumps({"key": value}, ensure_ascii=False)
+    assert "line-one" not in gate.hidden(shown) and "two" not in gate.hidden(shown)
+    assert gate.hidden(value) == "[redacted]"

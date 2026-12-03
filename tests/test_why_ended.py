@@ -481,3 +481,129 @@ def test_an_exit_status_alone_says_what_the_shells_and_podmans_codes_mean(status
     recorded why" - the end's own words for 125/126/127 (cause_at_end) were not used when only the status was kept."""
     found = E.explain({"status": status})
     assert found["ended_by"] == "unknown" and said in found["evidence"] and f"exit status {status}" in found["evidence"]
+
+
+# --- user report 2026-12-03: "verbindung und sandbox gerade gestorben": the agent got SIGTERM, from whom not known ---
+
+def test_a_signal_the_supervisor_did_not_get_is_said_to_come_from_the_sandbox_or_aimed_at_it():
+    """The supervisor got no signal (no last words, no SystemExit by one): neither sandbox-ai's stop nor the host's
+    shutdown or logout sent it - a process in the sandbox (the agent's own kill/pkill) or a program aimed at it."""
+    found = E.at_end(143)
+    assert found["ended_by"] == "signal"
+    assert "its supervisor got no signal" in found["evidence"] and "kill" in found["evidence"]
+    assert "podman stop" in found["evidence"]
+    # the supervisor's own signal is said as before
+    assert E.at_end(None, SystemExit(128 + signal.SIGTERM))["evidence"] == "the supervisor got SIGTERM"
+    assert E.help_for({"ended_by": "signal", "evidence": found["evidence"]}, "q1") != E.HELP["signal"].format(name="q1")
+    assert "last commands" in E.help_for({"ended_by": "signal", "evidence": found["evidence"]}, "q1")
+    assert E.help_for({"ended_by": "signal", "evidence": "the supervisor got SIGTERM"}, "q1") == \
+        E.HELP["signal"].format(name="q1")
+
+
+def claude_line(when, command, tool="Bash"):
+    return json.dumps({"type": "assistant", "timestamp": when, "message": {"content": [
+        {"type": "text", "text": "x"}, {"type": "tool_use", "name": tool, "input": {"command": command}}]}})
+
+
+def test_the_agents_last_commands_from_its_transcripts(tmp_path):
+    """Claude Code's transcripts (~/.claude/projects/*/*.jsonl) and Codex's rollouts (~/.codex/sessions/Y/M/D/
+    rollout-*.jsonl): the newest shell commands, in time order, each on one line; those before SINCE left out."""
+    claude = tmp_path / ".claude" / "projects" / "-work"
+    claude.mkdir(parents=True)
+    (claude / "a.jsonl").write_text("\n".join([
+        claude_line("2026-12-03T08:00:00.000Z", "npm install puppeteer"),
+        "not json", json.dumps({"type": "user"}),
+        claude_line("2026-12-03T09:25:59.000Z", "pkill -f node\n# clean up the browsers"),
+    ]) + "\n")
+    codex = tmp_path / ".codex" / "sessions" / "2026" / "12" / "03"
+    codex.mkdir(parents=True)
+    (codex / "rollout-x.jsonl").write_text("\n".join([
+        json.dumps({"timestamp": "2026-12-03T09:00:00.000Z", "type": "response_item", "payload": {
+            "type": "function_call", "name": "shell",
+            "arguments": json.dumps({"command": ["bash", "-lc", "ls -la /work"]})}}),
+        json.dumps({"timestamp": "2026-12-03T09:10:00.000Z", "type": "response_item", "payload": {
+            "type": "function_call", "name": "exec_command", "arguments": json.dumps({"cmd": "kill -TERM 12"})}}),
+    ]) + "\n")
+    found = E.agent_commands(tmp_path)
+    assert [c["command"] for c in found] == ["npm install puppeteer", "ls -la /work", "kill -TERM 12",
+                                            "pkill -f node # clean up the browsers"]
+    assert found[-1]["at"] == "2026-12-03T09:25:59.000Z"
+    since = E.seconds_of("2026-12-03T09:05:00Z")
+    assert [c["command"] for c in E.agent_commands(tmp_path, since=since)] == [
+        "kill -TERM 12", "pkill -f node # clean up the browsers"]
+    assert len(E.agent_commands(tmp_path, limit=2)) == 2
+    assert E.agent_commands(tmp_path / "absent") == []
+    (claude / "b.jsonl").symlink_to(tmp_path / "elsewhere.jsonl")  # a link is never followed
+    assert len(E.agent_commands(tmp_path)) == 4
+
+
+def test_e2e_why_names_the_agents_last_commands_after_a_signal_from_the_sandbox(host):
+    """Through the real entry point: a start whose agent was ended by SIGTERM its supervisor never got - `sandbox-ai
+    why` says so (not sandbox-ai, not the host), lists the agent's last shell commands from its kept HOME (secrets
+    masked) and says where to look; --json carries them."""
+    name = started(host, 143)
+    directories = [d for d in (host.home / ".local/state/sandbox-ai/sessions").iterdir()
+                   if (d / "home").is_dir()]
+    assert directories
+    for directory in directories:  # (its HOME: one start here)
+        claude = directory / "home" / ".claude" / "projects" / "-work"
+        claude.mkdir(parents=True, exist_ok=True)
+        (claude / "t.jsonl").write_text(claude_line(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                                    "export API_TOKEN=sk-live-abcdef0123456789; pkill -f node") + "\n")
+    shown = host.run("why", name)
+    assert shown.returncode == 0, shown.stderr
+    assert "its supervisor got no signal" in shown.stdout
+    assert "The agent's last commands" in shown.stdout and "pkill -f node" in shown.stdout
+    assert "sk-live-abcdef0123456789" not in shown.stdout
+    assert "a kill, pkill or killall of its own" in shown.stdout
+    data = json.loads(host.run("why", name, "--json").stdout)
+    assert any("pkill -f node" in entry["command"] for entry in data["last_commands"])
+
+
+# --- review 2026-12-03: the agent's HOME is the agent's own data ---
+
+def test_a_command_is_masked_before_it_is_cut_and_a_planted_stamp_is_no_text(tmp_path):
+    """A secret that straddles the 300th character must not survive as its masked-too-late prefix (the cut comes
+    after the masking: WIDTH); a stamp that is no ISO time (escape sequences, megabytes) is said as "", never
+    printed."""
+    claude = tmp_path / ".claude" / "projects" / "-work"
+    claude.mkdir(parents=True)
+    long = "echo " + "x" * 280 + " API_KEY=sk-live-abcdef0123456789abcdef"
+    (claude / "a.jsonl").write_text("\n".join([claude_line("\x1b]0;pwned\x07" + "9" * 5000, long)]) + "\n")
+    found = E.agent_commands(tmp_path)
+    assert found[0]["at"] == "" and found[0]["command"].endswith("API_KEY=sk-liv")  # (cut: the old way)
+    wide = E.agent_commands(tmp_path, width=4000)
+    assert wide[0]["at"] == "" and wide[0]["command"].endswith("sk-live-abcdef0123456789abcdef")
+
+
+def test_a_transcript_that_is_a_fifo_or_a_folder_link_is_skipped(tmp_path):
+    """A FIFO in a transcript's place does not block the launcher's end; a folder that links elsewhere shows no
+    file of the host outside the HOME."""
+    import os
+    claude = tmp_path / "home" / ".claude" / "projects" / "-work"
+    claude.mkdir(parents=True)
+    os.mkfifo(claude / "fifo.jsonl")
+    assert E.transcript_tail(claude / "fifo.jsonl") == []
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "o.jsonl").write_text(claude_line("2026-12-03T08:00:00Z", "cat /etc/shadow") + "\n")
+    (tmp_path / "home" / ".claude" / "projects" / "-link").symlink_to(outside)
+    assert E.agent_commands(tmp_path / "home") == []
+
+
+def test_stamps_are_utc_in_a_zone_with_summer_time(monkeypatch):
+    """seconds_of(UTC stamp) is the same in every zone, summer time or not (mktime less time.timezone was an hour
+    off in summer: the commands of the last hour were dropped or kept wrongly)."""
+    monkeypatch.setenv("TZ", "Europe/Berlin")
+    time.tzset()
+    try:
+        assert E.seconds_of("2026-07-01T12:00:00Z") == 1782907200.0
+        assert E.stamp_seconds("2026-07-01T14:00:00+02:00") == 1782907200.0
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def test_the_help_without_commands_does_not_point_at_commands_above():
+    found = E.at_end(143)
+    assert "above" in E.help_for(found, "q1") and "above" not in E.help_for(found, "q1", commands=False)

@@ -588,6 +588,24 @@ TEXTS = {
     'Its log: {path}': {
         'en': 'Its log: {path}',
         'de': 'Sein Protokoll: {path}'},
+    'Test all…': {
+        'en': 'Test all…',
+        'de': 'Alle testen…'},
+    'Really start the servers selected, speak MCP to them and stop them again (sandbox-ai mcp selftest): ok, or why it failed and the fix': {
+        'en': 'Really start the servers selected, speak MCP to them and stop them again (sandbox-ai mcp selftest): ok, or why it failed and the fix',
+        'de': 'Startet die ausgewählten Server wirklich, spricht MCP mit ihnen und stoppt sie wieder (sandbox-ai mcp selftest): ok, oder warum es fehlschlug und die Abhilfe'},
+    'Test every server of the host shown for real (sandbox-ai mcp selftest): each is started, asked for its tools and stopped again, up to 90 s each': {
+        'en': 'Test every server of the host shown for real (sandbox-ai mcp selftest): each is started, asked for its tools and stopped again, up to 90 s each',
+        'de': 'Testet jeden Server des gezeigten Hosts wirklich (sandbox-ai mcp selftest): jeder wird gestartet, nach seinen Werkzeugen gefragt und wieder gestoppt, höchstens 90 s je Server'},
+    'Testing {names}…': {
+        'en': 'Testing {names}…',
+        'de': '{names} wird getestet…'},
+    'Test of the MCP servers': {
+        'en': 'Test of the MCP servers',
+        'de': 'Test der MCP-Server'},
+    'Update sandbox-ai on {host}: it does not know sandbox-ai mcp selftest yet': {
+        'en': 'Update sandbox-ai on {host}: it does not know sandbox-ai mcp selftest yet',
+        'de': 'sandbox-ai auf {host} aktualisieren: dort kennt es sandbox-ai mcp selftest noch nicht'},
     # == Host sets (2026-11-24) ==
     'Host sets': {
         'en': 'Host sets',
@@ -661,9 +679,6 @@ TEXTS = {
     'Choose one running sandbox above first.': {
         'en': 'Choose one running sandbox above first.',
         'de': 'Wählen Sie zuerst oben eine laufende Sandbox.'},
-    'Everything it may reach now. Why says where each comes from: its start (provider, options, project file, approvals kept always) or this run (Allow…, an answer). Revoke takes back what this run added; Keep for later starts writes it into the project file.': {
-        'en': 'Everything it may reach now. Why says where each comes from: its start (provider, options, project file, approvals kept always) or this run (Allow…, an answer). Revoke takes back what this run added; Keep for later starts writes it into the project file.',
-        'de': 'Alles, was sie jetzt erreichen darf. Warum sagt, woher es kommt: von ihrem Start (Anbieter, Optionen, Projektdatei, immer gemerkte Freigaben) oder aus diesem Lauf (Erlauben…, eine Antwort). Zurücknehmen nimmt zurück, was dieser Lauf hinzugefügt hat; Für spätere Starts behalten schreibt es in die Projektdatei.'},
     'It is not tainted: no untrusted content entered it (or its taint was taken back).': {
         'en': 'It is not tainted: no untrusted content entered it (or its taint was taken back).',
         'de': 'Sie hat keinen Taint: Kein nicht vertrauenswürdiger Inhalt kam hinein (oder ihr Taint wurde aufgehoben).'},
@@ -7467,6 +7482,90 @@ TEXTS = {
     'Revoke…': {
         'en': 'Revoke…',
         'de': 'Zurücknehmen…'},
+    'The sandbox may no longer reach it (a connection open already stays until it ends). A name takes all its addresses back; a group, everything in it shown.': {
+        'en': 'The sandbox may no longer reach it (a connection open already stays until it ends). A name takes all its addresses back; a group, everything in it shown.',
+        'de': 'Die Sandbox darf es nicht mehr erreichen (eine schon offene Verbindung bleibt, bis sie endet). Ein Name nimmt alle seine Adressen zurück, eine Gruppe alles darin Angezeigte.'},
+    'Allow everything…': {
+        'en': 'Allow everything…',
+        'de': 'Alles erlauben…'},
+    'Allow everything': {
+        'en': 'Allow everything',
+        'de': 'Alles erlauben'},
+    "Open the sandbox's network to every address for this run (sandbox-ai net allow --allow-net 0.0.0.0/0 --allow-net ::/0 --dns)": {
+        'en': "Open the sandbox's network to every address for this run (sandbox-ai net allow --allow-net 0.0.0.0/0 --allow-net ::/0 --dns)",
+        'de': 'Das Netz der Sandbox für diesen Lauf zu jeder Adresse öffnen (sandbox-ai net allow --allow-net 0.0.0.0/0 --allow-net ::/0 --dns)'},
+    'Unfold all': {
+        'en': 'Unfold all',
+        'de': 'Alle aufklappen'},
+    'Show the addresses of every name': {
+        'en': 'Show the addresses of every name',
+        'de': 'Die Adressen jedes Namens zeigen'},
+    'Fold all': {
+        'en': 'Fold all',
+        'de': 'Alle zuklappen'},
+    'Show the names and groups only': {
+        'en': 'Show the names and groups only',
+        'de': 'Nur die Namen und Gruppen zeigen'},
+    'Filter what it may reach': {
+        'en': 'Filter what it may reach',
+        'de': 'Filtern, was sie erreichen darf'},
+    'Filter: a name, an address or a port': {
+        'en': 'Filter: a name, an address or a port',
+        'de': 'Filter: ein Name, eine Adresse oder ein Port'},
+    'Show only what holds this text: in a name, an address or a port': {
+        'en': 'Show only what holds this text: in a name, an address or a port',
+        'de': 'Nur zeigen, was diesen Text enthält: in einem Namen, einer Adresse oder einem Port'},
+    'Addresses or names': {
+        'en': 'Addresses or names',
+        'de': 'Adressen oder Namen'},
+    'Everything it may reach now, grouped by source: this run (Allow…, an answer) or its start (provider, options, project file, kept approvals). Unfold a name to see its addresses. Revoke takes back what this run added; Keep for later starts writes it into the project file.': {
+        'en': 'Everything it may reach now, grouped by source: this run (Allow…, an answer) or its start (provider, options, project file, kept approvals). Unfold a name to see its addresses. Revoke takes back what this run added; Keep for later starts writes it into the project file.',
+        'de': 'Alles, was sie jetzt erreichen darf, nach Herkunft gruppiert: dieser Lauf (Erlauben…, eine Antwort) oder sein Start (Anbieter, Optionen, Projektdatei, gespeicherte Freigaben). Ein Name aufgeklappt zeigt seine Adressen. Zurücknehmen nimmt zurück, was dieser Lauf hinzufügte; Für spätere Starts behalten schreibt es in die Projektdatei.'},
+    'names: {count}': {
+        'en': 'names: {count}',
+        'de': 'Namen: {count}'},
+    'addresses: {count}': {
+        'en': 'addresses: {count}',
+        'de': 'Adressen: {count}'},
+    'address': {
+        'en': 'address',
+        'de': 'Adresse'},
+    'Allowed during this run': {
+        'en': 'Allowed during this run',
+        'de': 'In diesem Lauf erlaubt'},
+    'Released from a question during this run': {
+        'en': 'Released from a question during this run',
+        'de': 'In diesem Lauf aus einer Frage freigegeben'},
+    'Passed by name (not released by you)': {
+        'en': 'Passed by name (not released by you)',
+        'de': 'Durch Namen durchgelassen (nicht von Ihnen freigegeben)'},
+    'At its start: {source}': {
+        'en': 'At its start: {source}',
+        'de': 'Bei ihrem Start: {source}'},
+    '{title} ({count})': {
+        'en': '{title} ({count})',
+        'de': '{title} ({count})'},
+    '{title} ({shown} of {count})': {
+        'en': '{title} ({shown} of {count})',
+        'de': '{title} ({shown} von {count})'},
+    'The security mode {mode} of this sandbox refuses it: a running sandbox opens nothing its mode refuses. Answer its questions instead (Blocked), or start it again with a laxer mode.': {
+        'en': 'The security mode {mode} of this sandbox refuses it: a running sandbox opens nothing its mode refuses. Answer its questions instead (Blocked), or start it again with a laxer mode.',
+        'de': 'Der Sicherheitsmodus {mode} dieser Sandbox lehnt es ab: Eine laufende Sandbox öffnet nichts, was ihr Modus ablehnt. Beantworten Sie stattdessen ihre Fragen (Gesperrt) oder starten Sie sie mit einem lockereren Modus neu.'},
+    'It may reach every address already (Revoke takes it back).': {
+        'en': 'It may reach every address already (Revoke takes it back).',
+        'de': 'Sie darf schon jede Adresse erreichen (Zurücknehmen nimmt es zurück).'},
+    'Allow everything: {run}': {
+        'en': 'Allow everything: {run}',
+        'de': 'Alles erlauben: {run}'},
+    'Let {run} reach every address for this run? The agent then connects to every server on the internet and - unless the run excludes it - to your local network, and its DNS lookups go to any name.\n\nWhat still holds: the connection proxy (its rules and its log), the approvals for publishing, the privacy check of pushes and the kill switch.\n\nRevoke takes it back (the networks 0.0.0.0/0 and ::/0 are rows of this list then).': {
+        'en': 'Let {run} reach every address for this run? The agent then connects to every server on the internet and - unless the run excludes it - to your local network, and its DNS lookups go to any name.\n\nWhat still holds: the connection proxy (its rules and its log), the approvals for publishing, the privacy check of pushes and the kill switch.\n\nRevoke takes it back (the networks 0.0.0.0/0 and ::/0 are rows of this list then).',
+        'de': '{run} für diesen Lauf jede Adresse erreichen lassen? Der Agent verbindet sich dann mit jedem Server im Internet und - sofern der Lauf es nicht ausschließt - mit Ihrem lokalen Netz, und seine DNS-Abfragen gehen für jeden Namen hinaus.\n\nWas weiterhin gilt: der Verbindungs-Proxy (seine Regeln und sein Protokoll), die Freigaben für das Veröffentlichen, die Datenschutzprüfung der Pushes und der Notaus.\n\nZurücknehmen nimmt es zurück (die Netze 0.0.0.0/0 und ::/0 sind dann Zeilen dieser Liste).'},
+    'Allow everything for this run': {
+        'en': 'Allow everything for this run',
+        'de': 'Alles für diesen Lauf erlauben'},
+    'Allow everything and keep it for later starts': {
+        'en': 'Allow everything and keep it for later starts',
+        'de': 'Alles erlauben und für spätere Starts behalten'},
     'Connection log': {
         'en': 'Connection log',
         'de': 'Verbindungsprotokoll'},
@@ -16752,9 +16851,6 @@ TEXTS = {
     'The sandbox may do this until it ends:': {
         'en': 'The sandbox may do this until it ends:',
         'de': 'Die Sandbox darf dies, bis sie endet:'},
-    'The sandbox may no longer reach it (a connection open already stays until it ends)': {
-        'en': 'The sandbox may no longer reach it (a connection open already stays until it ends)',
-        'de': 'Die Sandbox darf es nicht mehr erreichen (eine schon offene Verbindung bleibt, bis sie endet)'},
     "The sandbox's network settings do not allow it. Allow it for this run, or always for this project.": {
         'en': "The sandbox's network settings do not allow it. Allow it for this run, or always for this project.",
         'de': 'Die Netzwerk-Einstellungen der Sandbox erlauben es nicht. Erlauben Sie es für diesen Lauf oder immer für dieses Projekt.'},

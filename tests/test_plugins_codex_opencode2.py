@@ -262,7 +262,7 @@ def test_a_codex_plugins_hooks_run_only_once_approved(m, tmp_path):  # noqa: F81
     assert f"plugin {PLUGIN}: 1 approved hook(s)" in run.err
     rules = tomllib.loads(codex_files(run)[0]["codex/requirements.toml"])
     assert rules["hooks"]["PreToolUse"][0]["hooks"][0]["command"].startswith(
-        "/usr/bin/python3 -I /sandbox/runtime.py --internal-hook codex PreToolUse"), "the rule hook comes first"
+        "/usr/bin/python3 -I /sandbox/agent_helpers.py --internal-hook codex PreToolUse"), "the rule hook comes first"
     assert rules["hooks"]["SessionStart"][0]["hooks"][0]["command"].endswith(f"; {CODEX_ROOT}/hooks/session-start")
     # A Claude approval of the same plugin does not approve it for Codex, nor the other way round.
     assert not k.hooks_trusted("claude", codex_info(Path(run.kit_mounts[0][0]))["sha256"], k.plugin_trust_key(PLUGIN))

@@ -98,7 +98,9 @@ def server_folders(a, name, launcher, mcp=None):
     for value in getattr(a, "mcp_mount", None) or []:
         with contextlib.suppress(ValueError):
             server, target, host, mode = mcp.parse_start_mount(value)
-            if server == name:
+            if server == name and host is None:  # (TARGET=default: the definition's folder again)
+                given.pop(target, None)
+            elif server == name:
                 given[target] = {"host": host, "mode": mode}
     chosen = mcp.start_folders(a, name, definition, given or None) or {}
     seen = {os.path.realpath(os.path.expanduser(host)): dest for host, dest in launcher.workspace_targets(a)}
@@ -353,7 +355,10 @@ def current(record, state, loaders=None):
     with contextlib.suppress(Exception):  # the MCP servers it reaches now (run.json: the start's and those attached)
         run = json.loads((directory / "run.json").read_text())
         if isinstance(run.get("mcp_servers"), list):
-            now["mcp"] = [{"name": name} for name in run["mcp_servers"] if isinstance(name, str)]
+            # (a server of the start keeps its folders: only a server attached while it runs has none to say)
+            known = {item.get("name"): item for item in state.get("mcp") or [] if isinstance(item, dict)}
+            now["mcp"] = [{"name": name, **({"folders": known[name]["folders"]} if known.get(name, {}).get("folders")
+                                            else {})} for name in run["mcp_servers"] if isinstance(name, str)]
         if "browser" in run:  # the browser it has now (a start's, or one added or stopped while it runs)
             now["browser"] = browser_item(run.get("browser"))
         if any(isinstance(item, dict) and item.get("live") for item in run.get("services") or []):

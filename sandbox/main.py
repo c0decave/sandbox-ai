@@ -759,6 +759,30 @@ REMOVED = {"claude-sandbox": "sandbox-ai claude", "codex-sandbox": "sandbox-ai c
            "sandbox-build-image": "sandbox-ai build"}
 
 
+def cwd_gone():
+    """Whether this process's current folder is gone (deleted or moved meanwhile): every relative path, a start's
+    workspace and the project file are read from it, and a command said only "[Errno 2] No such file or directory"
+    (user report 2026-12-03)."""
+    try:
+        os.getcwd()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+# Commands that read no folder of the shell's: what only looks (list, doctor, completion scripts and a Tab press),
+# stops or attaches, reaches another host - the app's background calls run from wherever it was started, a shell's
+# rc file evals `completion bash` - and any help page.
+NO_FOLDER_COMMANDS = LOOKING_COMMANDS | {"hosts", "stop", "attach", "session", "login", "help", "service"}
+
+
+def needs_folder(command, rest):
+    """Whether COMMAND (with REST) may read the current folder (see cwd_gone): not a help page, not NO_FOLDER_COMMANDS."""
+    return command not in NO_FOLDER_COMMANDS and not any(word in ("-h", "--help") for word in rest)
+
+
 def main(argv):
     argv, choice = colour_options(argv)
     apply_colour(choice)
@@ -782,6 +806,17 @@ def main(argv):
             return 2
         print(f"sandbox-ai {version()}")
         return 0
+    if cwd_gone():
+        if needs_folder(command, rest):
+            say("sandbox-ai: the current folder of your shell is gone (deleted or moved since you went there): cd to "
+                "a folder that exists (cd ~), then run the command again")
+            return 2
+        # A command that reads no folder goes on from HOME: what it runs (podman, a module's own path checks) would
+        # otherwise end in "[Errno 2] No such file or directory" (user report 2026-12-03, service add).
+        try:
+            os.chdir(os.path.expanduser("~"))
+        except OSError:
+            pass
     if command in LISTED_ALONE and not rest:
         rest = ["list"]  # (alone it lists, as images, kits, plugins and defaults alone do)
     update_hint(command, rest)

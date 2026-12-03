@@ -942,7 +942,8 @@ def default_kit_and_builtin_skill(m):
     assert plan["kits"]["sources"][0]["kit"] == "built-in" and "sandbox-ai" in plan["kits"]["entries"]["skills"]
     run = m.run()
     skills = run.kit_entries["/root/" + s.load_kits_module().LAYOUT[m.agent]["skills"]]
-    assert skills == ["sandbox-ai", "sandbox-example"]
+    # sandbox-ai's own and those of the kits every start gets (superpowers, security-audit, hallmark)
+    assert {"sandbox-ai", "sandbox-example", "brainstorming", "security-audit", "hallmark"} <= set(skills)
     assert all(mode == "ro" for _, _, mode in run.kit_mounts)
     assert ("/sandbox/marketplace" in [dest for _, dest, _ in run.kit_mounts]) == (m.agent == "claude")
     assert "created the default kit" in run.err

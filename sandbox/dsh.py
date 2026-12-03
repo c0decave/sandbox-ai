@@ -252,7 +252,7 @@ HOOKS_SCRIPT = r'''// sandbox-ai: the rules for DeepSeek Harness' own tools (REA
 // a refusal, or anything that goes wrong on the way, refuses the call.
 import { spawn } from "node:child_process";
 
-const HOOK = ["/usr/bin/python3", "-I", "/sandbox/runtime.py", "--internal-hook", "dsh"];
+const HOOK = ["/usr/bin/python3", "-I", "/sandbox/agent_helpers.py", "--internal-hook", "dsh"];
 
 function hook(event, message) {
   return new Promise((resolve) => {

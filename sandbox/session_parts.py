@@ -429,9 +429,10 @@ def components(entry, record, found, notes):
     return result
 
 
-def read(name):
+def read(name, resolved=None):
+    """The parts of the running start NAME; RESOLVED: its (entry, record) when the caller has them (read_all)."""
     k = keep()
-    entry, record = k.target(name)
+    entry, record = resolved or k.target(name)
     removed = []
     found, notes = parts(entry, record, removed)
     printable = launcher().printable
@@ -442,6 +443,25 @@ def read(name):
             "removed": removed, "components": running,
             "options": [word for pair in pairs(k.session_options(entry)) for word in pair],
             "verdicts": verdicts(), "notes": notes}
+
+
+def read_all():
+    """[read() of each running or paused start (a session or a run, not an MCP server)], all in this one process: the
+    listing and the runs are read once. One that cannot be read: {"start": NAME, "error": TEXT} in its place."""
+    k = keep()
+    starts, found = k.module("starts"), []
+    records = k.module("net").running()
+    printable = launcher().printable
+    for entry in starts.entries():
+        record = records.get(entry.get("run") or "")
+        if entry.get("kind") not in ("session", "run") or entry.get("state") not in ("running", "paused") \
+                or record is None:
+            continue
+        try:
+            found.append(read(entry["name"], (entry, record)))
+        except Exception as exc:  # noqa: BLE001 - one start's trouble is not the others'
+            found.append({"start": printable(str(entry.get("name"))), "error": printable(str(exc))[:500]})
+    return found
 
 
 def lines(data):
@@ -468,12 +488,22 @@ def lines(data):
 
 def add_parser(commands):
     sub = commands.add_parser("parts", help="What a running start's sandbox has now, part by part")
-    sub.add_argument("name")
+    sub.add_argument("name", nargs="?")
+    sub.add_argument("--all", action="store_true",
+                     help="every running or paused start's parts in one go, as JSON {\"starts\": [...]} (a start "
+                          "that cannot be read: {\"start\", \"error\"}); one process instead of one per start")
     sub.add_argument("--json", action="store_true", help="as JSON (for scripts and the desktop app)")
     return sub
 
 
 def run(a, out=print):
+    if getattr(a, "all", False):
+        if a.name or not a.json:
+            raise ValueError("--all goes with --json and without a NAME")
+        out(json.dumps({"starts": read_all()}, indent=2))
+        return 0
+    if not a.name:
+        raise ValueError("a start's name, or --all --json")
     data = read(a.name)
     if a.json:
         out(json.dumps(data, indent=2))
@@ -485,7 +515,8 @@ def run(a, out=print):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(prog="sandbox-ai session parts")
-    parser.add_argument("name", help="the running start (its name or run id)")
+    parser.add_argument("name", nargs="?", help="the running start (its name or run id)")
+    parser.add_argument("--all", action="store_true", help="every running start's parts (with --json)")
     parser.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
     try:
         sys.exit(run(parser.parse_args(sys.argv[1:])))

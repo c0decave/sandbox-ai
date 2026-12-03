@@ -132,6 +132,8 @@ def test_the_list_has_every_kind_ticked_as_given_and_says_what_is_never_saved(ke
     assert set(never) == {"mount:" + str(run["app"].parent / "ro"), "mount:" + str(run["app"].parent / "notes.txt"),
                           "kit:loose", "plugin:lint@market"}
     assert all(never.values())
+    # review 0.2.61: the hint named `sandbox-ai kits plugins`, a command that does not exist
+    assert "kits plugins" not in never["plugin:lint@market"] and "kits add-plugin" in never["plugin:lint@market"]
     assert items["helper:qwen"]["option"] == ["--helper", "qwen"] and items["mcp:fetch"]["option"] == ["--mcp", "fetch"]
     assert "mcp:github" not in items and "mcp:gone" not in items  # the start's own; one detached again
     assert "toolchain:rust" not in items  # the start's own

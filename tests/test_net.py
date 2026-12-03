@@ -1948,3 +1948,22 @@ def test_net_list_says_in_short_what_each_running_sandbox_may_reach(tmp_path, mo
     assert net.main(["list", "--json"], out=lines.append) == 0
     assert [sorted(entry) for entry in json.loads("\n".join(lines))] == [sorted(
         ["run", "name", "agent", "workspace", "started", "session", "kind", "cut", "killswitch"])] * 2
+
+
+@pytest.mark.parametrize("mode", ["high", "paranoid"])
+def test_allow_api_key_opens_its_own_host_in_a_strict_mode_as_the_start_does(sandbox, tmp_path, monkeypatch, capsys,
+                                                                            mode):
+    """Review 2026-12-03 (the user: as at the start): `--api-key HOST=...` at the start opens HOST in high and
+    paranoid (modes._beyond_provider), `net allow --api-key` during the run was refused as "--allow-host widens the
+    security mode". The key's own host is opened; any other host is refused as before."""
+    keys = proxy_ready(sandbox, tmp_path, monkeypatch, mode=mode_record(mode))
+    monkeypatch.setattr(net.launcher(), "load_secret_store_module",
+                        lambda: type("S", (), {"get": staticmethod(lambda name: KEY)}))
+    assert run_net(["allow", "--api-key", "openrouter.ai=OPENROUTER_API_KEY=OPENROUTER", "--allow-host",
+                    "example.org"])[0] == 1
+    assert f"--allow-host widens the security mode {mode}" in capsys.readouterr().err
+    assert not keys.exists() and sandbox["applied"] == []
+    status, lines = run_net(["allow", "--api-key", "openrouter.ai=OPENROUTER_API_KEY=OPENROUTER"])
+    assert status == 0, capsys.readouterr().err
+    assert json.loads(keys.read_text())["api_keys"][0]["host"] == "openrouter.ai"
+    assert "openrouter.ai" in sandbox["hosts"].read_text()

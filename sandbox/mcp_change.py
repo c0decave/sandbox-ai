@@ -93,6 +93,31 @@ def effective_words(a, name):
     return found
 
 
+def recorded_words(a, name):
+    """effective_words plus what the change gave back to the definition (KEY=default, TARGET=default) for as long as
+    the start's own options (which the run's later changes build on) still name it: without them a later change
+    would bring the start's own value back."""
+    m = mcp()
+    found = effective_words(a, name)
+    limits, mounts = m.start_change(a, name)
+    back_limits, back_mounts = {}, set()
+    for value in getattr(a, "mcp_limits", None) or []:
+        server, given = m.parse_start_limits(value)
+        if server == name:
+            for key, number in given.items():
+                back_limits[key] = number is None
+    for value in getattr(a, "mcp_mount", None) or []:
+        server, target, host, _mode = m.parse_start_mount(value)
+        if server == name:
+            (back_mounts.add if host is None else back_mounts.discard)(target)
+    gone = [key for key in m.LIMIT_KEYS if back_limits.get(key) and key not in (limits or {})]
+    if gone:
+        found += ["--mcp-limits", f"{name}:" + ",".join(f"{key}=default" for key in gone)]
+    for target in sorted(back_mounts - set(mounts or {})):
+        found += ["--mcp-mount", f"{name}:{target}=default"]
+    return found
+
+
 def own_value(token, value, name):
     return isinstance(value, str) and value.partition(":")[0] == name and token in OPTIONS
 
@@ -237,6 +262,7 @@ def change(name, start, limits=None, mounts=(), keep=False, out=print):
     effective = effective_words(a, name)
     result = {"ok": True, "server": name, "start": entry["name"], "run": record.get("run"), "before": before,
               "changed": False, "stopped_before": False, "kept": False, "option": effective}
+    recorded = recorded_words(a, name)
     a.started_for = {"start": entry.get("id"), "run": record.get("run")}
     if record.get("vpn_profile"):
         a.vpn, a.vpn_profile = record["vpn_profile"], None  # (as attach_live: the run's VPN, whatever its options say)
@@ -256,7 +282,7 @@ def change(name, start, limits=None, mounts=(), keep=False, out=print):
                 added = [item for item in current.get("components_added") or [] if isinstance(item, dict)
                          and not (item.get("component") == COMPONENT and item.get("name") == name)]
                 m.starts_module().rewrite_json(Path(record["directory"]) / "run.json", {
-                    "components_added": added + [{"component": COMPONENT, "name": name, "option": effective,
+                    "components_added": added + [{"component": COMPONENT, "name": name, "option": recorded,
                                                   "instance": instance, "time": stamp}]})
         finally:
             if not switched:  # (started for this change, then refused: it serves nobody - unless another start)
@@ -356,10 +382,11 @@ def add_arguments(p):
     p.add_argument("start", metavar="START", help="the running start (sandbox-ai list)")
     p.add_argument("-l", "--limits", metavar="KEY=VALUE,...",
                    help="its limits for this start, as --mcp-limits NAME:... takes them (memory=SIZE, cpus=N, "
-                        "pids=N, tmp=SIZE); those not given stay as they are")
+                        "pids=N, tmp=SIZE; KEY=default: the definition's again); those not given stay as they are")
     p.add_argument("-m", "--mount", action="append", default=[], metavar="TARGET=HOST[:ro|rw]",
                    help="a folder of its definition from another host folder for this start, as --mcp-mount "
-                        "NAME:TARGET=HOST takes it; repeatable")
+                        "NAME:TARGET=HOST takes it (HOST default: the definition's folder again, /work: the "
+                        "start's workspace); repeatable")
     p.add_argument("-k", "--keep", action="store_true", help="also put them into the start's options (its later "
                                                              "starts)")
     p.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")

@@ -200,6 +200,16 @@ def test_openvpn_configuration_is_reduced_to_what_is_safe():
     assert "dev tun" not in config and "dhcp-option" not in config
 
 
+def test_openvpn_error_never_quotes_key_material_outside_a_block():
+    """Review round 2: a key pasted without its <key> tags made the error name its first line as an unknown
+    directive (and an unbalanced quote quoted 80 characters of it)."""
+    body = "MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQC7VJTUt9Us8cKj"
+    for text in (f"remote a.example 1194\n{body}\n", f"remote a.example 1194\n{body}'\"\n"):
+        with pytest.raises(ValueError) as caught:
+            v.parse_openvpn(text)
+        assert body[:20].lower() not in str(caught.value).lower() and body[:20] not in str(caught.value)
+
+
 def test_openvpn_files_beside_the_configuration_are_taken_in(tmp_path):
     (tmp_path / "ca.crt").write_text("CA-PEM\n")
     (tmp_path / "ta.key").write_text("TA-KEY\n")
@@ -1087,6 +1097,19 @@ def test_tunnel_protocol(home):
         tunnel.close()
 
 
+def test_a_container_that_closes_its_output_but_lives_is_a_failed_start(home):
+    """Review round 2: wait_ready waited ten seconds for the end of a container whose output was closed and raised
+    subprocess.TimeoutExpired (no ValueError: a traceback in the start) with the tunnel never up."""
+    code = "import os, time; os.close(1); time.sleep(60)"
+    tunnel = v.Tunnel([sys.executable, "-c", code], {"profile": {"name": "x"}, "secrets": {}}, lambda text: None)
+    try:
+        with pytest.raises(ValueError, match="ended before the tunnel was up"):
+            tunnel.wait_ready(timeout=20)
+    finally:
+        tunnel.close()
+    assert tunnel.process.poll() is not None
+
+
 def test_the_runtime_reports_errors_without_secrets(tmp_path, monkeypatch):
     out = []
     stream = types.SimpleNamespace(write=out.append, flush=lambda: None)
@@ -1264,6 +1287,28 @@ def test_mcp_image_mounts_never_show_vpn_keys(home):
     mcp.check_image_mounts("x", {"image": "x", "mounts": [{"host": str(home / "config"), "target": "/cfg"}]},
                            warn=said.append)
     assert any("where the VPN profiles keep their keys" in text for text in said), said
+
+
+def test_require_vpn_refuses_a_tailnet_only_profile(home):
+    """Review round 2: require_vpn was met by a Tailscale profile without an exit node - the tailnet goes through it,
+    every other connection leaves from the host's own address (no kill switch), which a policy that requires a VPN
+    never meant."""
+    tailnet = {"version": 1, "type": "tailscale", "name": "net", "tailscale": {"exit_node": None}}
+    exit_node = {"version": 1, "type": "tailscale", "name": "exit", "tailscale": {"exit_node": "100.64.0.1"}}
+    wireguard = {"version": 1, "type": "wireguard", "name": "wg", "wireguard": {}}
+    def asked(profile, require=True):
+        a = types.SimpleNamespace(offline=False, vpn=profile["name"], vpn_check="stop", vpn_profile=profile)
+        v.check_policy(a, {"require_vpn": require})
+    with pytest.raises(ValueError, match="tailnet"):
+        asked(tailnet)
+    with pytest.raises(ValueError, match="tailnet"):
+        asked(tailnet, ["net"])
+    asked(exit_node)
+    asked(wireguard)
+    # not yet validated: the profile is read from the store
+    v.save_profile(tailnet)
+    with pytest.raises(ValueError, match="tailnet"):
+        v.check_policy(types.SimpleNamespace(offline=False, vpn="net", vpn_check="stop"), {"require_vpn": True})
 
 
 def test_policy_file_require_vpn_values(tmp_path, monkeypatch):

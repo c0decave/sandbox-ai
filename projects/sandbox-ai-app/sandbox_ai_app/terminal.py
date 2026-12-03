@@ -259,6 +259,25 @@ def _disconnect(signal, slot):
         signal.disconnect(slot)
 
 
+def tag_remote_start(sai, host, argv, tag):
+    """ARGV of a start on another HOST (an ssh terminal of `sandbox-ai AGENT ...` there) made again so that the start
+    there records TAG as its app_tab (hosts.remote_command: export SANDBOX_AI_APP_TAB first) - ssh passes no
+    variables, so a new start's tab on a host found no session and greyed out its menu (user report 2026-12-03);
+    ARGV as it is for anything else, or where this sandbox-ai cannot say it (an older one)."""
+    argv = [str(arg) for arg in argv]
+    if not argv or os.path.basename(argv[0]) != "ssh" or sai is None:
+        return argv
+    words = remote_words(argv[-1])
+    if not words or terminal_text.start_agent(words) is None:
+        return argv
+    try:
+        tagged = [str(arg) for arg in sai.host_terminal(host, *words[1:], env={TAB_TAG: tag})]
+    except Exception as _exc:  # noqa: BLE001 - an older sandbox-ai here (no env): the tab as before
+        applog.swallowed("terminal", "tag_remote_start: the start's tag cannot go to the host", _exc)
+        return argv
+    return tagged if tagged[:-1] == argv[:-1] and remote_words(tagged[-1]) == words else argv
+
+
 def start_of_argv(argv):
     """The agent a terminal of ARGV starts (`sandbox-ai AGENT ...` here, or on a host over SSH), else None."""
     argv = [str(arg) for arg in argv]
@@ -327,7 +346,7 @@ class TerminalView(QWidget):
         self.channel.registerObject("helper", self.helper)
         self.page.setWebChannel(self.channel)
         self.view.setPage(self.page)
-        layout.addWidget(self.view)
+        layout.addWidget(self.view, 1)  # (the terminal takes the height: the bar above it only what it needs)
         # A login: its output is read for the sign-in link (and a device code), its end closes the login browser.
         self.login_agent = login_of(self.argv)
         self.watch, self.offered, self.code_shown = None, None, False
@@ -1636,8 +1655,11 @@ class TerminalsPage(QWidget):
         start_host, start_name = self.start_of(argv)
         if start_name is None:
             # A start in this tab (not an attach): the start records the tag, by which the tab is found again (a
-            # session's start; every run's run.json too: whether its links may open here, privacy_of)
+            # session's start; every run's run.json too: whether its links may open here, privacy_of) - on another
+            # host too, where the command line carries it (tag_remote_start)
             env = {**os.environ, TAB_TAG: secrets.token_hex(8)}
+            if start_host not in (None, LOCAL):
+                argv = tag_remote_start(self.sai, start_host, argv, env[TAB_TAG])
         view = TerminalView(argv, self.web, cwd, self, env=env)
         view.start_host, view.start_name = start_host, start_name
         view.tab_title = title

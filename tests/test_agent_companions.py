@@ -86,7 +86,7 @@ def test_the_rules_hold_for_every_agent_of_the_sandbox(m, tmp_path):  # noqa: F8
         if agent == "claude":
             commands = [h["command"] for g in json.loads(files["claude-code/managed-settings.json"])["hooks"]
                         ["PreToolUse"] for h in g["hooks"]]
-            assert commands == ["/usr/bin/python3 -I /sandbox/runtime.py --internal-hook claude PreToolUse"]
+            assert commands == ["/usr/bin/python3 -I /sandbox/agent_helpers.py --internal-hook claude PreToolUse"]
         elif agent == "codex":
             requirements = tomllib.loads(files["codex/requirements.toml"])
             assert requirements["allow_managed_hooks_only"] is True

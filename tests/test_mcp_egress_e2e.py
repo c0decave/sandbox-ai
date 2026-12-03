@@ -6,6 +6,7 @@ answers with a private address is refused before anything of it is made; a host 
 
 What only real Podman shows (podman init making the namespace, nsenter into it, the kernel's nft): a live test."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -109,7 +110,8 @@ def test_e2e_a_server_with_network_starts_only_behind_its_egress_rules(host):
              if call[:2] != ["image", "exists"]]
     assert words == ["create", "init", "inspect", "unshare", "unshare", "unshare", "start", "rm"], calls(host)
     watch = [call for call in calls(host) if call[-1:] == ["egress-watch"]]
-    assert len(watch) == 1 and watch[0][:3] == ["unshare", "nsenter", "--net=/run/user/1000/netns/netns-egress"], \
+    assert len(watch) == 1 and [watch[0][0], os.path.basename(watch[0][1]), watch[0][2]] == \
+        ["unshare", "nsenter", "--net=/run/user/1000/netns/netns-egress"], \
         "its rules watched (refusals logged, releases opened) in its namespace, before it starts"
     create = calls(host)[[c[0] for c in calls(host)].index("create")]
     networks = [token for token in create if token.startswith("--network")]
@@ -165,8 +167,12 @@ def test_e2e_an_allowlist_host_that_answers_with_a_private_address_is_refused(ho
 
 
 def test_e2e_a_host_without_nft_starts_no_server_with_network(host):
+    if any(unit.eg.tool_path(tool, which=lambda name: None) for tool in ("nft", "nsenter")):
+        pytest.skip("this machine has nft or nsenter in a sbin folder (found there since 0.2.65): "
+                    "tests/test_mcp_egress.py covers the refusal")
     for tool in ("nft", "nsenter"):
         (host.bin / tool).unlink()
     started = host.run("mcp", "start", "web", timeout=120)
-    assert started.returncode != 0 and "nft is not on this host" in started.stderr, started.stderr
+    # (a host whose nft is in /usr/sbin finds it there: then nsenter alone is missing - still no server)
+    assert started.returncode != 0 and "not on this host" in started.stderr, started.stderr
     assert calls(host) == []

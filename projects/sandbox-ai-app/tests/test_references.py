@@ -89,6 +89,7 @@ BLOCKING_SAI = {"local_list_json", "host_mcp_logs", "remove_orphan_secret", "hos
                 "tor_status", "tor_new_identity",  # (0.2.53: `sandbox-ai tor status / new-identity` on the start's host: tor_view)
                 "agents_json", "agents_list", "agents_add", "agents_check", "agents_helper_check", "agents_remove",  # agents_live_view.py
                 "browser_start", "browser_stop", "service_add", "service_remove", "mcp_change", "host_mcp_allow",  # while it runs
+                "host_mcp_selftest", "session_parts_all", "watched_instances", "watched_questions",  # (0.2.69: mcp self-test, the long polls)
                 "session_parts",  # `sandbox-ai session parts` (the Board's parts beside the running start's)
                 "team_from_session", "team_add_member", "team_add_member_check", "team_remove_member",
                 "host_toolchains", "toolchains_of_run", "toolchain_add", "toolchain_attach", "toolchain_detach",
@@ -486,7 +487,7 @@ def looked_at(node, parents):
     parent = parents.get(node)
     return isinstance(parent, (ast.Compare, ast.UnaryOp)) or (
         isinstance(parent, (ast.If, ast.While, ast.IfExp)) and parent.test is node) or (
-        isinstance(parent, ast.Call) and call_name(parent) in ("callable", "hasattr", "isinstance"))
+        isinstance(parent, ast.Call) and call_name(parent) in ("callable", "hasattr", "isinstance", "signature"))  # inspect.signature(read): its parameters
 
 
 def used_in_thread(use, parents, handed, tree, module, seen):

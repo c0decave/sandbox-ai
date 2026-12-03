@@ -78,6 +78,18 @@ jobs:
           python3 -m pytest -q -p no:cacheprovider -rfE --junitxml=live.xml --agent-live \
             --agent-backend ${{ matrix.backend }} \
             tests/test_live_e2e.py tests/test_agent_sandbox_live.py tests/test_escape_live.py
+      - name: MCP live tests as a normal user with Debian's default PATH (no sbin)
+        # What a Debian desktop user has: nft and nsenter live in /usr/sbin, which is not on that PATH, so a tool
+        # looked up on PATH only fails here (the runner's own PATH has the sbin folders). Only the MCP live tests.
+        if: matrix.backend == 'podman'
+        run: |
+          test "$(id -u)" != 0
+          env PATH=/usr/local/bin:/usr/bin:/bin:/usr/games \
+            python3 -m pytest -q -p no:cacheprovider -rfE --junitxml=live-mcp.xml --agent-live \
+              --agent-backend podman \
+              tests/test_live_e2e.py::test_live_mcp_server_from_the_catalog \
+              tests/test_agent_sandbox_live.py::test_real_mcp_demo_server_in_its_own_sandbox \
+              tests/test_agent_sandbox_live.py::test_practical_agent_calls_demo_mcp_tool
       - name: Failures as annotations
         if: failure()
         run: |

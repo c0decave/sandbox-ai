@@ -65,6 +65,8 @@ TEXTS = {
     'Services beside the agent (containers)': 'Palvelut agentin rinnalla (kontit)',
     'Additional kits': 'Lisätyökalupakit',
     'Kit folders': 'Työkalupakkien kansiot',
+    'Leave out a kit every start gets': 'Ilman työkalupakkia, jonka jokainen käynnistys saa',
+    'Decisions per kind of question': 'Päätökset kysymystyypeittäin',
     'No project memory': 'Ei projektin muistia',
     'No plugins': 'Ei laajennuksia',
     'OpenCode: local configuration only': 'OpenCode: vain paikallinen määritys',

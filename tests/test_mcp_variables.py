@@ -647,6 +647,9 @@ def test_mcp_env_ld_preload_of_yours_is_set_with_a_warning(mcp_host):
     assert "set as you chose it" in session.stderr
     plain = mcp_host.run("claude", "--mcp", "duckduckgo", "--mcp-env", "duckduckgo:SAFESEARCH=off", "--dry-run")
     assert plain.returncode == 0 and "changes what code runs" not in plain.stderr, plain.stderr
+    # (the session's start started the server's instance, which runs on for later starts: stopped here, as the
+    # fake host's leak check asks)
+    mcp_host.run("mcp", "stop", "duckduckgo")
 
 
 def test_mcp_env_node_options_in_a_preset_passed_on_is_refused(mcp_host, tmp_path):
@@ -665,3 +668,26 @@ def test_mcp_env_node_options_in_a_preset_passed_on_is_refused(mcp_host, tmp_pat
     (own / "mine.json").write_text(json.dumps({**document, "id": "mine"}))
     mine = mcp_host.run("claude", "--preset", "mine", "--dry-run")
     assert mine.returncode == 0 and "warning: --mcp-env duckduckgo:NODE_OPTIONS" in mine.stderr, mine.stderr
+
+
+def test_a_start_asks_podman_once_for_each_image_of_its_servers(tmp_path, monkeypatch):
+    """Performance round 2 of 0.2.67: the start's own check asks for each image at once (in threads) and its servers
+    (ensure_running_locked, one after another) do not ask Podman for it again - an image it found gone is still
+    refused by the server's own check."""
+    write_servers({"gowitness-tor": {"image": IMAGE, "network": "none", "source": "mcp:gowitness"}})
+    asked = []
+    monkeypatch.setattr(m, "image_present", lambda image, run=None: asked.append(image) or True)
+    monkeypatch.setattr(m, "image_init", lambda name, definition: None)
+    monkeypatch.setattr(s.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.delenv(s.IMAGE_CHECK_OFF, raising=False)
+    monkeypatch.setattr(s, "start_image_problems", lambda a: [])
+    a = s.parse_args(["codex", "--workspace", str(tmp_path), "--mcp", "gowitness-tor"])
+    s.check_mcp_names(a)
+    assert asked == [IMAGE], "asked once for the start's check"
+    definition = m.start_servers(a)["gowitness-tor"]
+    assert m.runnable_problems("gowitness-tor", definition, a, definition, m.image_there_before(a)) == ([], [])
+    assert asked == [IMAGE], "the server's own check took the start's answer"
+    monkeypatch.setattr(m, "image_present", lambda image, run=None: False)  # (gone since: a server of another start)
+    other = s.parse_args(["codex", "--workspace", str(tmp_path), "--mcp", "gowitness-tor"])
+    problems, _fixes = m.runnable_problems("gowitness-tor", definition, other, definition, m.image_there_before(other))
+    assert problems and "is not there" in problems[0]

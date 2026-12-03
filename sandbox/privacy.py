@@ -32,6 +32,7 @@ pre-commit and pre-push hooks with the built-in and derived rules; this file is 
 program from the repository's configuration (no fsmonitor, filters, textconv or hooks).
 """
 import argparse
+import contextlib
 import errno
 import fnmatch
 import hashlib
@@ -777,21 +778,55 @@ def blob_head(git, oid, size=8000):
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
 
 
-def read_in(root_fd, relative, limit):
+class OpenFolders:
+    """The folders below ROOT_FD opened so far (each by its name from the one above, never through a link), so that
+    the many files of one folder cost one opening of its way, not one each. At most LIMIT stay open."""
+    LIMIT = 64
+
+    def __init__(self, root_fd):
+        self.root, self.open = root_fd, {}
+
+    def get(self, parts):
+        """The descriptor of the folder PARTS ([names]) below the root, or None below a symlink or when missing.
+        The caller does not close it."""
+        if not parts:
+            return self.root
+        key = "/".join(parts)
+        found = self.open.get(key)
+        if found is not None:
+            return found
+        above = self.get(parts[:-1])
+        if above is None:
+            return None
+        try:
+            found = os.open(parts[-1], DIR_FLAGS, dir_fd=above)
+        except OSError:
+            return None
+        if len(self.open) >= self.LIMIT:
+            self.close()
+        self.open[key] = found
+        return found
+
+    def close(self):
+        for fd in self.open.values():
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        self.open = {}
+
+
+def read_in(root_fd, relative, limit, folders=None):
     """(bytes, None) of the regular file ROOT/RELATIVE, else (None, why); no component is followed as a symlink,
-    so a link the agent planted cannot lead out of the workspace."""
+    so a link the agent planted cannot lead out of the workspace. FOLDERS (OpenFolders of ROOT_FD): the folders
+    of earlier files stay open for the next ones."""
     parts = relative.split("/")
     if any(part in ("", ".", "..") for part in parts):
         return None, "invalid path"
-    fd = os.dup(root_fd)
+    own = folders is None
+    folders = OpenFolders(root_fd) if own else folders
     try:
-        for part in parts[:-1]:
-            try:
-                following = os.open(part, DIR_FLAGS, dir_fd=fd)
-            except OSError:
-                return None, "below a symlink or missing"
-            os.close(fd)
-            fd = following
+        fd = folders.get(parts[:-1])
+        if fd is None:
+            return None, "below a symlink or missing"
         try:
             file_fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0),
                               dir_fd=fd)
@@ -807,7 +842,8 @@ def read_in(root_fd, relative, limit):
                 return None, "too large"
             return stream.read(limit + 1), None
     finally:
-        os.close(fd)
+        if own:
+            folders.close()
 
 
 # --- scanning --------------------------------------------------------------------------------------
@@ -845,11 +881,14 @@ def scan_text(text, rules, path, where, known=frozenset()):
     """Findings in TEXT; WHERE(line number) names the place. Lines in KNOWN, those of the version before,
     are skipped: they are published already, or reported where that version is checked."""
     findings = []
+    # The allows of this PATH (their path_glob is asked once, not for every line): Allow.covers' answers.
+    allows = [allow.regex.search for allow in rules.allows
+              if not allow.path_glob or fnmatch.fnmatch(path, allow.path_glob)]
     for number, line in enumerate(text.split("\n"), 1):
         if not line or line in known:
             continue
         line = line[:-1] if line.endswith("\r") else line  # (a CRLF file: a rule's $ holds at the line's end there too)
-        if not line or any(allow.covers(path, line) for allow in rules.allows):
+        if not line or any(search(line) for search in allows):
             continue
         for pattern in rules.patterns:
             if pattern.regex.search(line):
@@ -973,12 +1012,13 @@ def scan_repository(repo, rules, everything=False):
         report.notes.append(f"only {FILES_LIMIT} of {len(candidates)} work tree files were checked")
     changed = []
     root = os.open(repo, DIR_FLAGS)
+    folders = OpenFolders(root)
     try:
         for path, oid in candidates[:FILES_LIMIT]:
             if budget[0] <= 0:
                 report.notes.append("size budget used up; the rest of the work tree was not checked")
                 break
-            data, why = read_in(root, path, FILE_LIMIT)
+            data, why = read_in(root, path, FILE_LIMIT, folders)
             if data is None:
                 if why == "too large":
                     report.notes.append(f"{path} not checked: larger than {FILE_LIMIT >> 20} MiB")
@@ -988,6 +1028,7 @@ def scan_repository(repo, rules, everything=False):
                 continue  # as in the index: covered by the commits and the staged changes
             changed.append((path, oid, data))
     finally:
+        folders.close()
         os.close(root)
     # A changed file is checked for what is new against its version in the index.
     contents = {} if everything else read_blobs(git, [oid for _, oid, _ in changed if oid], budget)[0]

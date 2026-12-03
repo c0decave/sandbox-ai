@@ -302,15 +302,15 @@ def test_approved_kit_hooks_run_after_the_rule_hooks(m, tmp_path):  # noqa: F811
         settings = json.loads(files["claude-code/managed-settings.json"])
         assert settings["allowManagedHooksOnly"] is True
         commands = [h["command"] for group in settings["hooks"]["PreToolUse"] for h in group["hooks"]]
-        assert commands == ["/usr/bin/python3 -I /sandbox/runtime.py --internal-hook claude PreToolUse",
-                            f"/usr/bin/python3 -I /sandbox/runtime.py --internal-kit-hook claude 60 {target}/check.sh"]
+        assert commands == ["/usr/bin/python3 -I /sandbox/agent_helpers.py --internal-hook claude PreToolUse",
+                            f"/usr/bin/python3 -I /sandbox/agent_helpers.py --internal-kit-hook claude 60 {target}/check.sh"]
         assert settings["hooks"]["PreToolUse"][1]["matcher"] == "Bash"  # the rule hook first, the kit's wrapped
         assert settings["hooks"]["PreToolUse"][1]["hooks"][0]["timeout"] == 60 + s.HOOK_AGENT_TIMEOUT
     elif m.agent == "codex":
         requirements = tomllib.loads(files["codex/requirements.toml"])
         commands = [h["command"] for group in requirements["hooks"]["PreToolUse"] for h in group["hooks"]]
-        assert commands == ["/usr/bin/python3 -I /sandbox/runtime.py --internal-hook codex PreToolUse",
-                            f"/usr/bin/python3 -I /sandbox/runtime.py --internal-kit-hook codex 60 {target}/check.sh"]
+        assert commands == ["/usr/bin/python3 -I /sandbox/agent_helpers.py --internal-hook codex PreToolUse",
+                            f"/usr/bin/python3 -I /sandbox/agent_helpers.py --internal-kit-hook codex 60 {target}/check.sh"]
         assert requirements["hooks"]["PreToolUse"][1]["matcher"] == "Bash"
     else:
         plugins = json.loads(run.env["OPENCODE_CONFIG_CONTENT"])["plugin"]
@@ -499,7 +499,7 @@ def test_the_wrapper_quotes_the_kit_command():
     handler = s.kit_handler(a, {"type": "command", "command": "/x y/check.sh --flag 'a b'", "timeout": 5})
     assert handler["timeout"] == 5 + s.HOOK_AGENT_TIMEOUT
     argv = __import__("shlex").split(handler["command"])
-    assert argv[:6] == ["/usr/bin/python3", "-I", "/sandbox/runtime.py", "--internal-kit-hook", "codex", "5"]
+    assert argv[:6] == ["/usr/bin/python3", "-I", "/sandbox/agent_helpers.py", "--internal-kit-hook", "codex", "5"]
     assert argv[6:] == ["/x y/check.sh --flag 'a b'"]  # one argument: the runtime's entry point takes exactly that
 
 
@@ -514,7 +514,7 @@ def test_opencode_rechecks_arguments_a_kit_plugin_changed(tmp_path):
                   "sys.exit(2 if 'curl' in json.dumps(m['args']) else 0)\n")
     for name, recheck in (("first.mjs", False), ("last.mjs", True)):
         text = s.OPENCODE_HOOKS_JS.replace(
-            '["/usr/bin/python3", "-I", "/sandbox/runtime.py", "--internal-hook", "opencode"]', json.dumps([str(fake)]))
+            '["/usr/bin/python3", "-I", "/sandbox/agent_helpers.py", "--internal-hook", "opencode"]', json.dumps([str(fake)]))
         assert text != s.OPENCODE_HOOKS_JS
         (tmp_path / name).write_text(text.replace("const RECHECK = false;", f"const RECHECK = {str(recheck).lower()};"))
     (tmp_path / "drive.mjs").write_text("""
@@ -561,8 +561,8 @@ def test_newer_agents_install_approved_kit_hooks_with_the_rules(agent, tmp_path,
     run = m.run("--kit", "mine", "--rules", str(rules))
     assert "1 approved hook(s)" in run.err
     target = s.KIT_HOOKS_TARGET + "/1"
-    rule = f"/usr/bin/python3 -I /sandbox/runtime.py --internal-hook {agent} PreToolUse"
-    kit = f"/usr/bin/python3 -I /sandbox/runtime.py --internal-kit-hook {agent} 60 {target}/check.sh"
+    rule = f"/usr/bin/python3 -I /sandbox/agent_helpers.py --internal-hook {agent} PreToolUse"
+    kit = f"/usr/bin/python3 -I /sandbox/agent_helpers.py --internal-kit-hook {agent} 60 {target}/check.sh"
     if agent == "qwen":
         groups = json.loads(run.managed["qwen"]["settings.json"])["hooks"]["PreToolUse"]
         assert [g["hooks"][0]["command"] for g in groups] == [rule, kit] and groups[1]["matcher"] == "Bash"

@@ -15,7 +15,7 @@
   "letta",
   "pi"
  ],
- "default": "off",
+ "default": "on",
  "upstream": {
   "repository": "https://github.com/obra/superpowers",
   "commit": "2ce8aa15d05bd57213e6f746f953aafb7ded7a8b",

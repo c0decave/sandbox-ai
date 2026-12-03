@@ -123,7 +123,9 @@ def test_startup_matrix(agent, backend, auth, workspace_exists, tmp_path, monkey
             "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": s.RUNTIME_GIT_HELPER,
             "GIT_CONFIG_KEY_1": "core.hooksPath", "GIT_CONFIG_VALUE_1": s.PRIVACY_HOOKS,
             "SANDBOX_AI_RUN": config["env"]["SANDBOX_AI_RUN"],
-            "PATH": "/sandbox/session/bin:" + s.RUNTIME.base_env()["PATH"]} and not config["probe"]
+            "PATH": "/sandbox/session/bin:" + s.RUNTIME.base_env()["PATH"],
+            # Claude as root may skip its permission prompts (0.2.63, claude_root_bypass): not in paranoid mode
+            **({"IS_SANDBOX": "1"} if agent == "claude" else {})} and not config["probe"]
         assert all(config["env"][k] == v for k, v in telemetry.items())
         assert json.loads(config["env"].get("OPENCODE_CONFIG_CONTENT", "{}")) == (
             s.OPENCODE_TELEMETRY_CONFIG if agent == "opencode" else {})

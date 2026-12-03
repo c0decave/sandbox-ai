@@ -87,7 +87,7 @@ def launcher():
 
 
 def printable(text):
-    return launcher().printable(str(text))
+    return module("net").printable(text)  # (net.printable is the launcher's, without loading it)
 
 
 def setting():
@@ -219,7 +219,7 @@ def extra_items(entry, record):
                  "makes one)")
     for plugin in state["plugins"]:
         item("plugin", plugin["plugin"], [], "kits attach", offered=False,
-             why="a plugin reaches later starts through a kit (sandbox-ai kits plugins), not through a project file")
+             why="a plugin reaches later starts through a kit (sandbox-ai kits add-plugin), not through a project file")
     try:
         chains = module("toolchains").load(record)
     except (OSError, ValueError, KeyError, TypeError):

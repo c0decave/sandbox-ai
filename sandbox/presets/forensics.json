@@ -43,7 +43,7 @@
       "kind": "folder",
       "default": "~/sandbox-ai/forensics/evidence",
       "create": true,
-      "hint": "put the evidence there (images, files); made (empty) when it is not there. Another folder of this computer: its path here, not a path inside the sandbox"
+      "hint": "put the evidence there (images, files); made (empty) when it is not there. Another folder of the machine the sandbox starts on (a host of sandbox-ai hosts: that host's, never this computer's): its path there, not a path inside the sandbox"
     },
     "codec": {
       "label": "MCP server codec for decoding: base64, hex, XOR, gzip, hashes, JWTs, CyberChef-style (its name; empty: none)",

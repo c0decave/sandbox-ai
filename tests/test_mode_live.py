@@ -464,6 +464,25 @@ def test_a_reset_to_a_stricter_mode_takes_back_the_runs_own_allows_of_a_kind(tmp
     assert mode.decisions.forget_allows() == []
 
 
+def test_a_switch_whose_decisions_cannot_be_written_changes_nothing(tmp_path, network, monkeypatch):
+    """Review round 2: the allows were forgotten after the network, the rules and the scope had switched; a write
+    that failed (disk full) left a half-switched run - the mode record the old one, the rules the new one, the run's
+    --decide allows still allowing. It is taken back first now: a failure changes nothing."""
+    proxy_run = tmp_path / "proxy-run"
+    proxy_run.mkdir()
+    mode = run_mode(tmp_path, network, broker=Broker())
+    mode.decisions = rt.RunDecisions({"pushes": "allow"}, proxy_run, None)
+    before = (tmp_path / "rules.json").exists()
+
+    def full(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(rt, "write_decisions", full)
+    with pytest.raises(OSError):
+        mode.switch(request())
+    assert mode.record["name"] == "medium" and mode.network.mode_base is None
+    assert (tmp_path / "rules.json").exists() == before
+
+
 def test_the_administrators_minimum_and_the_starts_floor_hold_here_too(tmp_path, network, monkeypatch):
     events = []
     monkeypatch.setattr(rt, "safeguard_event", lambda kind, what, why, **fields: events.append((kind, what, why)))
