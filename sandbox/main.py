@@ -39,7 +39,7 @@ PYTHON_COMMANDS = {"claude": ("agent_sandbox.py", "claude"), "codex": ("agent_sa
                    "workspace": ("workspaces.py",), "toolchain": ("toolchains.py",), "usage": ("usage.py",),
                    "rules": ("rules_cmd.py",), "cairn": ("cairn_workers.py",), "mode": ("mode_cmd.py",),
                    "top": ("monitor.py", "top"), "stats": ("monitor.py", "stats"),
-                   "report": ("report.py",), "scan": ("lint.py",), "schedule": ("schedule.py",), "spend": ("spend.py",), "models": ("cloud_models.py",), "artex": ("artex.py",),
+                   "report": ("report.py",), "scan": ("lint.py",), "schedule": ("schedule.py",), "spend": ("spend.py",), "supply-chain": ("supply_chain.py",), "models": ("cloud_models.py",), "artex": ("artex.py",),
                    "install": ("install.py",), "uninstall": ("uninstall.py",), "outdated": ("outdated.py",),
                    "why": ("why.py",), "folder": ("folders.py",)}
 
@@ -111,6 +111,7 @@ HELP = (
         ("session", "Sessions: copy or move one; its memory and files, exported"),
         ("spend", "What the model requests cost; budgets that stop a run"),
         ("stats", "What the runs used over time, by project, run or agent"),
+        ("supply-chain", "Check a project's dependencies and CI for supply-chain risks"),
         ("team", "A team of agents, one sandbox each, with a task board"),
         ("toolchain", "Build tools (Go, Rust, a JDK ...) mounted into a sandbox"),
         ("tor", "Whether a start's Tor works: its circuits, from tor itself"),

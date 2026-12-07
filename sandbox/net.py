@@ -3141,6 +3141,18 @@ def new_project_file_note(record):
 
 
 def keep_in_project(record, tokens, write=True, workspaces=(), preview=None, change=None, replace=()):
+    """keep_in_project_locked under the trust store's lock: reading the project file, adding to it, writing it and
+    trusting the result are one step. Two keeps at once (the app's Allow always on two rows, two terminals, the web
+    interface) read the same bytes before: the second write took the first's options away, both said "kept", and the
+    first's trust left the second's file "changed since it was trusted" (review 2026-12-05 r4). The lock lies in the
+    configuration folder (never in the project's folder, which the agent writes) and is reentrant: trust_config takes
+    it too."""
+    l = launcher()
+    with l.settings_lock(l.config_store()):
+        return keep_in_project_locked(record, tokens, write, workspaces, preview, change, replace)
+
+
+def keep_in_project_locked(record, tokens, write=True, workspaces=(), preview=None, change=None, replace=()):
     """Add TOKENS (options) to the run's project file, WORKSPACE/.sandbox-ai.json, and trust the result: only while
     the file is exactly what you trusted (an agent's change is never trusted along), or a new one for the run's
     agent. Returns (path, [added options]); ValueError otherwise. WRITE False only checks (before the run changes:
@@ -3195,6 +3207,17 @@ def keep_in_project(record, tokens, write=True, workspaces=(), preview=None, cha
         takes_value = flag not in flags_alone and index + 1 < len(tokens)
         pair = tokens[index:index + 2] if takes_value else [flag]
         present = any(options[i:i + len(pair)] == pair for i in range(len(options)))
+        if flag == "--decide" and len(pair) == 2:
+            # A start takes the LATER of one key (decide_given): kept again after another value of its key, the one
+            # kept now is the last - the earlier ones of the key go, never "already has it" for a pair a later one
+            # overrides.
+            key = pair[1].partition("=")[0]
+            same = [i for i in range(len(options) - 1) if options[i] == "--decide" and
+                    str(options[i + 1]).partition("=")[0] == key]
+            present = bool(same) and options[same[-1]:same[-1] + 2] == pair
+            if same and not present:
+                options = [token for i, token in enumerate(options)
+                           if not any(i in (j, j + 1) for j in same)]
         if not present:
             if flag in replace:
                 kept, skip = [], False
@@ -3232,6 +3255,13 @@ def keep_in_project(record, tokens, write=True, workspaces=(), preview=None, cha
 
 
 def drop_from_project(workspace, domain):
+    """drop_from_project_locked under the trust store's lock (as keep_in_project: no keep at the same time is lost)."""
+    l = launcher()
+    with l.settings_lock(l.config_store()):
+        return drop_from_project_locked(workspace, domain)
+
+
+def drop_from_project_locked(workspace, domain):
     """Take --allow-domain DOMAIN (a domain released always from a question: approvals forget PROJECT domain:D) out of
     WORKSPACE/.sandbox-ai.json - below a shared service also its --allow-shared-wildcard '*.DOMAIN' and --allow-host
     DOMAIN - and trust the result: only while the file is exactly what you trusted (as keep_in_project writes it).

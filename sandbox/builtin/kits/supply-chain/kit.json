@@ -1,0 +1,29 @@
+{
+ "$comment": "A built-in kit of sandbox-ai's own: no upstream, nothing vendored. `files` pins each file of the kit's skill by SHA-256 (sandbox-ai kits attach treats a built-in kit as unchanged only while they match). The review: docs/skills-review.md.",
+ "name": "supply-chain",
+ "agents": [
+  "claude",
+  "codex",
+  "opencode",
+  "opencode2",
+  "hermes",
+  "dsh",
+  "qwen",
+  "goose",
+  "openhands",
+  "nanobot",
+  "letta",
+  "pi"
+ ],
+ "default": "off",
+ "origin": "sandbox-ai",
+ "skills": {
+  "supply-chain": "skills/supply-chain"
+ },
+ "files": {
+  "skills/supply-chain/SKILL.md": {
+   "sha256": "71e20a278b767bcad842f72415a8b5932df65e11358f2dac90e94cf245a5012b",
+   "mode": "100644"
+  }
+ }
+}

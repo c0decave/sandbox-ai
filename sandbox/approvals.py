@@ -12,7 +12,10 @@
   sandbox-ai approvals deny ID [--scope run|once]
   sandbox-ai approvals allow|deny ID --all-of-kind   this answer for every question of its kind in this run (the open
                                                  ones, and the rest of the run: young-packages, new-packages, pushes)
-  sandbox-ai approvals kinds [RUN] [CATEGORY=ask|allow|deny ...] [--json]   the run's decisions per kind, or set them
+  sandbox-ai approvals allow ID --all-of-kind --host [--keep]   a push's (or write's) host only: pushes@HOST; --keep also
+                                                 writes --decide pushes@HOST=allow into the run's project file
+  sandbox-ai approvals kinds [RUN] [CATEGORY=ask|allow|deny ...] [--keep] [--json]   the run's decisions per kind
+                                                 (pushes@HOST=...: one host), or set them; --keep: into the project file
   sandbox-ai approvals history [RUN]             questions and their answers
   sandbox-ai approvals remembered [--json]        what was allowed "always", per project
   sandbox-ai approvals forget PROJECT ENTRY       forget one of them (a host name, IP:PORT, privacy:RULE@HOST,
@@ -68,6 +71,13 @@ other open questions of its kind and every later one of the run the same way, wi
 `--decide CATEGORY=allow|deny` does from the start; `approvals kinds RUN CATEGORY=ask` takes it back. A known malicious
 package version is no kind: its question is always its own, and an allow never covers more than that one download.
 The administrator's policy that approves at most once holds an "allow all" back.
+
+One host's pushes, never asked: `--decide pushes@HOST=allow|deny|ask` (a DNS name in lower case; HOST and the names
+below it, a push's repository or a publishing write's host) wins over `pushes` for its host. A push question offers it
+as one more answer, "Allow pushes to HOST without asking (this project)" (allow ID --all-of-kind --host --keep): the
+decision for the run, and `--decide pushes@HOST=allow` written into the run's project file (trusted as written; the
+administrator's policy must approve always), so that the project's later starts never ask. `approvals kinds RUN
+pushes@HOST=allow --keep` does the same by hand. Blocking findings, the logins and the network rules hold as before.
 
 A sandbox started with --ask allow asks nobody: every question is answered "allow" at once, for the run (or the
 narrower scope the administrator's policy and the run's security mode allow; never "always"), by the launcher on
@@ -312,6 +322,12 @@ DECIDE_CATEGORIES = ("young-packages", "new-packages", "pushes")
 KIND_CHOICES = (("allow", "Allow all of this kind in this run"), ("deny", "Deny all of this kind in this run"))
 KIND_ONCE = ("the administrator's policy approves at most once: an allow for the rest of the run is not given - "
              "answer each question")
+DECIDE_SCOPED = "pushes"  # the kind that takes a host (runtime.DECIDE_SCOPED): pushes@HOST decides one host's pushes
+KIND_HOST_LABEL = "Allow pushes to {host} without asking (this project)"
+KEEP_ONCE = ("the administrator's policy approves at most for {widest}: a decision cannot be kept for the project's "
+             "later starts - answer for the run instead")
+KEEP_HOST_ONLY = ("--keep keeps a decision for one host (pushes@HOST=VALUE, or --all-of-kind --host): a decision for a "
+                  "whole kind holds for the run; --decide at the start sets it for every run")
 NO_KIND = ("no kind that can be decided for all: only a young package version, a brand-new package and a push or "
            "publishing write with privacy warnings are asked about by kind; a known malicious package is never covered")
 
@@ -323,9 +339,26 @@ def question_category(question):
     return value if value in DECIDE_CATEGORIES and not malicious_package(question) else None
 
 
+def decide_key_valid(key):
+    """KEY is a decision the runtime takes: a kind, or pushes@HOST (runtime.decide_known)."""
+    return runtime().decide_known(key) if isinstance(key, str) and (key in DECIDE_CATEGORIES or "@" in key) else False
+
+
+def question_host(question):
+    """The host a decision for the push or publishing write QUESTION can be limited to (pushes@HOST), or None: the
+    host of the write or of the repository, where it is a name the runtime takes."""
+    loaded = runtime()
+    try:
+        return loaded.decide_host(loaded.question_host(question))
+    except ValueError:
+        return None
+
+
 def kind_choices(question, record=None, widest=None):
     """The answers that cover QUESTION's whole kind for the run, as buttons ([{"decision", "scope": "run", "label",
-    "enabled", "why", "reason", "category", "all_of_kind": True}]); [] for a question that is of none."""
+    "enabled", "why", "reason", "category", "all_of_kind": True}]); [] for a question that is of none. A push or a
+    publishing write to a host a decision can name has one more: allow for that host (pushes@HOST) without asking,
+    kept in the project file ("host": the host, "keep": True)."""
     category = question_category(question)
     if category is None:
         return []
@@ -334,12 +367,24 @@ def kind_choices(question, record=None, widest=None):
             widest = policy_scope()
         except (OSError, ValueError):
             widest = "once"
-    return [{"decision": decision, "scope": "run", "label": label, "category": category, "all_of_kind": True,
-             "enabled": not (decision == "allow" and widest == "once"),
-             "why": KIND_ONCE if decision == "allow" and widest == "once" else
-             f"--decide {category}={decision} from now on, and the open questions of this kind answered",
-             "reason": "policy" if decision == "allow" and widest == "once" else ""}
-            for decision, label in KIND_CHOICES]
+    found = [{"decision": decision, "scope": "run", "label": label, "category": category, "all_of_kind": True,
+              "enabled": not (decision == "allow" and widest == "once"),
+              "why": KIND_ONCE if decision == "allow" and widest == "once" else
+              f"--decide {category}={decision} from now on, and the open questions of this kind answered",
+              "reason": "policy" if decision == "allow" and widest == "once" else ""}
+             for decision, label in KIND_CHOICES]
+    host = question_host(question) if category == DECIDE_SCOPED else None
+    if host:
+        kept = widest == "always"
+        found.append({"decision": "allow", "scope": "run", "label": KIND_HOST_LABEL.format(host=host),
+                      "category": f"{category}@{host}", "all_of_kind": True, "host": host, "keep": True,
+                      "enabled": kept,
+                      "why": f"--decide {category}@{host}=allow for this run and written into the project file "
+                             f"(its later starts never ask); the open questions to {host} answered; blocking "
+                             "findings, logins and the network rules hold as before" if kept else
+                             KIND_ONCE if widest == "once" else KEEP_ONCE.format(widest=SCOPE_WORDS[widest]),
+                      "reason": "" if kept else "policy"})
+    return found
 
 
 def held_text(decision, scope):
@@ -4250,14 +4295,43 @@ def decide_kind(record, request):
     return net().ask(record["directory"], {"op": "decide-kind", **request})
 
 
-def answer_kind(ident, decision, runs=None, out=print, **options):
+def keep_checked(record, write=False):
+    """Before a decision is kept for the project: ValueError unless the administrator's policy lets what is decided
+    during a run be kept for later starts (max_approval_scope always, as net allow --keep) and the run's project file
+    can be written (trusted as it is, or none yet). Nothing is written."""
+    widest = policy_scope()
+    if widest != "always":
+        raise ValueError(KEEP_ONCE.format(widest=SCOPE_WORDS.get(widest, widest)))
+    net().keep_in_project(record, [], write=False)
+
+
+def keep_decisions(record, pairs, out=print):
+    """Write `--decide KEY=VALUE` for each of PAIRS ([(KEY, VALUE)]) into the project file of the run RECORD
+    (net.keep_in_project: trusted as written; the later of one key wins at a start) and say what was written."""
+    tokens = [word for key, value in pairs for word in ("--decide", f"{key}={value}")]
+    name = shown(record.get("run") or "?", 80)
+    made = net().new_project_file_note(record)
+    path, added = net().keep_in_project(record, tokens)
+    if added:
+        out(f"{name}: kept in {shown(path, 300)} (trusted): {' '.join(added)}{made} - every later start of this "
+            "project decides it without asking (sandbox-ai approvals kinds RUN KEY=ask takes it back for the run; "
+            "take the option out of the file to take it back for good)")
+    else:
+        out(f"{name}: {shown(path, 300)} already has it")
+    return added
+
+
+def answer_kind(ident, decision, runs=None, out=print, host=False, keep=False, **options):
     """`approvals allow|deny ID --all-of-kind`: the answer DECISION to question IDENT (when it is still open: as the
     human's own, for the run) and to every other question of its kind - the open ones now, the rest of the run
     through the supervisor's decision for the kind (what --decide CATEGORY=allow|deny sets at the start). Refused
     before anything is answered where it cannot hold: a question of no kind, a known malicious package, an allow
-    under a policy that approves once."""
+    under a policy that approves once. HOST: the kind of the push's or write's host only (pushes@HOST: its questions
+    and the rest of the run); KEEP (with HOST): also written into the run's project file (--decide pushes@HOST=...)."""
     if decision not in ("allow", "deny"):
         raise ValueError("allow or deny")
+    if keep and not host:
+        raise ValueError(KEEP_HOST_ONLY)
     found = [entry for entry in questions(runs, answered=True, late=True) if entry[2].get("id") == ident]
     if not found:
         raise ValueError(f"{NO_OPEN_QUESTION}{ident}; see sandbox-ai approvals list")
@@ -4273,6 +4347,14 @@ def answer_kind(ident, decision, runs=None, out=print, **options):
         raise ValueError(KIND_ONCE)
     if record.get("orphaned"):
         raise ValueError(f"{shown(name)} is orphaned: nothing supervises it, so nothing can be decided for its kind")
+    if host:
+        where = question_host(question) if category == DECIDE_SCOPED else None
+        if where is None:
+            raise ValueError(f"--host: only a push or a publishing write to a host a decision can name has one "
+                             f"(pushes@HOST); {shown(ident)} is {'of no such kind' if category != DECIDE_SCOPED else 'to none'}")
+        category = f"{category}@{where}"
+    if keep:
+        keep_checked(record)  # (before anything changes: a --keep that cannot be done answers nothing)
     if answerable(question):
         answer(ident, decision, "run", runs=runs, out=out, **options)
     changed = decide_kind(record, {"action": "set", "category": category, "value": decision})
@@ -4280,27 +4362,50 @@ def answer_kind(ident, decision, runs=None, out=print, **options):
     out(f"{shown(name)}: {category}={decision} for the rest of this run"
         + (f"; {more} more open question{'' if more == 1 else 's'} of its kind answered {decision}" if more else "")
         + f" (sandbox-ai approvals kinds {shown(record.get('run') or name, 80)} {category}=ask takes it back)")
+    if keep:
+        try:
+            keep_decisions(record, [(category, decision)], out)
+        except (OSError, ValueError) as exc:  # (it holds for the run: said, not undone)
+            out(f"{shown(name)}: not kept for the project's later starts: {shown(exc, 400)}")
     return changed
 
 
-def kinds(record, settings=(), out=print, as_json=False):
+def kinds(record, settings=(), out=print, as_json=False, keep=False):
     """`approvals kinds [RUN] [CATEGORY=VALUE ...]`: the decisions per kind of the running sandbox RECORD, after the
-    SETTINGS ("category=value" words) are set."""
-    changed = {}
+    SETTINGS ("category=value" words; pushes@HOST=VALUE for the pushes to one host) are set. KEEP: each setting is
+    also written into the run's project file as `--decide KEY=VALUE` (only those for one host)."""
+    pairs = []
     for word in settings:
         category, equals, value = str(word).partition("=")
-        if not equals or category not in DECIDE_CATEGORIES or value not in ("ask", "allow", "deny"):
+        if not equals or not decide_key_valid(category) or value not in ("ask", "allow", "deny"):
             raise ValueError(f"{shown(word, 100)}: CATEGORY=VALUE with CATEGORY one of {', '.join(DECIDE_CATEGORIES)} "
-                             "and VALUE ask, allow or deny")
+                             "or pushes@HOST (a DNS name in lower case) and VALUE ask, allow or deny")
+        pairs.append((category, value))
+    if keep:
+        if not pairs or any("@" not in key for key, _ in pairs):
+            raise ValueError(KEEP_HOST_ONLY)
+        keep_checked(record)  # (before anything changes: a --keep that cannot be done sets nothing)
+    changed = {}
+    for category, value in pairs:
         changed = decide_kind(record, {"action": "set", "category": category, "value": value})
     current = (changed or decide_kind(record, {"action": "list"})).get("decide") or {}
     result = {category: current.get(category, "ask") for category in DECIDE_CATEGORIES}
+    result.update({key: value for key, value in sorted(current.items()) if "@" in key and decide_key_valid(key)})
+    kept = []
+    if keep:
+        try:
+            keep_decisions(record, pairs, kept.append)
+        except (OSError, ValueError) as exc:  # (it holds for the run: said, not undone)
+            kept.append(f"not kept for the project's later starts: {shown(exc, 400)}")
     if as_json:
-        out(json.dumps({"decide": result, "answered": changed.get("answered", 0)}, indent=2))
+        out(json.dumps({"decide": result, "answered": changed.get("answered", 0), **({"kept": kept} if keep else {})},
+                       indent=2))
         return result
-    width = max(len(category) for category in DECIDE_CATEGORIES)
+    width = max(len(category) for category in result)
     for category, value in result.items():
         out(f"{category:<{width}}  {value}")
+    for line in kept:
+        out(line)
     return result
 
 
@@ -4385,6 +4490,13 @@ def main(argv, out=print):
                                   "rest of the run without a question, recorded (as --decide CATEGORY=" + name +
                                   " does at the start). Kinds: young-packages, new-packages, pushes; never a known "
                                   "malicious package; for the run (--scope run)")
+        command.add_argument("--host", action="store_true",
+                             help=f"with --all-of-kind: the push's or write's host only, as {name} pushes@HOST does: "
+                                  "the questions to that host and the names below it now, and the rest of the run")
+        command.add_argument("--keep", action="store_true",
+                             help="with --all-of-kind --host: also write --decide pushes@HOST=" + name +
+                                  " into this run's project file (trusted as written), so later starts of the "
+                                  "project never ask about the pushes to that host")
         if name == "allow":
             command.add_argument("-s", "--scope", choices=["once", "run", "always"], default=None,
                                  help="how long the answer holds, as the buttons say it: once (Allow once: this one "
@@ -4439,7 +4551,12 @@ def main(argv, out=print):
                                               "once).")
     by_kind.add_argument("run", nargs="?")
     by_kind.add_argument("settings", nargs="*", metavar="CATEGORY=VALUE",
-                         help="a decision to set: young-packages=allow, pushes=deny, new-packages=ask")
+                         help="a decision to set: young-packages=allow, pushes=deny, new-packages=ask; "
+                              "pushes@github.com=allow for the pushes to one host and the names below it")
+    by_kind.add_argument("--keep", action="store_true",
+                         help="also write each decision for a host (pushes@HOST=VALUE) into this run's project "
+                              "file as --decide (trusted as written): later starts of the project decide it "
+                              "without asking")
     by_kind.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
     again = commands.add_parser("ask-again", help="ask question ID again: forget what the run decided about it",
                                 description="Forget what the run decided about question ID (its answer): its next "
@@ -4454,17 +4571,18 @@ def main(argv, out=print):
     try:
         if args.command == "kinds":
             runs = net().running()
-            record = net().choose(runs, args.run, command="approvals kinds")
             if args.run and not args.settings and "=" in args.run:  # (kinds young-packages=allow: the only run)
                 args.settings, args.run = [args.run, *args.settings], None
-                record = net().choose(runs, None, command="approvals kinds")
-            kinds(record, args.settings, out, args.json)
+            record = net().choose(runs, args.run, command="approvals kinds")
+            kinds(record, args.settings, out, args.json, keep=args.keep)
             return 0
+        if args.command in ("allow", "deny") and (args.host or args.keep) and not args.all_of_kind:
+            raise ValueError("--host and --keep go with --all-of-kind (the decision for the kind)")
         if args.command in ("allow", "deny") and getattr(args, "all_of_kind", False):
             if args.scope not in (None, "run") or (args.command == "allow" and (args.name or args.domain is not None)):
                 raise ValueError("--all-of-kind holds for the run: --scope run (and no --name or --domain)")
-            answer_kind(args.id, args.command, out=out, **({"no_open": True} if getattr(args, "no_open", False)
-                                                           else {}))
+            answer_kind(args.id, args.command, out=out, host=args.host, keep=args.keep,
+                        **({"no_open": True} if getattr(args, "no_open", False) else {}))
             return 0
         if args.command in ("blocked", "decided"):
             loaded = net()

@@ -80,6 +80,7 @@ Findings are graded **risk** (needs a counter-measure, taken), **note** (worth k
 | ffuf | [jthack/ffuf_claude_skill](https://github.com/jthack/ffuf_claude_skill) (MIT per README) | `50fd4af4d8bd60cfc48fd84eda1720fbd718857d` (2025-10-16) | 5 files, 36 KiB | ok; offensive tool, authorised targets only |
 | tdd | [mattpocock/skills](https://github.com/mattpocock/skills) `skills/engineering/tdd` (MIT) | `59db609eb1e18aaf59b63284d0e52255aff0c63c` (2026-10-27) | 5 files, 8 KiB | ok; overlaps superpowers' TDD |
 | bughunter | [elementalsouls/Claude-BugHunter](https://github.com/elementalsouls/Claude-BugHunter) (MIT code, CC BY 4.0 content; v2.1.0) | `64410edb7f445e1837665e2fd713d47958a51094` (2026-11-16); 4 files from the fix commits `18670ab9dc9c171e2b198a2b7d3dadbc5e1d4af5` and `396cf485af6d26986b349d891a9190e87f4147b2` (2026-11-29) | 124 upstream files, 1.9 MiB (83 skills, 15 commands, 3 licence files, credits; the commands in three agent folders) | note: offensive skills, scope is the human's and the allow-list's; engine, cbh, scripts left out; four security-fix files; pip names listed |
+| supply-chain | **sandbox-ai's own** (not third-party; no upstream, nothing vendored) | - | 1 file, 11 KiB (SKILL.md, pinned by SHA-256 in `kit.json`) | ok; markdown only, no script, no hook, no network; off by default; tells the agent the human runs `sandbox-ai supply-chain check` |
 
 All vendored files together (without bughunter): 5.3 MiB (427 files); bughunter adds 154 files, 2.6 MiB on disk (124 upstream files, the commands in three folders), plus the two npm lockfiles of the image recipes (64 KiB).
 
@@ -544,6 +545,30 @@ markdown) were scanned and skimmed by heading and description; they are referenc
   manifest is not vendored. Burp: the skills use Burp MCP tools; sandbox-ai's catalog has `burp` (PortSwigger's extension,
   `sandbox-ai mcp add burp`), `ffuf`, `nuclei`, `nmap`, `sqlmap`, `gowitness`, `whatweb`, `crtsh`, `shodan`, `gitleaks`,
   `dnstwist`, `jadx`, `frida`, `osint-mcp`, `openosint`, `maigret`: the README maps them.
+
+## supply-chain
+
+**Origin:** sandbox-ai's own kit - not third-party. Written for sandbox-ai and licensed as it is; there is no upstream
+repository, no pin and no vendored file. `kit.json` says `"origin": "sandbox-ai"` and pins the one file of the skill
+(`skills/supply-chain/SKILL.md`) by SHA-256, so `sandbox-ai kits attach` treats the kit as unchanged only while it matches.
+
+**What it is:** markdown only - one SKILL.md (about 135 lines) with a method for auditing a project's supply chain from
+inside the sandbox: lockfiles and pinning, provenance (npm provenance, PyPI attestations, sigstore, `gh attestation`),
+GitHub Actions pinning and dangerous triggers, install scripts, typosquats, maintainer changes, vendored code and
+reproducible builds. No script, no hook, no plugin, no MCP configuration, no network access of its own.
+
+- **ok: what it tells the agent to run.** Read-only inspection (`npm pack`, `pip download` into a scratch folder,
+  `npm audit signatures`, `cosign verify-blob`, `gh attestation verify`, `go mod verify`); it says never to run an
+  install, a build or a downloaded script to judge it. These go through the sandbox's connection proxy and the package
+  guard like any other request.
+- **ok: the package guard stays in charge.** The skill tells the agent that a refusal or a question of the guard is a
+  finding, not an obstacle, and not to look for another way to the package. It does not override the guard.
+- **ok: the host command.** The skill says the human can run `sandbox-ai supply-chain check DIR` on the host and the agent
+  cannot; it asks the agent to request the output rather than try to run it.
+- **note: off by default.** Like every kit that is not one of the three the user chose for every start; `--kit
+  supply-chain` at a start, or the app's Kits & plugins page. Its description is about 380 characters in the agent's
+  context when it is on. It overlaps the `security-audit` kit's SUPPLY-CHAIN-AND-RELEASE.md, which it points to for the
+  attack classes of a large audit.
 
 ## What the tests prove
 

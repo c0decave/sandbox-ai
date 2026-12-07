@@ -489,6 +489,7 @@ def test_osc52_question_is_one_line_and_return_copies(terminal, web, wait, setti
         view.resize(420, 300)
         view.show()
         view.view.setFocus()
+        view.bar.confirm_delay = 0  # (the delay of a key is the next test's)
         clipboard().setText("mine")
         long_text = "word " * 200
         view.bridge._send(osc52(long_text))
@@ -513,5 +514,48 @@ def test_osc52_question_is_one_line_and_return_copies(terminal, web, wait, setti
         qapp.processEvents()
         assert wait(lambda: view.bar.height() <= view.bar.sizeHint().height() and view.view.height() > 150), (
             view.bar.height(), view.view.height())
+    finally:
+        view.close_terminal()
+
+
+def test_a_key_typed_for_the_terminal_does_not_choose_what_a_program_asked(terminal, web, wait, settings, qapp):
+    """Review 5: a program of the sandbox raises its OSC 52 question when it likes, and the bar takes the focus: the
+    Return (or Space) the human typed for the shell a moment before it showed must not copy the program's text. A
+    key chooses only once the question has been there for CONFIRM_DELAY, and not while the human types other keys."""
+    import time
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    view = open_view(terminal, web, wait, ["sh", "-c", "sleep 30"])
+    try:
+        view.resize(420, 300)
+        view.show()
+        view.view.setFocus()
+        clipboard().setText("mine")
+        view.bar.confirm_delay = 0.4
+        view.bridge._send(osc52("planted by the program"))
+        assert wait(lambda: not view.bar.isHidden() and view.bar.choices())
+        qapp.processEvents()
+        focus = QApplication.focusWidget()
+        assert focus is view.bar.buttons[0]
+        for key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):  # (typed at once: for the shell)
+            QTest.keyClick(focus, key)
+        QTest.keyClick(view.bar, Qt.Key.Key_Return)
+        assert clipboard().text() == "mine" and view.bar.choices(), "a key typed at once chose the question"
+        time.sleep(0.5)
+        QTest.keyClick(focus, Qt.Key.Key_A)  # the human is typing something else: Return is still for that
+        QTest.keyClick(focus, Qt.Key.Key_Return)
+        assert clipboard().text() == "mine" and view.bar.choices()
+        time.sleep(0.5)
+        QTest.keyClick(focus, Qt.Key.Key_Return)  # a Return after a pause, with the question in view: it copies
+        assert clipboard().text() == "planted by the program" and not view.bar.choices()
+        view.bridge._send(osc52("by the mouse"))
+        assert wait(lambda: "by the mouse" in view.bar.text() and view.bar.choices())
+        QTest.mouseClick(view.bar.buttons[0], Qt.MouseButton.LeftButton)  # (a click is never delayed)
+        assert clipboard().text() == "by the mouse"
+        view.bridge._send(osc52("escape"))
+        assert wait(lambda: "escape" in view.bar.text() and view.bar.choices())
+        QTest.keyClick(view.bar.buttons[0], Qt.Key.Key_Escape)  # (and Esc dismisses at once)
+        assert not view.bar.choices() and view.bar.isHidden()
     finally:
         view.close_terminal()

@@ -572,7 +572,7 @@ def test_session_lifecycle_and_tab_states(qapp, env, monkeypatch, wait, agent, e
         assert entry["state"] == "running" and text == f"work ({agent}, {engine})"
         assert tab(f"run:{agent}-project-c11")[0] is not None, "a run started elsewhere gets its tab"
         assert actions() == {"attach-app": True, "shell": True, "pause": True, "resume": False, "stop": True,
-                             "files": True, "show": True,
+                             "files": True, "show": True, "supply-chain": True,
                              "close": True, "close-others": True}
         row = widgets.find_row(page.table, "session:work")
         page.table.selectRow(row)

@@ -3,6 +3,8 @@
 
   sandbox-ai llm add NAME --kind KIND --url URL [--api-key-secret SECRET] [--header-secret HEADER=SECRET]
                      [--ca FILE] [--vpn PROFILE] [--model MODEL] [--anthropic] [--insecure-http] [--replace]
+  sandbox-ai llm add NAME --provider openrouter|mistral|melious [--api-key-secret SECRET] [--model MODEL] [--url URL]
+  sandbox-ai llm providers [--json]
   sandbox-ai llm list [--json]
   sandbox-ai llm show NAME [--json]
   sandbox-ai llm remove NAME
@@ -31,8 +33,12 @@ loopback (127.0.0.1 or localhost, reached with --allow-host-port), private, CGNA
 A start with --llm NAME[:MODEL] opens exactly that server's address and port and configures the agent
 for it, the server's other models selectable in the agent (--llm-models all|MODEL,...); --llm NAME:MODEL,MODEL...
 names several itself (the first is the agent's; only these are offered).
-OpenRouter is one: llm add openrouter -k openai-compatible -u https://openrouter.ai/api/v1 -s SECRET -m MODEL
-(with -a, its Anthropic-compatible API, for Claude Code too).
+The cloud providers OpenRouter, Mistral and Melious are presets: llm add NAME --provider openrouter|mistral|melious
+(llm providers lists them: their APIs, the key's secret OPENROUTER_API_KEY, MISTRAL_API_KEY or MELIOUS_API_KEY, what each
+agent can do there, what to know of your data). OpenRouter and Melious have an Anthropic-compatible API, so Claude Code
+works with them; Mistral has none (Claude Code is refused there). llm models shows what their APIs report (context, tool
+calling, vision, prices); llm check NAME --agent AGENT --model MODEL says whether that agent can use the model. A server
+added by hand (llm add NAME -k openai-compatible -u https://openrouter.ai/api/v1 -s SECRET) is known by its host.
 The key (a secret of sandbox-ai secrets, never stored here) is added by the connection proxy on the wire,
 so the agent only ever sees a placeholder. Endpoints are kept in ~/.config/sandbox-ai/llm.json. An endpoint
 added with --vpn is checked, listed and watched through that VPN (llm check|models|status).
@@ -147,6 +153,28 @@ def load_traffic_module():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+_providers = None
+
+
+def providers_module():
+    """cloud_providers.py (OpenRouter, Mistral and Melious as presets, listings and errors), loaded once."""
+    global _providers
+    if _providers is None:
+        with LOADING:
+            if _providers is None:
+                spec = importlib.util.spec_from_file_location("sandbox_cloud_providers_llm",
+                                                              HERE / "cloud_providers.py")
+                loaded = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(loaded)
+                _providers = loaded
+    return _providers
+
+
+def provider_of(endpoint):
+    """The cloud provider (openrouter, mistral, melious) an endpoint points at, by its host, else None."""
+    return providers_module().provider_of(endpoint)
 
 
 def load_vpn_module():
@@ -750,7 +778,7 @@ def lmstudio_quantization(model):
     return value.get("name") if isinstance(value, dict) else None
 
 
-def discover_raw(kind, fetch):
+def discover_raw(kind, fetch, provider=None):
     """Models of a server as [{name, size, loaded, details}] (untrusted: see clean_models). FETCH(PATH) returns the
     JSON of GET PATH below the server's root."""
     if kind == "ollama":
@@ -815,12 +843,38 @@ def discover_raw(kind, fetch):
                            "parameters": params_text(meta.get("n_params"))})
         return result
     if kind == "openai-compatible":
-        # OpenRouter and the like name each model's modalities (architecture: input/output) and its context.
-        return [{"name": m["id"], "size": None, "loaded": None, "details": with_date("", m.get("created")),
-                 "capabilities": modality_capabilities(m.get("architecture")),
-                 "context": m.get("context_length")}
-                for m in fetch("/v1/models")["data"]]
+        return openai_listing(fetch, provider)
     raise ValueError(f"Unknown server type: {kind}")
+
+
+def openai_listing(fetch, provider=None):
+    """The models of an OpenAI-compatible server (its /v1/models): OpenRouter names each model's modalities
+    (architecture: input/output), context, prices (USD per token) and supported parameters (tools), Mistral its
+    max_context_length and capabilities (function_calling, vision, completion_chat), Melious the metadata of
+    ?include_meta=true (cloud_providers.py's readers take what they know and leave out the rest). PROVIDER (a cloud
+    provider's id): Melious is asked for its metadata first."""
+    reader = providers_module()
+    answer = None
+    if provider == "melious":
+        try:
+            answer = fetch("/v1/models?include_meta=true")
+        except ValueError:
+            answer = None  # (the plain listing then: the names at least)
+    answer = answer if isinstance(answer, dict) and isinstance(answer.get("data"), list) else fetch("/v1/models")
+    result = []
+    for m in answer["data"]:
+        if not isinstance(m, dict) or "id" not in m:
+            continue
+        found, chat = reader.listing_capabilities(m)
+        price_in, price_out = reader.listing_prices(m, provider)
+        entry = {"name": m["id"], "size": None, "loaded": None, "details": with_date("", m.get("created")),
+                 "capabilities": list(dict.fromkeys(modality_capabilities(m.get("architecture")) + found)),
+                 "context": reader.listing_context(m), "max_output": reader.listing_output(m),
+                 "price_in": price_in, "price_out": price_out}
+        if chat is False:
+            entry["chat"] = False
+        result.append(entry)
+    return result
 
 
 CAPABILITIES = ("text", "code", "vision", "image", "embedding", "reasoning", "tools")
@@ -870,10 +924,20 @@ def clean_models(models):
                  "loaded": loaded if isinstance(loaded, bool) else None,
                  "details": printable(details)[:80] if isinstance(details, str) else ""}
         # The columns a front end shows when the server gives them (LM Studio, Ollama): only when known.
+        def tokens(key):  # a count of tokens a cloud provider reports (its answer's longest output)
+            value = model.get(key)
+            return value if isinstance(value, int) and not isinstance(value, bool) and 0 < value < 1 << 31 else None
+
+        def price(key):  # USD per million tokens, as a cloud provider's listing says
+            value = model.get(key)
+            return round(float(value), 6) if isinstance(value, (int, float)) and not isinstance(value, bool) \
+                and 0 <= value < 1e6 else None
         extra = {"type": word("type", 20), "arch": word("arch"), "parameters": word("parameters", 20),
                  "quantization": word("quantization", 20),
                  "context": context if isinstance(context, int) and not isinstance(context, bool)
-                 and 0 < context < 1 << 31 else None}
+                 and 0 < context < 1 << 31 else None,
+                 "max_output": tokens("max_output"), "price_in": price("price_in"), "price_out": price("price_out"),
+                 "chat": False if model.get("chat") is False else None}
         # What the server says the model can do (a list of CAPABILITIES' words), and Ollama's families (short words)
         capabilities = model.get("capabilities") if isinstance(model.get("capabilities"), list) else []
         extra["capabilities"] = [c for c in dict.fromkeys(capabilities) if c in CAPABILITIES] or None
@@ -883,10 +947,11 @@ def clean_models(models):
     return result
 
 
-def discover(kind, fetch):
-    """Models of a server, checked (see clean_models); ValueError when the listing fails."""
+def discover(kind, fetch, provider=None):
+    """Models of a server, checked (see clean_models); ValueError when the listing fails. PROVIDER: the cloud
+    provider an openai-compatible server is (provider_of), whose listing carries more."""
     try:
-        return clean_models(discover_raw(kind, fetch))
+        return clean_models(discover_raw(kind, fetch, provider))
     except (OSError, KeyError, TypeError, AttributeError) as exc:
         raise ValueError(f"unexpected answer from the {KINDS[kind]['label']}: {printable(exc)}") from None
 
@@ -1258,12 +1323,21 @@ def format_size(value):
     return f"{value} B"
 
 
+def price_text(value):
+    """A price (USD per million tokens) as the table shows it: "-" when the listing gives none, 0 as "free"."""
+    if value is None:
+        return "-"
+    return "free" if value == 0 else f"{value:.2f}" if value >= 0.01 else f"{value:.4f}"
+
+
 NAME_WIDTH = 48  # a longer model name is cut in the table (with "…"); --json and NAME:MODEL keep it whole
 
 
 def model_table(models):
     """Aligned lines: a column only when some model has a value for it (LM Studio has no sizes, vLLM no
     quantization ...), the name column no wider than NAME_WIDTH."""
+    # (a listing that says "tools" for any model is a cloud provider's: only then are capabilities a column)
+    cloud = any("tools" in (m.get("capabilities") or []) for m in models)
     columns = [("NAME", lambda m: m["name"] if len(m["name"]) <= NAME_WIDTH else m["name"][:NAME_WIDTH - 1] + "…"),
                ("LOADED", lambda m: {True: "yes", False: "no", None: ""}[m["loaded"]]),
                ("TYPE", lambda m: m.get("type") or ""),
@@ -1273,6 +1347,12 @@ def model_table(models):
                 f"{m['served_context'] // 1024}k" if m.get("served_context") else
                 "default" if m.get("served_how") == "default" else ""),
                ("SIZE", lambda m: format_size(m["size"]) if m["size"] is not None else ""),
+               # a cloud provider's listing (OpenRouter, Mistral, Melious): what it says of tools, vision, prices
+               ("CAPS", lambda m: ",".join(c for c in ("tools", "vision", "reasoning") if c in (m.get("capabilities")
+                                                                                              or []))
+                if cloud else ""),
+               ("PRICE $/M in/out", lambda m: f"{price_text(m.get('price_in'))}/{price_text(m.get('price_out'))}"
+                if m.get("price_in") is not None or m.get("price_out") is not None else ""),
                ("DETAILS", lambda m: m["details"] if m["details"] != (m.get("quantization") or "") else ""),
                # the traffic light of the local-model research (model_support): only with a usable table
                ("SUPPORT", lambda m: profiles_module().support_cell(m["support"]) if m.get("support") else "")]
@@ -1344,14 +1424,14 @@ def discover_url(kind, url, get=None, client=None, ca=None, api_key_secret=None,
     if with_status:
         client = client or Client(endpoint, get, timeout=STATUS_TIMEOUT)
         return discover_status(kind, client.json, client.text)
-    return discover(kind, (client or Client(endpoint, get)).json)
+    return discover(kind, (client or Client(endpoint, get)).json, provider_of(endpoint))
 
 
 def endpoint_models(endpoint, get=None, client=None):
     """The models the endpoint lists now, checked; remembered in the store for later starts, with the context window
     of those whose listing gives one (vLLM, LM Studio)."""
     client = client or Client(endpoint, get)
-    models = discover(endpoint["kind"], client.json)
+    models = discover(endpoint["kind"], client.json, provider_of(endpoint))
     remember_models(endpoint["name"], [m["name"] for m in models],
                     {m["name"]: m["context"] for m in models if m.get("context")}, reads_images(models))
     return models
@@ -1362,6 +1442,9 @@ def reads_images(models):
     return [m["name"] for m in models if "vision" in (m.get("capabilities") or [])]
 
 
+MODELS_KEPT = 2000  # models of one server kept (OpenRouter lists more than 500; 500 cut its later ones off)
+
+
 def remember_models(name, names, contexts=None, vision=None):
     """The models NAME lists now, in its record (with CONTEXTS, {model: tokens}, the context windows known, and VISION,
     the models that read images): read and written back under the store's lock, and only while NAME is still there
@@ -1370,7 +1453,7 @@ def remember_models(name, names, contexts=None, vision=None):
         store = load_store()
         record = store["endpoints"].get(name)
         if isinstance(record, dict):
-            record["models"] = names[:500]
+            record["models"] = names[:MODELS_KEPT]
             record["checked"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
             known = {model: value for model, value in (contexts or {}).items()
                      if model in record["models"] and context_value(value)}
@@ -1865,6 +1948,10 @@ def profile_params(endpoint, model):
     if profile is None:
         return {}
     taken = set(kind_params(endpoint["kind"])) - set(MODELFILE_ONLY.get(endpoint["kind"], ()))
+    if provider_of(endpoint):
+        # (a cloud provider's model: the profile's sampling holds, its answer ceiling does not - the research's
+        # 8192/16384 keep a slow local server from generating for minutes, and would only cut a long file in two here)
+        taken -= set(NO_CEILING)
     return {key: value for key, value in profile["params"].items() if key in taken}
 
 
@@ -2107,6 +2194,12 @@ def proxy_params(a, endpoint, model):
     # lowest default (runtime.llm_values), under the endpoint's values and the start's.
     presets = {name: {**(family_preset(name) if loop["sampling"] else {}), **profile_request(endpoint, name)}
                for name in names}
+    # A cloud provider's listing says the most one answer of a model may have (OpenRouter: top_provider.
+    # max_completion_tokens): a ceiling no request goes over, whatever the agent asks for (OpenCode 32768, Claude Code
+    # 32000 of a model it does not know); yours (llm set, --llm-param) is over it.
+    for name, limit in listed_outputs(a, endpoint).items():
+        if name in presets:
+            presets[name]["max_tokens"] = min(limit, presets[name].get("max_tokens") or limit)
     # "models": the only models the relay takes requests for (--llm-models, --llm NAME:MODEL,...), None for any model
     # of the server; "families": the family presets for a model of the server that was not listed at the start;
     # "mcp": the start's MCP servers by name (runtime.llm_resource_hint finds one of their tools as its example);
@@ -2115,8 +2208,9 @@ def proxy_params(a, endpoint, model):
     servers = [name for name in dict.fromkeys(getattr(a, "mcp", None) or []) if isinstance(name, str)]
     # "tools": Claude Code's own tools the relay keeps in its requests (--llm-tools; none: every tool).
     keep = kept_tools(start_tools(a)[0]) if runs_claude(a) else None
+    provider = provider_of(endpoint)  # (a cloud provider's own field names: runtime.llm_provider_fields)
     return {"kind": endpoint["kind"], "params": endpoint.get("params") or {}, "forced": endpoint.get("forced") or {},
-            **({"mcp": servers} if servers else {}), **({"tools": {"keep": keep}} if keep is not None else {}),
+            **({"provider": provider} if provider else {}), **({"mcp": servers} if servers else {}), **({"tools": {"keep": keep}} if keep is not None else {}),
             **({"keepalive": KEEPALIVE} if local_model_server(endpoint) else {}),
             "override": override, "sent": {api: list(keys) for api, keys in SENT[endpoint["kind"]].items()},
             "nested": {api: list(keys) for api, keys in NESTED.get(endpoint["kind"], {}).items()},
@@ -2296,6 +2390,10 @@ def start_context(a, found, model):
     behind = bool(getattr(a, "vpn", None))
     # What the server reports and has loaded before served_context may load the model: what the agent would be told.
     reported, loaded = context_window(found, model, behind_vpn=behind), loaded_context(found, model, behind_vpn=behind)
+    if not reported:
+        # (what the listing read at this start says - a cloud provider's, which has no per-model call: the first start
+        # of a freshly added endpoint, whose record remembers no window yet, was told none for its own model)
+        reported = context_value(server_models(a, found)[1].get(model))
     served, how = served_context(a, found, model)
     told = context_value(agent_context(found, model, a, reported, loaded, served))
     kept = getattr(a, "_ollama_served", None)
@@ -3195,7 +3293,12 @@ ANTHROPIC_SINCE = {"ollama": "Ollama 0.14.0", "lmstudio": "LM Studio 0.4.1", "ll
 
 
 def anthropic_api(endpoint):
-    return endpoint["kind"] in ANTHROPIC_SINCE or endpoint.get("anthropic", False)
+    """Whether the endpoint offers the Anthropic Messages API: the kinds that have it, an endpoint marked with
+    --anthropic, and a cloud provider that has it (OpenRouter, Melious) whether or not it was marked."""
+    if endpoint["kind"] in ANTHROPIC_SINCE or endpoint.get("anthropic", False):
+        return True
+    provider = provider_of(endpoint)
+    return bool(provider and providers_module().PROVIDERS[provider]["anthropic"])
 
 
 def article(label):
@@ -3205,6 +3308,15 @@ def article(label):
 
 def agent_problem(endpoint, agent):
     """Why AGENT cannot use ENDPOINT, or None."""
+    provider = provider_of(endpoint)
+    if provider and agent == "claude" and not anthropic_api(endpoint):
+        # A cloud provider without the Anthropic API (Mistral): the reason and the way out, in its words. One that
+        # has it (OpenRouter, Melious) added without --anthropic goes on to the general text below.
+        return providers_module().agent_problem(provider, "claude") or _plain_problem(endpoint, agent)
+    return _plain_problem(endpoint, agent)
+
+
+def _plain_problem(endpoint, agent):
     if agent == "claude" and not anthropic_api(endpoint):
         return (f"Claude Code speaks only the Anthropic Messages API (/v1/messages); the LLM endpoint "
                 f"{endpoint['name']} is {article(KINDS[endpoint['kind']]['label'])} without it. Use Codex or OpenCode with "
@@ -3432,7 +3544,8 @@ def use_case_models(a, found):
     contexts = {**{name: value for name, value in (found.get("contexts") or {}).items() if context_value(value)},
                 **{m["name"]: m["context"] for m in models if context_value(m.get("context"))}}
     try:  # what server_models would ask again: the same listing
-        a._llm_server_models = (found["name"], ([m["name"] for m in models if chat_model(m)][:OFFER_LIMIT], contexts,
+        a._llm_server_outputs = (found["name"], listed_output_limits(models))
+        a._llm_server_models = (found["name"], (offer_names(found, models)[:OFFER_LIMIT], contexts,
                                                 "server"))
     except AttributeError:
         pass
@@ -3666,7 +3779,7 @@ def recommend(args, argv, out=print, get=None):
 #               chosen when Codex starts (codex --profile sandbox-ai-llm-SLUG; codex resume ... continues a session)
 # The relay takes requests for any model of that server (never another server), applying each model's parameters;
 # --llm-models MODEL,... limits the models offered, and the relay refuses the others.
-OFFER_LIMIT = 500          # models offered at most (as many as `llm models` remembers)
+OFFER_LIMIT = 2000         # models offered at most (as many as `llm models` remembers: MODELS_KEPT)
 CODEX_PROFILES = 100       # per-model Codex profiles written at most
 
 
@@ -3686,8 +3799,23 @@ def chat_model(model):
     """Whether a listed model can chat (an embedding model cannot: never offered to an agent)."""
     name = model.get("name", "").lower()
     families = [str(family).lower() for family in model.get("families") or []]
-    return not ("embed" in name or "embedding" in (model.get("capabilities") or [])
+    capabilities = model.get("capabilities") or []
+    return not ("embed" in name or "embedding" in capabilities or model.get("chat") is False
+                or ("image" in capabilities and "text" not in capabilities)  # (an image generator: no text out)
                 or (families and all("bert" in family for family in families)))
+
+
+def offer_names(found, models):
+    """The names of the chat MODELS (llm models' entries) of the server FOUND, in the order they are offered: a cloud
+    provider's listing says each model's abilities completely (OpenRouter's supported_parameters, Mistral's
+    capabilities), so the models with tool calling - what the coding agents work through - come first and the others
+    after them (the cut at CODEX_PROFILES and the agents' pickers then keep the ones that can work); any other server's
+    order stays."""
+    names = [m for m in models if chat_model(m)]
+    if provider_of(found) in ("openrouter", "mistral"):
+        names = [m for m in names if "tools" in (m.get("capabilities") or [])] + \
+                [m for m in names if "tools" not in (m.get("capabilities") or [])]
+    return [m["name"] for m in names]
 
 
 def server_models(a, found):
@@ -3706,11 +3834,12 @@ def server_models(a, found):
             or os.environ.get("SANDBOX_AI_LLM_NO_CONTEXT_FETCH") == "1"):
         try:
             models = endpoint_models(found, client=Client(found, timeout=CONTEXT_TIMEOUT))
-            names = [m["name"] for m in models if chat_model(m)]
+            names = offer_names(found, models)
             contexts.update({m["name"]: m["context"] for m in models if context_value(m.get("context"))})
             source = "server"
             try:
                 a._llm_server_vision = (found["name"], set(reads_images(models)))
+                a._llm_server_outputs = (found["name"], listed_output_limits(models))
             except AttributeError:
                 pass
         except Exception as exc:  # noqa: BLE001 - the remembered list then
@@ -3726,6 +3855,20 @@ def server_models(a, found):
     except AttributeError:
         pass
     return result
+
+
+def listed_output_limits(models):
+    """{model: tokens} of the most one answer may have, for the MODELS (llm models' entries) whose listing says it
+    (OpenRouter's top_provider.max_completion_tokens)."""
+    return {m["name"]: m["max_output"] for m in models if isinstance(m.get("max_output"), int) and m["max_output"] > 0}
+
+
+def listed_outputs(a, found):
+    """{model: tokens} of the answer limits the server's listing said at this start (server_models asked it once);
+    {} where it said none or was not asked (a dry run, a VPN, the remembered models)."""
+    server_models(a, found)
+    held = getattr(a, "_llm_server_outputs", None)
+    return dict(held[1]) if held and held[0] == found["name"] else {}
 
 
 def unreachable_fix(a):
@@ -3856,12 +3999,13 @@ def model_limits(a, found, names):
     one answer. The start's model is told what agent_context says (the window it is loaded with first)."""
     override = start_params(a, found)[0]
     reported = server_models(a, found)[1]
+    listed = listed_outputs(a, found)  # (a cloud provider's listing: the most one answer of the model may have)
     contexts, outputs = {}, {}
     for name in names:
         values = effective_params(found, name, override)[0]
         contexts[name] = context_value(told_context(found, name, override, context_value(reported.get(name)))[0])
-        if values.get("max_tokens"):
-            outputs[name] = values["max_tokens"]
+        if values.get("max_tokens") or listed.get(name):
+            outputs[name] = min(value for value in (values.get("max_tokens"), listed.get(name)) if value)
     return served_limits(a, found, selection(a)[1], contexts), outputs
 
 
@@ -4038,6 +4182,11 @@ def validate(a, proxy_enabled, loopback_reachable, within_ceiling):
         print(f"agent-sandbox: WARNING: --llm {found['name']} uses plain http to a server outside your local "
               "networks (--insecure-http): prompts, code and the key cross the network unencrypted",
               file=sys.stderr)
+    cloud = provider_of(found)
+    if cloud:  # OpenRouter, Mistral, Melious: what this agent can and cannot do there (cloud_providers.agent_note)
+        text = providers_module().agent_note(cloud, a.agent, model)
+        if text:
+            print(printable(f"agent-sandbox: note: --llm {found['name']}: {text}"), file=sys.stderr)
     note = switch_note(a)
     if note:
         print(printable(f"agent-sandbox: note: {note}"), file=sys.stderr)
@@ -4235,8 +4384,9 @@ def claude_window_environment(a, found, model):
     max_tokens ceiling, else a quarter of the window). Your own --env/--secret-env of either stays yours. With no
     window known a note says what Claude Code assumes and how to set it; a window that leaves Claude Code little
     room is warned about."""
-    if "claude" in model.lower() or "[1m]" in model.lower():
-        return {}  # a model Claude Code knows: its own window
+    if model.lower().startswith("claude-") or "[1m]" in model.lower():
+        return {}  # a model Claude Code knows: its own window (a gateway's vendor/name - OpenRouter's
+        # anthropic/claude-sonnet-4.5, dots and all - is an ID of no family it knows: it gets the window)
     given = set(getattr(a, "env", None) or []) | {value.partition("=")[0]
                                                    for value in getattr(a, "secret_env", None) or []}
     if CLAUDE_WINDOW in given:
@@ -5039,6 +5189,66 @@ def resolve(host, port):
                    socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)})
 
 
+def token_text(value):
+    return f"{value // 1000}k" if value >= 10000 else str(value)
+
+
+def provider_checks(endpoint, client, models, agent, wanted, line):
+    """llm check for a cloud provider's endpoint (OpenRouter, Mistral, Melious): whether AGENT can use the model WANTED
+    there - tool calling (coding agents work through tool calls) and chat, as the listing says, the provider's notes
+    for the agent - and what the listing says of its context, output and prices; for OpenRouter the key's own limit
+    (GET /v1/key). LINE(ok, text) is check's reporter."""
+    provider = provider_of(endpoint)
+    if not provider:
+        return
+    module = providers_module()
+    label = module.PROVIDERS[provider]["label"]
+    found = {m["name"]: m for m in models}.get(wanted) if wanted else None
+    if found is not None:
+        capabilities = found.get("capabilities") or []
+        reports_tools = any("tools" in (m.get("capabilities") or []) for m in models)
+        failing = False if agent else None  # (without --agent: a note)
+        if found.get("chat") is False:
+            line(failing, f"{wanted} is no chat model at {label} (its listing says it takes no chat completions)")
+        elif "tools" in capabilities:
+            line(True, f"{wanted} has tool calling at {label}, which the coding agents work through")
+        elif reports_tools:
+            line(failing, f"{wanted}: {label} lists no tool calling for it; the coding agents work through tool "
+                          "calls and would only chat with it")
+        else:
+            line(None, f"{wanted}: {label} does not say in its listing whether the model has tool calling")
+        facts = []
+        if found.get("context"):
+            facts.append(f"context {token_text(found['context'])} tokens")
+        if found.get("max_output"):
+            facts.append(f"output up to {token_text(found['max_output'])}")
+        if found.get("price_in") is not None or found.get("price_out") is not None:
+            facts.append(f"USD per million tokens {price_text(found.get('price_in'))} in / "
+                         f"{price_text(found.get('price_out'))} out")
+        if "vision" in capabilities:
+            facts.append("reads images")
+        if facts:
+            line(None, f"{wanted}: " + ", ".join(facts))
+    for name in [agent] if agent else []:
+        note = module.agent_note(provider, name, wanted)
+        if note:
+            line(None, note)
+    if provider == "openrouter":
+        try:
+            key = client.json("/v1/key").get("data")
+        except (ValueError, AttributeError):
+            key = None
+        if isinstance(key, dict):
+            # (the answer is data: a number that is none - NaN, infinite, an integer too large - says nothing)
+            remaining, limit, used = (module.amount(key.get(name)) for name in ("limit_remaining", "limit", "usage"))
+            if remaining is not None:
+                line(remaining > 0, f"the key has USD {remaining:.2f} left of its limit"
+                                    + (f" of {limit:.2f}" if limit is not None else "")
+                     if remaining > 0 else "the key's limit is used up: OpenRouter answers HTTP 402 until it is raised")
+            elif used is not None:
+                line(None, f"the key has no limit of its own; USD {used:.2f} used so far (credits: openrouter.ai)")
+
+
 def check(endpoint, agent=None, model=None, get=None, out=print, connect=socket.create_connection, client=None,
           tunnel=None):
     """Reachability, TLS, the key, the models and the APIs the agents need, line by line; True if nothing failed.
@@ -5151,6 +5361,7 @@ def check(endpoint, agent=None, model=None, get=None, out=print, connect=socket.
             line(False if required else None, f"no {label} at {path}{hint}")
         else:
             line(False if required else None, f"{label}: {answer}")
+    provider_checks(endpoint, client, models, agent, wanted, line)
     for text in evict_notes(endpoint):
         line(None, text)
     if agent:
@@ -5240,6 +5451,10 @@ def describe(endpoint):
     if endpoint["parsed"]["loopback"]:
         lines.append("  on this host's loopback: Podman only, reached with --allow-host-port "
                      f"{endpoint['parsed']['port']}")
+    provider = provider_of(endpoint)
+    if provider:
+        lines.append(f"  cloud provider: {providers_module().PROVIDERS[provider]['label']} "
+                     f"(sandbox-ai llm providers; data: {providers_module().PROVIDERS[provider]['data']})")
     lines.append(f"  key: secret {endpoint['api_key_secret']}" if endpoint["api_key_secret"] else "  key: none")
     lines += [f"  header {header}: secret {secret}" for header, secret in sorted(endpoint["headers"].items())]
     if endpoint["ca"]:
@@ -5276,6 +5491,7 @@ def public_view(endpoint):
                 contexts=endpoint.get("contexts") or {},
                 evict=endpoint.get("evict") or "never", memory_gb=endpoint.get("memory_gb"))
     view["agents"] = [a for a in AGENTS if not agent_problem(endpoint, a)]
+    view["provider"] = provider_of(endpoint)  # openrouter, mistral or melious by the URL's host, else None
     view["shared_from"] = endpoint.get("shared_from")
     if endpoint.get("shared_from"):  # a copy: whether this host keeps the key it names (none, there, missing, locked)
         try:
@@ -5287,10 +5503,14 @@ def public_view(endpoint):
 
 def add(args, out=print, get=None):
     """sandbox-ai llm add: check everything that can be checked offline, copy the CA, then store."""
+    if args.name is None:
+        raise ValueError("llm add needs a name for the endpoint: sandbox-ai llm add NAME ...")
     if not NAME.fullmatch(args.name):
         raise ValueError(name_refusal(args.name))
+    url_given = bool(getattr(args, "url", None))
+    provider = apply_provider(args)
     parsed = parse_url(args.url)
-    if parsed["note"]:
+    if parsed["note"] and not (provider and not url_given):
         out(f"note: {parsed['note']}")
     store = load_store()
     if args.name in store["endpoints"] and not args.replace:
@@ -5370,10 +5590,55 @@ def add(args, out=print, get=None):
         (ca_dir() / f"{args.name}.pem").unlink(missing_ok=True)
     store["endpoints"][args.name] = record
     save_store(store)
-    for line in describe(check_record(args.name, record)):
+    kept = check_record(args.name, record)
+    for line in describe(kept):
         out(line)
     out(f"Kept in {store_path()}. Check it with: sandbox-ai llm check {args.name}")
+    for line in provider_lines(kept, provider):
+        out(line)
     return 0
+
+
+def apply_provider(args):
+    """llm add --provider NAME: ARGS get the preset's kind, URL (--url wins), Anthropic marking and key secret
+    (--api-key-secret wins); the provider's id, or None without --provider. ValueError for what does not fit the
+    provider; without --provider --kind and --url are required."""
+    provider = getattr(args, "provider", None)
+    if not provider:
+        if not args.kind or not args.url:
+            raise ValueError("llm add needs --kind and --url (or --provider openrouter|mistral|melious: "
+                             "sandbox-ai llm providers)")
+        return None
+    module = providers_module()
+    if args.kind not in (None, "openai-compatible"):
+        raise ValueError(f"--provider {provider} is an OpenAI-compatible service: --kind {args.kind} does not fit "
+                         "(drop --kind)")
+    preset = module.preset(provider, args.url, args.api_key_secret)
+    if args.anthropic and not preset["anthropic"]:
+        raise ValueError(module.agent_problem(provider, "claude") or f"{provider} has no Anthropic API")
+    args.kind, args.url = preset["kind"], preset["url"]
+    args.api_key_secret = preset["api_key_secret"]
+    args.anthropic = bool(args.anthropic or preset["anthropic"])
+    return provider
+
+
+def provider_lines(endpoint, provider=None):
+    """What `llm add` says after a cloud provider's endpoint was kept: its models, a start per agent style, what to
+    know of the data, and where Claude Code cannot go."""
+    provider = provider or provider_of(endpoint)
+    if not provider:
+        return []
+    module = providers_module()
+    entry = module.PROVIDERS[provider]
+    name, model = endpoint["name"], endpoint.get("model") or entry["example_model"]
+    lines = [f"{entry['label']}: models: sandbox-ai llm models {name}; "
+             f"check one: sandbox-ai llm check {name} --agent opencode --model {model}",
+             f"  start: sandbox-ai opencode --llm {name}:{model} --no-provider-defaults"
+             + ("" if anthropic_api(endpoint) else "   (Claude Code cannot use it: no Anthropic Messages API)"),
+             f"  data: {entry['data']}"]
+    if anthropic_api(endpoint):
+        lines.insert(2, f"  Claude Code: sandbox-ai claude --llm {name}:{model} --no-provider-defaults")
+    return lines
 
 
 def add_params(args, record, old, out):
@@ -5525,9 +5790,15 @@ def main(argv, out=print, get=None):
                                      epilog="\n\n".join(__doc__.split("\n\n")[1:5]))
     commands = parser.add_subparsers(dest="command", required=True)
     adding = commands.add_parser("add", help="add (or with --replace change) an endpoint")
-    adding.add_argument("name")
-    adding.add_argument("-k", "--kind", choices=list(KINDS), required=True, help="the kind of server")
-    adding.add_argument("-u", "--url", required=True, help="http(s)://HOST[:PORT][/PREFIX], the server's root")
+    adding.add_argument("name", nargs="?", help="the endpoint's name (not with --provider list)")
+    adding.add_argument("-k", "--kind", choices=list(KINDS), help="the kind of server (required without --provider)")
+    adding.add_argument("-u", "--url", help="http(s)://HOST[:PORT][/PREFIX], the server's root (required without "
+                                            "--provider; with it, a URL of the provider's other API)")
+    adding.add_argument("-P", "--provider", choices=[*providers_module().PROVIDERS, "list"], metavar="PROVIDER",
+                        help="a cloud provider's preset: openrouter, mistral or melious fill the kind, the URL, the "
+                             "Anthropic API (where it has one) and the key's secret name (OPENROUTER_API_KEY, "
+                             "MISTRAL_API_KEY, MELIOUS_API_KEY; --api-key-secret changes it); list shows them "
+                             "(sandbox-ai llm providers)")
     adding.add_argument("-s", "--api-key-secret", metavar="SECRET",
                         help="the secret (sandbox-ai secrets) holding the API key; the proxy sends it as a Bearer "
                              "token (or in x-api-key, where the agent puts its key)")
@@ -5593,6 +5864,11 @@ def main(argv, out=print, get=None):
                               help="for this agent: the choices measured in it first")
     recommending.add_argument("-H", "--host", metavar="HOST", help="on a host of sandbox-ai hosts (over SSH)")
     recommending.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
+    cloud = commands.add_parser("providers", help="the cloud providers llm add --provider knows",
+                                description="The cloud model providers with presets (OpenRouter, Mistral, Melious): "
+                                            "their APIs, the key's secret name, what each agent can do with them, and "
+                                            "what to know of your data there.")
+    cloud.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
     listing = commands.add_parser("list", help="the endpoints")
     listing.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
     showing = commands.add_parser("show", help="one endpoint")
@@ -5710,6 +5986,13 @@ def main(argv, out=print, get=None):
             if args.name is not None:
                 endpoint(args.name)
             return share_module().sync_now(args.name, out=out)
+        if args.command == "providers" or (args.command == "add" and args.provider == "list"):
+            if getattr(args, "json", False):
+                out(json.dumps(providers_module().views(), indent=2))
+            else:
+                for line in providers_module().table_lines():
+                    out(line)
+            return 0
         if args.command == "add":
             with settings_lock(store_path()):  # from reading the store to writing it back (and the CA)
                 status = add(args, out, get)

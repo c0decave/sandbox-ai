@@ -756,7 +756,8 @@ POSITIONS = {
     ("toolchain", "detach"): lambda index, given: [*(run_names() if index == 0 else []),
                                                     *(attached_toolchains() if index < 2 else [])],
     # approvals kinds [RUN] [CATEGORY=VALUE ...]: a running sandbox first (it may be left out), then the decisions
-    ("approvals", "kinds"): lambda index, given: [*(run_names() if index == 0 else []), *decide_pairs()],
+    ("approvals", "kinds"): lambda index, given: [*(run_names() if index == 0 else []), *decide_pairs(),
+                                                  *decide_host_pairs()],
     ("approvals", "forget"): lambda index, given: remembered_projects() if index == 0 else
     remembered_entries(given[0]) if index == 1 else [],
     ("completion", "install"): lambda index, given: [shell for shell in ("bash", "zsh", "fish") if shell not in given],
@@ -770,6 +771,17 @@ def decide_pairs():
     """CATEGORY=VALUE for every decision per kind of question (--decide, approvals kinds): the runtime's own lists."""
     runtime = module("runtime")
     return [f"{category}={value}" for category in runtime.DECIDE_CATEGORIES for value in runtime.DECIDE_VALUES]
+
+
+# The Git hosts pushes@HOST=VALUE is offered for (any DNS name is taken: a push and a publishing write to it, and the
+# names below it, are decided).
+DECIDE_HOSTS = ("github.com", "gitlab.com", "bitbucket.org", "codeberg.org")
+
+
+def decide_host_pairs():
+    """pushes@HOST=VALUE for the well-known Git hosts (--decide, approvals kinds): a decision for the pushes to one host."""
+    runtime = module("runtime")
+    return [f"pushes@{host}={value}" for host in DECIDE_HOSTS for value in runtime.DECIDE_VALUES]
 
 
 def browser_sizes():
@@ -887,7 +899,7 @@ VALUES = {"--size": lambda: browser_sizes(),  # browser start: its display (any 
           "--home": start_names, "--unpack": start_names, "--detail": start_names,  # gc: a kept start
           "--hide": lambda: hide_globs(),  # the suggested globs (any other is yours)
           # a start's --decide: CATEGORY=VALUE (runtime.DECIDE_CATEGORIES and DECIDE_VALUES: the launcher's own lists)
-          "--decide": lambda: decide_pairs(),
+          "--decide": lambda: [*decide_pairs(), *decide_host_pairs()],
           "--kit": kit_names, "--skip-kit": default_kit_names, "--mcp": mcp_names, "--llm": llm_names, "--vpn": vpn_names, "--preset": preset_names, "--dns-lists": dns_list_ids, "--in-list": dns_list_ids,
           "--board": lambda: board_names(),
           "--server": llm_names, "--use-case": use_case_names,  # llm recommend, a start's --use-case

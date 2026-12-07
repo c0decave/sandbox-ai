@@ -104,6 +104,9 @@ pre { background: var(--base); border: 1px solid var(--border); border-radius: v
 .notice.error { border-color: var(--danger); color: var(--danger); }
 .notice.ok { border-color: var(--ok); color: var(--ok); }
 .notice.warn { border-color: var(--warn); color: var(--warn); }
+tr.model-nochat td { opacity: .55; }
+tr.model-notools td:first-child { color: var(--warn); }
+td.llm-cannot { color: var(--danger); }
 .notice button { margin-left: 8px; padding: 3px 10px; }
 div.actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 12px; }
 /* Notifications (toasts), top right: the theme's base and text colours; the level is the bar, the border and a

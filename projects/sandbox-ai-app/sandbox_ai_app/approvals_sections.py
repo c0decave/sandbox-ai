@@ -13,6 +13,7 @@ import functools
 import json
 import os
 from pathlib import Path
+import re
 import time
 
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -1319,13 +1320,20 @@ DECIDED_KINDS = {"young-packages": N_("young packages"), "new-packages": N_("new
 
 
 def decide_words(decide):
-    """What the decisions per kind (net show's "decide", run.json's: {kind: allow|deny}) do, in words: "young packages
-    allowed, pushes refused"; "" when none passes or is refused without a question."""
+    """What the decisions per kind (net show's "decide", run.json's: {kind: allow|deny}, kind also pushes@HOST) do, in
+    words: "young packages allowed, pushes refused, pushes to github.com allowed"; "" when none passes or is refused
+    without a question."""
     if not isinstance(decide, dict):
         return ""
-    return ", ".join(tr("{kind} allowed", kind=tr(DECIDED_KINDS[kind])) if value == "allow" else
-                     tr("{kind} refused", kind=tr(DECIDED_KINDS[kind]))
-                     for kind, value in decide.items() if kind in DECIDED_KINDS and value in ("allow", "deny"))
+    words = [tr("{kind} allowed", kind=tr(DECIDED_KINDS[kind])) if value == "allow" else
+             tr("{kind} refused", kind=tr(DECIDED_KINDS[kind]))
+             for kind, value in decide.items() if kind in DECIDED_KINDS and value in ("allow", "deny")]
+    # (pushes@HOST: the pushes to one host and the names below it)
+    words += [tr("pushes to {host} allowed", host=key[7:]) if value == "allow" else
+              tr("pushes to {host} refused", host=key[7:])
+              for key, value in decide.items() if isinstance(key, str) and key.startswith("pushes@") and
+              re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}", key[7:]) and value in ("allow", "deny")]
+    return ", ".join(words)
 
 
 def decide_line(decide):

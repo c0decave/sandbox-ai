@@ -127,7 +127,7 @@ ENV_HOSTS = {
     "GEMINI_API_KEY": ["*.googleapis.com"], "GOOGLE_API_KEY": ["*.googleapis.com"],
     "NPM_TOKEN": ["registry.npmjs.org"], "OPENROUTER_API_KEY": ["openrouter.ai"],
     "MISTRAL_API_KEY": ["api.mistral.ai"], "DEEPSEEK_API_KEY": ["api.deepseek.com"], "XAI_API_KEY": ["api.x.ai"],
-    "GROQ_API_KEY": ["api.groq.com"],
+    "GROQ_API_KEY": ["api.groq.com"], "MELIOUS_API_KEY": ["api.melious.ai"],
 }
 VALUE_ID = LazyRegex(r"(?:env:[A-Za-z_][A-Za-z0-9_]{0,63}|git-(?:token|login):[a-z0-9\[\]][a-z0-9.:\[\]-]{0,99}"
                       r"|mcp:[A-Za-z0-9_-]{1,32}:[A-Za-z_][A-Za-z0-9_]{0,63})")

@@ -676,6 +676,27 @@ def test_sandbox_logs_and_approvals(tmp_path):
     assert len(summaries) == len({r["id"] for r in records})
 
 
+def test_an_llm_providers_credits_used_up_reach_the_activity_record(tmp_path):
+    """The proxy's llm_credits (provider, status, text: the credits of an --llm provider are used up) is in the
+    record's details, so that the app and the web interface can name the provider (0.2.72)."""
+    logs = tmp_path / "logs"
+    records = []
+    collector = activity.Collector(log_dir=logs, run="claude-1", agent="claude", session="s1",
+                                   connection_log="connections-1-claude-1.jsonl", sink=records.extend)
+    collector.start({"summary": "claude started", "agent": "claude"})
+    jsonl(logs / "connections-1-claude-1.jsonl", [
+        {"time": "2026-12-07T10:00:05Z", "event": "http", "host": "openrouter.ai", "method": "POST",
+         "url": "https://openrouter.ai/api/v1/chat/completions", "status": 402,
+         "llm_credits": {"provider": "openrouter", "status": 402, "text": "Insufficient credits"}}])
+    collector.poll()
+    collector.finish(status=0)
+    found = next(r for r in by_kind(records, "network") if "openrouter.ai" in r["summary"])
+    assert found["summary"] == ("allowed: POST https://openrouter.ai/api/v1/chat/completions \u2192 402 "
+                                "(credits used up at openrouter)")
+    assert found["details"]["llm_credits"] == {"provider": "openrouter", "status": 402,
+                                               "text": "Insufficient credits"}
+
+
 # -- the launcher and sessions --
 
 def test_launcher_hooks_write_the_timeline(tmp_path, monkeypatch):

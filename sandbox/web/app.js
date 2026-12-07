@@ -5236,7 +5236,7 @@ async function approvalAct(view, items, action, scope, extra, label) {
     const what = done.length === 1 ? (done[0].question || done[0].kind || done[0].id) : t("{count} questions", { count: done.length });
     const always = scope === "always" && done.some(q => q.always) ? ` ${done.find(q => q.always).always}` : "";
     // (a page opened has no Undo: the run decides nothing about it)
-    approvalDone(view, `${label}: ${what}${always}`, done.every(q => q.kind === "browser") ? null : async () => {
+    approvalDone(view, `${label}: ${what}${always}`, done.every(q => q.kind === "browser") || (extra && extra.keep) ? null : async () => {
       const undone = [];
       for (const q of done) {
         const [back, backScope] = approvalUndo(q, action);
@@ -5351,6 +5351,14 @@ function approvalRow(q, view) {
   // a push with warnings - the buttons the list gives (kind_choices); none for a known malicious package.
   const kindButtons = (Array.isArray(q.kind_choices) ? q.kind_choices : []).filter(c => c && ["allow", "deny"].includes(c.decision)).map(c => {
     const off = c.enabled === false;
+    // The third answer of a push (or a publishing write): allow it for its host without asking, kept in the project
+    // (pushes@HOST: approvals allow ID --all-of-kind --host --keep).
+    if (c.keep === true && typeof c.host === "string" && /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/.test(c.host)) {
+      return el("button", { disabled: off, "data-all-of-kind-host": c.host,
+        title: off ? String(c.why || "") : t("Every push and publishing write to {host} and its sub-names, now and in every later start of this project, without a question; written into the project file as --decide pushes@{host}=allow. Blocking findings, logins and the network rules hold as before.", { host: c.host }),
+        onclick: (event) => answer("allow", { scope: "run", all_of_kind: true, host: true, keep: true }, t("Allowed: every push to {host} passes without a question, in this run and in every later start of this project (kept in its project file).", { host: c.host }))(event) },
+      t("Allow pushes to {host} without asking (this project)", { host: c.host }));
+    }
     return el("button", { class: c.decision === "deny" ? "danger" : "", disabled: off, "data-all-of-kind": c.decision,
       title: off ? String(c.why || "") : t("Answers every question of this kind, now and for the rest of this run, without a question; each one is recorded"),
       onclick: (event) => answer(c.decision, { scope: "run", all_of_kind: true }, c.decision === "allow" ? t("Allowed all of this kind for this run") : t("Denied all of this kind for this run"))(event) },
@@ -6270,6 +6278,51 @@ pages.vpn = async (main) => {
   main.append(el("h2", {}, t("New profile")), el("div", { class: "card" }, form));
 };
 
+// The cloud providers (sandbox-ai 0.2.72: OpenRouter, Mistral, Melious; `llm providers --json`, `llm add --provider`): the
+// brand names, what the list shows of a server whose host is one of them ("provider" of llm list --json), and what each
+// agent can do there (ok, note, cannot: the note in the title). The words are the desktop app's (wizard_llm.py).
+const LLM_PROVIDER_NAMES = { openrouter: "OpenRouter", mistral: "Mistral", melious: "Melious" };
+const own = (table, key) => typeof key === "string" && Object.prototype.hasOwnProperty.call(table, key);  // (a host's word "constructor" is no key of a table)
+const providerLabel = (id) => (typeof id === "string" && id ? (own(LLM_PROVIDER_NAMES, id) ? LLM_PROVIDER_NAMES[id] : id) : "");
+const PROVIDER_STATUS = { ok: N_("works|ok"), note: N_("works|note"), no: N_("works|cannot") };
+const PROVIDER_API = { chat: N_("Chat Completions"), responses: N_("Responses"), messages: N_("Messages") };
+
+// A model's abilities and prices as `llm models --json` gives them (a cloud provider's listing): "tools, vision,
+// reasoning"; a model that takes no chat is said so; prices are USD per million tokens, "in / out".
+const MODEL_ABILITIES = [["tools", N_("tools")], ["vision", N_("vision")], ["reasoning", N_("reasoning")]];
+const modelAbilities = (m) => (m.chat === false ? t("no chat")
+  : MODEL_ABILITIES.filter(([word]) => Array.isArray(m.capabilities) && m.capabilities.includes(word)).map(([, label]) => t(label)).join(", "));
+const modelNoTools = (m, cloud) => Boolean(cloud) && Array.isArray(m.capabilities) && m.capabilities.length > 0 && !m.capabilities.includes("tools");
+const priceOf = (n) => typeof n === "number" && n >= 0 && n < 1e6;  // (USD 1e6 per million tokens or more, or below 0, is no price)
+const priceText = (m) => {
+  if (!priceOf(m.price_in) && !priceOf(m.price_out)) return "";
+  const one = (n) => (priceOf(n) ? numberText(n, [0, 1, 2, 3, 4].find(d => Math.abs(Math.round(n * 10 ** d) / 10 ** d - n) < 1e-9) ?? 4) : "?");
+  return `${one(m.price_in)} / ${one(m.price_out)}`;
+};
+
+// The providers that sandbox-ai says a connection's credits are used up for (the proxy told the agent: HTTP 402; the
+// activity record's details.llm_credits): one line each, the newest record of each, naming the provider.
+function creditsNotices(events) {
+  const newest = new Map();  // (a Map: a provider named "__proto__" is a key like any other)
+  const hostOf = (e) => { const m = /^https?:\/\/(?:[^/?#@]*@)?(\[[^\]]*\]|[^/:?#]+)/i.exec(String(e.details.url || "")); return m ? m[1].toLowerCase() : ""; };
+  for (const e of Array.isArray(events) ? events : []) {
+    const details = e && e.details && typeof e.details === "object" ? e.details : null;
+    const found = details ? details.llm_credits : null;
+    if (found && typeof found === "object" && typeof found.provider === "string" && found.provider) {
+      newest.delete(found.provider);  // (the newest of each stays last)
+      newest.set(found.provider, { time: String(e.time || ""), found, host: hostOf(e), cleared: false });
+    } else if (details && newest.size && String(details.method).toUpperCase() === "POST" && typeof details.status === "number" && details.status >= 200 && details.status < 300) {
+      // a request the provider answered after the 402: the credits are there again (a model listing says nothing, nor does another host's answer)
+      const host = hostOf(e);
+      for (const entry of newest.values()) if (host && entry.host === host) entry.cleared = true;
+    }
+  }
+  return [...newest.values()].filter(entry => !entry.cleared).map(({ time, found }) => [
+    t("{provider}: the credits are used up (the provider answered HTTP {status}; the agent was told so and the request was not repeated). Add credits or raise the key's limit at the provider, then go on.", { provider: providerLabel(found.provider), status: typeof found.status === "number" ? found.status : 402 }),
+    found.text ? t("It says: {text}", { text: String(found.text).slice(0, 300) }) : "",
+    time ? t("Last at {time}.", { time }) : ""].filter(Boolean).join(" "));
+}
+
 // An LLM server's name as sandbox-ai llm takes it (llm.NAME): null when it is one (or empty: asked for when sent),
 // else what is wrong with it, naming the first character that cannot be there, and a name that would do (FIXED).
 const LLM_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
@@ -6406,21 +6459,27 @@ function modelsTable(server, models, actions) {
     ["parameters", N_("Params"), m => String(m.parameters ?? "")],
     ["quantization", N_("Quant"), m => String(m.quantization ?? "")],
     ["context", N_("Context"), m => (typeof m.context === "number" ? contextOf(m.context) : "")],
+    ["abilities", N_("Abilities"), m => modelAbilities(m), m => Boolean(modelAbilities(m))],
+    ["max_output", N_("Max output"), m => (typeof m.max_output === "number" ? contextOf(m.max_output) : "")],
+    ["price", N_("USD per M tokens (in / out)"), m => priceText(m), m => Boolean(priceText(m))],
     ["size", N_("Size"), m => (typeof m.size === "number" ? readableSize(m.size) : "")],
     ["support", N_("Support"), m => (supportOf(m.support) ? supportCell(m.support, m.name) : ""), m => Boolean(supportOf(m.support))],
   ].filter(([key, , , any]) => list.some(m => (any ? any(m) : has(m[key]))));
   const rows = list.map(m => {
     const cut = m.name.length > MODEL_NAME_WIDTH ? `${m.name.slice(0, MODEL_NAME_WIDTH - 1)}…` : m.name;
-    const cells = [el("td", { class: "mono", title: cut !== m.name ? m.name : null }, cut), ...columns.map(([key, , value]) => el("td", { class: key === "context" ? "mono" : null, title: key === "context" && typeof m.context === "number" ? String(m.context) : null }, value(m)))];
+    const noChat = m.chat === false, noTools = !noChat && modelNoTools(m, actions && actions.cloud);
+    const why = noChat ? t("Not a chat model: it takes no chat completions, so no agent can use it.") : noTools ? t("No tool calling: the agents work through tool calls, so this model does little in them.") : null;
+    const cells = [el("td", { class: "mono", title: why || (cut !== m.name ? m.name : null) }, cut), ...columns.map(([key, , value]) => el("td", { class: key === "context" ? "mono" : null, title: key === "context" && typeof m.context === "number" ? String(m.context) : null }, value(m)))];
     if (actions) {
       const cell = el("td", { class: "actions" });
       const ref = `${server}:${m.name}`;
       if (m.name === actions.current) cell.append(el("span", { class: "hint" }, t("the default"), " "));
+      else if (noChat) cell.append(el("span", { class: "hint" }, t("no agent can use it"), " "));
       else cell.append(rowButton(t("Use as default"), ref, actions.host, { onclick: (ev) => actions.use(m.name, ev.target, cell) }), " ");
       cell.append(el("button", { "aria-label": t("Copy {ref}", { ref }), title: ref, onclick: (ev) => actions.copy(ref, ev.target) }, t("Copy {ref}", { ref: `${server}:${cut}` })));
       cells.push(cell);
     }
-    return el("tr", { "data-model": m.name }, cells);
+    return el("tr", { "data-model": m.name, class: noChat ? "model-nochat" : noTools ? "model-notools" : null }, cells);
   });
   const filter = el("input", { type: "search", id: filterId, class: "mono", placeholder: t("Filter"), "aria-label": t("Filter the models of {server}", { server }), autocomplete: "off" });
   const count = el("span", { class: "hint" });
@@ -6557,7 +6616,8 @@ pages.llm = async (main) => {
   };
   const showModels = async (server, current) => {
     clear(output);
-    try { output.append(modelsTable(server, await api("GET", path(server, "/models")), { use: useModel(server), copy: copyRef, current, host })); }
+    const cloud = Boolean((servers.find(s => s.name === server) || {}).provider);  // (a cloud provider's listing says what a model can do)
+    try { output.append(modelsTable(server, await api("GET", path(server, "/models")), { use: useModel(server), copy: copyRef, current, host, cloud })); }
     catch (err) { output.append(errorNotice(err)); }
   };
   // every request of a row goes to the row's host (the page's, as it was when it was drawn), never the host chosen since
@@ -6570,7 +6630,7 @@ pages.llm = async (main) => {
         e.key_here === "missing" ? t("Its key is not kept on this host: keep it as the secret {name} here (Secrets), or tick this host for the key on {host}.", { name: llmKeyNames(e).join(", "), host: e.shared_from })
           : e.key_here === "locked" ? t("Its key: this host's secret store is locked.") : null].filter(Boolean).join("\n")
         : llmShared(e) ? llmShared(e).hosts.map(h => `${h.host}: ${llmShareHostText(h, llmKeyNames(e))}`).join("\n") || t("yes (no host yet)") : null;
-      const row = el("tr", {}, el("td", { class: "mono" }, e.name), el("td", {}, e.kind), el("td", { class: "mono" }, e.url), el("td", { class: "mono" }, e.model || ""),
+      const row = el("tr", {}, el("td", { class: "mono" }, e.name), el("td", {}, e.kind), el("td", { class: "llm-provider", "data-server": e.name }, providerLabel(e.provider)), el("td", { class: "mono" }, e.url), el("td", { class: "mono" }, e.model || ""),
         el("td", { class: "llm-shared", "data-server": e.name, title: shareTitle }, llmShareCell(e)), actions);
       const remove = rowButton(t("Remove"), e.name, host, { class: "danger", onclick: () => confirmIn(actions, t("Remove the LLM server {name} on {host}? Starts with {option} cannot start until it is added again.", { name: e.name, host, option: `--llm ${e.name}` }), t("Yes, remove it"), async () => {
         try { await api("DELETE", path(e.name), { confirm: true }); show("llm"); } catch (err) { failed(t("Could not remove {name} on {host}", { name: e.name, host }))(err); }
@@ -6592,7 +6652,7 @@ pages.llm = async (main) => {
         remove);
       return row;
     });
-    clear(listBox).append(table([t("Name"), t("Kind"), "URL", t("Model"), t("For all hosts"), ""], rows, t("No LLM server yet.")));
+    clear(listBox).append(table([t("Name"), t("Kind"), t("Provider"), "URL", t("Model"), t("For all hosts"), ""], rows, t("No LLM server yet.")));
     drawStatus();
   };
   // For all hosts…: the server's sharing (the flag, one key tick per host, each host's state); Save runs llm share
@@ -6678,6 +6738,13 @@ pages.llm = async (main) => {
   const name = el("input", { id: "llm-name", placeholder: "lmstudio", autocomplete: "off", spellcheck: "false", "aria-describedby": "llm-name-problem" });
   const nameProblem = el("div", { id: "llm-name-problem", class: "wide" });
   const kind = el("select", { id: "llm-kind" }, ["lmstudio", "ollama", "llamacpp", "vllm", "openai-compatible"].map(k => el("option", { value: k }, k)));
+  // a cloud provider (OpenRouter, Mistral, Melious): its preset fills the kind, URL, Anthropic API and key secret; what
+  // it says of the data and of each agent is shown below (sandbox-ai llm providers, read on this host when one is chosen)
+  const provider = el("select", { id: "llm-provider", "aria-describedby": "llm-provider-info" }, el("option", { value: "" }, t("none: another server (kind and URL below)")),
+    Object.entries(LLM_PROVIDER_NAMES).map(([id, label]) => el("option", { value: id }, label)));
+  const providerInfo = el("div", { class: "wide", id: "llm-provider-info" });
+  const providerLabelEl = el("label", { for: "llm-provider" }, t("Cloud provider"));
+  let providers = null, preset = null, providerAsked = 0;  // (what `llm providers` said; the one chosen; the newest choice)
   const url = el("input", { id: "llm-url", class: "mono", placeholder: "http://192.168.1.20:1234" });
   const model = el("input", { id: "llm-model", class: "mono", placeholder: t("optional") });
   const modelPick = el("select", { id: "llm-model-pick", class: "mono" });
@@ -6718,8 +6785,13 @@ pages.llm = async (main) => {
     const secret = keySecret.value.trim();
     if (secret && !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(secret)) { status.append(notice(t("A secret's name: letters, digits and _ (up to 64), not starting with a digit."), "error")); return null; }
     const headers = wordsOf(headerSecrets.value).map(pair => { const [header, ...rest] = pair.split("="); return { header, secret: rest.join("=") }; });
+    if (provider.value && !preset) { status.append(notice(providerInfo.textContent || t("Wait until what {provider} offers is read.", { provider: providerLabel(provider.value) }), "error")); return null; }
     const body = Object.assign({ name: name.value.trim(), kind: kind.value, url: url.value.trim(), model: model.value.trim() }, secret ? { api_key_secret: secret } : {});
-    const more = { header_secrets: headers.length ? headers : null, ca: textOf(ca), vpn: textOf(vpn), anthropic: anthropic.checked, replace: replace.checked, insecure_http: insecure.checked };
+    if (provider.value) {  // the preset says the kind, the Anthropic API and (unless changed here) the URL
+      body.provider = provider.value; delete body.kind;
+      if (!body.url || body.url === preset.url) delete body.url;
+    }
+    const more = { header_secrets: headers.length ? headers : null, ca: textOf(ca), vpn: textOf(vpn), anthropic: anthropic.checked && !provider.value, replace: replace.checked, insecure_http: insecure.checked };
     for (const [key, value] of Object.entries(more)) if (value) body[key] = value;
     const gb = String(memory.value || "").trim();
     if (gb && !(Number(gb) >= 1 && Number(gb) <= 65536)) { status.append(notice(t("The server's memory: 1 to 65536 GB, or empty."), "error")); return null; }
@@ -6730,8 +6802,50 @@ pages.llm = async (main) => {
   // what is asked first: plain http outside the local networks, a server of that name replaced
   const asksOf = (body) => [body.insecure_http ? t("Send the prompts to {url} over plain http, unencrypted, from {host}? Whoever is on the way can read them, the answers and the key.", { url: body.url, host }) : null,
     body.replace ? t("Replace the LLM server {name} on {host}? Every start that uses it sends its prompts (and its key) to {url} from then on.", { name: body.name, host, url: body.url }) : null].filter(Boolean);
+  // The provider chosen: its preset from `llm providers --json` of this host (read once, in the background); a
+  // sandbox-ai before 0.2.72 is told to update. The preset fills the kind, URL, Anthropic API and key secret; what was
+  // typed in the URL or secret is kept unless it is the previous preset's.
+  const showProvider = (found) => {
+    const before = preset;
+    preset = { id: found.id, url: String(found.url || ""), secret: String(found.api_key_secret || "") };
+    kind.value = "openai-compatible"; kind.disabled = true;
+    anthropic.checked = Boolean(found.anthropic); anthropic.disabled = true;
+    if (!url.value.trim() || (before && url.value.trim() === before.url)) url.value = preset.url;
+    if (preset.secret && (!keySecret.value.trim() || (before && keySecret.value.trim() === before.secret))) keySecret.value = preset.secret;
+    if (found.example_model) model.placeholder = found.example_model;
+    const rows = Object.entries(found.agents || {}).filter(([, row]) => row && own(PROVIDER_STATUS, row.status)).map(([agent, row]) => el("tr", { class: `llm-agent-${row.status}`, "data-agent": agent, title: row.note || null },
+      el("td", { class: "mono" }, agent), el("td", {}, t(own(PROVIDER_API, row.api) ? PROVIDER_API[row.api] : PROVIDER_API.chat)), el("td", { class: row.status === "no" ? "llm-cannot" : null }, t(PROVIDER_STATUS[row.status]))));
+    clear(providerInfo).append(el("p", { class: "hint", id: "llm-provider-data" }, String(found.data || ""), found.docs ? ` ${t("Documentation: {url}", { url: String(found.docs) })}` : ""),
+      table([t("Agent"), t("API"), t("Works")], rows, "", t("What each agent can do at this provider")));
+    providerInfo.hidden = false;
+    clear(testBox);
+  };
+  provider.addEventListener("change", async () => {
+    const id = provider.value, ticket = ++providerAsked;
+    clear(testBox); clear(status);
+    if (!id) { preset = null; kind.disabled = false; anthropic.disabled = false; clear(providerInfo); providerInfo.hidden = true; return; }
+    if (!name.value.trim()) { const taken = servers.map(s => s.name); let free = id, n = 2; while (taken.includes(free)) free = `${id}-${n++}`; name.value = free; checkName(); }
+    const known = (providers || []).find(p => p && p.id === id);
+    if (known) { showProvider(known); return; }
+    preset = null;
+    clear(providerInfo).append(el("p", { class: "hint" }, t("Reading what {provider} offers…", { provider: providerLabel(id) })));
+    providerInfo.hidden = false;
+    try { providers = await api("GET", hostPath("/llm-providers", host), undefined, { background: true }); }
+    catch (e) {
+      if (ticket !== providerAsked) return;
+      clear(providerInfo).append(e && e.code === "host-too-old" ? notice(t("The cloud providers (OpenRouter, Mistral, Melious) need sandbox-ai 0.2.72 or newer: update it on the page Hosts."), "error") : errorNotice(e, t("Could not read the providers")));
+      return;
+    }
+    if (ticket !== providerAsked) return;  // another provider was chosen meanwhile
+    const found = (Array.isArray(providers) ? providers : []).find(p => p && p.id === id);
+    if (!found) { clear(providerInfo).append(notice(t("This sandbox-ai does not know the provider {name}.", { name: providerLabel(id) }), "error")); return; }
+    showProvider(found);
+  });
+  providerInfo.hidden = true;
   const setEditing = (view) => {
     editing = view ? { name: view.name, ca: view.ca || null, memory: view.memory_gb || null } : null;
+    provider.hidden = Boolean(editing); providerLabelEl.hidden = Boolean(editing);
+    if (editing) { provider.value = ""; preset = null; kind.disabled = false; anthropic.disabled = false; clear(providerInfo); providerInfo.hidden = true; }
     heading.textContent = editing ? t("Change the server {name}", { name: editing.name }) : t("Add a server");
     save.textContent = editing ? t("Save") : t("Add");
     cancelEdit.hidden = !editing;
@@ -6851,12 +6965,13 @@ pages.llm = async (main) => {
   const cancelEdit = el("button", { onclick: () => {
     for (const input of [name, url, model, keySecret, keyValue, headerSecrets, ca, vpn]) input.value = "";
     for (const box of [anthropic, replace, insecure]) box.checked = false;
+    provider.value = ""; preset = null; kind.disabled = false; anthropic.disabled = false; clear(providerInfo); providerInfo.hidden = true;
     clear(status); clear(testBox); fillModels([]); checkName(); setEditing(null);
   } }, t("Stop editing"));
   cancelEdit.hidden = true;
   addRow.append(save, test, cancelEdit);
   main.append(heading, el("div", { class: "card" }, el("div", { class: "form" },
-    el("label", { for: "llm-name" }, t("Name")), name, nameProblem, el("label", { for: "llm-kind" }, t("Kind")), kind,
+    el("label", { for: "llm-name" }, t("Name")), name, nameProblem, providerLabelEl, provider, providerInfo, el("label", { for: "llm-kind" }, t("Kind")), kind,
     el("label", { for: "llm-url" }, "URL"), url, el("label", { for: "llm-model" }, t("Model")), model, modelPickLabel, modelPick,
     el("label", { for: "llm-key-secret" }, t("API key: secret (its name)")), keySecret,
     el("label", { for: "llm-key-value" }, t("API key (the value, optional)")), keyField,
@@ -9469,6 +9584,97 @@ function projectMarks(r) {
     el("p", {}, t("Lines marked {mark} weaken the sandbox: trust them only if you chose them.", { mark: "⚠" })));
 }
 
+// The supply-chain check of a project (sandbox-ai supply-chain check on that host): its lockfiles, manifests and CI
+// files read for risky packages - on the malicious list, installed from a URL, not pinned, with an install script,
+// without a checksum, young, with a known vulnerability - and unsafe CI steps. Offline it reads files on the host only;
+// Check online… (asked in place) also sends the packages' names and versions to their registries and to osv.dev.
+const SUPPLY_SEVERITIES = { block: N_("severity|Block"), warn: N_("severity|Warning"), note: N_("severity|Note") };
+const SUPPLY_KINDS = {
+  malicious: N_("malicious package"), "url-source": N_("installed from a URL"), unpinned: N_("not pinned"),
+  "install-script": N_("install script"), "no-integrity": N_("no checksum"), young: N_("young release"),
+  new: N_("new package"), vulnerable: N_("known vulnerability"), "ci-unpinned": N_("CI action not pinned"),
+  "ci-pipe-to-shell": N_("CI pipes a download into a shell"), "ci-pr-target-checkout": N_("CI: pull_request_target checks out the PR"),
+  "ci-write-all": N_("CI: write-all permissions"), "no-lockfile": N_("no lockfile"), "offline-copy": N_("offline copy"),
+};
+const SUPPLY_FILTERS = [["all", N_("All findings")], ["block", N_("Blocking only")], ["warn", N_("Warnings only")], ["note", N_("Notes only")]];
+const supplyWhere = (f) => (f.file ? (f.line ? `${f.file}:${f.line}` : f.file) : "");
+const supplySeverity = (f) => (SUPPLY_SEVERITIES[f.severity] ? t(SUPPLY_SEVERITIES[f.severity]) : String(f.severity || ""));
+const supplyKind = (f) => (SUPPLY_KINDS[f.kind] ? t(SUPPLY_KINDS[f.kind]) : String(f.kind || ""));
+function supplySummary(r, shown) {
+  const c = r.summary || {};
+  let line = t("{block} blocking, {warn} warnings, {note} notes in {packages} packages of {files} files",
+    { block: c.block || 0, warn: c.warn || 0, note: c.note || 0, packages: Object.values(r.packages || {}).reduce((a, b) => a + b, 0), files: (r.files || []).length });
+  line += " - " + (r.online ? t("online: registries and osv.dev asked") : t("offline: nothing left this host"));
+  if (shown !== r.findings.length) line += " - " + t("{shown} of {count} listed", { shown, count: r.findings.length });
+  if (r.truncated) line += " - " + t("the list is cut at {count} findings", { count: r.findings.length });
+  return line;
+}
+// The text of Copy as text: the project, the summary, each finding shown (the same fields as the app's).
+function supplyReport(r, findings, path, host) {
+  const blocks = [[`${t("Supply chain")}: ${t("{path} on {host}", { path, host })}`, supplySummary(r, findings.length), `${t("Checked")}: ${r.checked}`].join("\n")];
+  for (const f of findings) {
+    blocks.push([[t("Severity"), supplySeverity(f)], [t("Kind"), supplyKind(f)], [t("Ecosystem"), f.ecosystem],
+      [t("Package"), [f.package, f.version].filter(Boolean).join(" ")], [t("Where"), supplyWhere(f)], [t("Why"), f.why], [t("Fix"), f.fix], ["id", f.id]]
+      .filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`).join("\n"));
+  }
+  if ((r.notes || []).length) blocks.push([t("Notes:"), ...r.notes.map(n => `  ${n}`)].join("\n"));
+  return blocks.join("\n\n") + "\n";
+}
+function supplyChainCard(host) {
+  const folder = el("input", { id: "supply-path", class: "mono", placeholder: "/home/you/src/project", "aria-label": t("Project folder") });
+  const buttons = el("div", { class: "row" });
+  const result = el("div", { id: "supply-result", "aria-live": "polite" });
+  const show = (r, path) => {
+    const filter = el("select", { id: "supply-filter", "aria-label": t("Show findings") }, SUPPLY_FILTERS.map(([key, title]) => el("option", { value: key }, t(title))));
+    const summary = el("p", {}), body = el("div");
+    const shown = () => r.findings.filter(f => !filter.value || filter.value === "all" || f.severity === filter.value);
+    const draw = () => {
+      const rows = shown();
+      summary.textContent = supplySummary(r, rows.length);
+      clear(body).append(table([t("Severity"), t("Kind"), t("Package"), t("Where"), t("Why"), t("Fix")], rows.map(f =>
+        el("tr", {}, el("td", { class: f.severity === "block" ? "status-bad" : f.severity === "warn" ? "status-warn" : "" }, supplySeverity(f)),
+          el("td", {}, supplyKind(f)), el("td", { class: "mono" }, [f.package, f.version].filter(Boolean).join(" ")), el("td", { class: "mono" }, supplyWhere(f)),
+          el("td", {}, f.why), el("td", { class: "mono" }, f.fix))),
+      r.findings.length ? t("No finding of this severity.") : t("Nothing found: no risky package or CI step.")));
+    };
+    filter.addEventListener("change", draw);
+    const copy = el("button", { onclick: async () => {
+      const text = supplyReport(r, shown(), path, host);
+      try { await navigator.clipboard.writeText(text); toast("success", t("Copied"), t("{count} findings", { count: shown().length })); }
+      catch (e) { failed(t("Could not copy"))(e); }
+    } }, t("Copy as text"));
+    const save = el("button", { onclick: () => {
+      const link = el("a", { href: URL.createObjectURL(new Blob([supplyReport(r, shown(), path, host)], { type: "text/plain" })), download: "supply-chain.txt" });
+      document.body.append(link);
+      link.click();
+      link.remove();
+    } }, t("Export…"));
+    clear(result).append(el("div", { class: "card", id: "supply-chain" }, el("h2", {}, t("Supply chain of {path} on {host}", { path, host })), summary,
+      (r.notes || []).length ? el("p", { class: "hint" }, r.notes.join(" ")) : null,
+      el("div", { class: "row" }, el("label", { for: "supply-filter" }, t("Show:")), filter, copy, save), body));
+    draw();
+  };
+  const wanted = () => String(folder.value || "").trim();
+  const run = async (online) => {
+    const path = wanted();
+    if (!path) return;
+    const live = pageLive();
+    clear(result).append(el("p", { class: "hint" }, t("Checking {path} on {host}…", { path, host })));
+    let r;
+    try { r = await api("POST", hostPath("/supply-chain", host), online ? { path, online: true, confirm: true } : { path }); }
+    catch (e) { if (live()) clear(result).append(errorNotice(e)); return; }
+    if (live()) show(r, path);
+  };
+  const online = el("button", { onclick: () => { if (wanted()) confirmIn(buttons,
+    t("Send the names and versions of the packages of {path} to their registries (npm, PyPI, crates.io, the Go proxy) and to osv.dev, asking about young releases and known vulnerabilities? They learn what the project uses. The check runs on {host}: the requests come from there.", { path: wanted(), host }),
+    t("Yes, check online"), () => run(true), { trigger: online }); } }, t("Check online…"));
+  buttons.append(el("button", { class: "primary", onclick: () => run(false) }, t("Check")), online);
+  return { node: el("div", { class: "card" }, el("h2", {}, t("Supply chain")),
+    el("p", { class: "hint" }, t("Reads the project's lockfiles and CI files for risky packages. Offline, no file leaves the host.")),
+    el("div", { class: "form" }, el("label", { for: "supply-path" }, t("Project folder")), folder, el("span"), buttons), result),
+  check: (path) => { folder.value = path; run(false); } };
+}
+
 // Project configurations (sandbox-ai wizard trust): a .sandbox-ai.json is used only while it is exactly what was
 // trusted. Review shows it as it takes effect with its SHA-256; Trust sends that digest, so a file changed since the
 // review is not trusted.
@@ -9509,6 +9715,8 @@ pages.projects = async (main) => {
   main.append(el("div", { class: "card" }, el("div", { class: "form" }, el("label", { for: "project-path" }, t("Configuration file")), path,
     el("span"), el("div", { class: "row" }, el("button", { class: "primary", onclick: () => { if (path.value.trim()) review(path.value.trim()); } }, t("Review")),
       el("button", { onclick: () => wizard(path.value.trim()) }, t("Edit in the wizard…")), el("button", { onclick: () => wizard("") }, t("New with the wizard…"))))), reviewBox);
+  const supply = supplyChainCard(host);
+  main.append(supply.node);
   const STATES_OF = { trusted: N_("trusted as it is"), changed: N_("changed since it was trusted"), missing: N_("missing"), unreadable: N_("unreadable") };
   if (list instanceof Error) main.append(errorNotice(list));
   else main.append(el("h2", {}, t("Trusted")), table([t("Configuration file"), t("State"), ""], (Array.isArray(list) ? list : []).filter(x => x && typeof x.path === "string").map(x => {
@@ -9516,7 +9724,8 @@ pages.projects = async (main) => {
     const forget = rowButton(t("Forget…"), x.path, host, { class: "danger", onclick: () => confirmIn(actions, t("Forget the trust in {path} on {host}? Starts of that project refuse to start until it is trusted again.", { path: x.path, host }), t("Yes, forget it"), async () => {
       try { await api("POST", hostPath("/projects/forget", host), { path: x.path, confirm: true }); show("projects"); } catch (e) { failed(t("Could not forget {path} on {host}", { path: x.path, host }))(e); }
     }, { trigger: forget }) });
-    actions.append(rowButton(t("Review"), x.path, host, { onclick: () => { path.value = x.path; review(x.path); } }), forget);
+    actions.append(rowButton(t("Review"), x.path, host, { onclick: () => { path.value = x.path; review(x.path); } }),
+      rowButton(t("Supply chain"), x.path, host, { title: t("Check the lockfiles and CI files of this project (offline)"), onclick: () => supply.check(x.path.replace(/\/[^/]*$/, "") || "/") }), forget);
     return el("tr", {}, el("td", { class: "mono" }, x.path), el("td", {}, STATES_OF[x.state] ? t(STATES_OF[x.state]) : String(x.state || "")), actions);
   }), t("No trusted project configurations on this host.")));
   if (state.review && state.review.host === host) { const wanted = state.review.path; state.review = null; path.value = wanted; review(wanted); }
@@ -10875,7 +11084,7 @@ pages.activity = async (main) => {
     try { r = await api("POST", hostPath("/activity", host), body, { background: follow.checked }); }
     catch (e) { clear(box).append(/no activity|no log directory|no directory/.test(String(e && e.message)) ? notice(t("No activity recorded there yet: {error}", { error: errorText(e) }), "info") : errorNotice(e)); return; }
     const events = Array.isArray(r.events) ? r.events : [];
-    clear(box).append(table([t("Time"), t("Run"), t("Kind"), t("What")], events.slice().reverse().map(e => el("tr", {}, el("td", {}, String(e.time || "").replace("T", " ").replace("Z", "")),
+    clear(box).append(...creditsNotices(events).map(text => notice(text, "warn")), table([t("Time"), t("Run"), t("Kind"), t("What")], events.slice().reverse().map(e => el("tr", {}, el("td", {}, String(e.time || "").replace("T", " ").replace("Z", "")),
       el("td", { class: "mono" }, String(e.run || "")), el("td", {}, String(e.kind || "")), el("td", { class: "mono" }, String(e.summary || e.text || e.command || e.path || JSON.stringify(e))))), t("No activity found.")));
   };
   const tick = () => { if (state.page !== "activity" || state.host !== host || !box.isConnected) return; if (follow.checked) load().finally(() => setTimeout(tick, 5000)); else setTimeout(tick, 5000); };

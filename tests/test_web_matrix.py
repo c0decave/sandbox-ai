@@ -114,6 +114,8 @@ class Web:
         # a bundle and an import's plan (the JSON echo is neither)
         self.processes.answers[("board", "export")] = (0, json.dumps({"schema": "sandbox-ai-bundle", "version": 1}), "")
         self.processes.answers[("board", "import")] = (0, json.dumps({"problems": [], "board": "copy"}), "")
+        # the supply-chain check's answer (the JSON echo has no "findings")
+        self.processes.answers[("supply-chain", "check")] = (0, json.dumps({"version": 1, "findings": []}), "")
         # a search in a start's session files (the JSON echo has no "search")
         for pattern in ("*.jsonl", ".claude/**/s?.jsonl"):
             self.processes.answers[("session", "files", "web", "--json", f"--search={pattern}")] = (
@@ -247,6 +249,12 @@ ACTIONS = [
     ("POST", "/llm", {"name": "gpu", "kind": "vllm", "url": "http://100.100.1.5:8000", "memory_gb": 128},
      [["llm", "add", "gpu", "--kind", "vllm", "--url", "http://100.100.1.5:8000", "--memory=128"]]),
     ("GET", "/llm/gpu/models", None, [["llm", "models", "gpu", "--json"]]),
+    ("GET", "/llm-providers", None, [["llm", "providers", "--json"]]),
+    ("POST", "/llm", {"name": "or", "provider": "openrouter"}, [["llm", "add", "or", "--provider", "openrouter"]]),
+    ("POST", "/llm", {"name": "mi", "provider": "mistral", "kind": "vllm", "url": "https://api.mistral.ai/openai/v1",
+                      "model": "mistral-large-latest", "api_key_secret": "MY_MISTRAL", "anthropic": True},
+     [["llm", "add", "mi", "--provider", "mistral", "--url", "https://api.mistral.ai/openai/v1", "--model",
+       "mistral-large-latest", "--api-key-secret=MY_MISTRAL"]]),
     ("GET", "/llm-status", None, [["llm", "status", "--json"]]),
     ("GET", "/llm-recommend", None, [["llm", "recommend", "--json"]]),
     ("GET", "/llm/gpu/status", None, [["llm", "status", "gpu", "--json"]]),
@@ -459,6 +467,11 @@ ACTIONS = [
                                            "confirm": True},
      [["workspace", "review", "claude-1a2b", "--log-dir=/srv/logs/app", "--restore=/work/package.json", "--yes",
        "--json"]]),
+    # the supply-chain check of a project (sandbox-ai supply-chain check): offline, and online (confirmed)
+    ("POST", "/supply-chain", {"path": "/srv/app"},
+     [["supply-chain", "check", "/srv/app", "--json", "--fail-on", "never"]]),
+    ("POST", "/supply-chain", {"path": "/srv/app", "online": True, "confirm": True},
+     [["supply-chain", "check", "/srv/app", "--json", "--fail-on", "never", "--online"]]),
     # the MCP tool definitions pinned per project (sandbox-ai mcp tools): listed, shown, re-pinned, forgotten
     ("GET", "/mcp-tools", None, [["mcp", "tools", "--all", "--json"]]),
     ("POST", "/mcp-tools/show", {"project": "/srv/app", "server": "files"},

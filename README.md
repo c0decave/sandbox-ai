@@ -672,6 +672,7 @@ never listed, a Tab must not unlock the keyring).
 | `sandbox-ai canaries list [RUN]`, `sandbox-ai canaries resume RUN` | | the decoy files of the runs and what happened to them; continue a sandbox a canary paused ([canary files](#canary-files)) |
 | `sandbox-ai dns-lists [catalog\|enable\|disable\|sync\|status\|check\|allow\|forget\|list\|mute\|hits] …` | | DNS blocklists you only tick: load them (`sync`), look a name up, your exceptions, what a run asked for that they refused ([DNS blocklists](#dns-blocklists)) |
 | `sandbox-ai packages [status\|sync\|check\|allow\|forget\|list] …` | | the package guard: the offline copy of the known malicious packages (its age, `sync`), a local lookup, the packages you allow per project ([package guard](#package-guard)) |
+| `sandbox-ai supply-chain check [DIR] [--json] [--online] [--fail-on block\|warn\|never]` | | read a project's dependency files and report malicious versions, sources outside the registry, unpinned dependencies, install scripts and risky GitHub Actions ([supply chain check](#supply-chain-check)) |
 | `sandbox-ai secret-guard [status\|allow\|forget\|list] …` | | the secret guard: what the proxy looks for in outgoing requests, what you allow to go where per project ([secret guard](#secret-guard)) |
 | `sandbox-ai safeguards [RUN\|--all] [--follow] [--json]` | | what the safeguards refused or ended, why, and the fix ([safeguard warnings](#safeguard-warnings)) |
 | `sandbox-ai scan PATH... [--json]` | | hidden text and instructions to the model in files or folders, before an agent reads them; exit 1 with findings ([hidden text](#hidden-text-in-what-agents-read)) |
@@ -687,7 +688,7 @@ never listed, a Tab must not unlock the keyring).
 | `sandbox-ai hosts list\|add\|set\|remove\|test\|install\|update\|uninstall\|run …` | | other machines (or LXC containers) whose sandbox-ai this one manages and updates over SSH ([other hosts](#other-hosts)) |
 | `sandbox-ai web user\|vendor\|serve\|cert …`, `sandbox-ai defaults show\|set\|unset …` | | the web interface; your defaults for every start in `~/.config/sandbox-ai/defaults.json` ([web interface](#web-interface)) |
 | `sandbox-ai completion bash\|zsh\|fish\|install` | | Tab completion (see above) |
-| `sandbox-ai llm add\|set\|params\|list\|show\|remove\|models\|status\|loaded\|load\|unload\|check\|detect …` | | LLM servers, local or remote, for `--llm NAME[:MODEL[,MODEL...]]`, with sampling parameters and the loop guard per model; what a server has loaded, load and unload models; their keys stay with the connection proxy ([LLM servers](#llm-servers-local-and-remote)) |
+| `sandbox-ai llm add\|providers\|set\|params\|list\|show\|remove\|models\|status\|loaded\|load\|unload\|check\|detect …` | | LLM servers, local or remote, for `--llm NAME[:MODEL[,MODEL...]]`, with sampling parameters and the loop guard per model; what a server has loaded, load and unload models; cloud providers OpenRouter, Mistral and Melious as presets (`llm add --provider`); their keys stay with the connection proxy ([LLM servers](#llm-servers-local-and-remote)) |
 | `sandbox-ai llm traffic [RUN\|--session NAME] [--follow] [--full] [--request N] [--json\|--summary\|--markdown]` | | what an agent and its model exchanged, request by request: what is new in each, the answer, the relay's changes ([the LLM traffic log](#llm-servers-local-and-remote)) |
 | `sandbox-ai vpn add\|set\|list\|show\|remove\|check\|rotate …` | | VPN profiles for `--vpn` (WireGuard, OpenVPN, Mullvad, Tailscale, Tor); their keys stay in `sandbox-ai secrets` ([VPN](#vpn)) |
 | `sandbox-ai images [packages\|extend\|check\|recipe\|new\|remove\|history\|pull\|build-image\|list\|os\|search\|derive] [--json]` | | the agent images and variants with agent version, age, size and whether each is current with its extension; the packages in one; extensions, ready-made recipes (`media`, `gcc`, `dev`, `hyperframes`, `playwright`, `django`, `android`, `android-dev`) and variants (each agent's own; `NAME@AGENT` where several agents have one) ([extensions](#extensions-and-variants)); your own images from registries and Containerfiles ([your own images](#your-own-images-services-beside-the-agent-bases-of-variants)) |
@@ -1318,7 +1319,7 @@ it loads the model with (its Modelfile's `num_ctx`, else `OLLAMA_CONTEXT_LENGTH`
 loaded as Hermes' first request would load it, and the start says so), tells
 Hermes that, and refuses less than 64,000 with the fix (`OLLAMA_CONTEXT_LENGTH`
 on the server, or `PARAMETER num_ctx` in a Modelfile); see
-[OpenRouter](#openrouter)). `--model` and `--effort` (`none` to `max`, Hermes'
+[OpenRouter](#openrouter-mistral-and-melious)). `--model` and `--effort` (`none` to `max`, Hermes'
 `--reasoning`) work as for the others, `-D` sets `HERMES_YOLO_MODE=1`. Its kits'
 skills are in `~/.agents/skills` (read-only), its own in `~/.hermes/skills`;
 its memory `~/.hermes/memories/MEMORY.md` is kept per project. `--with` works both ways (Hermes
@@ -5263,6 +5264,8 @@ sandbox-ai llm unshare lms              # the copies (and the keys sent) removed
 sandbox-ai llm add NAME --kind ollama|lmstudio|llamacpp|vllm|openai-compatible --url URL \
     [--api-key-secret SECRET] [--header-secret HEADER=SECRET] [--ca FILE] [--vpn PROFILE] \
     [--model MODEL] [--anthropic] [--insecure-http] [--replace [--no-ca]]
+sandbox-ai llm add NAME --provider openrouter|mistral|melious [--api-key-secret SECRET] [--model MODEL]  # a cloud preset
+sandbox-ai llm providers [--json]       # the presets: APIs, key secret, what each agent can do, your data
 sandbox-ai llm list [--json]
 sandbox-ai llm show NAME [--json]
 sandbox-ai llm remove NAME              # the secrets stay in sandbox-ai secrets
@@ -5714,28 +5717,70 @@ Sessions table when it is selected; the web: LLM status in its row).
 | vLLM | `/v1/models` (served = loaded), `max_model_len` | not reported | `/metrics` (`kv_cache_usage_perc`) | `/metrics`: running, waiting | not reported |
 | other | not reported | not reported | not reported | not reported | not reported |
 
-### OpenRouter
+### OpenRouter, Mistral and Melious
 
-OpenRouter is one OpenAI-compatible service with many providers' models behind
-one key: register it like any server (MODEL as OpenRouter names it, e.g.
-`anthropic/claude-sonnet-4.5`).
+Three cloud providers have presets: `sandbox-ai llm providers` lists them (`--json`
+for programs) with their APIs, the key's secret name, what each agent can do with
+them and what to know of your data there; `llm add NAME --provider openrouter|mistral|melious`
+fills an ordinary OpenAI-compatible endpoint from the preset (the kind, the URL, the
+Anthropic-compatible API where the provider has one, the key's secret
+`OPENROUTER_API_KEY`, `MISTRAL_API_KEY` or `MELIOUS_API_KEY`; `--api-key-secret`,
+`--model` and `--url` are yours). Adding one the old way
+(`llm add NAME -k openai-compatible -u URL -s SECRET`) keeps working, and the
+provider is known by its host either way. Detail, sources and what is still to be
+confirmed with a real key: [docs/design/cloud-llm-providers.md](docs/design/cloud-llm-providers.md).
 
 ```bash
-sandbox-ai secrets set SECRET      # your OpenRouter key, read from the terminal
-sandbox-ai llm add openrouter -k openai-compatible -u https://openrouter.ai/api/v1 -s SECRET -m MODEL
-sandbox-ai codex --llm openrouter --no-provider-defaults      # also opencode, opencode2, hermes, dsh, qwen, goose, openhands, nanobot, letta, pi
-sandbox-ai llm add openrouter -k openai-compatible -u https://openrouter.ai/api/v1 -s SECRET -m MODEL -a --replace
-sandbox-ai claude --llm openrouter --no-provider-defaults     # Claude Code: added with -a
+sandbox-ai secrets set OPENROUTER_API_KEY    # read from the terminal; never in the sandbox
+sandbox-ai llm add openrouter --provider openrouter --model anthropic/claude-sonnet-4.5
+sandbox-ai llm models openrouter             # context, tools, vision, USD per million tokens
+sandbox-ai llm check openrouter --agent opencode --model anthropic/claude-sonnet-4.5
+sandbox-ai opencode --llm openrouter --no-provider-defaults     # also codex, hermes, dsh, qwen, goose, openhands, nanobot, letta, pi
+sandbox-ai claude --llm openrouter --no-provider-defaults       # Claude Code: OpenRouter's Anthropic-compatible API
+
+sandbox-ai secrets set MISTRAL_API_KEY
+sandbox-ai llm add mistral --provider mistral --model mistral-large-latest
+sandbox-ai goose --llm mistral --no-provider-defaults            # not Claude Code: Mistral has no Messages API
+
+sandbox-ai secrets set MELIOUS_API_KEY
+sandbox-ai llm add melious --provider melious --model gpt-oss-120b
+sandbox-ai claude --llm melious --no-provider-defaults           # Melious has both APIs on one key
 ```
 
-Codex, OpenCode, OpenCode 2, Qwen Code, DSH, Goose, OpenHands, nanobot, Letta Code and Pi get `https://openrouter.ai/api/v1`, Hermes its own
-`openrouter` provider at that URL (with a placeholder shaped like an OpenRouter
-key: Hermes checks the prefix), Claude Code - added with `-a`, OpenRouter's
-Anthropic-compatible API - `ANTHROPIC_BASE_URL` `https://openrouter.ai/api`;
-the dry run (`-n`) shows it as `agent_url`. Only `openrouter.ai` is opened, only
-below `/api`, and the key stays with the connection proxy. OpenRouter loads no
-models for you: `llm show` leaves out the line about other models kept loaded
-for such a service (an OpenAI-compatible server at a public host).
+| Provider | OpenAI agents (Chat Completions; Codex: Responses) | Claude Code (Anthropic Messages) | Key | Credits used up |
+|---|---|---|---|---|
+| OpenRouter | `https://openrouter.ai/api/v1` (Codex: its Responses beta) | `https://openrouter.ai/api`, documented for Anthropic's `anthropic/...` models; a start with another model says so | `OPENROUTER_API_KEY` (`sk-or-...`) | HTTP 402 |
+| Mistral | `https://api.mistral.ai/v1` (native; Codex: no Responses API known) | none: refused with the reason and the way out | `MISTRAL_API_KEY` | - |
+| Melious | `https://api.melious.ai/v1` (Codex: not documented) | `https://api.melious.ai` | `MELIOUS_API_KEY` (`sk-mel-...`) | HTTP 429 `billing_error` |
+
+Codex, OpenCode, OpenCode 2, Qwen Code, DSH, Goose, OpenHands, nanobot, Letta Code and Pi get the OpenAI URL, Hermes
+its own `openrouter` provider at OpenRouter (with a placeholder shaped like an OpenRouter
+key: Hermes checks the prefix) and a `custom` one elsewhere; the dry run (`-n`) shows
+the URL as `agent_url`. Only the provider's host is opened, only below its path
+(`/api` at OpenRouter), and the key stays with the connection proxy, which puts it
+on the wire for that host only. sandbox-ai sends no `HTTP-Referer`, `X-Title` or
+any other header that says who you are. Providers load no models for you: `llm show` leaves
+out the line about other models kept loaded.
+
+`llm models NAME` shows what each API reports: the context window, tool calling, vision, the longest
+answer and, at OpenRouter, the USD per million tokens (`--json`: `capabilities`, `context`,
+`max_output`, `price_in`, `price_out`; a model that takes no chat completions, like Mistral's embedding
+models, is marked `chat: false` and never offered to an agent). `llm check NAME --agent AGENT --model
+MODEL` says whether that agent can use that model there: tool calling (the coding agents work through tool calls), the API
+the agent speaks, the provider's note for it and, at OpenRouter, how much of the key's limit is left.
+At a start the agents are told each model's context window from that listing, and no request asks for more
+tokens than the listing says one answer may have. `--llm-models all` (the default) offers the models with tool
+calling first and never an image generator; the proxy gives Mistral its own field names (`random_seed`,
+`max_tokens`).
+
+Money: a request's cost as OpenRouter (`usage.cost`, asked for under a budget) or Melious (`billing_cost`)
+report it is what `sandbox-ai spend` and the budgets count. When the credits are used up (OpenRouter
+HTTP 402, Melious HTTP 429 with the error type `billing_error`) the agent is told
+*"the credits at OpenRouter are used up ... add credits or raise the key's limit"* in the API's own error
+(HTTP 402, which agents do not retry; a plain rate limit passes as it is). Your data: OpenRouter routes each request to one of many model
+providers (depends on that provider and your OpenRouter privacy settings), Mistral is a French company (its terms say where requests are processed), Melious says it runs
+open-weight models on EU infrastructure (its own statement). Mistral's OpenAI-compatible endpoint (public preview) instead of its
+native API: `llm add mistral --provider mistral --url https://api.mistral.ai/openai/v1`.
 
 ### OpenCode with a server in your LAN, without registering it
 
@@ -9668,10 +9713,12 @@ same rules as a push to that host - built-in, derived and your own, with your
 
 JSON (`\uXXXX` escapes undone), GraphQL variables and literals, forms,
 multipart parts, gzip and deflate bodies, chunked bodies and base64 file
-contents are read. A body that cannot be read (over 1 MiB, 32 MiB for a
+contents are read. A text body that cannot be read (over 1 MiB, 32 MiB for a
 package or a release asset, an encoding such as `br`) is refused on a
-publishing endpoint with the reason, and recorded on any other write; so is a
-binary body (an image, an archive: the connection log says "not text").
+publishing endpoint with the reason, and recorded on any other write. A binary
+body (an AppImage, a disk image, an archive, an image) passes at any size - a
+release asset also with the form type `curl --data-binary` gives it - and the
+connection log says "not text".
 Nothing is changed on the wire: a finding is refused or asked, never redacted.
 The cost: a small write (a few hundred bytes) takes about 0.5 ms more.
 
@@ -9700,6 +9747,9 @@ rule set, never another host; kept as `privacy:RULE@HOST` in
 remembered`, the app's and the web's Remembered, taken back with `sandbox-ai
 approvals forget PROJECT privacy:RULE@HOST` or Forget). The security mode high
 approves at most for the run, paranoid once.
+To stop being asked about the pushes and writes to one host at all - in one project - use
+[`--decide pushes@HOST=allow`](#package-guard) (`sandbox-ai approvals kinds RUN pushes@github.com=allow --keep`); blocking
+findings are refused whatever it says.
 
 **Which writes ask.** `--privacy-writes every` (the default) asks about a
 warning in every write the check covers; `--privacy-writes publish` only on the
@@ -9961,7 +10011,28 @@ sandbox-ai claude --decide young-packages=allow --decide pushes=deny      # repe
 sandbox-ai defaults set decide '{"young-packages": "allow"}'              # the base of every start
 sandbox-ai approvals allow ID --all-of-kind                               # this answer for every question of its kind
 sandbox-ai approvals kinds RUN [young-packages=ask ...]                   # a running sandbox's decisions: look, change
+sandbox-ai claude --decide pushes@github.com=allow                        # pushes to github.com never asked (below)
+sandbox-ai approvals kinds RUN pushes@github.com=allow --keep             # the same, now, and kept in the project file
+sandbox-ai approvals allow ID --all-of-kind --host --keep                 # what the push question's third answer does
 ```
+
+**Pushes to one host, never asked.** `--decide pushes@HOST=allow|deny|ask` limits the `pushes` decision to one host: a
+push whose repository is on HOST, or on a name below it, and a publishing write to it (`pushes@github.com` covers
+`api.github.com` and `uploads.github.com`, not `evilgithub.com`). HOST is a DNS name in lower case, without a scheme, a
+port or a path (an IPv4 address covers only itself). It wins over the plain `pushes` for its host - the longest name
+that covers the host wins - so `--decide pushes=ask --decide pushes@github.com=allow` asks about every push but those
+to GitHub, and `pushes=allow` with `pushes@gitlab.com=ask` asks about GitLab only. The privacy check's blocking
+findings, the secret guard, the Git logins, the network allow-list and the taint rules are not touched: only the
+question about warnings goes. The option is taken wherever `--decide` is: the command line, the project file, a preset,
+your defaults' `decide` (`{"pushes@github.com": "allow"}`: every project) and, during a run, `sandbox-ai approvals kinds
+RUN pushes@github.com=allow`, which also answers the open questions to that host. To make it **for this sandbox, for
+good**, add `--keep`: the decision is also written into the run's project file as `--decide pushes@github.com=allow`
+(trusted as written, said in one line; refused first, with nothing changed, where the administrator's policy approves
+less than always or the file is not what you trusted); every later start of the project then never asks about those
+pushes. A push question (and a publishing write's) offers it as one more answer, **Allow pushes to HOST without asking
+(this project)**, beside Allow all of this kind in this run: `sandbox-ai approvals allow ID --all-of-kind --host
+--keep` (the app's All of this kind menu, the right click and the notification; the web interface's question). Take it
+back for the run with `approvals kinds RUN pushes@HOST=ask`, for good by taking the option out of `.sandbox-ai.json`.
 
 In a project file or a preset the option is one of its `options` (`"--decide", "young-packages=allow"`; an `allow`
 is a weakening, which the trust question marks). The app has a drop-down per kind (Ask / Allow / Deny) in the Start
@@ -10002,6 +10073,54 @@ current as its last sync; the age check covers part of the gap for new malware. 
 the start's: `sandbox-ai rules reload`, `sandbox-ai packages allow` and a sync during a run hold from the next start
 on (a question's "for this run" answer holds at once). The age and name checks go by what a package manager asks the
 registry: a program that fetches a package file without asking for its metadata is judged by the malicious list alone.
+
+### Supply chain check
+
+The [package guard](#package-guard) holds what an agent downloads. `sandbox-ai supply-chain check` looks at what a
+project already depends on: it reads the dependency files of a folder and reports what looks wrong - a known malicious
+version in a lockfile, a dependency that does not come from the registry, requirements nothing pins, and the GitHub
+Actions workflows that run unreviewed code. It only reads the files, never runs them, and it runs on the host.
+
+```bash
+sandbox-ai supply-chain check                        # this folder, offline
+sandbox-ai supply-chain check ~/src/app --json       # one JSON document
+sandbox-ai supply-chain check . --fail-on warn       # for CI: exit 1 for a warning too
+sandbox-ai supply-chain check . --online             # also ask osv.dev and the registries (says what it sends first)
+```
+
+What it reads (not entering `node_modules`, `.git`, virtual environments or symbolic links): npm (`package-lock.json`
+v1 to v3, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock` v1 and Berry, `package.json`), PyPI (`requirements*.txt`
+with the `-r` files inside the folder, `poetry.lock`, `uv.lock`, `Pipfile.lock`, `pyproject.toml`; the TOML ones need
+Python 3.11 or later and are skipped, with a note, before that), `Cargo.lock`, `go.mod` and `go.sum`, and
+`.github/workflows`. Every finding has an id, a severity, a kind, the package and version, the file and line, why it
+matters and the fix:
+
+| Severity | Kinds |
+|---|---|
+| `block` | `malicious`: the version is on OSV's list of known malicious packages (the package guard's offline copy; with `--online` also an advisory `MAL-...` OSV has since added, or a `CRITICAL` vulnerability, `vulnerable`); `ci-pr-target-checkout`: a `pull_request_target` workflow that checks out the pull request's own code |
+| `warn` | `url-source`: a dependency from a git URL, a tarball URL or a path outside the folder; `unpinned`: a requirement without `==`, or a manifest dependency no lockfile pins; `ci-unpinned`: an action not pinned to a full commit SHA (local `./` actions and image digests are fine); `ci-pipe-to-shell`: `curl ... \| sh`; with `--online`: `young` (released less than the package guard's minimum age ago, 14 days unless `package_min_age_days` says otherwise), `new` (the registry does not know the name), `vulnerable` |
+| `note` | `install-script`: npm packages that run a script on install; `no-integrity`: lockfile entries without a checksum; `no-lockfile`: a manifest with dependencies and no lockfile; `offline-copy`: the copy of the known malicious packages is missing or old (`sandbox-ai packages sync`); `ci-write-all`: `permissions: write-all` |
+
+It is offline unless you say `--online`: the malicious packages are looked up in the package guard's copy on this
+machine. With `--online` the names and versions of the registry packages go to osv.dev (known vulnerabilities) and to
+their registries (npm, PyPI, crates.io, the Go module proxy: release dates); the command says so before it sends
+anything, and a package from a private registry or index, a git URL or a path is never sent: the lockfiles' own sources count,
+and so do an `--index-url` or `--find-links` of a requirements file (for every PyPI package of the project), a registry in
+.npmrc or .yarnrc.yml, a `[[tool.poetry.source]]` or `[tool.uv]` index and the names of `[tool.uv.sources]`; a registry
+only the environment or your global pip or npm configuration names is not seen, and neither is a private Go module on a
+public host (GOPRIVATE). A name or version no registry uses is not sent either. A failed request is a note, not an error.
+Everything is bounded: file sizes (and all files together), file and package counts, folder entries, the notes, the
+findings listed, the requests made and the time an answer may take. The project is untrusted input: links are never
+followed, `-r` files outside the folder are not read, a file that cannot be read (or a reader that fails on it) is a note,
+and what files say is cleaned of control characters and of the credentials in URLs before it is printed or put in `--json`.
+
+The text output groups the findings by severity and ends with one summary line. `--json` prints
+`{"version": 1, "directory", "checked", "online", "files", "packages": {"npm": N, ...}, "findings": [{"id", "severity",
+"kind", "ecosystem", "package", "version", "file", "line", "why", "fix"}], "summary": {"block", "warn", "note"},
+"notes": [...]}`. The exit status is 1 when a finding at or above `--fail-on` (`block`, the default, `warn` or `never`)
+exists, 0 otherwise and 2 for a usage error or a folder that cannot be read. The built-in kit `supply-chain` (off unless
+you name it: `--kit supply-chain`) gives an agent the method to audit the same things inside the sandbox; the agent
+cannot run this command - you do, on the host.
 
 ### DNS blocklists
 
@@ -12599,7 +12718,7 @@ See [Kits, project memory and plugins](#kits-project-memory-and-plugins).
 | `-nz`, `--no-dns-lists` | Without DNS blocklists in this run, whatever you ticked |
 | `-ap`, `--allow-package ECOSYSTEM:NAME[@VERSION]` | The [package guard](#package-guard) passes this package in this run without asking about its age or a new name; never a known malicious version; repeatable |
 | `-ng`, `--no-package-guard` | Without the [package guard](#package-guard); refused in the modes `high` and `paranoid` |
-| `-dk`, `--decide CATEGORY=VALUE` | One decision for every question of a kind in this run ([package guard](#package-guard)): CATEGORY `young-packages`, `new-packages` or `pushes`, VALUE `ask` (the default), `allow` or `deny`; each one recorded; never a known malicious package; repeatable |
+| `-dk`, `--decide CATEGORY=VALUE` | One decision for every question of a kind in this run ([package guard](#package-guard)): CATEGORY `young-packages`, `new-packages` or `pushes` (`pushes@HOST`, such as `pushes@github.com`: only the pushes and publishing writes to that host and the names below it, winning over `pushes` for them), VALUE `ask` (the default), `allow` or `deny`; each one recorded; never a known malicious package; repeatable |
 | `-sd`, `--allow-send WHAT@HOST` | The [secret guard](#secret-guard) lets this kind of value (a token shape such as `github-token`, a value the run was given such as `env:NAME`, or `*`) go to this host (a name, `*.DOMAIN`, or `*`) in this run; repeatable; `high` and `paranoid` refuse a `*` |
 | `-tm`, `--telemetry LEVEL` | [Telemetry of the agents](#telemetry-of-the-agents): always off - `off` (default), `strict` (also no other call that is not the model's: plugin downloads, model lists, language servers; the default of `paranoid`); the former `on` is ignored with a note |
 
@@ -12749,6 +12868,7 @@ See [Project configuration](#project-configuration-and-wizard) and
 | `sandbox-ai canaries list [RUN] [--tokens] [--json]`, `canaries log [RUN] [--json]`, `canaries resume RUN` | The [canary files](#canary-files) of the runs and what happened to them; every event with its process, tool call and model requests; continue a sandbox a canary paused |
 | `sandbox-ai dns-lists catalog [--json]`, `dns-lists enable ID... \| --recommended`, `dns-lists disable ID... \| --all`, `dns-lists sync [ID...] [--json]`, `dns-lists status [--json]`, `dns-lists check DOMAIN... [--in-list ID] [--json]`, `dns-lists allow\|forget DOMAIN... [--project DIR \| --everywhere]`, `dns-lists list [--project DIR \| --all] [--json]`, `dns-lists mute\|unmute ID...`, `dns-lists hits [RUN] [--json]` | The [DNS blocklists](#dns-blocklists): the catalog with what you ticked, loading the ticked lists on this machine, a lookup here, your exceptions, muting a list's announcements, the names a run asked for that a list refused |
 | `sandbox-ai packages [status] [--json]`, `packages sync [--source URL\|--from DIR] [--sha256 HEX] [--osv] [--json]`, `packages check SPEC... [--json]`, `packages allow\|forget SPEC... [--project DIR]`, `packages list [--project DIR\|--all] [--json]`, `packages build --from DIR --out DIR [--sign KEY]` | The [package guard](#package-guard)'s offline copy of the known malicious packages (its age, the signed sync, built here from OSV's dumps with `--osv`), a lookup on this machine, the project's allow-list; `build`: maintainers make the copy to publish |
+| `sandbox-ai supply-chain check [DIR] [--json] [--online] [--fail-on block\|warn\|never]` | Reads the dependency files of DIR (default: this folder; never runs them): npm, PyPI, `Cargo.lock`, Go and GitHub Actions workflows; findings by severity (`block`, `warn`, `note`) with file, line, reason and fix; offline unless `--online` (then package names and versions go to osv.dev and the registries, said first); exit status 1 for a finding at or above `--fail-on` (default `block`), 2 for a usage error ([supply chain check](#supply-chain-check)) |
 | `sandbox-ai secret-guard [status] [--project DIR] [--json]`, `secret-guard allow\|forget SPEC... [--project DIR]`, `secret-guard list [--project DIR\|--all] [--json]` | The [secret guard](#secret-guard): what the proxy looks for in outgoing requests (the values a start hands out, the token shapes), and the project's allow-list (`WHAT@HOST`) |
 | `sandbox-ai safeguards [RUN\|--all] [--follow] [--json] [--kind K]`, `safeguards kinds` | What the [safeguards](#safeguard-warnings) refused or ended, why, and the command that would allow it |
 | `sandbox-ai scan PATH... [--json]` | The [hidden-text checker](#hidden-text-in-what-agents-read) on files or folders: exit 0 without findings, 1 with findings, 2 for a path it cannot read |
@@ -12820,7 +12940,7 @@ See [Project configuration](#project-configuration-and-wizard) and
 | `sandbox-ai kits restart-agent START [--json]` | Start the agent of a running sandbox again inside it (its conversation continues; the sandbox, network and MCP servers stay) |
 | `sandbox-ai plugins attach START NAME@MARKETPLACE [--keep] [--restart] [--json]`, `plugins detach START NAME@MARKETPLACE [--restart] [--json]` | A plugin of the plugin store for a running sandbox: installed if needed, reviewed, enabled now (Claude Code); kept for the next start (Codex, OpenCode 2) |
 | `sandbox-ai wizard trust FILE [--yes\|--show [--json]\|--digest SHA256]`, `wizard trust --list [--json]`, `sandbox-ai wizard forget FILE` | Trust a project configuration (review it first; `--digest`: only the content reviewed), list the trusted ones, or remove one from the list |
-| `sandbox-ai llm add NAME --kind KIND --url URL [...] [--replace [--no-ca]]`, `list`, `show NAME`, `remove NAME`, `models NAME`, `check NAME [--agent AGENT]`, `status [NAME] [--watch SECONDS]`, `detect [--address IP]... [--json]` | LLM servers, local or remote, for `--llm`; `detect` looks for servers on this host's loopback and at the addresses named (read-only model lists) (see [LLM servers](#llm-servers-local-and-remote)) |
+| `sandbox-ai llm add NAME --kind KIND --url URL [...] [--replace [--no-ca]]` (or `--provider openrouter\|mistral\|melious`), `providers [--json]`, `list`, `show NAME`, `remove NAME`, `models NAME`, `check NAME [--agent AGENT]`, `status [NAME] [--watch SECONDS]`, `detect [--address IP]... [--json]` | LLM servers, local or remote, for `--llm`; `detect` looks for servers on this host's loopback and at the addresses named (read-only model lists) (see [LLM servers](#llm-servers-local-and-remote)) |
 | `sandbox-ai llm set NAME [--model MODEL] [--param KEY=VALUE]... [--force-param KEY=VALUE]... [--unset KEY]... [--reset] [--loop-guard on\|off\|LAYER=VALUE]... [--evict never\|allow] [--memory GB]`, `llm params [NAME] [--kind KIND] [--json]` | A model's sampling parameters and the loop guard, set by the connection proxy in that server's requests; the parameters each kind of server takes; the server's memory for what fits it |
 | `sandbox-ai llm recommend [--use-case NAME] [--server NAME] [--agent AGENT] [--host HOST] [--json]` | The best measured model and harness per use case of the local-model research, from the models your servers have now (loaded, what fits), else the nearest, with why, evidence and settings ([LLM servers](#llm-servers-local-and-remote)) |
 | `sandbox-ai llm loaded NAME [--json]`, `llm load NAME MODEL [--context TOKENS] [--ttl SECONDS] [--force]`, `llm unload NAME MODEL\|INSTANCE [--force]` | What the server has loaded now (and which running sandboxes use it); load a model explicitly so that it stays; unload it (refused while a running sandbox uses it, unless `--force`) |

@@ -343,7 +343,7 @@ def test_the_plus_menu_and_a_tabs_context_menu(window, env, monkeypatch, wait):
     actions["show"][1]()
     assert window.current_page() == "sandboxes" and window.sandboxes.current().key == "session:work"
     project_actions = [key for key, *_ in window.tab_actions(window.tabs.find(f"project:{one}"))]
-    assert project_actions == ["close", "close-others"]
+    assert project_actions == ["supply-chain", "close", "close-others"]
     dict((k, f) for k, _, _, f in window.tab_actions(index))["close-others"]()
     assert keys(window) == ["session:work"]
 

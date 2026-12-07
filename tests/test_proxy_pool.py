@@ -220,6 +220,22 @@ def test_an_idle_connection_expires(tmp_path, pki, monkeypatch):
     assert upstream.accepted == 2
 
 
+def test_an_idle_connection_is_closed_when_it_expires_not_only_when_another_connection_comes(tmp_path, pki, monkeypatch):
+    """Review 5: expiry was looked at only when a connection was kept or taken: an idle one outlived its 30 s (a socket
+    of the proxy and of the real server held open, for as long as the agent made no connection to any server)."""
+    upstream = counting(pki)
+    proxy = Proxy(tmp_path, pki, upstream.server_address[1])
+    conversation(proxy.port, pki["ca"], ["/a", "/b"])
+    settled(proxy, 2)
+    kept = [server for entries in proxy.server.pool.values() for server, _ in entries]
+    assert len(kept) == 1
+    monkeypatch.setattr(rt, "PROXY_POOL_IDLE", -1.0)
+    deadline = time.monotonic() + 3 * rt.CUT_POLL + 2
+    while proxy.server.pool and time.monotonic() < deadline:  # (the proxy's own watch looks every CUT_POLL)
+        time.sleep(0.05)
+    assert not proxy.server.pool and kept[0].fileno() == -1
+
+
 def test_the_kept_connection_is_closed_when_the_proxy_is(tmp_path, pki):
     upstream = counting(pki)
     proxy = Proxy(tmp_path, pki, upstream.server_address[1])

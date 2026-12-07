@@ -42,7 +42,7 @@ def test_an_ended_attach_of_a_running_session_offers_attach_again_before_restart
     view = open_tab(page, broken_attach(tmp_path), "web")
     assert wait(lambda: not view.running, 10)
     shown = texts(page, 0)
-    assert shown[:3] == [("Rename…", True), ("Attach again", True), ("Restart", True)], shown
+    assert shown[:4] == [("web", True), ("Rename…", True), ("Attach again", True), ("Restart", True)], shown
     again = dict((text, f) for text, _, _, f in filter(None, page.tab_actions(0)))["Attach again"]
     again()
     assert page.tabs.count() == 1 and page.tabs.widget(0) is not view

@@ -100,7 +100,9 @@ model provider and its `--llm` server (the agent's conversation; the secret guar
 networks and your own Git servers (`--git-token-*`, `--git-credentials`: "treated as a push to them is";
 `--privacy-check always` checks them too), reads, and a push (the push check's). The limits of the publish check hold:
 a body over 1 MiB (32 MiB for a package or release asset) or one that does not read is refused on a publishing
-endpoint and recorded on any other write; a binary body (no text: an image, an archive) passes with a line in the
+endpoint and recorded on any other write; a binary body (no text: an image, an archive, an AppImage; at any size since
+0.2.61, on a release asset's upload (.../assets) also labelled as a form since 0.2.70; a Content-Type or Content-Encoding
+named twice never passes as binary) passes with a line in the
 connection log (`"privacy": {"unchecked": "its body is not text (N bytes)", "binary": true}`), not a safeguard (a
 picture upload is no oracle and would only be noise). Measured (tests/test_privacy_writes.py, this machine): a write
 of a few hundred bytes takes 6.0 ms unchecked and 6.5 ms checked through the real proxy and text checker (+0.5 ms;

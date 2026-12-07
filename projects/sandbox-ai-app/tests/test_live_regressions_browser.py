@@ -361,7 +361,7 @@ def test_the_browser_tab_sits_beside_its_terminal_and_moves_to_a_window_and_back
     menu = [entry[0] if entry else None for entry in terminals.tab_actions(1)]
     assert menu == ["Open in its own window", "Reconnect", "Other browser…", "Stop its browser", "Focus in Sessions", None,
                     "Close tab", "Close other tabs"]
-    assert terminals.tab_actions(0)[0][0] == "Rename…", "a terminal tab keeps its own menu"
+    assert [e[0] for e in terminals.tab_actions(0) if isinstance(e, tuple)][1] == "Rename…", "a terminal tab keeps its own menu"
     actions = {entry[0]: entry for entry in terminals.tab_actions(1) if entry}
     actions["Open in its own window"][3]()
     assert [tabs.tabText(i) for i in range(tabs.count())] == [session.name, other.name]

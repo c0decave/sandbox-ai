@@ -9978,6 +9978,41 @@ def test_remembered_pins(scenario):
         assert pins == {"api.github.com": ["140.82.121.4"]} and "does not resolve now" in notes[0]
 
 
+def test_held_back_approvals(scenario, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    work = tmp_path / "work"
+    work.mkdir()
+    approvals = s.load_approvals_module()
+    a = s.parse_args(["codex", "--workspace", str(work)])
+    a.max_approval_scope, a.mode = "run", "high"
+    if scenario == "happy":  # approved always, a mode that approves for the run at most: said, never silently
+        approvals.remember(str(work), host="kept.example")
+        notes = s.held_back_approvals(a)
+        assert len(notes) == 1 and "kept.example" in notes[0] and "security mode high" in notes[0]
+    elif scenario == "sad":  # the administrator's policy is named as the reason
+        approvals.remember(str(work), tcp="192.0.2.7:443")
+        a.policy_approval_scope = a.max_approval_scope = "once"
+        notes = s.held_back_approvals(a)
+        assert "administrator's policy approves at most once" in notes[0] and "192.0.2.7:443" in notes[0]
+    else:  # nothing approved always: nothing to say; what is blocked always is still applied
+        approvals.remember(str(work), host="blocked.example", blocked=True)
+        assert s.held_back_approvals(a) == []
+        assert "blocked.example" in a.blocked_approvals["hosts"]
+
+
+def test_through_vpn(scenario):
+    if scenario == "happy":  # what the tunnel answered is the answer
+        assert s.through_vpn({"a.example": ["140.82.121.4"]}, {})(["a.example"]) == {"a.example": ["140.82.121.4"]}
+    elif scenario == "sad":  # a name the tunnel did not resolve is an Unresolved answer, the others with it
+        lookup = s.through_vpn({"a.example": ["140.82.121.4"]}, {"b.example": {"error": "no_name", "text": "gone"}})
+        with pytest.raises(s.Unresolved) as caught:
+            lookup(["a.example", "b.example"])
+        assert caught.value.found == {"a.example": ["140.82.121.4"]} and "b.example" in caught.value.failed
+    else:  # a name the tunnel was never asked about is no answer either
+        with pytest.raises(s.Unresolved):
+            s.through_vpn({}, {})(["c.example"])
+
+
 def test_apply_remembered_pins(scenario, capsys):
     a = s.parse_args(["codex", "--allow-host", "kept.example", "--allow-host", "dropped.example"])
     a.policy = {}
@@ -11814,6 +11849,16 @@ def test_origin_host(scenario):
         assert rt.origin_host("10.0.0.5:8080") == "10.0.0.5"
     else:
         assert rt.origin_host("[::1]:8443") == "::1" and rt.origin_host("2001:db8::1") == "2001:db8::1"
+
+
+def test_host_claimed(scenario):
+    """The Host header names another site than the verified origin (verified_authority's claim)."""
+    if scenario == "happy":
+        assert rt.host_claimed([["Host", "evil.example"]], "github.com") is True
+    elif scenario == "sad":
+        assert rt.host_claimed([["Host", "GitHub.com.:443"]], "github.com") is False
+    else:
+        assert rt.host_claimed([], "github.com") is False and rt.host_claimed([["Host", "[bad"]], "github.com") is True
 
 
 def test_redact_log_line(scenario):
@@ -20544,6 +20589,76 @@ def test_spend_billing(scenario):
         assert rt.spend_billing("x", "/v1/chat/completions", head, {"kind": "ollama", "scheme": "https"}) == "local"
 
 
+def test_llm_credit_rule(scenario):
+    if scenario == "happy":  # OpenRouter's 402, Melious' 429: a provider whose answers can say the credits are gone
+        assert rt.llm_credit_rule({"host": "openrouter.ai"}, 402)[0] == "openrouter"
+        assert rt.llm_credit_rule({"host": "api.melious.ai"}, 429)[1]["type"] == "billing_error"
+    elif scenario == "sad":  # another status of that provider, or a provider without such a rule
+        assert rt.llm_credit_rule({"host": "openrouter.ai"}, 429) is None
+        assert rt.llm_credit_rule({"host": "api.mistral.ai"}, 402) is None
+    else:  # no endpoint, or one that is no dict
+        assert rt.llm_credit_rule(None, 402) is None and rt.llm_credit_rule("openrouter.ai", 402) is None
+
+
+def test_llm_credits_reply(scenario):
+    openrouter, melious = rt.LLM_CREDITS["openrouter"], rt.LLM_CREDITS["melious"]
+    if scenario == "happy":  # a 402 the agents do not retry, the provider named, its own words after
+        answer, text = rt.llm_credits_reply("openrouter", openrouter, b'{"error":{"message":"Insufficient credits"}}',
+                                            "chat")
+        assert answer.startswith(b"HTTP/1.1 402 ") and "OpenRouter" in text and text.endswith("Insufficient credits")
+        assert b'"credits_used_up"' in answer
+    elif scenario == "sad":  # Melious' 429 of another type is a real rate limit: passed on, not rewritten
+        assert rt.llm_credits_reply("melious", melious, b'{"error":{"type":"rate_limit_error"}}', "chat") is None
+    else:  # the Messages API's own error shape; control characters of the provider's words never pass
+        answer, text = rt.llm_credits_reply("melious", melious,
+                                            b'{"error":{"type":"billing_error","message":"no\u001b[31m credits"}}',
+                                            "messages")
+        assert b'"type": "error"' in answer and "\x1b" not in text and "\u001b" not in text and "\x1b" not in repr(text)
+
+
+def test_llm_provider_fields(scenario):
+    mistral = {"provider": "mistral"}
+    if scenario == "happy":  # Mistral's own names
+        document = {"seed": 7, "max_completion_tokens": 100, "messages": []}
+        assert rt.llm_provider_fields(document, mistral, "chat") == {"seed": "random_seed",
+                                                                     "max_completion_tokens": "max_tokens"}
+        assert document == {"random_seed": 7, "max_tokens": 100, "messages": []}
+    elif scenario == "sad":  # another provider, or the Messages API: nothing renamed
+        document = {"seed": 7}
+        assert rt.llm_provider_fields(document, {"provider": "openrouter"}, "chat") == {} and document == {"seed": 7}
+        assert rt.llm_provider_fields(document, mistral, "messages") == {} and document == {"seed": 7}
+    else:  # the provider's own name given already wins
+        document = {"seed": 7, "random_seed": 1}
+        assert rt.llm_provider_fields(document, mistral, "chat") == {} and document == {"random_seed": 1}
+
+
+def test_llm_mistral_call_ids(scenario):
+    if scenario == "happy":  # call_... becomes 9 letters and digits, the same in the call and in its answer
+        document = {"messages": [{"role": "assistant", "tool_calls": [{"id": "call_abc123XYZ"}]},
+                                 {"role": "tool", "tool_call_id": "call_abc123XYZ"}]}
+        assert rt.llm_mistral_call_ids(document) == 2
+        made = document["messages"][0]["tool_calls"][0]["id"]
+        assert len(made) == 9 and made.isalnum() and document["messages"][1]["tool_call_id"] == made
+    elif scenario == "sad":  # ids of Mistral's own shape stay as they are
+        document = {"messages": [{"role": "tool", "tool_call_id": "AbC123xyz"}]}
+        assert rt.llm_mistral_call_ids(document) == 0 and document["messages"][0]["tool_call_id"] == "AbC123xyz"
+    else:  # no messages, odd entries: nothing, never an error; the same id maps alike in every request
+        assert rt.llm_mistral_call_ids({}) == 0 and rt.llm_mistral_call_ids({"messages": [1, None, "x"]}) == 0
+        one, two = ({"messages": [{"tool_call_id": "toolu_1"}]} for _ in range(2))
+        rt.llm_mistral_call_ids(one), rt.llm_mistral_call_ids(two)
+        assert one == two
+
+
+def test_spend_reported(scenario):
+    if scenario == "happy":  # OpenRouter's usage.cost, Melious' billing_cost: the provider's own figure counts
+        assert rt.spend_reported({"cost": 0.25}, "openrouter.ai") == 0.25
+        assert rt.spend_reported({"cost": 0.5}, "x", {"host": "api.melious.ai"}) == 0.5
+    elif scenario == "sad":  # a host that is no reporting provider: the price table decides
+        assert rt.spend_reported({"cost": 0.25}, "api.example.com") is None
+    else:  # nothing reported
+        assert rt.spend_reported({}, "openrouter.ai") is None and rt.spend_reported(None, "openrouter.ai") is None
+
+
 def test_spend_host(scenario):
     if scenario == "happy":
         assert rt.spend_host("api.anthropic.com:443") == "anthropic" and rt.spend_host("openrouter.ai") == "openrouter"
@@ -23593,7 +23708,10 @@ def publish_server(checker, asker=None, decisions=None):
     server = SimpleNamespace(text_checker=checker, asked=[], logged=[], asker=asker)
     server.log = server.logged.append
     server.asked_by = lambda record: {}
-    server.decision_for = lambda category: (decisions or {}).get(category, "ask")  # (--decide, ProxyServer's)
+    # (--decide, ProxyServer's: the decision and the setting that holds it; pushes@HOST for a write to HOST)
+    server.decision_scope = lambda category, host=None, claimed=False: rt.decide_scope(decisions or {}, category, host,
+                                                                                         claimed)
+    server.decision_for = lambda category, host=None, claimed=False: server.decision_scope(category, host, claimed)[1]
 
     def http_ask(verdict, method, url, host, path, body, asked_by=None, exact=None, more=None):
         server.asked.append({**verdict, **(more or {})})
@@ -23642,6 +23760,31 @@ def test_publish_decoded(scenario):
         assert rt.publish_decoded(compressed, [["Content-Encoding", "deflate"]]) == b"deflated"
 
 
+def test_publish_header(scenario):
+    if scenario == "happy":
+        assert rt.publish_header([["Content-Type", "text/plain"]], "content-type") == "text/plain"
+        assert rt.publish_header([["content-type", "a"], ["Content-Type", " A"]], "content-type") == " A"  # (the same)
+    elif scenario == "sad":
+        with pytest.raises(ValueError, match="content-type twice"):
+            rt.publish_header([["Content-Type", "application/json"], ["Content-Type", "application/octet-stream"]],
+                              "content-type")
+    else:
+        assert rt.publish_header([], "content-type") is None
+        assert rt.publish_header([["Content-Type", "x"]], "content-encoding") is None
+
+
+def test_publish_asset(scenario):
+    if scenario == "happy":
+        assert rt.publish_asset("release", "/repos/a/b/releases/1/assets") == "release"
+        assert rt.publish_asset("release", "/api/v1/repos/a/b/releases/1/assets/") == "release"
+    elif scenario == "sad":
+        assert rt.publish_asset("release", "/repos/a/b/releases/1") is None
+        assert rt.publish_asset("issue", "/repos/a/b/issues/assets") is None
+    else:
+        assert rt.publish_asset(None, None) is None and rt.publish_asset("release", "") is None
+        assert rt.publish_asset("release", "/2.0/repositories/w/r/downloads") == "release"
+
+
 def test_publish_binary(scenario):
     octet = [["Content-Type", "application/octet-stream"]]
     if scenario == "happy":
@@ -23651,10 +23794,26 @@ def test_publish_binary(scenario):
         assert rt.publish_binary(b"plain text " * 100, octet) is False
         assert rt.publish_binary(bytes(256), [["Content-Type", "application/json"]]) is False
         assert rt.publish_binary(bytes(256), [*octet, ["Content-Encoding", "gzip"]]) is False
+        assert rt.publish_binary(bytes(256), [*octet, ["Content-Type", "application/json"]]) is False  # named twice
     else:
         assert rt.publish_binary(b"", octet) is False
         assert rt.publish_binary(bytes(256), octet, "/api/v1/crates/new") is False  # a crate: its metadata is read
         assert rt.publish_binary(b"\xff" * 100 + b"text " * 4000, octet) is False  # a junk start before text
+
+
+def test_publish_text_type(scenario):
+    if scenario == "happy":
+        assert rt.publish_text_type("application/json") is True
+        assert rt.publish_text_type("text/plain; charset=utf-8") is True
+        assert rt.publish_text_type("image/svg+xml") is True
+    elif scenario == "sad":
+        assert rt.publish_text_type("application/octet-stream") is False
+        assert rt.publish_text_type("application/vnd.openxmlformats-officedocument.x") is False
+        assert rt.publish_text_type("application/x-www-form-urlencoded", "release") is False
+    else:
+        assert rt.publish_text_type(None) is False and rt.publish_text_type("") is False
+        assert rt.publish_text_type("application/x-www-form-urlencoded") is True
+        assert rt.publish_text_type("multipart/form-data; boundary=x", "release") is True
 
 
 def test_publish_text_of(scenario):
@@ -25094,6 +25253,87 @@ def test_decide_settings(scenario):
         for category in rt.DECIDE_CATEGORIES:
             for value in rt.DECIDE_VALUES:
                 assert rt.decide_settings({category: value}) == {category: value}
+
+
+def test_decide_host(scenario):
+    if scenario == "happy":
+        assert rt.decide_host("github.com") == "github.com" and rt.decide_host("127.0.0.1") == "127.0.0.1"
+    elif scenario == "sad":
+        for bad in ("", "GitHub.com", "https://github.com", "github.com:443", "a/b", ".a.com", "a.com.", "a..com",
+                    "-a.com", "a_b.com", "0.0.1", "x" * 64 + ".com", None, 5):
+            with pytest.raises(ValueError, match="DNS name in lower case"):
+                rt.decide_host(bad)
+    else:  # a single label, a long name, a name with digits and hyphens; a number as the last label is no name
+        assert rt.decide_host("localhost") == "localhost" and rt.decide_host("a-1.b2-c.example") == "a-1.b2-c.example"
+        assert rt.decide_host(".".join(["a" * 60] * 4)) == ".".join(["a" * 60] * 4)
+        with pytest.raises(ValueError):
+            rt.decide_host("example.123")
+
+
+def test_decide_split(scenario):
+    if scenario == "happy":
+        assert rt.decide_split("pushes@github.com") == ("pushes", "github.com")
+        assert rt.decide_split("young-packages") == ("young-packages", None)
+    elif scenario == "sad":
+        for bad in ("pushes@", "pushes@Bad", "young-packages@github.com", "new-packages@x.com", "other", "@x.com", "",
+                    None, ["pushes"]):
+            with pytest.raises(ValueError):
+                rt.decide_split(bad)
+    else:  # only the first @ splits: the rest is a host that is none
+        with pytest.raises(ValueError):
+            rt.decide_split("pushes@a@b.com")
+        assert rt.decide_split("pushes") == ("pushes", None)
+
+
+def test_decide_known(scenario):
+    if scenario == "happy":
+        assert rt.decide_known("pushes") and rt.decide_known("pushes@github.com") and rt.decide_known("new-packages")
+    elif scenario == "sad":
+        assert not any(rt.decide_known(bad) for bad in ("pushes@", "pushes@GITHUB.com", "all", "", None, 3))
+    else:
+        assert all(rt.decide_known(category) for category in rt.DECIDE_CATEGORIES)
+        assert not rt.decide_known("young-packages@github.com")
+
+
+def test_decide_covers(scenario):
+    if scenario == "happy":
+        assert rt.decide_covers("github.com", "github.com") and rt.decide_covers("github.com", "api.github.com")
+    elif scenario == "sad":
+        assert not rt.decide_covers("github.com", "evilgithub.com")
+        assert not rt.decide_covers("github.com", "github.com.evil.test") and not rt.decide_covers("github.com", "com")
+        assert not rt.decide_covers("github.com", "") and not rt.decide_covers("github.com", None)
+    else:  # an address covers itself only; case and a dot at the end do not matter for the host asked about
+        assert rt.decide_covers("10.0.0.1", "10.0.0.1") and not rt.decide_covers("10.0.0.1", "x.10.0.0.1")
+        assert rt.decide_covers("github.com", "API.GitHub.com.")
+
+
+def test_decide_scope(scenario):
+    if scenario == "happy":
+        decided = {"pushes": "deny", "pushes@github.com": "allow"}
+        assert rt.decide_scope(decided, "pushes", "api.github.com") == ("pushes@github.com", "allow")
+        assert rt.decide_scope(decided, "pushes", "gitlab.com") == ("pushes", "deny")
+    elif scenario == "sad":  # nothing decided: ask; a kind that takes no host ignores it
+        assert rt.decide_scope({}, "pushes", "github.com") == ("pushes", "ask")
+        assert rt.decide_scope({"pushes@github.com": "allow"}, "young-packages", "github.com") == (
+            "young-packages", "ask")
+    else:  # the longest name that covers the host wins; no host: the plain one
+        decided = {"pushes@github.com": "allow", "pushes@gist.github.com": "deny", "pushes": "ask"}
+        assert rt.decide_scope(decided, "pushes", "gist.github.com") == ("pushes@gist.github.com", "deny")
+        assert rt.decide_scope(decided, "pushes", None) == ("pushes", "ask")
+        # a Host header for another site: no host's allow, its deny and the plain setting
+        assert rt.decide_scope(decided, "pushes", "gist.github.com", claimed=True) == ("pushes@gist.github.com", "deny")
+        assert rt.decide_scope(decided, "pushes", "api.github.com", claimed=True) == ("pushes", "ask")
+
+
+def test_question_host(scenario):
+    if scenario == "happy":
+        assert rt.question_host({"url": "https://GitHub.com/o/r.git"}) == "github.com"
+        assert rt.question_host({"privacy": {"host": "api.github.com"}, "url": "https://x.test/"}) == "api.github.com"
+    elif scenario == "sad":  # no host named, or a URL that is none
+        assert rt.question_host({}) == "" and rt.question_host({"url": "https://[bad/"}) == ""
+        assert rt.question_host({"push": "x", "privacy": 5}) == ""
+    else:  # the push's repository before the question's own URL
+        assert rt.question_host({"push": {"repository": "https://a.test/r.git"}, "url": "https://b.test/"}) == "a.test"
 
 
 def test_decide_text(scenario):

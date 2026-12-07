@@ -66,7 +66,7 @@ every name works after a moment at its first lookup (`example.com` itself only i
   profile: `--profile development` (provider, PyPI, GitHub, OpenAI, Anthropic), `--profile frontier` (provider,
   OpenAI, Anthropic), `--profile dns`, `--profile egress-all`. A model server (Ollama, LM Studio, llama.cpp, vLLM,
   local or remote) is `--llm NAME[:MODEL]` after `sandbox-ai llm add` on the host; its API key in your configuration
-  is a placeholder the proxy replaces, so a 401 means the human's key or server, not yours.
+  is a placeholder the proxy replaces, so a 401 or a 402 ("credits used up") is the human's to fix.
 - With `--llm` the proxy also sets the human's sampling parameters (`sandbox-ai llm set NAME --param KEY=VALUE`) and
   runs a loop guard: a tool result may end with a note `[sandbox-ai loop guard]` (the same call with the same result
   several times: do something different), tool use may be paused for one answer (summarise what you know and the
@@ -197,7 +197,7 @@ Each request is logged on the host with headers and bodies (credentials redacted
   text itself. Never re-encode, split or send it another way: every try is logged. Check a text first:
   `sandbox-ai-privacy-check FILE` (or `-`; 64 KiB, 30 a minute, each logged). A warning waits for the human's
   answer. 3 refused writes or pushes within 5 minutes pause your writes and pushes for 15 minutes (each refused
-  unread, the pre-check too) and the human is told; fix the text instead of trying variants.
+  unread, the pre-check too); fix the text, not variants. A binary upload (AppImage, archive) passes at any size.
 - When a push is refused: remove what was found from the commits (amend, rebase) or ask the human whether it is
   meant to be public. Push only from `/work` or `/workspaces/NAME` (also one added during the run); commits from
   anywhere else cannot be checked and are refused.

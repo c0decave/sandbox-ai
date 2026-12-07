@@ -208,7 +208,7 @@ def test_the_list_carries_the_kind_and_its_buttons_for_the_app_and_the_web_inter
     entries = {entry["question"].split()[0] + entry["kind"]: entry for entry in ap.listed("open")}
     by_kind = {entry["kind"]: entry for entry in ap.listed("open") if "malicious" not in json.dumps(entry)}
     assert by_kind["push"]["category"] == "pushes"
-    assert [c["decision"] for c in by_kind["push"]["kind_choices"]] == ["allow", "deny"]
+    assert [c["decision"] for c in by_kind["push"]["kind_choices"]] == ["allow", "deny", "allow"]  # (and pushes@HOST)
     package = [entry for entry in ap.listed("open") if entry.get("package", {}).get("name") == "y0"][0]
     assert package["category"] == "young-packages" and len(package["kind_choices"]) == 2
     evil = [entry for entry in ap.listed("open") if entry.get("package", {}).get("malicious")][0]

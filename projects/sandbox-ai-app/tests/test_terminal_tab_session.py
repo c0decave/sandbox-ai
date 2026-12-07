@@ -95,7 +95,7 @@ def test_a_build_that_still_runs_is_still_asked_about(page, monkeypatch):
 
 def test_the_tab_menu_offers_the_sessions_actions_with_their_reasons(page, sai):
     view = open_tab(page, sai.command("attach", "web"), "web")
-    assert entries(page, 0) == [("Rename…", True), ("Restart", True), ("Stop session", True),
+    assert entries(page, 0) == [("web", True), ("Rename…", True), ("Restart", True), ("Stop session", True),
                                 ("Focus in Sessions", True),
                                 ("Show on the Board", False),  # (no window whose Board could show it, in this page alone)
                                 ("Operator mode", False),  # (no window to open it from, in this page alone)
@@ -103,12 +103,14 @@ def test_the_tab_menu_offers_the_sessions_actions_with_their_reasons(page, sai):
                                 ("Logs", False),  # (no window whose Sessions page lists its logs, in this page alone)
                                 ("Notes…", False),  # (no window to open the notes from, in this page alone)
                                 ("Open shell", False),  # (no window to open a shell tab from, in this page alone)
+                                ("Shell on the host here", True),  # (the page's own: it needs no window, the session runs)
                                 ("Add folder…", False),  # (no window to add a folder from, in this page alone)
                                 ("Close tab", True),
                                 ("Stop session and close tab", True), ("Close other tabs", False)]
     menu = widgets.context_menu(page, page.tab_actions(0))
-    assert [a.text() for a in menu.actions() if not a.isSeparator()][:4] == [
-        "Rename…", "Restart", "Stop session", "Focus in Sessions"]
+    assert [a.text() for a in menu.actions() if not a.isSeparator()][:5] == [
+        "web", "Rename…", "Restart", "Stop session", "Focus in Sessions"]
+    assert menu.actions()[1].isSeparator(), "the name stands apart"
     dict((text, f) for text, _, _, f in filter(None, page.tab_actions(0)))["Focus in Sessions"]()
     assert page.focused == ["session:web"]
     # A build: no session to stop, restart or focus - each disabled with the reason.
@@ -206,7 +208,7 @@ def test_rename_says_when_it_names_only_the_tab(page, sai):
     """The same report: Rename… on a tab that does not know its session changed the tab's title and nothing else,
     under the same menu entry - the rename "did not show in Sessions". The entry says which of the two it does."""
     open_tab(page, sai.command("attach", "web"), "web")
-    known = [(text, why) for text, _, why, _ in filter(None, page.tab_actions(0))][0]
+    known = [(text, why) for text, _, why, _ in filter(None, page.tab_actions(0))][1]  # (below its name)
     assert known == ("Rename…", None)
     open_tab(page, ["sh", "-c", "sleep 60"], "build")
     text, enabled, why, _ = [a for a in page.tab_actions(1) if a][0]

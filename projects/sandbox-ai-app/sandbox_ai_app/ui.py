@@ -7942,6 +7942,11 @@ class ConnectionsPage(QWidget):
         self.remote_note = plain_label(role="secondary")
         self.remote_note.hide()
         layout.addWidget(self.remote_note)
+        # An --llm provider whose credits are used up (the proxy told the agent: HTTP 402): named here, not only a row
+        self.credits_note = plain_label(selectable=True)
+        self.credits_note.setAccessibleName(tr("Credits used up"))
+        self.credits_note.hide()
+        layout.addWidget(self.credits_note)
         split = self.split = QSplitter(Qt.Orientation.Vertical)
         # A ModelTable: thousands of records are shown in one step (a filter applied again, a new log).
         self.table = table([tr("Time"), tr("Event"), tr("Method"), tr("Status"), tr("Target"), tr("Bytes")], many=True,
@@ -8283,11 +8288,12 @@ class ConnectionsPage(QWidget):
         if dropped:
             self.records = self.records[dropped:]
             self.base += dropped
+        self.show_credits()
         rows = self.rows(records, start)
         base = self.base
         if not append_rows(self.table, [row for row, _, _, _ in rows],
-                           ["bad" if bad else None for _, _, bad, _ in rows], keys=[key for _, _, _, key in rows],
-                           drop=lambda key: key is None or key < base):
+                           ["warn" if bad == "warn" else "bad" if bad else None for _, _, bad, _ in rows],
+                           keys=[key for _, _, _, key in rows], drop=lambda key: key is None or key < base):
             self.show_records()
             return
         self.shown = [entry for entry in self.shown if entry[3] >= base] + rows
@@ -8320,7 +8326,8 @@ class ConnectionsPage(QWidget):
             if made is None or made[0] is not record:
                 row = tuple(printable(value) for value in backend.summary(record))
                 # "failed": the host could not reach an allowed destination - amber, not a refusal's red
-                bad = "warn" if row[1] == "failed" else row[1] in ("denied", "error", *backend.REFUSED_EVENTS)
+                bad = "warn" if row[1] == "failed" or backend.credits_of(record) else \
+                    row[1] in ("denied", "error", *backend.REFUSED_EVENTS)
                 made = cache[key] = (record, row, bad, " ".join(row).lower())
             _, row, bad, lowered = made
             destination = record.get("destination")
@@ -8351,7 +8358,14 @@ class ConnectionsPage(QWidget):
             found.append((row, record, bad, key))
         return found
 
+    def show_credits(self):
+        """The providers whose credits the records say are used up, one line each above the table (hidden: none)."""
+        lines = backend.credits_notices(self.records)
+        self.credits_note.setVisible(bool(lines))
+        widgets.set_notice(self.credits_note, "\n".join(lines), "warn" if lines else None)
+
     def show_records(self):
+        self.show_credits()
         shown = self.shown = self.rows(self.records, self.base)
         fill(self.table, [row for row, _, _, _ in shown],
              ["warn" if bad == "warn" else "bad" if bad else None for _, _, bad, _ in shown],
@@ -11697,6 +11711,7 @@ class MainWindow(QMainWindow):
             page.pending_changed.connect(self.questions_changed)
             # Add a release… of a question: the Sessions page's Allow… dialog for its run, filled in.
             page.release_wanted.connect(lambda host, run, prefill: self.sandboxes.release_for(host, run, prefill))
+            page.show_files.connect(self.show_project_files)  # Supply chain: the project's folder
             sandboxes = self.built("sandboxes")
             if sandboxes is not None and getattr(sandboxes, "loaded", False):
                 page.set_fleet(sandboxes.fleet())
@@ -13607,6 +13622,8 @@ class MainWindow(QMainWindow):
             found.append(("files", tr("File manager"), bool(record.get("workspace") or getattr(instance, "project", "")),
                           lambda: self.show_files_for(self.sandboxes.instances.get(entry["key"]))))
             found.append(("show", tr("Show in Sessions"), True, lambda: self.show_instance(entry["key"])))
+        found.append(("supply-chain", tr("Supply chain…"), bool(entry.get("path")),
+                      lambda: self.show_supply_chain(entry["key"])))
         found.append(("close", tr("Close tab"), True, lambda: self.close_tab(self.tabs.find(entry["key"]))))
         found.append(("close-others", tr("Close other tabs"), self.tabs.count() > 1,
                       lambda: self.close_other_tabs(entry["key"])))
@@ -13749,6 +13766,22 @@ class MainWindow(QMainWindow):
         page = self.built("files")
         return bool(page is not None and hasattr(page, "show_start")
                     and page.show_start(getattr(instance, "host", "local"), folder))
+
+    def show_project_files(self, host, folder):
+        """The Files page on the project FOLDER of HOST (Approvals › Supply chain's Show in the File manager)."""
+        self.show_page("files")
+        page = self.built("files")
+        return bool(page is not None and hasattr(page, "show_start") and page.show_start(host, folder))
+
+    def show_supply_chain(self, key):
+        """Approvals › Supply chain for the tab KEY's project (a tab's right-click menu): its folder, on its host."""
+        index = self.tabs.find(key)
+        entry = self.tabs.entry(index) if index >= 0 else None
+        if entry is None or not entry.get("path"):
+            return False
+        self.show_page("approvals")
+        self.approvals.show_supply_chain(entry)
+        return True
 
     def show_instance(self, key):
         """The start KEY's row on the Sessions page selected, scrolled to and focused: its host chosen there first
@@ -14176,17 +14209,23 @@ class MainWindow(QMainWindow):
                  for scope, label in NAME_SCOPES if scope != "once" and entry is not None
                  and name_refused(approvals, entry, scope) is None] if whole else []
         # A question of a kind (a young package version, a new package, a push with warnings): the whole kind at once.
-        from .pages import kind_refused
+        from .pages import kind_host_label, kind_host_refused, kind_refused
         kinds = [(tr(label), lambda k=key, d=decision: self.answer_question(k, d, "run", all_of_kind=True))
                  for decision, label in (("allow", N_("Allow all of this kind")), ("deny", N_("Deny all of this kind")))
                  if entry is not None and kind_refused(approvals, entry, decision) is None] if whole else []
+        # ... and for a push's host only, kept in the project (pushes@HOST: its later starts never ask)
+        where = approvals.sai.kind_host(entry[1]) if whole and entry is not None and \
+            entry[1].get("category") == "pushes" else None
+        if where and kind_host_refused(approvals, entry) is None:
+            kinds.append((kind_host_label(where), lambda k=key: self.answer_question(k, "allow", "run",
+                                                                                      all_of_kind=True, keep_host=True)))
         return [*allow, *named,
                 (tr("Deny for this run"), lambda k=key: self.answer_question(k, "deny", "run")),
                 *kinds,
                 (tr("Block always"), lambda k=key: self.answer_question(k, "deny", "always")),
                 open_page]
 
-    def answer_question(self, key, decision, scope, name=False, all_of_kind=False):
+    def answer_question(self, key, decision, scope, name=False, all_of_kind=False, keep_host=False):
         """A notification's answer: the Approvals page sends it (the same checks as its own buttons) without asking
         again - the button clicked on the notification was the answer, "always" too. A question answered
         or ended meanwhile is left alone, and why an answer cannot be given is said (the page may not be shown)."""
@@ -14200,8 +14239,8 @@ class MainWindow(QMainWindow):
         if refused is None and decision == "allow" and not all_of_kind:
             refused = approvals.scope_refused(entry, scope)
         if refused is None and all_of_kind:
-            from .pages import kind_refused
-            refused = kind_refused(approvals, entry, decision)
+            from .pages import kind_host_refused, kind_refused
+            refused = kind_host_refused(approvals, entry) if keep_host else kind_refused(approvals, entry, decision)
         if refused:
             self.notify(tr("Not answered"), refused, level="info", action=(tr("Open approvals"),
                                                                              lambda k=key: self.open_question(k)))
@@ -14212,7 +14251,8 @@ class MainWindow(QMainWindow):
             if refused:
                 self.notify(tr("Not answered"), refused, level="info")
                 return
-        approvals.answer(decision, scope, entry=entry, parent=self, asked=True, name=name, all_of_kind=all_of_kind)
+        approvals.answer(decision, scope, entry=entry, parent=self, asked=True, name=name, all_of_kind=all_of_kind,
+                         keep_host=keep_host)
         self.close_settled_toasts()
 
     def watcher_heartbeat(self):

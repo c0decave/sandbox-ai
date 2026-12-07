@@ -36,6 +36,13 @@ KIND --json` (the names, types and ranges come from sandbox-ai there), checked b
 `llm set NAME [--model MODEL] --reset ...` (a refusal shown in the dialog). A sandbox-ai without `llm params` (this
 machine's, or a host's once asked) leaves the button disabled, its tooltip saying why.
 
+Cloud provider: the dialog of a new server offers OpenRouter, Mistral and Melious (sandbox-ai 0.2.72: `llm providers
+--json`, read on that host when one is chosen, `llm add NAME --provider P`): the choice fills the kind, URL, Anthropic
+API and the key's secret name from the provider's preset, says where the requests go (its data note) and shows what
+each agent can do there (ok, note, cannot: the note in the tooltip). The key goes through the secret flow above, as
+for any server. A sandbox-ai without `llm providers` is told to update. The list has a Provider column, the models
+table the provider's fields (tools, vision, reasoning, context, output, prices; a model that takes no chat greyed).
+
 For all hosts (sandbox-ai llm share; llm_share_view.py): the column says whether a server is shared with every host of
 that host's sandbox-ai hosts and how many hosts have it ready (each host's state in its tooltip), or that it is a copy
 managed from another machine; For all hosts… (also on right-click) opens the server's sharing properties - the flag,
@@ -213,6 +220,25 @@ class LlmDialog(QDialog):
         self.kind = QComboBox()
         for key, label in KINDS:
             self.kind.addItem(tr(label), key)
+        self.provider = QComboBox()  # a cloud provider's preset (new servers only)
+        self.provider.setAccessibleName(tr("Cloud provider"))
+        self.provider.setToolTip(tr("OpenRouter, Mistral or Melious: the kind, URL, Anthropic API and key secret are "
+                                    "filled in from sandbox-ai's preset (sandbox-ai llm add --provider)"))
+        self.provider.addItem(tr("none: another server (kind and URL below)"), "")
+        for key in WL.PROVIDER_NAMES:
+            self.provider.addItem(WL.provider_label(key), key)
+        self.providers, self.preset, self.providers_asked = None, None, 0  # (what `llm providers` said; the one chosen)
+        self.provider_note = plain_label(role="secondary", selectable=True)
+        self.provider_note.setAccessibleName(tr("Where the provider's requests go"))
+        self.provider_table = table([tr("Agent"), tr("API"), tr("Works")], stretch=0, compact=(1, 2))
+        self.provider_table.setAccessibleName(tr("What each agent can do at this provider"))
+        self.provider_table.setMinimumHeight(110)
+        self.provider_table.setMaximumHeight(210)
+        self.provider_box = QWidget()
+        provider_layout = QVBoxLayout(self.provider_box)
+        provider_layout.setContentsMargins(0, 0, 0, 0)
+        provider_layout.addWidget(self.provider_note)
+        provider_layout.addWidget(self.provider_table)
         self.url = QLineEdit()
         self.url.setPlaceholderText(URL_EXAMPLE)
         self.url.setToolTip(tr("The server's root, http(s)://HOST[:PORT][/PREFIX]; each agent gets the API path it "
@@ -272,6 +298,8 @@ class LlmDialog(QDialog):
                                          "the list"))
         self.form.addRow(tr("Name"), self.name)
         self.form.addRow("", self.hint_row)
+        self.form.addRow(tr("Cloud provider"), self.provider)
+        self.form.addRow("", self.provider_box)
         self.form.addRow(tr("Kind"), self.kind)
         self.form.addRow(tr("URL"), self.url)
         self.form.addRow("", self.test_row)
@@ -291,6 +319,8 @@ class LlmDialog(QDialog):
         layout.addLayout(self.form)
         # (once the form is in the dialog: a row hidden before showed its field as a window of its own for a moment)
         self.form.setRowVisible(self.no_ca, bool((existing or {}).get("has_ca")))
+        self.form.setRowVisible(self.provider, not editing)  # (an edited server keeps its kind and URL as they are)
+        self.form.setRowVisible(self.provider_box, False)
         note = tr("A key typed here is kept as a secret of sandbox-ai on the server's host (standard input, over SSH "
                   "for another host, never a command line); the server's entry only names that secret, and the proxy "
                   "adds the key on the wire.")
@@ -307,6 +337,7 @@ class LlmDialog(QDialog):
         self.buttons.rejected.connect(self.reject)
         layout.addWidget(self.buttons)
         self.kind.currentIndexChanged.connect(self.show_fields)
+        self.provider.currentIndexChanged.connect(lambda *_: self.choose_provider())
         self.kind.currentIndexChanged.connect(lambda *_: self.forget_test())
         self.url.textChanged.connect(lambda *_: self.forget_test())
         self.name.textChanged.connect(lambda *_: self.check_name())
@@ -347,6 +378,99 @@ class LlmDialog(QDialog):
         # Ollama, LM Studio, llama.cpp and vLLM offer the Messages API themselves (sandbox-ai llm knows since when).
         self.form.setRowVisible(self.anthropic, self.kind.currentData() == "openai-compatible")
 
+    # -- a cloud provider (OpenRouter, Mistral, Melious) --
+
+    def choose_provider(self):
+        """The provider chosen: its preset from `llm providers --json` of that host (read once, in the background; a
+        sandbox-ai without the command is told to update), else the fields as they were typed."""
+        key = self.provider.currentData() or ""
+        self.providers_asked += 1
+        ticket = self.providers_asked
+        self.forget_test()
+        if not key:
+            self.preset = None
+            self.kind.setEnabled(True)
+            self.anthropic.setEnabled(True)
+            self.form.setRowVisible(self.provider_box, False)
+            self.problem("")
+            return
+        if not self.name.text().strip():
+            self.name.setText(WL.free_name(key, self.taken))  # (the provider's id, or the next free one)
+        known = next((p for p in self.providers or [] if p["id"] == key), None)
+        if known is not None:
+            self.apply_provider(known)
+            return
+        if self.run is None:
+            return
+        self.preset = None
+        self.provider_note.setText(tr("Reading what {provider} offers…", provider=WL.provider_label(key)))
+        colored(self.provider_note, None)
+        self.provider_table.setRowCount(0)
+        self.form.setRowVisible(self.provider_box, True)
+        run = self.run
+
+        def work():
+            return WL.read_providers(run)
+        background(work, owner=self, source=self.provider, timeout=WL.PROVIDERS_SECONDS + 30,
+                   done=lambda result, error: self.providers_read(ticket, key, result, error))
+
+    def providers_read(self, ticket, key, result, error):
+        """RESULT: the providers `llm providers --json` listed (WL.parse_providers); an older sandbox-ai or another
+        failure is said under the choice and the server cannot be added as that provider's."""
+        if ticket != self.providers_asked:
+            return  # another provider was chosen meanwhile
+        if error is not None:
+            self.preset = None
+            old = isinstance(error, WL.ProvidersTooOld)
+            self.provider_note.setText(printable_text(error) if old else tr(
+                "Could not read the providers: {error}", error=printable_text(error)))
+            colored(self.provider_note, "bad" if old else "warn")
+            self.provider_table.setRowCount(0)
+            return
+        self.providers = result
+        found = next((p for p in result if p["id"] == key), None)
+        if found is None:
+            self.provider_note.setText(tr("This sandbox-ai does not know the provider {name}.",
+                                          name=WL.provider_label(key)))
+            colored(self.provider_note, "bad")
+            return
+        self.apply_provider(found)
+
+    def apply_provider(self, found):
+        """The preset of FOUND (WL.parse_providers' entry) into the form: kind, URL, the Anthropic API, the key's
+        secret name and the example model as the model's hint; its data note and what each agent can do there."""
+        previous = self.preset or {}
+        self.preset = {"id": found["id"], "url": found["url"], "secret": found["api_key_secret"]}
+        self.kind.setCurrentIndex(max(self.kind.findData("openai-compatible"), 0))
+        self.kind.setEnabled(False)
+        self.anthropic.setChecked(bool(found["anthropic"]))
+        self.anthropic.setEnabled(False)
+        if not self.url.text().strip() or self.url.text().strip() == previous.get("url"):
+            self.url.setText(found["url"])
+        if found["api_key_secret"] and (not self.secret.text().strip() or
+                                        self.secret.text().strip() == previous.get("secret")):
+            self.secret.setText(found["api_key_secret"])
+        if found["example_model"]:
+            self.model.setPlaceholderText(found["example_model"])
+        note = found["data"]
+        if found["docs"]:
+            note += ("\n" if note else "") + tr("Documentation: {url}", url=found["docs"])
+        self.provider_note.setText(note)
+        colored(self.provider_note, None)
+        rows = WL.provider_rows(found)
+        fill(self.provider_table, [[agent, api, words] for agent, api, _, words, _ in rows],
+             colors=[{"ok": "ok", "note": "warn", "no": "bad"}[status] for _, _, status, _, _ in rows],
+             keys=[agent for agent, *_ in rows])
+        for row, (agent, _, status, _, text) in enumerate(rows):  # the note of each, in the tooltip of its row
+            if text:
+                for column in range(self.provider_table.columnCount()):
+                    item = self.provider_table.item(row, column)
+                    if item is not None:
+                        item.setToolTip(safe_tooltip(text))
+        self.form.setRowVisible(self.provider_box, True)
+        self.forget_test()
+        self.check_name()
+
     def request(self):
         """{name, kind, url, model, vpn, anthropic, secret, headers, ca, insecure, replace} as typed, and the typed
         key (None: none)."""
@@ -358,6 +482,11 @@ class LlmDialog(QDialog):
                   "replace": self.replace.isChecked() or self.existing is not None,
                   "no_ca": bool((self.existing or {}).get("has_ca")) and self.no_ca.isChecked()
                   and not self.ca.text().strip()}
+        if self.existing is None and self.provider.currentData():
+            fields["provider"] = self.provider.currentData()  # (the preset's URL and secret: what argv leaves out)
+            fields["preset_url"] = (self.preset or {}).get("url") or ""
+            fields["preset_secret"] = (self.preset or {}).get("secret") or ""
+            fields["kind"], fields["anthropic"] = "openai-compatible", False
         value = self.value.text() or None
         return fields, value
 
@@ -547,6 +676,10 @@ class LlmDialog(QDialog):
             self.problem(WL.name_problem(self.name.text().strip()))
             return
         fields, value = self.request()
+        if fields.get("provider") and self.preset is None:
+            self.problem(self.provider_note.text() or tr("Wait until what {provider} offers is read.",
+                                                         provider=WL.provider_label(fields["provider"])))
+            return
         try:
             add_argv(fields)  # checked as sandbox-ai llm checks it, before anything runs
             if value and not fields["secret"]:
@@ -585,7 +718,7 @@ class LlmPage(QWidget):
         self.sai, self.entries, self.asked, self.loaded_host = sai, [], 0, None
         self.dialog = None  # the dialog open now (what a save's answer goes to)
         self.kept_status = ""  # what a change said: the list asked again after it says it first
-        self.models_of, self.model_list, self.models_default = None, [], ""
+        self.models_of, self.model_list, self.models_default, self.models_provider = None, [], "", ""
         self.params_old = set()  # hosts whose sandbox-ai has no `llm params` (asked once)
         self.params_dialog = None
         layout = QVBoxLayout(self)
@@ -602,8 +735,8 @@ class LlmPage(QWidget):
         self.follow_note = follow_note()  # whose servers, when the window's pages follow the Sessions page's host
         top.addWidget(self.follow_note)
         layout.addLayout(top)
-        self.servers = table([tr("Name"), tr("Kind"), tr("URL"), tr("Model"), tr("Key"), tr("VPN"), tr("Agents"),
-                              tr("For all hosts")], stretch=2, compact=(1, 5, 6))
+        self.servers = table([tr("Name"), tr("Kind"), tr("Provider"), tr("URL"), tr("Model"), tr("Key"), tr("VPN"),
+                              tr("Agents"), tr("For all hosts")], stretch=3, compact=(1, 2, 6, 7))
         self.servers.setAccessibleName(tr("LLM servers"))
         multi_select(self.servers)  # several at once (Ctrl, Shift): Remove… (and the Delete key) takes them all
         self.servers.itemSelectionChanged.connect(self.update_buttons)
@@ -822,13 +955,14 @@ class LlmPage(QWidget):
                                    error=failure(result, error)))
             return
         self.entries, self.loaded_host = entries, host
-        rows = [[text_of(e.get("name"), 64), text_of(e.get("kind"), 40), text_of(e.get("url")),
-                 text_of(e.get("model")), text_of(e.get("api_key_secret"), 64), text_of(e.get("vpn"), 64),
-                 text_of(e.get("agents")), LSV.share_cell(e)] for e in entries]
+        rows = [[text_of(e.get("name"), 64), text_of(e.get("kind"), 40),
+                 WL.provider_label(e.get("provider")) if isinstance(e.get("provider"), str) else "",
+                 text_of(e.get("url")), text_of(e.get("model")), text_of(e.get("api_key_secret"), 64),
+                 text_of(e.get("vpn"), 64), text_of(e.get("agents")), LSV.share_cell(e)] for e in entries]
         fill(self.servers, rows, keys=[e["name"] for e in entries])
         by_name = {e["name"]: e for e in entries}
         for row in range(self.servers.rowCount()):  # each host's state of a shared server, in the column's tooltip
-            entry, cell = by_name.get(row_key(self.servers, row)), self.servers.item(row, 7)
+            entry, cell = by_name.get(row_key(self.servers, row)), self.servers.item(row, 8)
             if entry is not None and cell is not None:
                 cell.setToolTip(safe_tooltip(LSV.share_tooltip(entry)))
                 if LSV.share_color(entry):
@@ -1027,7 +1161,7 @@ class LlmPage(QWidget):
             self.status.setText(tr("Not added."))
             dialog.failed(tr("Not saved."), quiet=True)
             return
-        check = dialog.check_after
+        check = dialog.check_after or bool(fields.get("provider"))  # (a provider's: the key, the listing, the notes)
         if not value:
             self.start_add(host, fields, args, None, dialog=dialog, check=check)
             return
@@ -1276,6 +1410,7 @@ class LlmPage(QWidget):
                 model["support"] = found
         entry = next((e for e in self.entries if e.get("name") == name), {})
         self.models_of, self.model_list = (host, name), models
+        self.models_provider = entry.get("provider") if isinstance(entry.get("provider"), str) else ""
         self.models_default = entry.get("model") if isinstance(entry.get("model"), str) else ""
         self.status.setText(tr("Models listed: {count}", count=len(models)))
         self.show_models()
@@ -1288,21 +1423,33 @@ class LlmPage(QWidget):
         title = tr("Models of {server}", server=f"{name} ({self.host_label(host)})")
         self.models_title.setText(f"{title}: {len(models)}, {tr('{count} loaded', count=loaded)}" if models
                                   else f"{title}: {tr('The server lists no models.')}")
+        if self.models_provider and models:  # (a cloud provider's: there is no "loaded")
+            self.models_title.setText(f"{title}: {len(models)}")
+            unusable = sum(1 for m in models if WL.not_chat(m))
+            if unusable:
+                self.models_title.setText(self.models_title.text() + " " + tr(
+                    "Greyed (they take no chat, no agent can use them): {count}", count=unusable))
         columns = WL.model_columns(models)
         widget = self.model_table
         widget.setColumnCount(len(columns))
         widget.setHorizontalHeaderLabels([tr(t) for _, t in columns])
-        rows, sorts, tips, icons = [], [], [], []
+        rows, sorts, tips, icons, colors = [], [], [], [], []
+        cloud = bool(self.models_provider)
         for model in models:
             cells = [WL.model_cell(model, key) for key, _ in columns]
             rows.append([text for text, _ in cells])
             sorts.append([value for _, value in cells])
             default = model["name"] == self.models_default
+            no_chat, no_tools = WL.not_chat(model), WL.no_tools(model, cloud)
             tips.append("\n".join(part for part in (
                 model["name"], model.get("details") or "", model.get("arch") or "", WL.served_text(model),
+                tr("Not a chat model: it takes no chat completions, so no agent can use it.") if no_chat else "",
+                tr("No tool calling: the agents work through tool calls, so this model does little in them.")
+                if no_tools and not no_chat else "",
                 tr("the default model of {name}", name=name) if default else "") if part))
             icons.append("ok" if default else None)
-        fill(widget, rows, tooltips=tips, icons=icons, sort=sorts, keys=[m["name"] for m in models])
+            colors.append("muted" if no_chat else "warn" if no_tools else None)
+        fill(widget, rows, colors=colors, tooltips=tips, icons=icons, sort=sorts, keys=[m["name"] for m in models])
         self.mark_support(columns)
         self.models_box.show()
         self.apply_filter()
@@ -1355,8 +1502,14 @@ class LlmPage(QWidget):
     def update_model_buttons(self):
         model = self.chosen_model() if hasattr(self, "model_table") else None
         set_enabled(self.copy_button, model is not None, tr("Select a model first."))
-        set_enabled(self.default_button, model is not None and model != self.models_default,
-                    tr("It is the default model already.") if model else tr("Select a model first."))
+        set_enabled(self.default_button, model is not None and model != self.models_default
+                    and not self.takes_no_chat(model),
+                    tr("It takes no chat completions: no agent can use it.") if model and self.takes_no_chat(model)
+                    else tr("It is the default model already.") if model else tr("Select a model first."))
+
+    def takes_no_chat(self, model):
+        """Whether the provider lists MODEL as one that takes no chat completions."""
+        return any(m.get("name") == model and WL.not_chat(m) for m in self.model_list or [])
 
     def copy_model(self):
         model = self.chosen_model()

@@ -9,7 +9,7 @@ from pathlib import Path
 import time
 
 from PySide6.QtCore import QByteArray, QEvent, QObject, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QCursor, QDesktopServices, QFont
+from PySide6.QtGui import QColor, QCursor, QDesktopServices, QAction, QFont
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QDialog, QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
     QMenu, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QTabWidget, QToolButton, QToolTip, QVBoxLayout,
@@ -610,6 +610,9 @@ def update_name_button(page, owner, entry):
 KIND_ACTIONS = (("kind-allow", "allow", N_("Allow all of this kind in this run")),
                 ("kind-deny", "deny", N_("Deny all of this kind in this run")))
 KIND_OF_ACTION = {action: decision for action, decision, _ in KIND_ACTIONS}
+# The third answer of a push's or a publishing write's kind: allow it for its host without asking (pushes@HOST for the
+# run, and --decide pushes@HOST=allow into the project file: sandbox-ai approvals allow ID --all-of-kind --host --keep).
+KIND_HOST_ACTION = "kind-host-allow"
 
 
 def KIND_TIP():  # noqa: N802 - a text, translated when said
@@ -649,6 +652,44 @@ def kind_refused(page, entry, decision):
     return page.answer_rules(entry)["deny"]
 
 
+def kind_host_label(host=None):
+    """The text of the host answer: with the HOST, or generally (a menu with no question chosen)."""
+    return tr("Allow pushes to {host} without asking (this project)", host=printable(host)) if host else \
+        tr("Allow pushes to this host without asking (this project)")
+
+
+def kind_host_refused(page, entry):
+    """Why ENTRY (a push or a publishing write with warnings that still waits) cannot be allowed for its host without
+    asking, or None: as its kind (kind_refused), and a host a decision can name, and a policy that lets it be kept."""
+    why = kind_refused(page, entry, "allow")
+    if why:
+        return why
+    question = entry[1]
+    host = page.sai.kind_host(question)
+    if question.get("category") != "pushes" or not host:
+        return tr("Only a push or a publishing write to a named host can be allowed for its host.")
+    if isinstance(question, backend.RemoteQuestion):
+        choice = next((c for c in question.get("kind_choices") or [] if c.get("host")), None)
+        if choice is None:
+            return tr("That host's sandbox-ai offers no answer for a host: update it.")
+        if not choice["enabled"]:
+            return printable(choice["why"]) or tr("Not offered by that host.")
+        return None
+    if page.max_scope != "always":
+        return tr("The administrator's policy approves at most for the run: a decision for a host cannot be kept for "
+                  "the project.")
+    return None
+
+
+def kind_host_tip(host):
+    return tr("Every push and publishing write to {host} and its sub-names, now and in every later start of this "
+              "project, without a question; written into the project file as --decide pushes@{host}=allow. "
+              "Blocking findings, logins and the network rules hold as before.", host=printable(host))
+
+
+KIND_HOST_TEXT = N_("Allow pushes to this host without asking (this project)")
+
+
 def kind_button(owner):
     """The All of this kind button of OWNER (the Approvals page): a menu of its two answers, each one click
     (OWNER.act(action))."""
@@ -661,6 +702,9 @@ def kind_button(owner):
         action = menu.addAction(tr(label))
         action.triggered.connect(lambda _=False, chosen=action_name: owner.act(chosen))
         owner.kind_actions[action_name] = action
+    # (the host answer is in the menu only while the question chosen has a host: update_kind_button)
+    owner.kind_host_action = QAction(tr(KIND_HOST_TEXT), menu)
+    owner.kind_host_action.triggered.connect(lambda _=False: owner.act(KIND_HOST_ACTION))
     button.setMenu(menu)
     owner.kind_button = button
     return button
@@ -673,6 +717,20 @@ def update_kind_button(page, owner, entry):
     for name, action in owner.kind_actions.items():
         action.setEnabled(reasons[name] is None)
         action.setToolTip(safe_tooltip(reasons[name] or KIND_TIP()))
+    # The host answer: in the menu while the question chosen is a push or a write to a host a decision can name.
+    host = page.sai.kind_host(entry[1]) if entry is not None and not isinstance(entry[1], BlockedRow) and \
+        entry[1].get("category") == "pushes" else None
+    menu, action = owner.kind_button.menu(), owner.kind_host_action
+    if host and action not in menu.actions():
+        menu.addAction(action)
+    elif not host and action in menu.actions():
+        menu.removeAction(action)
+    if host:
+        why = kind_host_refused(page, entry)
+        action.setText(kind_host_label(host))
+        action.setEnabled(why is None)
+        action.setToolTip(safe_tooltip(why or kind_host_tip(host)))
+        reasons[KIND_HOST_ACTION] = why
     possible = any(why is None for why in reasons.values())
     set_enabled(owner.kind_button, possible, KIND_TIP() if possible else next(iter(reasons.values())))
     if possible:
@@ -1202,6 +1260,7 @@ class ApprovalsPage(QWidget):
     # Add a release… of a question: (host, run, {"hosts": [...], "tcp": [...]}) - the Sessions page's Allow… dialog
     # for that run, filled in (the window links it).
     release_wanted = Signal(str, str, dict)
+    show_files = Signal(str, str)  # (host, folder): the project's folder in the File manager (Supply chain)
 
     def __init__(self, sai, interval=1000, remote_interval=None):
         super().__init__()
@@ -1475,12 +1534,20 @@ class ApprovalsPage(QWidget):
         self.page_tabs = QTabWidget()
         widgets.arrow_tabs(self.page_tabs)
         self.page_tabs.setAccessibleName(tr("Approvals"))
-        for widget, title in ((open_box, tr("tab|Questions")), (self.inspection, tr("Inspection"))):
+        # The supply-chain check of the project of the tab shown (set_active_tab), on its host.
+        from .supply_chain_view import SupplyChainView
+        self.supply_chain = SupplyChainView(sai)
+        self.supply_chain.counted.connect(lambda count: self.count_section(self.supply_chain, count))
+        self.supply_chain.show_files.connect(self.show_files)
+        for widget, title in ((open_box, tr("tab|Questions")), (self.inspection, tr("Inspection")),
+                              (self.supply_chain, tr("Supply chain"))):
             self.section_titles[widget] = title
             self.page_tabs.addTab(widget, title)
         self.page_tabs.setTabToolTip(0, tr("What your sandboxes ask now, on every host: answer it here"))
         self.page_tabs.setTabToolTip(1, tr("One sandbox at a time: what it may reach and why, what it was given during "
                                            "the run, and what is remembered for the projects"))
+        self.page_tabs.setTabToolTip(2, tr("The project's lockfiles and CI files checked for risky packages, on the "
+                                           "project's host"))
         self.section_counts = {}
         self.blocked.counted.connect(lambda count: self.show_all())
         self.allowed.counted.connect(lambda count: self.count_section(self.allowed, count))
@@ -2007,7 +2074,16 @@ class ApprovalsPage(QWidget):
     def set_active_tab(self, entry):
         """The window's active tab (a project's, a session's or a run's entry): Blocked and Allowed now follow it."""
         self.active_entry = dict(entry) if isinstance(entry, dict) else None
+        path = self.active_entry.get("path") if self.active_entry else None
+        self.supply_chain.set_project(path if isinstance(path, str) and path.startswith("/") else None,
+                                      (self.active_entry or {}).get("host"))
         self.update_context()
+
+    def show_supply_chain(self, entry=None):
+        """The Supply chain tab, for the project of ENTRY (a tab's entry: its folder and host) or of the tab shown."""
+        if isinstance(entry, dict):
+            self.set_active_tab(entry)
+        self.page_tabs.setCurrentWidget(self.supply_chain)
 
     def set_remote_starts(self, starts):
         """The running starts of the other hosts ({host: [(name, record)]}, SandboxesPage.remote_running): Blocked and
@@ -2263,6 +2339,8 @@ class ApprovalsPage(QWidget):
             return ENDED_WHY()
         if action in KIND_OF_ACTION:
             return kind_refused(self, entry, KIND_OF_ACTION[action])
+        if action == KIND_HOST_ACTION:
+            return kind_host_refused(self, entry)
         if isinstance(question, BlockedRow):
             if scope == "once":
                 return tr("Refused without a question: “Allow for this run” allows it until this sandbox stops.")
@@ -2846,6 +2924,15 @@ class ApprovalsPage(QWidget):
             entry = self.current()
             self.message.setText(self.fits(entry, action) if entry else tr("Select a question first."))
             return
+        if action == KIND_HOST_ACTION:
+            # The host of each question chosen, once per host (the first of its rows asks for it).
+            self.undoable, self.undo_batch = [], getattr(self, "undo_batch", 0) + 1
+            self.undo_button.hide()
+            self.batch_report = None
+            for where in dict.fromkeys(self.sai.kind_host(entry[1]) for entry in chosen):
+                entry = next(one for one in chosen if self.sai.kind_host(one[1]) == where)
+                self.answer("allow", "run", entry=entry, all_of_kind=True, keep_host=True)
+            return
         if action in KIND_OF_ACTION:
             # The whole kind of each question chosen, once per kind (the first of its rows asks for it).
             self.undoable, self.undo_batch = [], getattr(self, "undo_batch", 0) + 1
@@ -2941,7 +3028,7 @@ class ApprovalsPage(QWidget):
         self.message.setText(tr("Undoing…"))
 
     def answer(self, decision, scope=None, entry=None, parent=None, open_here=False, asked=False, name=False,
-               all_of_kind=False):
+               all_of_kind=False, keep_host=False):
         """Send the answer in the background (`sandbox-ai approvals` may take up to a minute; on another host through
         `sandbox-ai hosts run HOST --`), one per question: a slow host's answer holds up no other question. It goes
         at once, as clicked - no question first, also not for "always" (Undo beside the note takes it back): Allow
@@ -2953,12 +3040,15 @@ class ApprovalsPage(QWidget):
         question of another host, always so for Allow): allowed there with --no-open, the page opened here once that
         host took the answer. ASKED: given from the question's notification. NAME: a connection's NAME allowed, not
         only its address (--name). ALL_OF_KIND: the answer for every question of its kind in this run, the open ones and
-        the rest of it (--all-of-kind; scope run)."""
+        the rest of it (--all-of-kind; scope run). KEEP_HOST (an allow with ALL_OF_KIND): for the push's host only and
+        kept in the project file (--host --keep: pushes@HOST, later starts never ask)."""
         entry = entry or self.current()
         if not entry or self.key_of(entry) in self.answers or self.key_of(entry) in self.answered_there:
             return False
+        if keep_host and not (all_of_kind and decision == "allow"):
+            return False
         if all_of_kind:
-            refused = kind_refused(self, entry, decision)
+            refused = kind_host_refused(self, entry) if keep_host else kind_refused(self, entry, decision)
             if refused:
                 self.message.setText(refused)
                 return False
@@ -3008,12 +3098,16 @@ class ApprovalsPage(QWidget):
                                         f"({question.get('kind', '?')}) of {printable(run)} on {printable(host)}"
                                         + (" - the page is opened here" if url is not None else ""))
         batch = getattr(self, "undo_batch", 0)
+        where = self.sai.kind_host(question) if keep_host else None
         done = lambda result, error: self.answered(result, error, decision, scope, host, url, key,  # noqa: E731
-                                                  entry=entry, batch=batch, was_open=True, all_of_kind=all_of_kind)
+                                                  entry=entry, batch=batch, was_open=True, all_of_kind=all_of_kind,
+                                                  keep_host=where)
         name = bool(name) and decision == "allow" and backend.name_offer(question) is not None
         if host == LOCAL and all_of_kind:
-            self.answers[key] = background(lambda: self.sai.answer(ident, decision, "run", all_of_kind=True),
-                                           timeout=ANSWER_WAIT, work=True, done=done)
+            self.answers[key] = background(
+                lambda: self.sai.answer(ident, decision, "run", all_of_kind=True, **({"keep_host": True}
+                                                                                     if keep_host else {})),
+                timeout=ANSWER_WAIT, work=True, done=done)
         elif host == LOCAL and name:
             self.answers[key] = background(lambda: self.sai.answer(ident, decision, scope, name=True),
                                            timeout=ANSWER_WAIT, work=True, done=done)
@@ -3026,7 +3120,8 @@ class ApprovalsPage(QWidget):
             return
         else:
             argv = ["approvals", decision, ident, "--scope", scope] + (["--no-open"] if url is not None else []) + \
-                (["--name"] if name else []) + (["--all-of-kind"] if all_of_kind else [])
+                (["--name"] if name else []) + (["--all-of-kind"] if all_of_kind else []) + \
+                (["--host", "--keep"] if keep_host else [])
             if url is not None and decision == "allow" and isinstance(question.get("callback"), dict):
                 # A login's callback to the sandbox's loopback: this machine's catcher relays it (oauth_relay.py).
                 self.answers[key] = background(
@@ -3142,7 +3237,7 @@ class ApprovalsPage(QWidget):
             short_notice(self, tr("Not answered"), " ".join(said), error=True)
 
     def answered(self, result, error, decision="deny", scope="once", host=LOCAL, url=None, key=None, entry=None,
-                 undoing=False, batch=None, was_open=False, all_of_kind=False):
+                 undoing=False, batch=None, was_open=False, all_of_kind=False, keep_host=None):
         self.answers.pop(key, None)
         if key is not None and len(self.answered_recently) < 1000:
             self.answered_recently.add(key)
@@ -3196,6 +3291,7 @@ class ApprovalsPage(QWidget):
             kind = entry[1].get("kind") if entry is not None and hasattr(entry[1], "get") else None
             if report is None:
                 self.message.setText(getattr(self, "undo_note", tr("Undone.")) if undoing else
+                                     kind_host_note(keep_host, out) if keep_host else
                                      kind_note(decision) if all_of_kind else answered_note(decision, scope, kind))
             if url is not None and decision == "allow":
                 QDesktopServices.openUrl(url)
@@ -3252,6 +3348,17 @@ def kind_note(decision):
               "question.") if decision == "allow" else \
         tr("Refused: every question of this kind in this run, the open ones and the rest of it, is refused without a "
            "question.")
+
+
+def kind_host_note(host, out=""):
+    """The note line after the host answer: what the run and the project do with the pushes to HOST from now on; OUT is
+    what sandbox-ai said (it says when the project file could not be written)."""
+    failed = [line for line in str(out).splitlines() if "not kept for the project" in line]
+    if failed:
+        return tr("Allowed for this run: every push to {host} passes without a question. Not kept for the project: "
+                  "{why}", host=printable(host), why=printable_text(failed[0])[:300])
+    return tr("Allowed: every push to {host} passes without a question, in this run and in every later start of this "
+              "project (kept in its project file).", host=printable(host))
 
 
 def answered_note(decision, scope, kind=None):

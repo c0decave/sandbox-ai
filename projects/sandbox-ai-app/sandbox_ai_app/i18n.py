@@ -27298,6 +27298,36 @@ TEXTS = {
     'Deny all of this kind in this run': {
         'en': 'Deny all of this kind in this run',
         'de': 'Alle dieser Art in diesem Lauf ablehnen'},
+    'Allow pushes to this host without asking (this project)': {
+        'en': 'Allow pushes to this host without asking (this project)',
+        'de': 'Pushes zu diesem Host ohne Nachfrage erlauben (dieses Projekt)'},
+    'Allow pushes to {host} without asking (this project)': {
+        'en': 'Allow pushes to {host} without asking (this project)',
+        'de': 'Pushes zu {host} ohne Nachfrage erlauben (dieses Projekt)'},
+    'Only a push or a publishing write to a named host can be allowed for its host.': {
+        'en': 'Only a push or a publishing write to a named host can be allowed for its host.',
+        'de': 'Nur ein Push oder ein veröffentlichender Schreibzugriff auf einen benannten Host kann für seinen Host erlaubt werden.'},
+    "That host's sandbox-ai offers no answer for a host: update it.": {
+        'en': "That host's sandbox-ai offers no answer for a host: update it.",
+        'de': 'Das sandbox-ai dieses Hosts bietet keine Antwort für einen Host an: aktualisieren Sie es.'},
+    "The administrator's policy approves at most for the run: a decision for a host cannot be kept for the project.": {
+        'en': "The administrator's policy approves at most for the run: a decision for a host cannot be kept for the project.",
+        'de': 'Die Richtlinie des Administrators erlaubt Antworten höchstens für den Lauf: eine Entscheidung für einen Host kann nicht für das Projekt behalten werden.'},
+    'Every push and publishing write to {host} and its sub-names, now and in every later start of this project, without a question; written into the project file as --decide pushes@{host}=allow. Blocking findings, logins and the network rules hold as before.': {
+        'en': 'Every push and publishing write to {host} and its sub-names, now and in every later start of this project, without a question; written into the project file as --decide pushes@{host}=allow. Blocking findings, logins and the network rules hold as before.',
+        'de': 'Jeder Push und jeder veröffentlichende Schreibzugriff auf {host} und seine Unternamen, jetzt und bei jedem späteren Start dieses Projekts, ohne Frage; als --decide pushes@{host}=allow in die Projektdatei geschrieben. Blockierende Funde, Anmeldungen und die Netzwerkregeln gelten wie bisher.'},
+    'Allowed for this run: every push to {host} passes without a question. Not kept for the project: {why}': {
+        'en': 'Allowed for this run: every push to {host} passes without a question. Not kept for the project: {why}',
+        'de': 'Für diesen Lauf erlaubt: Jeder Push zu {host} geht ohne Frage durch. Nicht für das Projekt behalten: {why}'},
+    'Allowed: every push to {host} passes without a question, in this run and in every later start of this project (kept in its project file).': {
+        'en': 'Allowed: every push to {host} passes without a question, in this run and in every later start of this project (kept in its project file).',
+        'de': 'Erlaubt: Jeder Push zu {host} geht ohne Frage durch, in diesem Lauf und bei jedem späteren Start dieses Projekts (in der Projektdatei behalten).'},
+    'pushes to {host} allowed': {
+        'en': 'pushes to {host} allowed',
+        'de': 'Pushes zu {host} erlaubt'},
+    'pushes to {host} refused': {
+        'en': 'pushes to {host} refused',
+        'de': 'Pushes zu {host} abgelehnt'},
     'Allow all of this kind': {
         'en': 'Allow all of this kind',
         'de': 'Alle dieser Art erlauben'},
@@ -27730,4 +27760,355 @@ TEXTS = {
     'sandbox ended': {
         'en': 'sandbox ended',
         'de': 'Sandbox beendet'},
+    'In the sandbox: {path}': {
+        'en': 'In the sandbox: {path}',
+        'de': 'In der Sandbox: {path}'},
+    "The sandbox's process is in {path}, which is no folder of its workspaces: this is the workspace's folder instead.": {
+        'en': "The sandbox's process is in {path}, which is no folder of its workspaces: this is the workspace's folder instead.",
+        'de': 'Der Prozess der Sandbox ist in {path}, das kein Ordner ihrer Arbeitsordner ist: stattdessen ist dies der Arbeitsordner.'},
+    "The sandbox's process is in {path}, whose folder is not here (any more): this is the workspace's folder instead.": {
+        'en': "The sandbox's process is in {path}, whose folder is not here (any more): this is the workspace's folder instead.",
+        'de': 'Der Prozess der Sandbox ist in {path}, dessen Ordner es hier nicht (mehr) gibt: stattdessen ist dies der Arbeitsordner.'},
+    "The sandbox's folder could not be read: this is the workspace's folder instead.": {
+        'en': "The sandbox's folder could not be read: this is the workspace's folder instead.",
+        'de': 'Der Ordner der Sandbox ließ sich nicht lesen: stattdessen ist dies der Arbeitsordner.'},
+    'No workspace folder is known: this is your home folder.': {
+        'en': 'No workspace folder is known: this is your home folder.',
+        'de': 'Es ist kein Arbeitsordner bekannt: dies ist Ihr Home-Ordner.'},
+    'Host shell (not sandboxed): {path}': {
+        'en': 'Host shell (not sandboxed): {path}',
+        'de': 'Shell auf dem Host (nicht in der Sandbox): {path}'},
+    'Host shell: {name}': {
+        'en': 'Host shell: {name}',
+        'de': 'Host-Shell: {name}'},
+    "This shell runs on the host, outside the sandbox: it has all your rights, and nothing of the sandbox's rules holds in it.": {
+        'en': "This shell runs on the host, outside the sandbox: it has all your rights, and nothing of the sandbox's rules holds in it.",
+        'de': 'Diese Shell läuft auf dem Host, außerhalb der Sandbox: Sie hat alle Ihre Rechte, und keine Regel der Sandbox gilt in ihr.'},
+    'Shell on the host here': {
+        'en': 'Shell on the host here',
+        'de': 'Shell auf dem Host hier'},
+    'Close the shell': {
+        'en': 'Close the shell',
+        'de': 'Shell schließen'},
+    'No shell opened: {error}': {
+        'en': 'No shell opened: {error}',
+        'de': 'Keine Shell geöffnet: {error}'},
+    '{title}\nIt runs on this computer, outside the sandbox, with all your rights. Double click: its own window.': {
+        'en': '{title}\nIt runs on this computer, outside the sandbox, with all your rights. Double click: its own window.',
+        'de': '{title}\nSie läuft auf diesem Computer, außerhalb der Sandbox, mit all Ihren Rechten. Doppelklick: eigenes Fenster.'},
+    '{title}\nIt runs on {host}, outside the sandbox, with all your rights. Double click: its own window.': {
+        'en': '{title}\nIt runs on {host}, outside the sandbox, with all your rights. Double click: its own window.',
+        'de': '{title}\nSie läuft auf {host}, außerhalb der Sandbox, mit all Ihren Rechten. Doppelklick: eigenes Fenster.'},
+    'All findings': {
+        'en': 'All findings',
+        'de': 'Alle Funde'},
+    'As Check, and ask the registries and osv.dev about each package (asked first: they learn the names and versions)': {
+        'en': 'As Check, and ask the registries and osv.dev about each package (asked first: they learn the names and versions)',
+        'de': 'Wie Prüfen, und zusätzlich die Registries und osv.dev zu jedem Paket fragen (vorher gefragt: sie erfahren Namen und Versionen)'},
+    'Blocking only': {
+        'en': 'Blocking only',
+        'de': 'Nur Sperrende'},
+    'CI action not pinned': {
+        'en': 'CI action not pinned',
+        'de': 'CI-Action nicht festgelegt'},
+    'CI pipes a download into a shell': {
+        'en': 'CI pipes a download into a shell',
+        'de': 'CI leitet einen Download in eine Shell'},
+    'CI: pull_request_target checks out the PR': {
+        'en': 'CI: pull_request_target checks out the PR',
+        'de': 'CI: pull_request_target holt den PR-Code'},
+    'offline copy': {
+        'en': 'offline copy',
+        'de': 'Offline-Kopie'},
+    'CI: write-all permissions': {
+        'en': 'CI: write-all permissions',
+        'de': 'CI: write-all-Rechte'},
+    'Check online': {
+        'en': 'Check online',
+        'de': 'Online prüfen'},
+    'Check online…': {
+        'en': 'Check online…',
+        'de': 'Online prüfen…'},
+    'Checked': {
+        'en': 'Checked',
+        'de': 'Geprüft'},
+    'Choose a finding to see why it matters and how to fix it.': {
+        'en': 'Choose a finding to see why it matters and how to fix it.',
+        'de': 'Wählen Sie einen Fund, um zu sehen, warum er zählt und wie er behoben wird.'},
+    'Copied {count} findings.': {
+        'en': 'Copied {count} findings.',
+        'de': '{count} Funde kopiert.'},
+    'Ecosystem': {
+        'en': 'Ecosystem',
+        'de': 'Ökosystem'},
+    'Export the findings': {
+        'en': 'Export the findings',
+        'de': 'Funde exportieren'},
+    'Files read:': {
+        'en': 'Files read:',
+        'de': 'Gelesene Dateien:'},
+    'Fix': {
+        'en': 'Fix',
+        'de': 'Behebung'},
+    'No finding is shown': {
+        'en': 'No finding is shown',
+        'de': 'Kein Fund wird angezeigt'},
+    'No finding is shown: check the project first': {
+        'en': 'No finding is shown: check the project first',
+        'de': 'Kein Fund wird angezeigt: Prüfen Sie zuerst das Projekt'},
+    'No lockfile, manifest or CI file found in the project.': {
+        'en': 'No lockfile, manifest or CI file found in the project.',
+        'de': 'Im Projekt wurde keine Lock-, Manifest- oder CI-Datei gefunden.'},
+    'No project chosen: open a project to check its supply chain.': {
+        'en': 'No project chosen: open a project to check its supply chain.',
+        'de': 'Kein Projekt gewählt: Öffnen Sie ein Projekt, um seine Lieferkette zu prüfen.'},
+    'Notes only': {
+        'en': 'Notes only',
+        'de': 'Nur Hinweise'},
+    'Notes:': {
+        'en': 'Notes:',
+        'de': 'Hinweise:'},
+    'Nothing found: no risky package or CI step.': {
+        'en': 'Nothing found: no risky package or CI step.',
+        'de': 'Nichts gefunden: kein riskantes Paket und kein riskanter CI-Schritt.'},
+    'Open a project first': {
+        'en': 'Open a project first',
+        'de': 'Öffnen Sie zuerst ein Projekt'},
+    'Package': {
+        'en': 'Package',
+        'de': 'Paket'},
+    'Package names and versions of {path} are sent to their registries (npm, PyPI, crates.io, the Go proxy) and to osv.dev, to ask about young releases and known vulnerabilities. They learn what the project uses. Nothing else leaves the host.': {
+        'en': 'Package names and versions of {path} are sent to their registries (npm, PyPI, crates.io, the Go proxy) and to osv.dev, to ask about young releases and known vulnerabilities. They learn what the project uses. Nothing else leaves the host.',
+        'de': 'Paketnamen und -versionen von {path} werden an ihre Registries (npm, PyPI, crates.io, den Go-Proxy) und an osv.dev gesendet, um nach jungen Releases und bekannten Schwachstellen zu fragen. Sie erfahren, was das Projekt verwendet. Sonst verlässt nichts den Host.'},
+    'Packages': {
+        'en': 'Packages',
+        'de': 'Pakete'},
+    'Project checked': {
+        'en': 'Project checked',
+        'de': 'Geprüftes Projekt'},
+    'Project: {path}': {
+        'en': 'Project: {path}',
+        'de': 'Projekt: {path}'},
+    'Project: {path} on {host}': {
+        'en': 'Project: {path} on {host}',
+        'de': 'Projekt: {path} auf {host}'},
+    "Read the project's lockfiles, manifests and CI files (offline: nothing is sent anywhere)": {
+        'en': "Read the project's lockfiles, manifests and CI files (offline: nothing is sent anywhere)",
+        'de': 'Lock-Dateien, Manifeste und CI-Dateien des Projekts lesen (offline: nichts wird irgendwohin gesendet)'},
+    "Reads the project's lockfiles and CI files for risky packages. Offline, no file leaves the host.": {
+        'en': "Reads the project's lockfiles and CI files for risky packages. Offline, no file leaves the host.",
+        'de': 'Liest die Lock- und CI-Dateien des Projekts auf riskante Pakete. Offline verlässt keine Datei den Host.'},
+    'Show findings': {
+        'en': 'Show findings',
+        'de': 'Funde anzeigen'},
+    'Show:': {
+        'en': 'Show:',
+        'de': 'Zeigen:'},
+    'Summary': {
+        'en': 'Summary',
+        'de': 'Zusammenfassung'},
+    'Supply chain': {
+        'en': 'Supply chain',
+        'de': 'Lieferkette'},
+    'Supply chain findings': {
+        'en': 'Supply chain findings',
+        'de': 'Funde der Lieferkette'},
+    'Supply chain…': {
+        'en': 'Supply chain…',
+        'de': 'Lieferkette…'},
+    'The check runs on {host}: the requests come from there.': {
+        'en': 'The check runs on {host}: the requests come from there.',
+        'de': 'Die Prüfung läuft auf {host}: die Anfragen kommen von dort.'},
+    'The findings shown, as a text file': {
+        'en': 'The findings shown, as a text file',
+        'de': 'Die angezeigten Funde als Textdatei'},
+    'The findings shown, as text, to the clipboard': {
+        'en': 'The findings shown, as text, to the clipboard',
+        'de': 'Die angezeigten Funde als Text in die Zwischenablage'},
+    "The project's folder in the File manager": {
+        'en': "The project's folder in the File manager",
+        'de': 'Der Ordner des Projekts im Dateimanager'},
+    "The project's lockfiles and CI files checked for risky packages, on the project's host": {
+        'en': "The project's lockfiles and CI files checked for risky packages, on the project's host",
+        'de': 'Die Lock- und CI-Dateien des Projekts, auf riskante Pakete geprüft, auf dem Host des Projekts'},
+    'This sandbox-ai has no supply-chain check: it needs sandbox-ai {version} or newer (sandbox-ai update).': {
+        'en': 'This sandbox-ai has no supply-chain check: it needs sandbox-ai {version} or newer (sandbox-ai update).',
+        'de': 'Dieses sandbox-ai hat keine Lieferketten-Prüfung: es braucht sandbox-ai {version} oder neuer (sandbox-ai update).'},
+    'Warnings only': {
+        'en': 'Warnings only',
+        'de': 'Nur Warnungen'},
+    'install script': {
+        'en': 'install script',
+        'de': 'Installationsskript'},
+    'installed from a URL': {
+        'en': 'installed from a URL',
+        'de': 'von einer URL installiert'},
+    'known vulnerability': {
+        'en': 'known vulnerability',
+        'de': 'bekannte Schwachstelle'},
+    'malicious package': {
+        'en': 'malicious package',
+        'de': 'bösartiges Paket'},
+    'new package': {
+        'en': 'new package',
+        'de': 'neues Paket'},
+    'no checksum': {
+        'en': 'no checksum',
+        'de': 'keine Prüfsumme'},
+    'no lockfile': {
+        'en': 'no lockfile',
+        'de': 'keine Lock-Datei'},
+    'not pinned': {
+        'en': 'not pinned',
+        'de': 'nicht festgelegt'},
+    'offline: nothing left this host': {
+        'en': 'offline: nothing left this host',
+        'de': 'offline: nichts hat diesen Host verlassen'},
+    'online: registries and osv.dev asked': {
+        'en': 'online: registries and osv.dev asked',
+        'de': 'online: Registries und osv.dev wurden gefragt'},
+    'severity|Block': {
+        'en': 'severity|Block',
+        'de': 'Sperre'},
+    'severity|Note': {
+        'en': 'severity|Note',
+        'de': 'Hinweis'},
+    'severity|Warning': {
+        'en': 'severity|Warning',
+        'de': 'Warnung'},
+    'the list is cut at {count} findings': {
+        'en': 'the list is cut at {count} findings',
+        'de': 'die Liste endet bei {count} Funden'},
+    'young release': {
+        'en': 'young release',
+        'de': 'junges Release'},
+    '{block} blocking, {warn} warnings, {note} notes in {packages} packages of {files} files': {
+        'en': '{block} blocking, {warn} warnings, {note} notes in {packages} packages of {files} files',
+        'de': '{block} sperrend, {warn} Warnungen, {note} Hinweise in {packages} Paketen aus {files} Dateien'},
+    '{count} findings exported to {path}': {
+        'en': '{count} findings exported to {path}',
+        'de': '{count} Funde nach {path} exportiert'},
+    '{count} findings. Choose one to see why and how to fix it.': {
+        'en': '{count} findings. Choose one to see why and how to fix it.',
+        'de': '{count} Funde. Wählen Sie einen, um zu sehen, warum und wie er behoben wird.'},
+    '{shown} of {count} listed': {
+        'en': '{shown} of {count} listed',
+        'de': '{shown} von {count} aufgeführt'},
+    'Copied: {name}': {
+        'en': 'Copied: {name}',
+        'de': 'Kopiert: {name}'},
+    'Cloud provider': {
+        'en': 'Cloud provider',
+        'de': 'Cloud-Anbieter'},
+    'none: another server (kind and URL below)': {
+        'en': 'none: another server (kind and URL below)',
+        'de': 'keiner: ein anderer Server (Art und URL unten)'},
+    'API': {
+        'en': 'API',
+        'de': 'API'},
+    'What each agent can do at this provider': {
+        'en': 'What each agent can do at this provider',
+        'de': 'Was jeder Agent bei diesem Anbieter kann'},
+    'Reading what {provider} offers…': {
+        'en': 'Reading what {provider} offers…',
+        'de': 'Das Angebot von {provider} wird gelesen…'},
+    'This sandbox-ai does not know the provider {name}.': {
+        'en': 'This sandbox-ai does not know the provider {name}.',
+        'de': 'Dieses sandbox-ai kennt den Anbieter {name} nicht.'},
+    'Documentation: {url}': {
+        'en': 'Documentation: {url}',
+        'de': 'Dokumentation: {url}'},
+    'Wait until what {provider} offers is read.': {
+        'en': 'Wait until what {provider} offers is read.',
+        'de': 'Warten Sie, bis das Angebot von {provider} gelesen ist.'},
+    'Not a chat model: it takes no chat completions, so no agent can use it.': {
+        'en': 'Not a chat model: it takes no chat completions, so no agent can use it.',
+        'de': 'Kein Chat-Modell: Es nimmt keine Chat-Completions an, deshalb kann kein Agent es nutzen.'},
+    'No tool calling: the agents work through tool calls, so this model does little in them.': {
+        'en': 'No tool calling: the agents work through tool calls, so this model does little in them.',
+        'de': 'Kein Tool-Aufruf: Die Agenten arbeiten über Tool-Aufrufe, deshalb leistet dieses Modell in ihnen wenig.'},
+    'works|ok': {
+        'en': 'works|ok',
+        'de': 'ok'},
+    'works|note': {
+        'en': 'works|note',
+        'de': 'mit Hinweis'},
+    'works|cannot': {
+        'en': 'works|cannot',
+        'de': 'kann nicht'},
+    'Chat Completions': {
+        'en': 'Chat Completions',
+        'de': 'Chat Completions'},
+    'Responses': {
+        'en': 'Responses',
+        'de': 'Responses'},
+    'Messages': {
+        'en': 'Messages',
+        'de': 'Messages'},
+    'Abilities': {
+        'en': 'Abilities',
+        'de': 'Fähigkeiten'},
+    'Max output': {
+        'en': 'Max output',
+        'de': 'Max. Ausgabe'},
+    'USD per M tokens (in / out)': {
+        'en': 'USD per M tokens (in / out)',
+        'de': 'USD je Mio. Tokens (ein / aus)'},
+    'tools': {
+        'en': 'tools',
+        'de': 'Tools'},
+    'no chat': {
+        'en': 'no chat',
+        'de': 'kein Chat'},
+    "{provider}: the credits are used up (the provider answered HTTP {status}; the agent was told so and the request was not repeated). Add credits or raise the key's limit at the provider, then go on.": {
+        'en': "{provider}: the credits are used up (the provider answered HTTP {status}; the agent was told so and the request was not repeated). Add credits or raise the key's limit at the provider, then go on.",
+        'de': '{provider}: Das Guthaben ist aufgebraucht (der Anbieter antwortete mit HTTP {status}; dem Agenten wurde das gesagt, die Anfrage wurde nicht wiederholt). Laden Sie Guthaben auf oder erhöhen Sie das Limit des Schlüssels beim Anbieter, dann geht es weiter.'},
+    'It says: {text}': {
+        'en': 'It says: {text}',
+        'de': 'Meldung: {text}'},
+    'Last at {time}.': {
+        'en': 'Last at {time}.',
+        'de': 'Zuletzt um {time}.'},
+    "OpenRouter, Mistral or Melious: the kind, URL, Anthropic API and key secret are filled in from sandbox-ai's preset (sandbox-ai llm add --provider)": {
+        'en': "OpenRouter, Mistral or Melious: the kind, URL, Anthropic API and key secret are filled in from sandbox-ai's preset (sandbox-ai llm add --provider)",
+        'de': 'OpenRouter, Mistral oder Melious: Art, URL, Anthropic-API und Schlüssel-Geheimnis werden aus der Vorgabe von sandbox-ai ausgefüllt (sandbox-ai llm add --provider)'},
+    "Where the provider's requests go": {
+        'en': "Where the provider's requests go",
+        'de': 'Wohin die Anfragen an diesen Anbieter gehen'},
+    'Could not read the providers: {error}': {
+        'en': 'Could not read the providers: {error}',
+        'de': 'Die Anbieter konnten nicht gelesen werden: {error}'},
+    'Greyed (they take no chat, no agent can use them): {count}': {
+        'en': 'Greyed (they take no chat, no agent can use them): {count}',
+        'de': 'Ausgegraut (ohne Chat, kein Agent kann sie nutzen): {count}'},
+    'It takes no chat completions: no agent can use it.': {
+        'en': 'It takes no chat completions: no agent can use it.',
+        'de': 'Es nimmt keine Chat-Completions an: Kein Agent kann es nutzen.'},
+    'not a list of providers': {
+        'en': 'not a list of providers',
+        'de': 'keine Liste von Anbietern'},
+    'The cloud providers (OpenRouter, Mistral, Melious) need sandbox-ai 0.2.72 or newer: update it on that host.': {
+        'en': 'The cloud providers (OpenRouter, Mistral, Melious) need sandbox-ai 0.2.72 or newer: update it on that host.',
+        'de': 'Die Cloud-Anbieter (OpenRouter, Mistral, Melious) brauchen sandbox-ai 0.2.72 oder neuer: Aktualisieren Sie es auf diesem Host.'},
+    '{provider} cannot be used with {agent}: {reason}': {
+        'en': '{provider} cannot be used with {agent}: {reason}',
+        'de': '{provider} lässt sich nicht mit {agent} nutzen: {reason}'},
+    'it does not offer the API {agent} speaks': {
+        'en': 'it does not offer the API {agent} speaks',
+        'de': 'es bietet die API nicht an, die {agent} spricht'},
+    'no tool calling': {
+        'en': 'no tool calling',
+        'de': 'kein Tool-Aufruf'},
+    'Not a provider: {name}': {
+        'en': 'Not a provider: {name}',
+        'de': 'Kein Anbieter: {name}'},
+    'credits used up': {
+        'en': 'credits used up',
+        'de': 'Guthaben aufgebraucht'},
+    '{provider}: credits used up': {
+        'en': '{provider}: credits used up',
+        'de': '{provider}: Guthaben aufgebraucht'},
+    'Credits used up': {
+        'en': 'Credits used up',
+        'de': 'Guthaben aufgebraucht'},
 }

@@ -584,7 +584,7 @@ NAME_STYLES = ("codename", "project")  # starts.NAME_STYLES: how a start without
 SESSION_NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}"
 # The directory of a start: its first name, with a suffix when that directory is taken (sessions.new_key).
 START_ID = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,47}"
-__version__ = "0.2.69"
+__version__ = "0.2.72"
 CONFIG_NAME = ".sandbox-ai.json"
 RULES_NAME = "rules.json"  # ~/.config/sandbox-ai/rules.json: your own rules, for every start
 # Label on session pods: the session's tmux directory, so a stale pod can be told apart from someone else's.
@@ -1240,10 +1240,13 @@ def build_parser(agent=None):
                    help="One decision for every question of a kind in this run instead of one answer each: "
                         "CATEGORY is young-packages (a package version younger than the minimum age), new-packages "
                         "(a package whose first release is new, where new names are asked about) or pushes (a push "
-                        "or a publishing write the privacy check has warnings about); VALUE is ask (the default: you "
+                        "or a publishing write the privacy check has warnings about; pushes@HOST: only those to HOST and "
+                        "the names below it, such as pushes@github.com, and it wins over pushes for its host); "
+                        "VALUE is ask (the default: you "
                         "are asked), allow (passes without a question) or deny (refused without one) - each one "
                         "recorded, with this setting named; repeatable: --decide young-packages=allow --decide "
-                        "pushes=deny; your defaults' \"decide\" is the base. A known malicious package is never "
+                        "pushes=deny --decide pushes@github.com=allow; your defaults' \"decide\" is the base. A "
+                        "known malicious package is never "
                         "covered; the administrator's policy, rulesets and modes that are stricter stay "
                         "stricter, and the start says so. One question's \"all of this kind\" button or sandbox-ai "
                         "approvals allow|deny ID --all-of-kind sets it during the run")
@@ -11706,29 +11709,38 @@ ASK_ALLOW_WARNING = (
 
 
 def decide_option(value):
-    """--decide VALUE (CATEGORY=ask|allow|deny) checked, for argparse: its normal form, category=value."""
+    """--decide VALUE (CATEGORY=ask|allow|deny; pushes@HOST=... for the pushes to one host) checked, for argparse:
+    its normal form, category=value."""
     category, equals, setting = str(value).partition("=")
     category, setting = category.strip().lower(), setting.strip().lower()
-    if not equals or category not in RUNTIME.DECIDE_CATEGORIES or setting not in RUNTIME.DECIDE_VALUES:
+    bad = None
+    if equals and setting in RUNTIME.DECIDE_VALUES:
+        try:
+            RUNTIME.decide_split(category)
+        except ValueError as exc:
+            bad = f" ({exc})" if "@" in category else ""
+    if not equals or setting not in RUNTIME.DECIDE_VALUES or bad is not None:
         raise argparse.ArgumentTypeError(
-            f"--decide takes CATEGORY=VALUE: CATEGORY one of {', '.join(RUNTIME.DECIDE_CATEGORIES)}, VALUE one of "
-            f"{', '.join(RUNTIME.DECIDE_VALUES)} (young-packages=allow); not {printable(value)}")
+            f"--decide takes CATEGORY=VALUE: CATEGORY one of {', '.join(RUNTIME.DECIDE_CATEGORIES)} (pushes also "
+            f"pushes@HOST: the pushes to one host and the names below it, such as pushes@github.com), VALUE one of "
+            f"{', '.join(RUNTIME.DECIDE_VALUES)} (young-packages=allow); not {printable(value)}{bad or ''}")
     return f"{category}={setting}"
 
 
 def decide_given(a, user_defaults=None):
-    """({CATEGORY: VALUE}, {CATEGORY: where it was chosen}) of this start: your defaults.json's "decide" first, then
+    """({KEY: VALUE}, {KEY: where it was chosen}) of this start (KEY a kind, or pushes@HOST): your defaults.json's
+    "decide" first, then
     every --decide (the command line's, the project file's, a preset's, the mode's own options), the later of one
     category winning."""
     settings, origins = {}, {}
     base = (user_defaults or {}).get("decide")
     if isinstance(base, dict):
         for category, setting in base.items():
-            if category in RUNTIME.DECIDE_CATEGORIES and setting in RUNTIME.DECIDE_VALUES:
+            if RUNTIME.decide_known(category) and setting in RUNTIME.DECIDE_VALUES:
                 settings[category], origins[category] = setting, "your defaults (decide)"
     for item in getattr(a, "decide", None) or []:
         category, _, setting = str(item).partition("=")
-        if category in RUNTIME.DECIDE_CATEGORIES and setting in RUNTIME.DECIDE_VALUES:
+        if RUNTIME.decide_known(category) and setting in RUNTIME.DECIDE_VALUES:
             settings[category], origins[category] = setting, "--decide"
     return settings, origins
 
@@ -11764,6 +11776,7 @@ def decide_notes(a):
         notes.append(("warning", f"{' and '.join(f'--decide {c}=allow' for c in allows)} in the security mode {mode}: "
                                  "this run passes without a question what that mode would have you answer one by "
                                  "one (what it refuses stays refused; every pass is recorded and listed at the end)"))
+    pushing = [key for key in chosen if RUNTIME.decide_split(key)[0] == "pushes"]  # (pushes, pushes@HOST)
     packages = chosen.keys() & {"young-packages", "new-packages"}
     if packages and not package_guard(a):
         notes.append(("note", f"{', '.join(named[c] for c in sorted(packages))} do nothing: the package guard is off "
@@ -11786,22 +11799,36 @@ def decide_notes(a):
             elif category == "young-packages" and not held.get("min_age_days"):
                 notes.append(("note", f"{named[category]} has nothing to decide: there is no minimum age "
                                       "(package_min_age_days 0)"))
-    if "pushes" in chosen and a.privacy_check == "off":
-        notes.append(("note", f"{named['pushes']} has nothing to decide: the privacy check is off, so no push is asked "
-                              "about"))
-    elif "pushes" in chosen and chosen["pushes"] == "allow":
-        notes.append(("note", "--decide pushes=allow only removes the question: the privacy check's blocking "
-                              "findings, the secret guard and the logins hold as before"))
+    if pushing and a.privacy_check == "off":
+        notes.append(("note", f"{', '.join(named[key] for key in pushing)} has nothing to decide: the privacy check is "
+                              "off, so no push is asked about"))
+    else:
+        for key in pushing:
+            if chosen[key] == "allow":
+                where = RUNTIME.decide_split(key)[1]
+                notes.append(("note", f"--decide {key}=allow only removes the question"
+                              + (f" for pushes and publishing writes to {where} and the names below it "
+                                 f"(api.{where})" if where else "")
+                              + ": the privacy check's blocking findings, the secret guard and the logins hold as "
+                                "before"))
     return notes
 
 
 def decide_config(a):
-    """proxy.json's "decide": the categories this run decides without a question ({CATEGORY: allow|deny}); {} if none."""
+    """proxy.json's "decide": what this run decides without a question ({KEY: allow|deny}, KEY a kind or
+    pushes@HOST), and the ask of a host that takes it out of a wider allow or deny; {} if none."""
     effective = getattr(a, "decide_effective", None)
     if effective is None:
         decide_notes(a)
         effective = a.decide_effective
-    return {category: value for category, value in effective.items() if value in ("allow", "deny")}
+    config = {category: value for category, value in effective.items() if value in ("allow", "deny")}
+    # (an ask for a host takes it out of a wider allow or deny - pushes=allow, pushes@github.com=ask: kept)
+    for key, value in effective.items():
+        if value == "ask" and "@" in key:
+            kind, host = RUNTIME.decide_split(key)
+            if RUNTIME.decide_scope({k: v for k, v in config.items() if k != key}, kind, host)[1] != "ask":
+                config[key] = value
+    return config
 
 
 def decide_plan(a):
@@ -11890,6 +11917,29 @@ def apply_remembered_approvals(a):
             f"(remove in {load_approvals_module().approved_file()})"]
 
 
+def held_back_approvals(a):
+    """The notes of a start whose security mode or policy approves less than "always" (a.max_approval_scope): what was
+    approved always for this project is not applied there (it would be a permanent allowance in a mode that approves
+    for the run at most) - said, with why and where it is, never silently (a restart "lost" them). What the human
+    blocked always is applied all the same: it only refuses."""
+    approvals = load_approvals_module()
+    workspace = Path(a.workspaces[0]).expanduser()
+    a.blocked_approvals = approvals.blocked_for(workspace)
+    kept = approvals.approved_for(workspace)
+    listed = kept["hosts"] + kept["tcp"]
+    if not listed:
+        return []
+    widest = a.max_approval_scope
+    words = {"once": "once", "run": "for the run"}.get(widest, widest)
+    if getattr(a, "policy_approval_scope", "always") == widest != "always":
+        why = f"the administrator's policy approves at most {words}"
+    else:
+        why = f"the security mode {getattr(a, 'mode', None)} approves at most {words}"
+    shown = ", ".join(listed[:6]) + (f" and {len(listed) - 6} more" if len(listed) > 6 else "")
+    return [f"not applied, {why}: {shown} (approved always for this project; they apply again in a start whose "
+            f"approvals may last always - sandbox-ai approvals remembered lists them)"]
+
+
 def remembered_pins(a, names, resolve):
     """({name: addresses}, notes) for NAMES remembered "always" (approved lookups, connections whose name a
     certificate proved), resolved as RESOLVE resolves --allow-host but only to what an approval may open: public
@@ -11907,8 +11957,11 @@ def remembered_pins(a, names, resolve):
                 resolved.update(resolve([name]))
             except Unresolved as exc:
                 failed.update(exc.failed)
-            except (ValueError, OSError, subprocess.SubprocessError):
-                pass
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                # The lookup itself failed (Podman, a timeout), not this name's answer: as a name of the project file
+                # that did not answer, it is looked up when the agent asks - never left out of the whole run.
+                lines = str(exc).splitlines()
+                failed[name] = {"error": "no_answer", "text": lines[0][:300] if lines else "no answer"}
     ceiling = (getattr(a, "policy", {}) or {}).get("allow_within") is not None
     pins = {}
     later = bool(failed) and resolved_later(a)
@@ -11934,6 +11987,16 @@ def remembered_pins(a, names, resolve):
                 notes.append(f"{name} (approved always): not opened, not public: "
                              + ", ".join(address for address in found if address not in kept))
     return pins, notes
+
+
+def through_vpn(found, failed):
+    """RESOLVE for names looked up through the VPN once (FOUND {name: [addresses]}, FAILED {name: {"error", "text"}} as
+    the tunnel answered): a name that did not resolve is an Unresolved answer, as at a start without a VPN - the names
+    approved always are then looked up when the agent asks for them (remembered_pins), never left out of the run."""
+    def lookup(wanted):
+        return checked_answer({name: found.get(name) or failed.get(name) or [] for name in wanted}, list(wanted),
+                              "through the VPN")
+    return lookup
 
 
 def apply_remembered_pins(a, names, resolve):
@@ -13447,7 +13510,7 @@ def connection_summary(path):
                     # what a --decide setting passed or refused without a question (recorded in the approval)
                     push = record.get("push") if isinstance(record.get("push"), dict) else {}
                     for found in (record.get("approval"), push.get("approval")):
-                        if isinstance(found, dict) and found.get("decide") in RUNTIME.DECIDE_CATEGORIES and \
+                        if isinstance(found, dict) and RUNTIME.decide_known(found.get("decide")) and \
                                 found.get("decision") in ("allow", "deny"):
                             package = record.get("package") if isinstance(record.get("package"), dict) else {}
                             what = (f"{package.get('ecosystem')} {package.get('name')}"
@@ -18661,7 +18724,8 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
     # refuses it, naming --allow-shared-wildcard); after the policy and the mode, which refuse it without a question.
     confirm_shared_wildcards(a)
     # What you approved "always" for this project joins the options before they are checked.
-    remembered = apply_remembered_approvals(a) if not a.offline and a.max_approval_scope == "always" else []
+    remembered = [] if a.offline else apply_remembered_approvals(a) if a.max_approval_scope == "always" else \
+        held_back_approvals(a)
     for name in expire_kept(a, user_defaults):
         print(f"agent-sandbox: removed the kept start {printable(name)}: unused for more than "
               f"{user_defaults['keep_days']} days (keep_days in {defaults_file()})", file=sys.stderr)
@@ -19050,7 +19114,7 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                     unresolved_names(a, Unresolved({n: found[n] for n in names if n in found and n not in remembered},
                                                    missing, "through the VPN"))
             hosts = {name: found[name] for name in names if name not in remembered and name in found}
-            hosts.update(apply_remembered_pins(a, remembered, lambda wanted: {n: found[n] for n in wanted if n in found}))
+            hosts.update(apply_remembered_pins(a, remembered, through_vpn(found, failed)))
             settle_network(a, hosts, lambda wanted: checked_answer(
                 {name: found.get(name) or failed.get(name) or [] for name in wanted}, list(wanted), "through the VPN"))
             if getattr(a, "vpn_lends", False):

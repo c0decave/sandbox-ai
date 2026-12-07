@@ -8192,13 +8192,29 @@ class UsageScanner:
 
     def __init__(self):
         self.model, self.usage, self.pending, self.seen = None, {}, b"", 0
+        self.cost = None  # what the provider says the request cost (OpenRouter's usage.cost, Melious' billing_cost)
+
+    def _cost(self, value):
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 1e6:
+            self.cost = max(self.cost or 0.0, float(value))
 
     def _take(self, value):
         if isinstance(value, dict):
             if isinstance(value.get("model"), str) and not self.model:
                 self.model = value["model"][:100]
             usage = value.get("usage")
+            self._cost(value.get("billing_cost"))
             if isinstance(usage, dict):
+                self._cost(usage.get("cost"))
+                details = usage.get("cost_details")
+                upstream = details.get("upstream_inference_cost") if isinstance(details, dict) else None
+                if usage.get("is_byok") is True and isinstance(upstream, (int, float)) and \
+                        not isinstance(upstream, bool) and 0 <= upstream < 1e6:
+                    # OpenRouter on your own provider key (BYOK): cost is OpenRouter's fee, the provider behind it
+                    # charged cost_details.upstream_inference_cost: both are spent
+                    own = usage.get("cost")
+                    own = own if isinstance(own, (int, float)) and not isinstance(own, bool) and 0 <= own < 1e6 else 0
+                    self._cost(float(own) + float(upstream))
                 for key in USAGE_KEYS:
                     number = usage.get(key)
                     if isinstance(number, int) and not isinstance(number, bool) and number >= 0:
@@ -8235,7 +8251,7 @@ class UsageScanner:
             self.pending = b""
         if not self.usage:
             return None
-        return {"model": self.model, "usage": dict(self.usage)}
+        return {"model": self.model, "usage": dict(self.usage), **({"cost": self.cost} if self.cost is not None else {})}
 
 
 class WebSocketUsage:
@@ -8368,7 +8384,8 @@ class WebSocketUsage:
         model = found.get("model")
         target = self.llm_target
         self.meter.record(spend_provider(self.origin, model, getattr(self.meter, "prices", None), target), model,
-                          self.billing, self.api, found.get("usage"), target.get("name") if target else None)
+                          self.billing, self.api, found.get("usage"), target.get("name") if target else None,
+                          reported=spend_reported(found, self.origin, target))
         self.count += 1
         return self.billing == "api" and self.meter.refusal(self.billing) is not None
 
@@ -8389,7 +8406,11 @@ SPEND_WARN = 0.8                      # a budget's share at which the human is t
 SPEND_HOSTS = {"api.anthropic.com": "anthropic", "api.openai.com": "openai", "chatgpt.com": "openai",
                "generativelanguage.googleapis.com": "google", "openrouter.ai": "openrouter",
                "api.deepseek.com": "deepseek", "api.x.ai": "xai", "api.mistral.ai": "mistral",
+               "api.melious.ai": "melious",
                "api.groq.com": "groq", "api.nousresearch.com": "nous", "api.letta.com": "letta"}
+# The providers whose answers say what the request cost (OpenRouter: usage.cost; Melious: billing_cost): the meter
+# counts that (SpendMeter.record's REPORTED), not a price table's guess - and for models no table knows.
+SPEND_REPORTING = ("openrouter", "melious")
 SPEND_LOCAL_KINDS = ("ollama", "lmstudio", "llamacpp", "vllm")
 SPEND_CGNAT = ipaddress.ip_network("100.64.0.0/10")
 SPEND_TOKENS = ("in", "cached", "write", "write_1h", "out", "reasoning")
@@ -8469,6 +8490,16 @@ def spend_provider(host, model=None, prices=None, llm_target=None):
     bare = bare.rsplit(":", 1)[0] if bare.count(":") == 1 else bare.strip("[]")
     found = spend_price(prices, None, model)
     return found[0] if found else (bare or "unknown")
+
+
+def spend_reported(found, host, llm_target=None):
+    """The cost (USD) the provider's own answer reports (UsageScanner's "cost"), or None: only from a provider that
+    reports it (SPEND_REPORTING) - at its own host or as the --llm endpoint's. FOUND: UsageScanner.result()."""
+    cost = found.get("cost") if isinstance(found, dict) else None
+    if cost is None:
+        return None
+    where = llm_target.get("host") if llm_target is not None else host
+    return cost if spend_host(where) in SPEND_REPORTING else None
 
 
 def spend_model_key(model):
@@ -8609,10 +8640,13 @@ def spend_fallback_price(prices):
     return highest
 
 
-def spend_include_usage(head, parts, headers):
+def spend_include_usage(head, parts, headers, provider=None):
     """(HEAD, PARTS, added) of a Chat Completions request on a run with a budget: a streamed one ("stream": true)
     whose stream_options do not ask for the usage gets stream_options.include_usage true - its answer said no usage
-    otherwise, and the meter could not count it (nor a budget hold it back). Nothing else of the body changes: without
+    otherwise, and the meter could not count it (nor a budget hold it back). PROVIDER (SPEND_HOSTS' name of the
+    host): at Mistral nothing is added to the stream's options (its streams carry the usage by default, and an option
+    its API may not know is no risk worth taking for it); at OpenRouter every request gets
+    usage.include true, which makes the answer say its cost. Nothing else of the body changes: without
     stream_options the field goes in front of the agent's bytes, unchanged; with them (another option, include_usage
     false) the body is written again from its JSON. The framing becomes a Content-Length. A body that is not plain
     JSON, not an object or larger than LLM_BODY_LIMIT passes as it came (added False)."""
@@ -8636,15 +8670,26 @@ def spend_include_usage(head, parts, headers):
         document = json.loads(body)
     except (ValueError, RecursionError):
         return head, iter(raw), False
-    if not isinstance(document, dict) or document.get("stream") is not True:
+    if not isinstance(document, dict):
         return head, iter(raw), False
     options = document.get("stream_options")
-    if isinstance(options, dict) and options.get("include_usage") is True:
+    ask_usage = document.get("stream") is True and provider != "mistral" and \
+        not (isinstance(options, dict) and options.get("include_usage") is True)
+    # OpenRouter says a request's cost (usage.cost) when asked: usage.include - the spend log and the budgets count
+    # what OpenRouter charged, whichever model it was (SPEND_REPORTING)
+    ask_cost = provider == "openrouter" and "usage" not in document
+    if not (ask_usage or ask_cost):
         return head, iter(raw), False
-    if "stream_options" not in document and body[start:start + 1] == b"{":
-        body = body[:start + 1] + b'"stream_options":{"include_usage":true},' + body[start + 1:]
+    rest = body[start + 1:].lstrip()
+    if "stream_options" not in document and body[start:start + 1] == b"{" and rest[:1] != b"}":
+        added = (b'"stream_options":{"include_usage":true},' if ask_usage else b"") + \
+            (b'"usage":{"include":true},' if ask_cost else b"")
+        body = body[:start + 1] + added + body[start + 1:]
     else:
-        document["stream_options"] = {**(options if isinstance(options, dict) else {}), "include_usage": True}
+        if ask_usage:
+            document["stream_options"] = {**(options if isinstance(options, dict) else {}), "include_usage": True}
+        if ask_cost:
+            document["usage"] = {"include": True}
         body = json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     lines = [line for line in head[:-4].split(b"\r\n")
              if line.split(b":", 1)[0].strip().lower() not in (b"content-length", b"transfer-encoding")]
@@ -8761,13 +8806,16 @@ class SpendMeter:
                             f"sandbox-ai spend raise {run} USD (or in the app or the web interface).")
         return None
 
-    def record(self, provider, model, billing, api, usage, endpoint=None):
+    def record(self, provider, model, billing, api, usage, endpoint=None, reported=None):
         """One model request's USAGE (UsageScanner): its tokens and cost into the log and the budgets; returns the
-        line written."""
+        line written. REPORTED: the cost the provider itself says (OpenRouter's usage.cost, Melious' billing_cost:
+        spend_reported), which counts in place of the price table's - the provider's bill is the truth."""
         tokens = spend_tokens(api, usage)
         found = spend_price(self.prices, provider, model) if billing == "api" else None
         cost = 0.0 if billing == "local" else None if billing == "subscription" else \
             (spend_cost(tokens, found[2]) if found else None)
+        if billing == "api" and reported is not None:
+            cost, found = round(float(reported), 8), None
         fallback = None
         if billing == "api" and cost is None and self.budgets:
             # No price for it: under a budget counted at the table's highest (spend_fallback_price), never at none.
@@ -8776,6 +8824,7 @@ class SpendMeter:
         record = {"provider": provider, "model": str(model)[:200] if model else None, "billing": billing,
                   "api": api, **{key: tokens[key] for key in SPEND_TOKENS if tokens[key]}, "usd": cost,
                   **({"fallback": dict(fallback)} if fallback else {}),
+                  **({"reported": True} if billing == "api" and reported is not None else {}),
                   **({"priced_as": found[1]} if found and found[1] != spend_model_key(model) else {}),
                   **({"endpoint": endpoint} if endpoint else {})}
         with self.lock:
@@ -9530,6 +9579,16 @@ def host_agrees(value, names, port):
     return found is not None and found[0] in names and found[1] in (None, port)
 
 
+def host_claimed(headers, origin):
+    """The Host header of HEADERS names another site than ORIGIN (what the proxy verified): the claim of
+    verified_authority, as the push check reads it (another port alone is no other site). False without a Host."""
+    value = header(headers, "host")
+    if value is None:
+        return False
+    named = host_authority(value)
+    return named is None or named[0] != origin_host(origin)
+
+
 def origin_host(origin):
     """The host ORIGIN (the name the proxy verified, else address:port) names: the name in lower case without a
     trailing dot, an address in its usual form."""
@@ -9865,6 +9924,68 @@ def llm_apply_params(document, entry, api, extra=None):
             document[field] = value
             applied[key] = value
     return applied
+
+
+# A provider's own names for fields the agents (and `llm set --param`) say the OpenAI way: Mistral's Chat Completions
+# has random_seed and max_tokens, no seed and no max_completion_tokens, and refuses a field it does not know (HTTP 422,
+# extra_forbidden). {provider: {OpenAI's name: the provider's}}.
+LLM_PROVIDER_FIELDS = {"mistral": {"seed": "random_seed", "max_completion_tokens": "max_tokens"}}
+
+
+def llm_provider_fields(document, entry, api):
+    """Rename in the Chat Completions request DOCUMENT the fields the --llm endpoint ENTRY's provider (proxy.json's
+    "provider") calls differently (LLM_PROVIDER_FIELDS); a field of the provider's own name that is there already
+    wins. {OpenAI's name: the provider's} of those renamed."""
+    names = LLM_PROVIDER_FIELDS.get(entry.get("provider")) if api == "chat" and isinstance(document, dict) else None
+    renamed = {}
+    for old, new in (names or {}).items():
+        if old in document:
+            value = document.pop(old)
+            if new not in document:
+                document[new] = value
+                renamed[old] = new
+    if names and entry.get("provider") == "mistral":
+        ids = llm_mistral_call_ids(document)
+        if ids:
+            renamed["tool_call_id"] = ids
+    return renamed
+
+
+LLM_MISTRAL_ID = LazyRegex(r"[A-Za-z0-9]{9}")
+
+
+def llm_mistral_call_ids(document):
+    """Give the tool calls of the Chat Completions request DOCUMENT the ids Mistral takes - 9 letters and digits - in
+    place: an id of another shape (a session begun at another model, call_..., toolu_...) becomes 9 characters of its
+    SHA-256 in base 36, in the assistant's call and in the tool's answer alike, the same one in every request.
+    Returns how many ids were changed."""
+    messages = document.get("messages")
+    if not isinstance(messages, list):
+        return 0
+    changed, made = 0, {}
+
+    def mapped(ident):
+        if not isinstance(ident, str) or LLM_MISTRAL_ID.fullmatch(ident):
+            return ident
+        if ident not in made:
+            number = int.from_bytes(hashlib.sha256(ident.encode("utf-8", "replace")).digest(), "big")
+            digits = ""
+            for _ in range(9):
+                number, rest = divmod(number, 36)
+                digits += "0123456789abcdefghijklmnopqrstuvwxyz"[rest]
+            made[ident] = digits
+        return made[ident]
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        for call in message.get("tool_calls") if isinstance(message.get("tool_calls"), list) else []:
+            if isinstance(call, dict) and mapped(call.get("id")) != call.get("id"):
+                call["id"] = mapped(call["id"])
+                changed += 1
+        if mapped(message.get("tool_call_id")) != message.get("tool_call_id"):
+            message["tool_call_id"] = mapped(message["tool_call_id"])
+            changed += 1
+    return changed
 
 
 def llm_text(value, limit=65536):
@@ -11498,6 +11619,9 @@ def llm_request(entry, api, document, turns=None, now=None, harness=None, resour
     if folded:
         done["folded"] = folded
     done["params"] = llm_apply_params(document, entry, api, extra)
+    renamed = llm_provider_fields(document, entry, api)
+    if renamed:
+        done["renamed"] = renamed
     if extra:
         done["boost"] = sorted(extra)
     return done
@@ -11551,7 +11675,7 @@ def llm_body(head, parts, headers, entry, api, turns=None, keep=False, resources
     if keep:
         done = {**done, "document": document, "before": before, "size": total}
     if not done["params"] and not done["loop"] and not done.get("boost") and not done.get("notes") and \
-            not done.get("tools") and not done.get("folded") and not done.get("lifted"):
+            not done.get("tools") and not done.get("folded") and not done.get("lifted") and not done.get("renamed"):
         done["digest"] = hashlib.sha256(b"".join(data)).hexdigest()  # the body as it goes (LlmRejected)
         return head, iter(raw), done
     body = json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -11921,6 +12045,57 @@ class LlmRejected:
             if entry is None or not tries or entry["count"] < tries or now - entry["at"] > window:
                 return None
             return {"count": entry["count"], "status": entry["status"], "detail": entry["detail"]}
+
+
+# A cloud provider whose key's credits are used up: OpenRouter answers HTTP 402, Melious HTTP 429 with an error of type
+# billing_error (a plain 429 there is a rate limit, which the agents rightly retry). The agents show a generic "rate
+# limit" or "payment" error for these and retry the 429; the relay answers them itself, with the provider named: the
+# human sees what to do, the agent does not retry. (cloud_providers.PROVIDERS' "credits"; a test keeps both the same.)
+LLM_CREDITS = {"openrouter": {"label": "OpenRouter", "status": 402, "type": None,
+                              "where": "openrouter.ai/settings/credits"},
+               "melious": {"label": "Melious", "status": 429, "type": "billing_error",
+                           "where": "your Melious account (melious.ai)"}}
+LLM_CREDIT_LIMIT = 64 << 10  # bytes of the provider's error read (a larger body is passed on as it came)
+
+
+def llm_credit_rule(llm_target, status):
+    """(provider id, rule) when an answer of the --llm endpoint LLM_TARGET with STATUS may say that the key's credits are
+    used up (LLM_CREDITS), else None."""
+    provider = spend_host(llm_target.get("host")) if isinstance(llm_target, dict) else None
+    rule = LLM_CREDITS.get(provider)
+    return (provider, rule) if rule is not None and rule["status"] == status else None
+
+
+def llm_credits_reply(provider, rule, data, api):
+    """(the HTTP answer, its text) the relay gives the agent when the provider's answer DATA (its body) says the key's
+    credits are used up (LLM_CREDITS), else None: status 402 (an answer the agents do not retry) in the API's own
+    error shape, with the provider named and what to do - and the provider's own words after it."""
+    try:
+        document = json.loads(data)
+    except (ValueError, RecursionError):
+        document = None
+    error = document.get("error") if isinstance(document, dict) else None
+    if rule["type"]:
+        kinds = [error.get(key) for key in ("type", "code")] if isinstance(error, dict) else []
+        kinds.append(document.get("type") if isinstance(document, dict) else None)
+        if rule["type"] not in kinds:
+            return None
+    detail = error.get("message") if isinstance(error, dict) else None
+    detail = "".join(c if c.isprintable() else " " for c in detail)[:300] if isinstance(detail, str) else ""
+    # (a bare status - OpenRouter's 402 - also says "this request needs more credits than the key has: fewer max_tokens"
+    # while the key has some: the headline does not claim more than the status says)
+    low = "" if rule["type"] else " or too low for this request"
+    text = (f"sandbox-ai: the credits at {rule['label']} are used up{low} (HTTP {rule['status']} from the provider): add "
+            f"credits or raise the key's limit ({rule['where']}){' or ask for fewer tokens' if low else ''}, then go on - "
+            "the request was not repeated."
+            + (f" {rule['label']} says: {detail}" if detail else ""))
+    if api == "messages":
+        body = {"type": "error", "error": {"type": "invalid_request_error", "message": text}}
+    else:
+        body = {"error": {"message": text, "type": "insufficient_quota", "code": "credits_used_up", "param": None}}
+    body = json.dumps(body).encode()
+    return (b"HTTP/1.1 402 Payment Required\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n"
+            % len(body) + body), text
 
 
 def llm_rejected_reply(count, status):
@@ -13326,12 +13501,102 @@ DECIDE_OF_CHECK = {"min-age": "young-packages", "new-name": "new-packages"}  # t
 DECIDE_BY = "decide-kind"    # the "by" of an answer given for every open question of a kind (RunDecisions)
 
 
+DECIDE_SCOPED = "pushes"  # the one kind a decision can be limited to a host (pushes@HOST: a push, a publishing write)
+DECIDE_HOST_LABEL = LazyRegex(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def decide_host(text):
+    """TEXT as the host a decision is limited to - a DNS name in lower case (github.com; a name below it is covered
+    too) or an IPv4 address (that one only) - without a scheme, a port, a path, a wildcard or a dot at the end; else
+    ValueError says what it takes."""
+    if isinstance(text, str) and 0 < len(text) <= 253 and text.isascii():
+        with contextlib.suppress(ValueError):
+            if str(ipaddress.IPv4Address(text)) == text:
+                return text
+        labels = text.split(".")
+        # (the last label is no number: 0.0.1 would otherwise cover 10.0.0.1 and its like as "a name below it")
+        if all(DECIDE_HOST_LABEL.fullmatch(label) for label in labels) and not labels[-1].isdigit():
+            return text
+    raise ValueError(f"a host is a DNS name in lower case, such as github.com (no scheme, port, path or wildcard; "
+                     f"names below it are covered too), not {printable_text(text, 80)}")
+
+
+def decide_split(key):
+    """(CATEGORY, HOST) of the decision KEY: pushes@github.com is ("pushes", "github.com"), young-packages is
+    ("young-packages", None). ValueError where KEY is none (an unknown kind, a host on a kind that takes none, a bad
+    host)."""
+    category, at, host = key.partition("@") if isinstance(key, str) else ("", "", "")
+    if category not in DECIDE_CATEGORIES:
+        raise ValueError(f"{printable_text(key, 100)} is no decision: a kind is one of {', '.join(DECIDE_CATEGORIES)}")
+    if not at:
+        return category, None
+    if category != DECIDE_SCOPED:
+        raise ValueError(f"{category} takes no host: only {DECIDE_SCOPED}@HOST does")
+    return category, decide_host(host)
+
+
+def decide_known(key):
+    """Whether KEY is a decision: a kind, or pushes@HOST."""
+    try:
+        decide_split(key)
+    except ValueError:
+        return False
+    return True
+
+
+def decide_covers(pattern, host):
+    """The decision for the host PATTERN covers HOST: that name, or a name below it (github.com covers
+    api.github.com, not evilgithub.com); an address only itself."""
+    host = str(host or "").lower().rstrip(".")
+    if not host:
+        return False
+    if host == pattern:
+        return True
+    with contextlib.suppress(ValueError):
+        ipaddress.IPv4Address(pattern)
+        return False
+    return host.endswith("." + pattern)
+
+
+def decide_scope(decided, category, host=None, claimed=False):
+    """(KEY, VALUE) of the decision DECIDED ({KEY: VALUE}) holds for CATEGORY and, for a push or a publishing write,
+    its HOST: the decision of the longest host name that covers HOST wins over the plain one (pushes@github.com over
+    pushes), which is the default for every other host; ask where nothing decides. CLAIMED: the agent's Host header
+    names another site than the server the proxy verified (a front end that routes by it may take the write for that
+    one): no host's allow covers it - its deny does - and the kind's own setting decides what is left."""
+    if category == DECIDE_SCOPED and host:
+        best = None
+        for key in decided:
+            kind, at, name = key.partition("@")
+            if at and kind == category and decide_covers(name, host) and (best is None or len(name) > len(best)):
+                best = name
+        if best is not None and not (claimed and decided[f"{category}@{best}"] != "deny"):
+            return f"{category}@{best}", decided[f"{category}@{best}"]
+    return category, decided.get(category, "ask")
+
+
+def question_host(details):
+    """The host a question about a push or a publishing write is about (its DETAILS: the write's host, else the
+    push's repository), lower case; "" where it names none."""
+    privacy = details.get("privacy") if isinstance(details.get("privacy"), dict) else {}
+    push = details.get("push") if isinstance(details.get("push"), dict) else {}
+    try:
+        named = urllib.parse.urlsplit(str(push.get("repository") or details.get("url") or "")).hostname
+    except ValueError:
+        named = None
+    for found in (privacy.get("host"), named):
+        if isinstance(found, str) and found:
+            return found.lower().rstrip(".")
+    return ""
+
+
 def decide_settings(value):
-    """VALUE ({CATEGORY: ask|allow|deny}) as it is kept: a copy; ValueError says what it takes."""
-    if not isinstance(value, dict) or any(key not in DECIDE_CATEGORIES for key in value) or \
+    """VALUE ({KEY: ask|allow|deny}, KEY a kind or pushes@HOST) as it is kept: a copy; ValueError says what it takes."""
+    if not isinstance(value, dict) or any(not decide_known(key) for key in value) or \
             any(not isinstance(item, str) or item not in DECIDE_VALUES for item in value.values()):
-        raise ValueError(f"decide takes {{CATEGORY: VALUE}} with CATEGORY one of {', '.join(DECIDE_CATEGORIES)} and "
-                         f"VALUE one of {', '.join(DECIDE_VALUES)}")
+        raise ValueError(f"decide takes {{CATEGORY: VALUE}} with CATEGORY one of {', '.join(DECIDE_CATEGORIES)} "
+                         f"(pushes also pushes@HOST: a DNS name in lower case) and VALUE one of "
+                         f"{', '.join(DECIDE_VALUES)}")
     return dict(value)
 
 
@@ -14285,9 +14550,15 @@ class ProxyServer:
                 self.packages.set_decided(self.decide_live if self.decide_live is not None else self.decide_start)
         return self.decide_live if self.decide_live is not None else self.decide_start
 
-    def decision_for(self, category):
-        """The run's decision for CATEGORY: ask (the default), allow or deny."""
-        return self.decisions().get(category, "ask")
+    def decision_for(self, category, host=None, claimed=False):
+        """The run's decision for CATEGORY: ask (the default), allow or deny - for a push or a publishing write
+        the one of its HOST (pushes@HOST) where there is one."""
+        return self.decision_scope(category, host, claimed)[1]
+
+    def decision_scope(self, category, host=None, claimed=False):
+        """(KEY, VALUE) of the decision the run holds for CATEGORY and HOST (decide_scope, CLAIMED too): which setting
+        decided."""
+        return decide_scope(self.decisions(), category, host, claimed)
 
     # -- bookkeeping --
 
@@ -14709,6 +14980,25 @@ class ProxyServer:
             with contextlib.suppress(OSError, ValueError):
                 server.close()
 
+    def pool_expire(self):
+        """Close the idle connections kept longer than PROXY_POOL_IDLE (looked at every CUT_POLL by watch_cut, not
+        only when another connection is kept or taken: an idle one of a run whose agent connects to no server for a
+        while would stay open, with the real server's side of it). The number closed."""
+        now, doomed = time.monotonic(), []
+        with self.lock:
+            pool = self.__dict__.setdefault("pool", {})
+            for key in list(pool):
+                for entry in list(pool[key]):
+                    if entry[1] + PROXY_POOL_IDLE < now:
+                        pool[key].remove(entry)
+                        doomed.append(entry[0])
+                if not pool[key]:
+                    del pool[key]
+        for old in doomed:
+            with contextlib.suppress(OSError, ValueError):
+                old.close()
+        return len(doomed)
+
     def pool_drop(self, keeps=None):
         """Close the idle connections KEEPS(address, port, name) does not return True for (all, without KEEPS): after
         the kill switch or the security mode narrowed what the run may reach. The number closed."""
@@ -14824,6 +15114,8 @@ class ProxyServer:
                     seen = cut  # only once done: a look that failed is tried again at the next one
                 except Exception:  # noqa: BLE001 - one look that fails never ends the watch
                     pass
+            with contextlib.suppress(Exception):  # (one look that fails never ends the watch)
+                self.pool_expire()
             time.sleep(every)
 
     def accept_loop(self, listener):
@@ -15817,6 +16109,7 @@ class ProxyServer:
                     if method.upper() == "POST" else None
                 llm_kind = llm_api(path) if llm_target is not None else None
                 stream_guard, hold, tool_answer = None, None, None
+                credit_hold, credit_reply = False, None
                 # The LLM traffic log (--llm-traffic): this request and its answer, recorded once it ends.
                 wanted = self.traffic.wants(llm_kind is not None, method, path) if self.traffic is not None else None
                 done = {}
@@ -15954,7 +16247,8 @@ class ProxyServer:
                 if billing == "api" and self.spend.budgets and method.upper() == "POST" and llm_api(path) == "chat":
                     # A streamed answer says its usage only when asked (stream_options.include_usage): under a
                     # budget every streamed Chat Completions request asks, or it would never be counted.
-                    head, parts, asked = spend_include_usage(head, parts, headers)
+                    head, parts, asked = spend_include_usage(
+                        head, parts, headers, spend_host(llm_target.get("host") if llm_target else origin))
                     if asked:
                         entry["spend_include_usage"] = True
                 added = bool(entry.get("token_added") or llm or keys)
@@ -16024,6 +16318,9 @@ class ProxyServer:
                         reply = Scrubber([*(s.encode("latin-1", "replace") for s in self.own_secrets()), *echoed]).mask(reply)
                     if hold and status == 200:
                         break  # the head waits for the whole answer (below)
+                    if llm_kind and llm_credit_rule(llm_target, status) is not None:
+                        credit_hold = True
+                        break  # the head waits for the provider's error: credits used up? (below)
                     if tool_answer is not None and status == 200 and \
                             (response_framing(method, status, reply_headers) or ("",))[0] == "length":
                         break  # one JSON document: its head waits for its length after the rewrite (below)
@@ -16117,11 +16414,35 @@ class ProxyServer:
                         pieces = itertools.chain(held, pieces)
                     else:
                         pieces = iter(held)  # read for the records, never passed on
+                if credit_hold:
+                    # The provider's error whose status may mean "credits used up" (OpenRouter 402, Melious 429
+                    # billing_error): read whole, and told in the agent's words instead - which provider, what to do;
+                    # any other error passes as it came.
+                    held, size, whole = [], 0, True
+                    for raw, payload in pieces:
+                        held.append((raw, payload))
+                        size += len(raw)
+                        if size > LLM_CREDIT_LIMIT:
+                            whole = False
+                            break
+                    provider, rule = llm_credit_rule(llm_target, status)
+                    found = llm_credits_reply(provider, rule, self.decoded(
+                        b"".join(payload or b"" for _, payload in held), reply_headers), llm_kind) if whole else None
+                    if found is None:
+                        send_all(client, reply)
+                        pieces = itertools.chain(held, pieces)
+                    else:
+                        credit_reply = found[0]
+                        # (the provider's own words only: the app and the web interface say the rest themselves, and the
+                        # headline the agent got would stand twice in their notice)
+                        entry["llm_credits"] = {"provider": provider, "status": status,
+                                                "text": found[1].partition(f" {rule['label']} says: ")[2][:300]}
+                        pieces = iter(held)  # read for the records, never passed on
                 for raw, payload in pieces:
                     if payload is None:  # the proxy's own keep-alive (llm_kept_alive): no byte of the server's
                         send_all(client, raw)
                         continue
-                    if replaced is None:
+                    if replaced is None and credit_reply is None:
                         send_all(client, raw)
                     received += len(raw)
                     answer.add(payload)
@@ -16151,6 +16472,8 @@ class ProxyServer:
                                 usage.feed(inflate.decompress(payload, 1 << 20))
                         elif not encoding or encoding == "identity":
                             usage.feed(payload)
+                if credit_reply is not None:
+                    send_all(client, credit_reply)
                 if replaced is not None:
                     closes = any((header(h, "connection") or "").lower() == "close" for h in (headers, reply_headers)) \
                         or (closing and closing[0] == "close") or line.endswith("HTTP/1.0")
@@ -16184,7 +16507,8 @@ class ProxyServer:
                             spent = self.spend.record(spend_provider(origin, model_name, self.spend.prices,
                                                                      llm_target),
                                                       model_name, billing, api, model.get("usage"),
-                                                      llm_target.get("name") if llm_target else None)
+                                                      llm_target.get("name") if llm_target else None,
+                                                      reported=spend_reported(model, origin, llm_target))
                             entry["spend"] = {"usd": spent.get("usd"), "billing": billing}
                 if isinstance(tool_answer, LlmUsageAnswer) and tool_answer.changed:
                     entry["llm_usage"] = {"cached_tokens_out_of_input_tokens": tool_answer.changed}
@@ -16194,7 +16518,8 @@ class ProxyServer:
                 if credentials:
                     entry["credentials"] = credentials
                 self.llm_unwatch(current, entry, complete=True)
-                if rejected is not None and status in LLM_REJECTED_STATUSES and status not in LLM_REJECTED_RETRIED:
+                if rejected is not None and status in LLM_REJECTED_STATUSES and status not in LLM_REJECTED_RETRIED \
+                        and credit_reply is None:
                     self.__dict__.setdefault("llm_rejected", LlmRejected()).failed(
                         rejected, status, LlmRejected.detail(self.decoded(answer.data, reply_headers)))
                 elif rejected is not None and 200 <= status < 300:
@@ -16390,16 +16715,17 @@ class ProxyServer:
                 raise ValueError("no answer from the privacy check")
         except (OSError, ValueError) as exc:
             verdict = {"ok": False, "message": f"the privacy check is not available: {exc}"}
-        setting = self.decision_for("pushes") if verdict.get("ok") and verdict.get("warnings") else "ask"
+        key, setting = self.decision_scope("pushes", host, claimed) if verdict.get("ok") and verdict.get("warnings") \
+            else ("pushes", "ask")
         if setting != "ask":
-            # The run decides every push with warnings (--decide pushes): no question. Blocking findings, the logins,
-            # the target rules - every other check - are not this decision's.
-            answer = decide_answer([("pushes", setting)])
+            # The run decides every push with warnings (--decide pushes, or pushes@HOST for its host): no question.
+            # Blocking findings, the logins, the target rules - every other check - are not this decision's.
+            answer = decide_answer([(key, setting)])
             verdict["approval"] = answer
             if setting == "deny":
                 verdict = {**verdict, "ok": False,
                            "message": f"the push has privacy warnings and was refused without a question "
-                                      f"({decide_text('pushes', 'deny')}):\n" + str(verdict.get("message", ""))}
+                                      f"({decide_text(key, 'deny')}):\n" + str(verdict.get("message", ""))}
         elif verdict.get("ok") and verdict.get("warnings") and self.asker is not None:
             answer = self.asker("push", {"url": printable_text(repository, 2000),
                                          "refs": [printable_text(ref, 300) for _, _, ref in commands][:50],
@@ -20480,9 +20806,9 @@ class RunDecisions:
         if action != "set":
             raise ValueError("decide-kind: list or set")
         category, value = request.get("category"), request.get("value")
-        if category not in DECIDE_CATEGORIES or value not in DECIDE_VALUES:
-            raise ValueError(f"decide-kind: a category ({', '.join(DECIDE_CATEGORIES)}) and a value "
-                             f"({', '.join(DECIDE_VALUES)})")
+        if not decide_known(category) or value not in DECIDE_VALUES:
+            raise ValueError(f"decide-kind: a category ({', '.join(DECIDE_CATEGORIES)}, or pushes@HOST with a DNS "
+                             f"name in lower case) and a value ({', '.join(DECIDE_VALUES)})")
         if value == "allow" and SCOPES.index("run") > SCOPES.index(self.max_scope):
             raise ValueError("the administrator's policy approves at most once: an allow for the rest of the run is "
                              "not given (answer each question instead)")
@@ -20494,7 +20820,10 @@ class RunDecisions:
             self.decide = changed
         answered = 0
         if self.broker is not None and value in ("allow", "deny"):
-            answered = self.broker.answer_kind(category, value)
+            decided, kind = dict(self.decide), decide_split(category)[0]
+            # (a question whose host a more specific decision holds is that one's: not answered by this one)
+            answered = self.broker.answer_kind(category, value,
+                                               held=lambda host: decide_scope(decided, kind, host)[0] == category)
         return {"decide": dict(self.decide), "was": was, "answered": answered}
 
 
@@ -21226,7 +21555,7 @@ def answered_reason(answer):
     """The reason an answer (an .answer file's content, written on the host) is recorded with: "answered" for a
     human's, AUTO_REASON or AUTO_REFUSED (with why) for one --ask allow gave, RELEASED_REASON or RELEASED_REFUSED for
     one the host gave for what the start released."""
-    if answer.get("by") == DECIDE_BY and answer.get("decide") in DECIDE_CATEGORIES:
+    if answer.get("by") == DECIDE_BY and decide_known(answer.get("decide")):
         # given for every open question of its kind, by the human's one answer or a decision for the run
         return f"answered for every question of its kind: {decide_text(answer['decide'], answer.get('decision'))}"
     if answer.get("by") == RELEASED_BY:
@@ -21778,15 +22107,26 @@ class ApprovalBroker:
                 print(f"agent-sandbox: a late answer to question {waiting['id']} was not applied: "
                       f"{printable_text(str(exc), 300)}", file=sys.stderr)
 
-    def answer_kind(self, category, decision):
+    def answer_kind(self, category, decision, held=None):
         """Answer every open question (waiting, or timed out and still open) of CATEGORY with DECISION for the run, as
         the human's answer (its .answer file the waiting tries read): the human decided for the whole kind
-        (RunDecisions). A known malicious package version is in no kind. The number answered."""
-        if category not in DECIDE_CATEGORIES or decision not in ("allow", "deny"):
+        (RunDecisions). CATEGORY pushes@HOST: the open pushes and publishing writes to HOST or a name below it only;
+        HELD(host), when given, says whether a question to that host is this decision's (no more specific one holds
+        it). A known malicious package version is in no kind. The number answered."""
+        if not decide_known(category) or decision not in ("allow", "deny"):
             raise ValueError("answer_kind: a category and allow or deny")
+        kind, host = decide_split(category)
+
+        def mine(details):
+            if details.get("category") != kind:
+                return False
+            if host is None and held is None:
+                return True
+            where = question_host(details)
+            return (host is None or decide_covers(host, where)) and (held is None or held(where))
         with self.lock:
             open_ = [entry for entry in (*self.pending.values(), *self.late.values())
-                     if (entry.get("details") or {}).get("category") == category
+                     if mine(entry.get("details") or {})
                      and not self.once_only(entry["slot"][0], entry.get("details") or {})]
         answered = 0
         for entry in open_:
@@ -22964,7 +23304,6 @@ PUBLISH_RULESET = "privacy-check"   # the "ruleset" of its questions and refusal
 PUBLISH_LIMIT = RULE_BODY_LIMIT     # bytes of a body read before it is sent
 PACKAGE_UPLOAD_LIMIT = 32 << 20     # the same for a package upload (an archive with its metadata and README)
 PUBLISH_BINARY_START = 64 << 10    # what of a larger body is read to see that it is binary (publish_binary)
-PUBLISH_TEXT_TYPES = ("json", "form", "multipart", "text/", "xml")
 PUBLISH_SECONDS = AGENT_HELPERS.PUBLISH_SECONDS  # the text checker's answer, at most; else the request is refused
 PUBLISH_TEXTS = 2000                # texts taken out of one body at most; a body with more is unreadable
 PUBLISH_SHOWN = 8                   # findings a refusal and a question name (the rest are counted)
@@ -23043,9 +23382,19 @@ def publish_kind(host, method, path):
     return "write", False
 
 
+def publish_header(headers, name):
+    """The value of header NAME as the publish check reads it: its one value, or None. A header named twice with
+    different values is ValueError: servers read the first (Go, Node) or the last or both, so that what the check reads
+    is no longer what arrives (a JSON type first and octet-stream last: "binary" here, JSON there)."""
+    values = {value.strip().lower() for key, value in headers if key.lower() == name}
+    if len(values) > 1:
+        raise ValueError(f"its request names {name} twice")
+    return header(headers, name)
+
+
 def publish_decoded(data, headers):
     """DATA (a body as sent) with its Content-Encoding undone (gzip, deflate); ValueError naming one that is not."""
-    encoding = (header(headers, "content-encoding") or "identity").strip().lower()
+    encoding = (publish_header(headers, "content-encoding") or "identity").strip().lower()
     if encoding in ("", "identity"):
         return data
     if encoding in ("gzip", "x-gzip", "deflate"):
@@ -23068,28 +23417,52 @@ def publish_text_of(data):
     return None if text.count("�") > max(8, len(text) // 50) else text
 
 
-def publish_binary(data, headers, path="/"):
+def publish_text_type(content_type, kind=None):
+    """True when CONTENT_TYPE (a Content-Type value) names text a server reads: text/*, JSON, multipart, XML (its own
+    type or a +xml one) and forms - except a form label on a release asset (KIND "release"), whose endpoint stores
+    the bytes as they are (`curl --data-binary @FILE` labels every body a form). A type that only has "xml" or "form"
+    in its name (application/vnd.openxmlformats-..., an Office file: a zip) is no text type."""
+    base = str(content_type or "").split(";")[0].strip().lower()
+    if not base:
+        return False
+    if base.startswith(("text/", "multipart/")) or "json" in base or base.endswith(("/xml", "+xml")):
+        return True
+    return base == "application/x-www-form-urlencoded" and kind != "release"
+
+
+def publish_asset(kind, path):
+    """KIND ("release") when the write PATH is a release asset's upload (.../assets, Bitbucket's .../downloads), where a
+    form label means nothing (publish_text_type): the same kind's other writes (a release's own JSON, edited through
+    the API) are read as the forms and JSON they are. None otherwise."""
+    segments = str(path or "").split("?")[0].rstrip("/").split("/")
+    return "release" if kind == "release" and segments[-1] in ("assets", "downloads") else None
+
+
+def publish_binary(data, headers, path="/", kind=None):
     """True for a body (DATA, what was read of it, as sent) that is binary - a release asset, an archive: no text at any
     size, as a smaller one is not (publish_texts' SKIPPED): its start is binary and so is the whole of what was read
-    (a junk start before a large text is no binary). Never for an encoded body, a type that holds text (JSON, a form,
-    multipart, text, XML) or a crate (PATH: cargo's upload starts with a length, its metadata is text the rules read):
-    those are read or refused."""
-    encoding = (header(headers, "content-encoding") or "identity").strip().lower()
-    content_type = (header(headers, "content-type") or "").lower()
-    if encoding not in ("", "identity") or any(word in content_type for word in PUBLISH_TEXT_TYPES) \
+    (a junk start before a large text is no binary). Never for an encoded body, a type that holds text
+    (publish_text_type: JSON, a form - but on a release asset, KIND -, multipart, text, XML) or a crate (PATH: cargo's
+    upload starts with a length, its metadata is text the rules read): those are read or refused."""
+    try:
+        encoding = (publish_header(headers, "content-encoding") or "identity").strip().lower()
+        content_type = publish_header(headers, "content-type")
+    except ValueError:
+        return False  # (a header named twice: read as text, or refused - never passed as binary)
+    if encoding not in ("", "identity") or publish_text_type(content_type, publish_asset(kind, path)) \
             or str(path or "").rstrip("/").endswith("/api/v1/crates/new"):
         return False
     return publish_text_of(data[:PUBLISH_BINARY_START]) is None and publish_text_of(data) is None
 
 
-def publish_texts(data, headers, path="/", skipped=None):
+def publish_texts(data, headers, path="/", skipped=None, kind=None):
     """[{"label", "path", "text"}]: the texts the body DATA (as sent, HEADERS its own) publishes, each named by where
     it is (a JSON field's path, a form field's or a multipart part's name), with base64 strings that hold text decoded
     and JSON escapes undone (json.loads; \\uXXXX inside a GraphQL query too). PATH: the request's normal path (a
     contents API names the file: its allow rules' path_glob). ValueError for a body that cannot be read. SKIPPED (a
-    list): gets what was not read because it is no text (a binary body)."""
+    list): gets what was not read because it is no text (a binary body). KIND: what the write publishes (publish_kind)."""
     body = publish_decoded(data, headers)
-    content_type = (header(headers, "content-type") or "").lower()
+    content_type = (publish_header(headers, "content-type") or "").lower()
     file_path = ""
     found = re.search(r"/contents/(.+)$|/repository/files/(.+?)(?:/raw)?$", path or "")
     if found:
@@ -23132,7 +23505,8 @@ def publish_texts(data, headers, path="/", skipped=None):
         except (ValueError, UnicodeDecodeError, RecursionError) as exc:
             raise ValueError(f"its JSON body does not read ({type(exc).__name__})") from None
         walk(document, "")
-    elif content_type.startswith("application/x-www-form-urlencoded"):
+    elif content_type.startswith("application/x-www-form-urlencoded") and \
+            not (publish_asset(kind, path) and publish_text_of(body) is None):  # (a binary asset's form label: publish_text_type)
         text = publish_text_of(body)
         if text is None:
             raise ValueError("its form body is not text")
@@ -23409,7 +23783,7 @@ def publish_request(server, target, headers, parts, entry, record, origin, metho
     if not size:
         return rest  # (no body: nothing it publishes)
     why = f"its body is larger than {limit >> 20} MiB" if size > limit else None
-    if why and publish_binary(b"".join(data), headers, path):
+    if why and publish_binary(b"".join(data), headers, path, kind):
         # binary from its start (an AppImage, a disk image): no text the rules read at any size, as a smaller one
         entry["privacy"] = publish_record(host, kind, "allow", [], unchecked=f"its body is not text (more than "
                                           f"{limit >> 20} MiB)", binary=True)
@@ -23417,7 +23791,7 @@ def publish_request(server, target, headers, parts, entry, record, origin, metho
     pieces, skipped = [], []
     if why is None:
         try:
-            pieces = publish_texts(b"".join(data), headers, path, skipped)
+            pieces = publish_texts(b"".join(data), headers, path, skipped, kind)
         except ValueError as exc:
             why = str(exc)
     if why:
@@ -23454,15 +23828,17 @@ def publish_request(server, target, headers, parts, entry, record, origin, metho
         raise PublishRefused(reason, publish_record(host, kind, "deny", findings,
                                                     **({"paused_until": utc_stamp(until)} if until else {})))
     reason = publish_reason(kind, host, findings, False)
-    setting = server.decision_for("pushes") if strict or every else "ask"
+    key, setting = server.decision_scope("pushes", host, host_claimed(headers, origin)) if strict or every \
+        else ("pushes", "ask")
     if setting != "ask":
-        # The run decides every warning on a write it asks about (--decide pushes): no question; recorded.
-        entry["approval"] = decide_answer([("pushes", setting)])
+        # The run decides every warning on a write it asks about (--decide pushes, pushes@HOST for its host): no
+        # question; recorded.
+        entry["approval"] = decide_answer([(key, setting)])
         if setting == "deny":
             entry["decision"] = "deny"
-            raise PublishRefused(f"{reason}; refused without a question ({decide_text('pushes', 'deny')})",
+            raise PublishRefused(f"{reason}; refused without a question ({decide_text(key, 'deny')})",
                                  publish_record(host, kind, "deny", findings))
-        entry["privacy"] = publish_record(host, kind, "ask", findings, approved=True, decided="pushes=allow")
+        entry["privacy"] = publish_record(host, kind, "ask", findings, approved=True, decided=f"{key}=allow")
         return rest
     if not (strict or every) or server.asker is None:
         entry["privacy"] = publish_record(host, kind, "report", findings)

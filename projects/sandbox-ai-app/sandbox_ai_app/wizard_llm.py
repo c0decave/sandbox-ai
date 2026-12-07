@@ -17,6 +17,9 @@ Qt (tested without a display).
   apply): the agent's provider, or a registered server as NAME or NAME:MODEL,
 - servers found on this machine's loopback and at the addresses named (`sandbox-ai llm detect --json`: one read-only
   request for the model list per usual port, short timeouts; detect_argv, parse_detected),
+- the cloud providers OpenRouter, Mistral and Melious (`sandbox-ai llm providers --json`, `llm add NAME --provider P`:
+  providers_argv, parse_providers, read_providers, provider_rows; sandbox-ai 0.2.72 and newer), and the new fields of
+  `llm models --json` (tool calling, vision, reasoning, output, prices, a model that takes no chat),
 - what goes on the board: --llm NAME[:MODEL[,MODEL...]] for whichever agent (Claude Code needs a server with the Anthropic
   Messages API; Codex and OpenCode take any OpenAI-compatible one), --no-provider-defaults for "only this server",
   and no --model (the launcher refuses --model with --llm: the model is the server's).
@@ -98,6 +101,102 @@ def valid_models(text):
         return None
     parts = text.split(",")
     return text if 1 <= len(parts) <= MODELS_MAX and all(valid_model(part) for part in parts) else None
+
+
+# -- the cloud providers (sandbox-ai 0.2.72: OpenRouter, Mistral, Melious) --
+
+PROVIDER_ID = re.compile(r"[a-z][a-z0-9-]{0,31}")
+PROVIDER_NAMES = ("openrouter", "mistral", "melious")  # what `llm add --provider` takes (brand names: never translated)
+PROVIDERS_SECONDS = 60
+STATUS_WORDS = {"ok": N_("works|ok"), "note": N_("works|note"), "no": N_("works|cannot")}
+API_WORDS = {"chat": N_("Chat Completions"), "responses": N_("Responses"), "messages": N_("Messages")}
+
+
+class ProvidersTooOld(ValueError):
+    """The sandbox-ai asked has no `llm providers` (older than 0.2.72)."""
+
+
+def providers_argv():
+    return ["llm", "providers", "--json"]
+
+
+def provider_add_argv(name, provider):
+    """`llm add NAME --provider P` alone (server_argv adds what differs from the preset)."""
+    return ["llm", "add", name, "--provider", provider]
+
+
+def _text(value, limit):
+    return printable(value.strip())[:limit] if isinstance(value, str) else ""
+
+
+def parse_providers(out):
+    """[provider] of `sandbox-ai llm providers --json`, each {id, label, url, anthropic, anthropic_url, api_key_secret,
+    key_prefix, example_model, docs, data, agents: {agent: {api, status, note}}} checked (a host's answer is
+    untrusted: texts printable and short, an unknown agent or status left out); ValueError: not that list."""
+    try:
+        data = json.loads(out or "")
+    except (ValueError, RecursionError):
+        raise ValueError(printable_text((out or "").strip()[-500:]) or tr("no answer")) from None
+    if not isinstance(data, list):
+        raise ValueError(tr("not a list of providers"))
+    found = []
+    for entry in data:
+        ident = entry.get("id") if isinstance(entry, dict) else None
+        if not isinstance(ident, str) or not PROVIDER_ID.fullmatch(ident):
+            continue
+        secret, example = entry.get("api_key_secret"), entry.get("example_model")
+        agents = {}
+        matrix = entry.get("agents") if isinstance(entry.get("agents"), dict) else {}
+        for agent in AGENTS:
+            row = matrix.get(agent)
+            if isinstance(row, dict) and row.get("status") in STATUS_WORDS:
+                agents[agent] = {"api": row.get("api") if row.get("api") in API_WORDS else "chat",
+                                 "status": row["status"], "note": _text(row.get("note"), 600)}
+        found.append({"id": ident, "label": _text(entry.get("label"), 60) or ident,
+                      "url": _text(entry.get("url"), 300), "anthropic": entry.get("anthropic") is True,
+                      "api_key_secret": secret if isinstance(secret, str) and SECRET.fullmatch(secret) else "",
+                      "example_model": example if valid_model(example) else "", "docs": _text(entry.get("docs"), 200),
+                      "data": _text(entry.get("data"), 800), "agents": agents})
+    return found
+
+
+def read_providers(run):
+    """The providers (parse_providers) from RUN(*argv, timeout=...) - a command of that host's sandbox-ai (blocking:
+    the page hands it to a background call). ProvidersTooOld: that sandbox-ai has no `llm providers`; ValueError:
+    another failure."""
+    status, out, err = run(*providers_argv(), timeout=PROVIDERS_SECONDS)
+    if status != 0:
+        if "invalid choice" in (err or "") or "unrecognized arguments" in (err or ""):
+            raise ProvidersTooOld(tr("The cloud providers (OpenRouter, Mistral, Melious) need sandbox-ai 0.2.72 or "
+                                     "newer: update it on that host."))
+        raise ValueError(message(status, out, err))
+    return parse_providers(out)
+
+
+def provider_rows(provider):
+    """[(agent, API words, status, status words, note)] of PROVIDER (parse_providers' entry): what each agent can do
+    there - ok, note (works, with what the note says) or cannot."""
+    return [(agent, tr(API_WORDS[row["api"]]), row["status"], tr(STATUS_WORDS[row["status"]]), row["note"])
+            for agent, row in provider["agents"].items()]
+
+
+def provider_label(provider_id, providers=()):
+    """The label of the provider PROVIDER_ID (the list read, else the id's own name): "" for none."""
+    if not isinstance(provider_id, str) or not provider_id:
+        return ""
+    found = next((p["label"] for p in providers or () if p.get("id") == provider_id), None)
+    return found or {"openrouter": "OpenRouter", "mistral": "Mistral", "melious": "Melious"}.get(
+        provider_id, printable(provider_id)[:40])
+
+
+def provider_problem(endpoint, agent):
+    """Why AGENT cannot use ENDPOINT at its cloud provider, in the provider's words (endpoint["provider_agents"]:
+    `llm providers --json`'s matrix of that endpoint's provider, set by SandboxAI.host_llm_servers), or ""."""
+    row = ((endpoint or {}).get("provider_agents") or {}).get(agent)
+    if not isinstance(row, dict) or row.get("status") != "no":
+        return ""
+    return tr("{provider} cannot be used with {agent}: {reason}", provider=provider_label(endpoint.get("provider")),
+              agent=agent, reason=row.get("note") or tr("it does not offer the API {agent} speaks", agent=agent))
 
 
 # -- the commands --
@@ -286,6 +385,17 @@ def models_and_status(out):
         context = entry.get("context")
         if isinstance(context, int) and not isinstance(context, bool) and 0 < context < 1 << 31:
             model["context"] = context
+        # What a cloud provider's listing says (llm.py's clean_models): the most tokens of one answer, the prices
+        # (USD per million tokens), and False for a model that takes no chat completions.
+        output = entry.get("max_output")
+        if isinstance(output, int) and not isinstance(output, bool) and 0 < output < 1 << 31:
+            model["max_output"] = output
+        for key in ("price_in", "price_out"):
+            price = entry.get(key)
+            if isinstance(price, (int, float)) and not isinstance(price, bool) and 0 <= price < 1e6:
+                model[key] = float(price)
+        if entry.get("chat") is False:
+            model["chat"] = False
         # Ollama: the window it serves the model with and how that was learnt (llm.py's served_windows).
         served = entry.get("served_context")
         if isinstance(served, int) and not isinstance(served, bool) and 0 < served < 1 << 31:
@@ -498,6 +608,9 @@ def agent_hint(endpoint, agent, sai=None):
     """Why AGENT cannot use ENDPOINT (sandbox-ai's own words when its llm module loads), or ""."""
     if usable_by(endpoint, agent):
         return ""
+    problem = provider_problem(endpoint, agent)  # a cloud provider's own reason (llm providers: agents.AGENT.note)
+    if problem:
+        return problem
     try:
         problem = sai.module("llm").agent_problem(endpoint, agent) if sai is not None else None
         if problem:
@@ -720,8 +833,17 @@ def model_choices(endpoints, agent, sai=None):
             label = f"{name} ({kind})" if kind else name
             found.append((tr("{server} - no models known", server=label), name, hint or no_models_hint(endpoint)))
             continue
+        info = endpoint.get("model_info") if isinstance(endpoint.get("model_info"), dict) else {}
         for value in values:
-            found.append((f"{value} ({kind})" if value == values[0] and kind else value, value, hint))
+            label = f"{value} ({kind})" if value == values[0] and kind else value
+            _, model = parse_value(value)
+            if model and not_chat(info.get(model)):  # an embedding or moderation model: no chat, so no agent
+                found.append((label + " - " + tr("no chat"), value, hint or tr(
+                    "It takes no chat completions: no agent can use it.")))
+                continue
+            if model and no_tools(info.get(model), bool(endpoint.get("provider"))):
+                label += " - " + tr("no tool calling")  # the agents work through tool calls: marked, not refused
+            found.append((label, value, hint))
     return found
 
 
@@ -827,13 +949,25 @@ def server_argv(fields):
     if name is None:
         raise ValueError(name_problem(fields.get("name")) or tr("Not a server's name: {name}",
                                                                  name=printable(fields.get("name"))))
+    provider = fields.get("provider")
     kind = fields.get("kind")
-    if kind not in [key for key, _, _ in KINDS]:
+    if provider:
+        # A cloud provider's preset (sandbox-ai 0.2.72): its kind, Anthropic API and key secret come from sandbox-ai;
+        # only what differs from the preset goes along (the URL, the secret's name).
+        if not isinstance(provider, str) or not PROVIDER_ID.fullmatch(provider):
+            raise ValueError(tr("Not a provider: {name}", name=printable(provider)))
+        kind = "openai-compatible"
+    elif kind not in [key for key, _, _ in KINDS]:
         raise ValueError(tr("Choose the kind of server."))
     url = fields.get("url") or ""
     if not URL.fullmatch(url):
         raise ValueError(tr("The URL is http(s)://HOST[:PORT][/PREFIX], without user, query or fragment."))
-    args = ["llm", "add", name, "--kind", kind, "--url", url]
+    if provider:
+        args = provider_add_argv(name, provider)
+        if url != (fields.get("preset_url") or ""):
+            args += ["--url", url]
+    else:
+        args = ["llm", "add", name, "--kind", kind, "--url", url]
     model = fields.get("model")
     if model:
         if valid_model(model) is None:
@@ -848,8 +982,9 @@ def server_argv(fields):
     if secret:
         if not SECRET.fullmatch(secret):
             raise ValueError(tr("A secret's name is letters, digits and '_', not starting with a digit."))
-        args += ["--api-key-secret", secret]
-    if fields.get("anthropic") and kind == "openai-compatible":
+        if not provider or secret != (fields.get("preset_secret") or ""):
+            args += ["--api-key-secret", secret]
+    if fields.get("anthropic") and kind == "openai-compatible" and not provider:
         args.append("--anthropic")
     for pair in (fields.get("headers") or "").replace(",", " ").split():
         header, sep, secret = pair.partition("=")
@@ -1001,7 +1136,10 @@ def picker_rows(endpoints, agent, sai=None):
         details = (info.get(server) or {}).get(model) if model else None
         details = details if isinstance(details, dict) else ({"name": model} if model else None)
         size = details.get("size") if details else None
+        cloud = bool(next((e.get("provider") for e in endpoints or [] if isinstance(e, dict)
+                           and e.get("name") == server), None))
         rows.append({"label": label, "value": value, "hint": hint, "server": server or "", "model": model or "",
+                     "no_tools": bool(details and no_tools(details, cloud)),
                      "tags": model_tags(details) if details else [],
                      "params": parameter_billions(details) if details else None,
                      "size": size if isinstance(size, int) and not isinstance(size, bool) else None,
@@ -1040,8 +1178,31 @@ def params_label(value):
 # -- a server's models as a table --
 
 MODEL_COLUMNS = (("name", N_("Name")), ("loaded", N_("Loaded")), ("type", N_("Type")), ("parameters", N_("Params")),
-                 ("quantization", N_("Quant")), ("context", N_("Context")), ("size", N_("Size")),
+                 ("quantization", N_("Quant")), ("context", N_("Context")), ("abilities", N_("Abilities")),
+                 ("max_output", N_("Max output")), ("price", N_("USD per M tokens (in / out)")), ("size", N_("Size")),
                  ("support", N_("Support")))  # the traffic light (model_profile.support_of): last
+ABILITIES = (("tools", N_("tools")), ("vision", N_("vision")), ("reasoning", N_("reasoning")))
+
+
+def no_tools(model, cloud=False):
+    """True when a listing says MODEL cannot call tools: the agents work through tool calls, so such a model starts
+    but does little. Only for a cloud provider's listing (CLOUD), whose capabilities are complete: a local server's
+    list of capabilities says nothing about the ones it leaves out."""
+    caps = model.get("capabilities") if isinstance(model, dict) else None
+    return bool(cloud and isinstance(caps, list) and caps and "tools" not in caps)
+
+
+def not_chat(model):
+    """True for a model its provider lists as taking no chat completions (an embedding or moderation model)."""
+    return isinstance(model, dict) and model.get("chat") is False
+
+
+def price_text(model):
+    """"in / out" in USD per million tokens as the provider lists them ("" without any)."""
+    low, high = model.get("price_in"), model.get("price_out")
+    if low is None and high is None:
+        return ""
+    return " / ".join(l10n.decimal(p, 4, trim=True) if p is not None else "?" for p in (low, high))
 
 
 def size_text(value):
@@ -1094,6 +1255,18 @@ def model_cell(model, key):
         return (f"{value // 1024}k" if value >= 1024 else str(value)), value
     if key == "size":
         return size_text(value), value if isinstance(value, int) and not isinstance(value, bool) else -1
+    if key == "abilities":
+        caps = model.get("capabilities") if isinstance(model.get("capabilities"), list) else []
+        words = [tr(label) for word, label in ABILITIES if word in caps]
+        if not_chat(model):
+            words = [tr("no chat")]
+        return ", ".join(words), len(words)
+    if key == "max_output":
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            return "", -1
+        return (f"{value // 1024}k" if value >= 1024 else str(value)), value
+    if key == "price":
+        return price_text(model), model.get("price_out") if isinstance(model.get("price_out"), float) else -1
     text = printable(value) if isinstance(value, str) else ""
     return text, text.lower()
 

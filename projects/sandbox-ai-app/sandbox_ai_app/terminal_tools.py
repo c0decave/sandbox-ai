@@ -15,8 +15,9 @@ from __future__ import annotations
 import json
 import re
 import sys
+import time
 
-from PySide6.QtCore import QObject, QTimer, QUrl, Qt, Signal, Slot
+from PySide6.QtCore import QEvent, QObject, QTimer, QUrl, Qt, Signal, Slot
 from PySide6.QtGui import QClipboard, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QToolButton
 
@@ -62,9 +63,16 @@ class TerminalBar(QFrame):
     time: a new one replaces the one shown (a question replaced counts as Cancel). Each into the log (LOGGED; a
     sign-in's bar is not: it shows the login's code)."""
     logged = True
+    # Seconds after a question showed (and after any other key typed at it) that Return, Enter and Space do not choose:
+    # a program of the sandbox raises its question when it likes, the bar takes the focus, and the Return the human
+    # typed for the shell a moment before must not answer it (as a browser's delay on a download's or a permission's
+    # default button). A click is never delayed; Esc dismisses at once.
+    CONFIRM_DELAY = 0.6
+    CONFIRM_KEYS = (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space)
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.confirm_delay, self.armed_at = self.CONFIRM_DELAY, 0.0
         self.setObjectName("terminalBar")
         self.setFrameShape(QFrame.Shape.StyledPanel)
         # Never taller than its text needs (it had half a tab's height, 20 rows, beside a terminal that did not stretch)
@@ -116,11 +124,13 @@ class TerminalBar(QFrame):
         for index, (label, callback) in enumerate(choices):
             button = QPushButton(str(label))
             button.clicked.connect(lambda _=False, f=callback, chosen=label: self.chosen(f, chosen))
+            button.installEventFilter(self)  # (keys: see eventFilter)
             if index == 0:
                 button.setDefault(True)
             self.row.insertWidget(self.row.count() - 1, button)
             self.buttons.append(button)
         self.cancelled = cancelled
+        self.armed_at = time.monotonic() + self.confirm_delay
         self.show()
         if self.buttons:
             self.buttons[0].setFocus()
@@ -176,13 +186,33 @@ class TerminalBar(QFrame):
         self.label.setText("")
         self.hide()
 
+    def key_chooses(self, key):
+        """Whether the key KEY just pressed at the bar may choose: Return, Enter and Space only once the question has
+        been in view for confirm_delay seconds without another key typed at it (another key moves that on)."""
+        now = time.monotonic()
+        if key not in self.CONFIRM_KEYS:
+            if key != Qt.Key.Key_Escape:
+                self.armed_at = max(self.armed_at, now + self.confirm_delay)
+            return False
+        return now >= self.armed_at
+
+    def eventFilter(self, watched, event):  # noqa: N802 - Qt's name
+        """The question's buttons: a Return or Space that comes too early is swallowed, never a click."""
+        if event.type() == QEvent.Type.KeyPress and watched in self.buttons:
+            chooses = self.key_chooses(event.key())
+            if event.key() in self.CONFIRM_KEYS and not chooses:
+                return True
+        return super().eventFilter(watched, event)
+
     def keyPressEvent(self, event):  # noqa: N802 - Qt's name
         if event.key() == Qt.Key.Key_Escape:
             self.dismiss()
             return
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.buttons:
-            self.buttons[0].click()  # (the focus on the label or the bar itself: Return is the default still)
+            if self.key_chooses(event.key()):
+                self.buttons[0].click()  # (the focus on the label or the bar itself: Return is the default still)
             return
+        self.key_chooses(event.key())
         super().keyPressEvent(event)
 
     def text(self):

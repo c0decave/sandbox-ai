@@ -345,7 +345,9 @@ def test_a_remembered_name_resolves_to_public_addresses_only(capsys):
     assert any("api.github.com (approved always): not opened, not public: 10.0.0.7" in n for n in notes)
     assert any("rebound.example (approved always) is not opened: it resolves only to addresses that are not public"
                in n for n in notes)
-    assert any("gone.example (approved always) is not opened: it does not resolve now" in n for n in notes)
+    # (a lookup that failed as a whole, not an answer for the name: looked up when the agent asks, as a kept name is)
+    assert any("gone.example (approved always) does not resolve now" in n and "looked up again when the agent asks"
+               in n for n in notes)
 
 
 def test_inside_the_administrators_networks_a_private_address_is_kept():

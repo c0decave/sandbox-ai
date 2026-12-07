@@ -640,7 +640,7 @@ class Meter:
     def __init__(self, refuse=False):
         self.recorded, self.refuse = [], refuse
 
-    def record(self, provider, model, billing, api, usage, endpoint=None):
+    def record(self, provider, model, billing, api, usage, endpoint=None, reported=None):
         self.recorded.append((provider, model, billing, api, usage))
         return {"usd": None}
 

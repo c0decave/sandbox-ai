@@ -103,9 +103,11 @@ def world(tmp_path):
             self.proxy, self.seen = proxy, seen
             return self
 
-        def send(self, host, path, body, method="POST", headers=("Content-Type: application/json",), raw=None):
+        def send(self, host, path, body, method="POST", headers=("Content-Type: application/json",), raw=None,
+                 host_header=None):
+            """HOST_HEADER: what the Host line says where it is not the host the request goes to (a claim)."""
             data = body if isinstance(body, bytes) else json.dumps(body).encode()
-            lines = [f"{method} {path} HTTP/1.1", f"Host: {host}", "Connection: close", *headers]
+            lines = [f"{method} {path} HTTP/1.1", f"Host: {host_header or host}", "Connection: close", *headers]
             if raw is None:
                 lines.append(f"Content-Length: {len(data)}")
                 payload = data
@@ -418,6 +420,93 @@ def test_a_large_binary_release_asset_passes_as_binary_a_large_text_is_refused(w
         "uploads.github.com", path, text, headers=("Content-Type: application/octet-stream",)))
     assert "cannot be checked" in refused(world.send(
         "uploads.github.com", path, asset, headers=("Content-Type: application/octet-stream", "Content-Encoding: gzip")))
+
+
+def test_a_large_binary_release_asset_passes_with_the_type_curl_or_its_extension_gives_it(world, monkeypatch):
+    """User 2026-12-04 ("kann nicht sein, dass wir keine grossen Dateien mehr pushen koennen"): `curl --data-binary
+    @tool.AppImage` labels the body application/x-www-form-urlencoded unless told otherwise, and an Office file's type
+    (application/vnd.openxmlformats-...) holds "xml": both large binary release assets were refused as text that
+    cannot be checked. A release asset endpoint stores the bytes as they are: a binary body passes whatever form label
+    it carries; a binary body labelled as a form elsewhere, and a real XML or JSON type, are still read or refused."""
+    monkeypatch.setattr(rt, "PACKAGE_UPLOAD_LIMIT", 64 << 10)
+    world.start(asker=Asker())
+    asset = b"\x7fELF\x02\x01\x01\x00" + bytes(range(256)) * 1024
+    path = "/repos/a/b/releases/1/assets?name=tool.AppImage"
+    for kind in ("application/x-www-form-urlencoded",
+                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                 "application/x-msdos-program", "application/x-apple-diskimage"):
+        answer = world.send("uploads.github.com", path, asset, headers=(f"Content-Type: {kind}",))
+        assert answer.startswith(b"HTTP/1.1 200"), (kind, answer[:300])
+        assert world.last()["privacy"]["binary"] is True, kind
+    for kind in ("application/xml", "image/svg+xml", "application/json", "text/plain"):
+        assert "cannot be checked" in refused(world.send("uploads.github.com", path, asset,
+                                                         headers=(f"Content-Type: {kind}",))), kind
+    # the release's own endpoint (an edit: its fields are read) is no asset upload either
+    assert "cannot be checked" in refused(world.send("api.github.com", "/repos/a/b/releases/1", asset, method="PATCH",
+                                                     headers=("Content-Type: application/x-www-form-urlencoded",)))
+    # a form elsewhere (an issue through the API, which reads its fields): not a release asset, still refused
+    assert "cannot be checked" in refused(world.send("api.github.com", "/repos/a/b/issues", asset,
+                                                     headers=("Content-Type: application/x-www-form-urlencoded",)))
+
+
+def test_publish_binary_reads_the_type_as_a_type():
+    octet = [["Content-Type", "application/octet-stream"]]
+    elf = b"\x7fELF\x02\x01\x01\x00" + bytes(256)
+    asset = "/repos/a/b/releases/1/assets"
+    assert rt.publish_binary(elf, [["Content-Type", "application/x-www-form-urlencoded"]], asset, "release") is True
+    # a release's other writes (its JSON, edited through the API) are no asset: a form label there is read
+    assert rt.publish_binary(elf, [["Content-Type", "application/x-www-form-urlencoded"]], "/repos/a/b/releases/1",
+                             "release") is False
+    assert rt.publish_binary(elf, [["Content-Type", "application/x-www-form-urlencoded"]], kind="issue") is False
+    assert rt.publish_binary(elf, [["Content-Type", "application/x-www-form-urlencoded"]]) is False
+    assert rt.publish_binary(elf, [["Content-Type", "application/vnd.openxmlformats-officedocument.x"]]) is True
+    assert rt.publish_binary(elf, [["Content-Type", "Application/XML; charset=utf-8"]]) is False
+    assert rt.publish_binary(elf, [["Content-Type", "application/atom+xml"]]) is False
+    assert rt.publish_binary(elf, [["Content-Type", "application/ld+json"]]) is False
+    assert rt.publish_binary(elf, [["Content-Type", "multipart/form-data; boundary=x"]], asset, "release") is False
+    assert rt.publish_binary(elf, [["Content-Type", "text/csv"]], asset, "release") is False
+    assert rt.publish_binary(elf, octet) is True
+
+
+def test_a_binary_release_asset_below_the_limit_passes_with_the_form_type_curl_gives_it(world):
+    """Review 2026-12-05 r1: the form label of a release asset passed only above the limit (publish_binary); below it
+    publish_texts read the body as a form and refused a binary one ("its form body is not text"): a 20 MiB AppImage
+    sent with curl --data-binary was refused, a 40 MiB one passed. Both are the same asset endpoint."""
+    world.start(asker=Asker())
+    asset = b"\x7fELF\x02\x01\x01\x00" + bytes(range(256)) * 64
+    path = "/repos/a/b/releases/1/assets?name=tool.AppImage"
+    answer = world.send("uploads.github.com", path, asset, headers=("Content-Type: application/x-www-form-urlencoded",))
+    assert answer.startswith(b"HTTP/1.1 200"), answer[:300]
+    assert world.last()["privacy"]["binary"] is True
+    # a text body labelled as a form is still read as one (its fields), and a form elsewhere is no asset
+    world.send("uploads.github.com", path, f"note={CODENAME}".encode(),
+               headers=("Content-Type: application/x-www-form-urlencoded",))
+    assert world.last()["privacy"]["findings"][0]["id"] == "codename-orca"
+    assert "cannot be checked" in refused(world.send("api.github.com", "/repos/a/b/issues", asset, headers=(
+        "Content-Type: application/x-www-form-urlencoded",)))
+
+
+def test_a_header_given_twice_is_never_the_reason_a_large_body_passes_unread(world, monkeypatch):
+    """Review 2026-12-05 r1: header() takes the LAST Content-Type and Content-Encoding, while servers read the first
+    (Go's net/http, Node) or the combined one: JSON first and octet-stream last was "binary" to the proxy and JSON to
+    the server. A type or an encoding that is named twice is read as the one that holds text (or refused)."""
+    monkeypatch.setattr(rt, "PACKAGE_UPLOAD_LIMIT", 64 << 10)
+    monkeypatch.setattr(rt, "PUBLISH_LIMIT", 64 << 10)
+    world.start(asker=Asker())
+    junk = b"\x00" + b"\xff" * ((100 << 10))
+    for headers in (("Content-Type: application/json", "Content-Type: application/octet-stream"),
+                    ("Content-Type: application/octet-stream", "Content-Type: text/plain"),
+                    ("Content-Type: application/octet-stream", "Content-Encoding: gzip", "Content-Encoding: identity"),
+                    ("Content-Type: application/octet-stream", "Content-Encoding: identity", "Content-Encoding: gzip")):
+        for host, path in (("uploads.github.com", "/repos/a/b/releases/1/assets?name=x"),
+                           ("api.github.com", "/repos/a/b/issues")):
+            assert "cannot be checked" in refused(world.send(host, path, junk, headers=headers)), (host, headers)
+    assert rt.publish_binary(junk, [["Content-Type", "application/json"], ["Content-Type", "application/octet-stream"]]) \
+        is False
+    # one header, once: the binary body passes as before
+    answer = world.send("uploads.github.com", "/repos/a/b/releases/1/assets?name=x", junk,
+                        headers=("Content-Type: application/octet-stream",))
+    assert answer.startswith(b"HTTP/1.1 200"), answer[:300]
 
 
 def test_a_large_crate_is_no_binary_its_metadata_is_what_is_checked(world, monkeypatch):

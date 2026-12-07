@@ -278,9 +278,9 @@ def test_the_page_shares_a_server_with_real_hosts_end_to_end(qapp, tmp_path, mon
         wait(qapp, lambda: page.servers.rowCount() == 1)
         page.servers.selectRow(0)
         page.share_button.click()
-        wait(qapp, lambda: "ready" in (page.servers.item(0, 7).text() if page.servers.item(0, 7) else ""), 120)
-        assert page.servers.item(0, 7).text() == "yes: 2 of 2 hosts ready"
-        tip = page.servers.item(0, 7).toolTip()
+        wait(qapp, lambda: "ready" in (page.servers.item(0, 8).text() if page.servers.item(0, 8) else ""), 120)
+        assert page.servers.item(0, 8).text() == "yes: 2 of 2 hosts ready"
+        tip = page.servers.item(0, 8).toolTip()
         assert "ct1: copied, in sync, key LMS_KEY sent, reachable from there" in tip
         assert "ct2: copied, in sync, key missing there, reachable from there" in tip
         assert world.secret_file("ct1", "LMS_KEY").read_text().strip() == core.KEY

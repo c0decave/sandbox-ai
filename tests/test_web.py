@@ -339,6 +339,12 @@ def logged_in():
      ["approvals", "allow", "12-3-4", "--scope", "run", "--all-of-kind"]),
     ("POST", "/api/hosts/ct1/approvals/12-3-4", {"decision": "deny", "all_of_kind": True},
      ["approvals", "deny", "12-3-4", "--all-of-kind"]),
+    # ... for the push's host only (pushes@HOST), kept in the project file (--decide pushes@HOST=allow)
+    ("POST", "/api/hosts/ct1/approvals/12-3-4", {"decision": "allow", "scope": "run", "all_of_kind": True,
+                                                  "host": True, "keep": True},
+     ["approvals", "allow", "12-3-4", "--scope", "run", "--all-of-kind", "--host", "--keep"]),
+    ("POST", "/api/hosts/ct1/approvals/12-3-4", {"decision": "allow", "all_of_kind": True, "host": True},
+     ["approvals", "allow", "12-3-4", "--all-of-kind", "--host"]),
     # a browser question whose link the user opened: allowed without opening a browser on that host
     ("POST", "/api/hosts/ct1/approvals/12-3-4", {"decision": "allow", "scope": "once", "no_open": True},
      ["approvals", "allow", "12-3-4", "--scope", "once", "--no-open"]),
@@ -714,6 +720,11 @@ def test_each_action_is_one_fixed_command(logged_in, method, path, data, args):
     ("POST", "/api/hosts/ct1/starts/web/review", {}, 405),
     ("POST", "/api/hosts/ct1/approvals/1-2", {"decision": "deny", "no_open": True}, 400),
     ("POST", "/api/hosts/ct1/approvals/1-2", {"decision": "allow", "no_open": "yes"}, 400),
+    # host and keep: true or false, with all_of_kind, and keep with host
+    ("POST", "/api/hosts/ct1/approvals/1-2", {"decision": "allow", "host": True}, 400),
+    ("POST", "/api/hosts/ct1/approvals/1-2", {"decision": "allow", "all_of_kind": True, "keep": True}, 400),
+    ("POST", "/api/hosts/ct1/approvals/1-2", {"decision": "allow", "all_of_kind": True, "host": "yes"}, 400),
+    ("POST", "/api/hosts/ct1/approvals/1-2", {"decision": "allow", "all_of_kind": True, "host": True, "keep": 1}, 400),
     ("POST", "/api/hosts/ct1/approvals/-x", {"decision": "allow", "no_open": True}, 400),
     ("POST", "/api/hosts/ct1/defaults", {"key": "mode", "value": "lax"}, 400),
     ("POST", "/api/hosts/ct1/defaults", {"key": "telemetry", "value": "on"}, 400),
@@ -2629,6 +2640,9 @@ CONFIRM_CASES = {
     "spend-raise": ("POST", "/api/hosts/ct1/spend/web/raise", {"usd": "5"}, ["spend", "raise", "web", "5"]),
     "dns-lists-allow": ("POST", "/api/hosts/ct1/dns-lists/allow", {"names": ["ads.example.com"], "everywhere": True},
                         ["dns-lists", "allow", "ads.example.com", "--everywhere"]),
+    # the supply-chain check asks the registries and osv.dev about the project's packages (offline, it asks nothing)
+    "supply-chain-online": ("POST", "/api/hosts/ct1/supply-chain", {"path": "/srv/app", "online": True},
+                            ["supply-chain", "check", "/srv/app", "--json", "--fail-on", "never", "--online"]),
 }
 # The actions whose command runs on this machine, not on the host they are about.
 RUN_HERE = {"host-install", "host-uninstall", "mcp-copy"}
@@ -2690,6 +2704,7 @@ def confirming(logged_in):
                                                                                 "user": "u", "secret": "S"}],
                                                                        "publish": []}), "")
     logged_in.runner.answers[("mcp", "list")] = (0, json.dumps([{"name": "files"}]), "")
+    logged_in.runner.answers[("supply-chain", "check")] = (0, json.dumps({"version": 1, "findings": []}), "")
     # (sandbox-ai mode web low --dry-run: laxer than its medium, so the change is asked first)
     logged_in.runner.answers[("mode", "web", "low", "--dry-run")] = (0, json.dumps({
         "was": "medium", "mode": "low", "confirm": True, "refused": None,
@@ -2791,6 +2806,11 @@ def test_what_weakens_nothing_needs_no_confirmation(confirming):
     ({}, "decide", {"pushes": "allow"}, True), ({"decide": {"pushes": "allow"}}, "decide", {"pushes": "allow"}, False),
     ({"decide": {"pushes": "deny"}}, "decide", {"pushes": "allow", "young-packages": "deny"}, True),
     ({}, "decide", {"pushes": "deny", "young-packages": "ask"}, False), ({"decide": {"pushes": "allow"}}, "decide", None, False),
+    # ... pushes@HOST is a decision too: always allowed to one host is a step down
+    ({}, "decide", {"pushes@github.com": "allow"}, True),
+    ({"decide": {"pushes@github.com": "allow"}}, "decide", {"pushes@github.com": "allow"}, False),
+    ({"decide": {"pushes@github.com": "allow"}}, "decide", {"pushes@github.com": "allow", "pushes@gitlab.com": "allow"}, True),
+    ({}, "decide", {"pushes@github.com": "deny", "pushes@gitlab.com": "ask"}, False),
     # what the logs keep of reads and downloads: no protection either way
     ({}, "file_reads", "off", False), ({"file_reads": "files"}, "file_reads", None, False),
     ({}, "connection_bodies", "all", False), ({"connection_bodies": "all"}, "connection_bodies", "text", False),
@@ -4286,6 +4306,68 @@ def test_a_question_of_a_kind_offers_to_answer_the_whole_kind_for_the_run(tmp_pa
     assert result["posts"] == [["/api/hosts/local/approvals/1-1", {"decision": "allow", "scope": "run", "all_of_kind": True}],
                                ["/api/hosts/local/approvals/1-3", {"decision": "deny", "scope": "run", "all_of_kind": True}]]
     assert any(note.startswith("Denied all of this kind for this run") for note in result["note"])
+
+
+HOST_KIND_DRIVER = FAKE_DOM + r"""
+const rows = () => body.all().filter(n => n.attributes["data-id"]);
+const row = (id) => rows().find(r => r.attributes["data-id"] === id);
+const hostButtons = (r) => r.all().filter(n => n.tagName === "button" && n.attributes["data-all-of-kind-host"]).map(b => [b.attributes["data-all-of-kind-host"], b.textContent, "disabled" in b.attributes, b.attributes.title || ""]);
+(async () => {
+  const result = {};
+  vm.runInContext('state.me = { user: "admin", csrf: "c" }; state.page = "approvals"; state.host = "local";', context);
+  const q = (id, extra) => Object.assign({ host: "local", id, run: "r1", sandbox: "web", kind: "push", question: `push ${id}`, seconds_left: 40, max_scope: "run", state: "open", category: "pushes" }, extra);
+  const plain = [{ decision: "allow", scope: "run", enabled: true, why: "", category: "pushes", all_of_kind: true },
+                 { decision: "deny", scope: "run", enabled: true, why: "", category: "pushes", all_of_kind: true }];
+  const hostChoice = (host, extra) => Object.assign({ decision: "allow", scope: "run", enabled: true, why: "kept in the project file", category: `pushes@${host}`, all_of_kind: true, host, keep: true }, extra || {});
+  let open = [q("1-1", { kind_choices: [...plain, hostChoice("github.com")] }), q("1-2", { kind_choices: plain }),
+    q("1-3", { kind_choices: [...plain, hostChoice("github.com", { enabled: false, why: "the administrator's policy approves at most for the run" })] }),
+    q("1-4", { kind_choices: [...plain, hostChoice("evil<b>.example")] })];
+  answer = (method, path) => {
+    if (method === "GET" && path === "/api/approvals") return { questions: open, errors: {} };
+    if (method === "GET" && path === "/api/approvals/all") return { questions: open, errors: {} };
+    if (method === "GET") return {};
+    open = open.filter(x => path !== `/api/hosts/local/approvals/${x.id}`);
+    return { output: "done" };
+  };
+  await vm.runInContext("pages.approvals(__main)", context); await settle();
+  result.offered = hostButtons(row("1-1")); result.none = hostButtons(row("1-2")); result.held = hostButtons(row("1-3"));
+  result.bad = hostButtons(row("1-4"));
+  button(row("1-1"), "Allow pushes to github.com without asking (this project)").fire("click"); await settle();
+  result.posts = calls.filter(c => c.method === "POST").map(c => [c.path, JSON.parse(c.body)]);
+  result.note = main.all().filter(n => (n.className || "").includes("approval-note")).map(n => n.textContent);
+  result.undo = main.all().filter(n => n.tagName === "button" && /Undo/.test(n.textContent || "")).length;
+  console.log(JSON.stringify(result));
+})().catch(e => { console.error(e.stack); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_a_push_offers_to_allow_its_host_without_asking_and_keeps_it_for_the_project(tmp_path):
+    """Allow pushes to HOST without asking (this project): the third of the question's kind buttons, where the list gives
+    one (kind_choices with host and keep); off, saying why, under a policy that keeps nothing; none on a question
+    without; none for a host that is no name; one click sends all_of_kind, host and keep, and has no Undo (the project
+    file keeps it)."""
+    result = run_driver(tmp_path, HOST_KIND_DRIVER, "hostkinds")
+    assert [[h, text, off] for h, text, off, _ in result["offered"]] == [
+        ["github.com", "Allow pushes to github.com without asking (this project)", False]]
+    assert "pushes@github.com=allow" in result["offered"][0][3] and "Blocking findings" in result["offered"][0][3]
+    assert result["none"] == [] and result["bad"] == []
+    assert [[h, off] for h, _, off, _ in result["held"]] == [["github.com", True]]
+    assert "administrator's policy" in result["held"][0][3]
+    assert result["posts"] == [["/api/hosts/local/approvals/1-1", {"decision": "allow", "scope": "run",
+                                                                   "all_of_kind": True, "host": True, "keep": True}]]
+    assert any(note.startswith("Allowed: every push to github.com") for note in result["note"])
+    assert result["undo"] == 0
+
+
+def test_a_default_decision_for_a_host_is_checked_by_name(logged_in):
+    logged_in.runner.answers[("defaults", "show")] = (0, json.dumps({"values": {}}), "")
+    for bad in ({"pushes@GitHub.com": "allow"}, {"pushes@https://github.com": "allow"}, {"pushes@": "allow"},
+                {"young-packages@github.com": "allow"}, {"pushes@github.com": "maybe"}):
+        status, out = logged_in("POST", "/api/hosts/ct1/defaults", {"key": "decide", "value": bad})
+        assert status == 400 and "pushes@HOST" in out["error"], bad
+    status, out = logged_in("POST", "/api/hosts/ct1/defaults", {"key": "decide", "value": {"pushes@github.com": "deny"}})
+    assert status == 200, out
 
 
 QUESTIONS_DRIVER = FAKE_DOM + r"""

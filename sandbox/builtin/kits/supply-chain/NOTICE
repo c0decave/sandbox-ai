@@ -1,0 +1,2 @@
+This kit is part of sandbox-ai and was written for it: its SKILL.md is sandbox-ai's own text, not a copy of a third party's. It is licensed as sandbox-ai is (see the LICENSE of the repository).
+kit.json pins the skill file's SHA-256. Security review: docs/skills-review.md.

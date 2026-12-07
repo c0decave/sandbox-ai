@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import applog
-from . import browser_tabs, button_icons, chromium, terminal_text, theme, vnc_view
+from . import browser_tabs, button_icons, chromium, host_shell, terminal_text, theme, vnc_view
 from .backend import setting as backend_setting
 from .files import printable, printable_text
 from .i18n import N_, tr
@@ -802,11 +802,19 @@ class TerminalView(QWidget):
                                                                  lambda _r: None)),
                     (tr("Clear selection"), selected, lambda: self.run_js("window.sandboxTerminal.clearSelection()",
                                                                           lambda _r: None))]
+        # A shell on the host (outside the sandbox): its own commands, no session's.
+        if host_shell.of(self) is not None:
+            return actions + [("", False, None)] + [("", False, None) if entry is None else (entry[0], entry[1], entry[3])
+                                                    for entry in self.host_header.owner.actions(self)]
         # Show on the Board: the Board with this terminal's session (its tab's menu has it too).
         page = self.terminals_page()
         if page is not None and getattr(page, "board_request", None) is not None:
             _text, enabled, _why, act = page.board_entry(page.instance_of(self))
             actions += [("", False, None), (tr("Show on the Board"), enabled, act)]
+        # Shell on the host here: the sandbox process's folder on the host, outside the sandbox (its tab's menu too).
+        if page is not None and getattr(page, "host_shells", None) is not None:
+            text, enabled, _why, act = page.host_shell_entry(page.instance_of(self), self)
+            actions.append((text, enabled, act))
         return actions
 
     def show_menu(self, state, position):
@@ -1217,6 +1225,7 @@ class TerminalsPage(QWidget):
         self.browsers = browser_tabs.BrowserTabs(self)
         # The window's Sandboxes & sessions (set by the window): a tab's start, its Stop, Rename and Focus.
         self.sessions_page, self.focus_start = None, None
+        self.host_shells = host_shell.HostShells(self)  # shells on the host, outside the sandbox (host_shell.py)
         self.files_request = None  # the window: the Files page on a start's folder (MainWindow.show_files_for)
         self.shell_request = None  # the window: a shell in a start's sandbox (SandboxesPage.open_shell)
         self.workspace_request = None  # the window: a folder for a running start (MainWindow.add_folder_to)
@@ -1616,12 +1625,12 @@ class TerminalsPage(QWidget):
             inform(window, tr("A terminal window instead of a tab"), self.sandbox_problem, warning=True, modal=False)
         return False
 
-    def open(self, argv, title, cwd=None, done=None):
+    def open(self, argv, title, cwd=None, done=None, plain=False):
         """A tab running ARGV, or the tab attached to that start already (returned, and DONE(it) at once). A new tab
         waits for Chromium's sandbox check (chromium.check, in a thread: no local event loop, the window goes on as
         always); DONE(view) then - None when Chromium's sandbox cannot start now (chromium_ready): the caller uses a
         terminal window. Returns None while it waits. The same command asked for again while it waits (a double
-        click) opens one tab."""
+        click) opens one tab. PLAIN: a shell of the user's own (host_shell.py), no start: it gets no tag of a start."""
         # One tab per start: attaching again (here, from Sandboxes & sessions or the Hosts page) shows its tab.
         view = self.open_view(attach_key(argv))
         if view is not None:
@@ -1632,7 +1641,7 @@ class TerminalsPage(QWidget):
             return view
         if any(list(argv) == waiting[0] and title == waiting[1] for waiting in self.waiting):
             return None
-        self.waiting.append((list(argv), title, cwd, done))
+        self.waiting.append((list(argv), title, cwd, done, plain))
         if not self.checking:
             self.checking = True
             background(chromium.check, done=self.checked)
@@ -1645,15 +1654,15 @@ class TerminalsPage(QWidget):
         if error is not None:
             result = chromium.Probe(False, False, "error", f"the check failed: {error}")
         ready = self.chromium_ready(result)
-        for argv, title, cwd, done in waiting:
-            view = self.make_tab(argv, title, cwd) if ready else None
+        for argv, title, cwd, done, plain in waiting:
+            view = self.make_tab(argv, title, cwd, plain=plain) if ready else None
             if done is not None:
                 done(view)
 
-    def make_tab(self, argv, title, cwd=None, at=None):
+    def make_tab(self, argv, title, cwd=None, at=None, plain=False):
         env = None
         start_host, start_name = self.start_of(argv)
-        if start_name is None:
+        if start_name is None and not plain:
             # A start in this tab (not an attach): the start records the tag, by which the tab is found again (a
             # session's start; every run's run.json too: whether its links may open here, privacy_of) - on another
             # host too, where the command line carries it (tag_remote_start)
@@ -2166,7 +2175,7 @@ class TerminalsPage(QWidget):
         start: closing those only detaches, the sandbox runs on)."""
         launcher = self.launcher()
         return [self.plain_text(self.tabs.indexOf(view)) for view in self.running()
-                if not detaches(view.argv, launcher)]
+                if not detaches(view.argv, launcher)] + self.host_shells.running_titles()
 
     def detaching(self):
         """The running tabs that only detach when the app quits (sessions, attached starts)."""
@@ -2451,6 +2460,8 @@ class TerminalsPage(QWidget):
             return []
         if vnc_view.panel_of(view) is not None:
             return self.browsers.actions(vnc_view.panel_of(view))
+        if host_shell.of(view) is not None:  # a shell on the host: no session's commands
+            return self.host_shells.actions(view)
         instance = self.instance_of(view)
         stop_why = self.stoppable(view, instance)
         focus_why = None if instance is not None and self.focus_start is not None else \
@@ -2468,7 +2479,10 @@ class TerminalsPage(QWidget):
         if not view.running and self.attaches(view):
             again_why = self.reattachable(view, instance)
             again = [(tr("Attach again"), again_why is None, again_why, lambda: self.reattach(view))]
-        return [rename, *again,
+        # Its session's name at the very top (user 2026-12-06): chosen, it is copied (for the commands that take it)
+        named = [(printable(instance.name).replace("&", "&&"), True, None, lambda: self.copy_name(instance.name)),
+                 None] if instance is not None and instance.name else []
+        return [*named, rename, *again,
                 (tr("Restart"), restart_why is None, restart_why, lambda: self.restart(view)),
                 (tr("Stop session"), stop_why is None, stop_why, lambda: self.stop_session(view)),
                 (tr("Focus in Sessions"), focus_why is None, focus_why, lambda: self.focus(view)),
@@ -2479,6 +2493,7 @@ class TerminalsPage(QWidget):
                 self.logs_entry(instance),
                 self.notes_entry(instance),
                 self.shell_entry(instance),
+                self.host_shell_entry(instance, view),
                 self.workspace_entry(instance),
                 self.run_menu(instance),
                 self.mode_menu(instance),
@@ -2486,6 +2501,12 @@ class TerminalsPage(QWidget):
                 (tr("Close tab"), True, None, lambda: self.close_tab(self.index_of(view))),
                 (tr("Stop session and close tab"), stop_why is None, stop_why, lambda: self.stop_and_close(view)),
                 (tr("Close other tabs"), self.tabs.count() > 1, None, lambda: self.close_others(view))]
+
+    def copy_name(self, name):
+        """The tab menu's first entry chosen: the session's NAME to the clipboard, said in the status line."""
+        from .copying import copy_text
+        copy_text(str(name))
+        self.status_line(tr("Copied: {name}", name=printable(name)))
 
     def board_entry(self, instance):
         """The tab menu's "Show on the Board" (user 2026-11-24): the Board with this tab's session - its project's tab
@@ -2548,6 +2569,11 @@ class TerminalsPage(QWidget):
         why = None if running and getattr(self, "shell_request", None) is not None else \
             tr("Only while the session runs (a session the app knows: see Sessions)")
         return (tr("Open shell"), why is None, why, lambda: self.shell_request(instance))
+
+    def host_shell_entry(self, instance, view=None):
+        """The menus' "Shell on the host here" (user 2026-12-05): a shell OUTSIDE the sandbox, on the host where it runs,
+        in the folder its process is in (host_shell.py) - a tab that can be undocked into a window; while it runs."""
+        return self.host_shells.entry(instance, view)
 
     def run_menu(self, instance):
         """The tab menu's "While it runs" submenu (user 2026-11-19): the Sessions page's actions for a running start -
@@ -2615,3 +2641,4 @@ class TerminalsPage(QWidget):
             self.close_tab(index, ask=False)
         for frame in list(self.browsers.frames):  # the browsers opened in windows of their own
             frame.close()
+        self.host_shells.close_all()  # the shells on the host in windows of their own

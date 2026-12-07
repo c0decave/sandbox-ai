@@ -2039,10 +2039,13 @@ class Connections:
                 summary += f" ({one_line(why, 120)})"
             elif record.get("status"):
                 summary += f" → {record.get('status')}"
+            credits = record.get("llm_credits") if isinstance(record.get("llm_credits"), dict) else None
+            if credits and isinstance(credits.get("provider"), str):  # the proxy told the agent: credits used up (402)
+                summary += f" (credits used up at {one_line(credits['provider'], 40)})"
             details = {"verdict": verdict, "event": event, "target": target,
                        **{k: record[k] for k in ("destination", "method", "url", "status", "reason", "error",
                                                  "protocol", "bytes_in", "bytes_out", "approval", "failure", "errno",
-                                                 "names", "stage") if k in record},
+                                                 "names", "stage", "llm_credits") if k in record},
                        **extra}
             events.append(raw("network", summary + attributed, at, details, key=f"proxy:{offset}", source=self.source))
         for key, entry in list(self.repeats.items()):

@@ -700,6 +700,7 @@ Schlüsselbund nicht entsperren).
 | `sandbox-ai canaries list [LAUF]`, `sandbox-ai canaries resume LAUF` | | die Köderdateien der Läufe und was mit ihnen geschah; eine Sandbox fortsetzen, die ein Köder angehalten hat ([Köderdateien](#köderdateien-canaries)) |
 | `sandbox-ai dns-lists [catalog\|enable\|disable\|sync\|status\|check\|allow\|forget\|list\|mute\|hits] …` | | DNS-Sperrlisten, die man nur anhakt: laden (`sync`), nachsehen, eigene Ausnahmen, was ein Lauf abgelehnt bekam ([DNS-Sperrlisten](#dns-sperrlisten)) |
 | `sandbox-ai packages [status\|sync\|check\|allow\|forget\|list] …` | | der Paketwächter: die Offline-Kopie der bekannt bösartigen Pakete (ihr Alter, `sync`), ein lokales Nachsehen, die Pakete, die Sie je Projekt erlauben ([Paketwächter](#paketwächter)) |
+| `sandbox-ai supply-chain check [VERZEICHNIS] [--json] [--online] [--fail-on block\|warn\|never]` | | liest die Abhängigkeitsdateien eines Projekts und meldet bösartige Versionen, Quellen außerhalb der Registry, nicht festgelegte Abhängigkeiten, Installationsskripte und riskante GitHub Actions ([Lieferketten-Prüfung](#lieferketten-prüfung)) |
 | `sandbox-ai secret-guard [status\|allow\|forget\|list] …` | | der Geheimniswächter: wonach der Proxy in ausgehenden Anfragen sucht, was Sie je Projekt wohin erlauben ([Geheimniswächter](#geheimniswächter)) |
 | `sandbox-ai safeguards [LAUF\|--all] [--follow] [--json]` | | was die Schutzmaßnahmen abgelehnt oder beendet haben, warum, und die Abhilfe ([Warnungen der Schutzmaßnahmen](#warnungen-der-schutzmaßnahmen)) |
 | `sandbox-ai scan PFAD... [--json]` | | verborgener Text und Anweisungen an das Modell in Dateien oder Ordnern, bevor ein Agent sie liest; Exit-Code 1 bei Funden ([verborgener Text](#verborgener-text-in-dem-was-agenten-lesen)) |
@@ -715,7 +716,7 @@ Schlüsselbund nicht entsperren).
 | `sandbox-ai hosts list\|add\|set\|remove\|test\|install\|update\|uninstall\|run …` | | andere Rechner (oder LXC-Container), deren sandbox-ai dieses über SSH verwaltet und aktualisiert ([Andere Hosts](#andere-hosts)) |
 | `sandbox-ai web user\|vendor\|serve\|cert …`, `sandbox-ai defaults show\|set\|unset …` | | die Weboberfläche; Ihre Vorgaben für jeden Start in `~/.config/sandbox-ai/defaults.json` ([Weboberfläche](#weboberfläche)) |
 | `sandbox-ai completion bash\|zsh\|fish\|install` | | Tab-Vervollständigung (siehe oben) |
-| `sandbox-ai llm add\|set\|params\|list\|show\|remove\|models\|status\|loaded\|load\|unload\|check\|detect …` | | LLM-Server, lokal oder entfernt, für `--llm NAME[:MODELL[,MODELL...]]`, mit Sampling-Parametern und dem Schleifenschutz je Modell; was ein Server geladen hat, Modelle laden und entladen; ihre Schlüssel bleiben beim Verbindungs-Proxy ([LLM-Server](#llm-server-lokal-und-entfernt)) |
+| `sandbox-ai llm add\|providers\|set\|params\|list\|show\|remove\|models\|status\|loaded\|load\|unload\|check\|detect …` | | LLM-Server, lokal oder entfernt, für `--llm NAME[:MODELL[,MODELL...]]`, mit Sampling-Parametern und dem Schleifenschutz je Modell; was ein Server geladen hat, Modelle laden und entladen; Cloud-Anbieter OpenRouter, Mistral und Melious als Voreinstellungen (`llm add --provider`); ihre Schlüssel bleiben beim Verbindungs-Proxy ([LLM-Server](#llm-server-lokal-und-entfernt)) |
 | `sandbox-ai llm traffic [LAUF\|--session NAME] [--follow] [--full] [--request N] [--json\|--summary\|--markdown]` | | was ein Agent und sein Modell austauschten, Anfrage für Anfrage: was in jeder neu ist, die Antwort, die Änderungen des Relays ([das LLM-Verkehrsprotokoll](#llm-server-lokal-und-entfernt)) |
 | `sandbox-ai vpn add\|set\|list\|show\|remove\|check\|rotate …` | | VPN-Profile für `--vpn` (WireGuard, OpenVPN, Mullvad, Tailscale, Tor); ihre Schlüssel bleiben in `sandbox-ai secrets` ([VPN](#vpn)) |
 | `sandbox-ai images [packages\|extend\|check\|recipe\|new\|remove\|history\|pull\|build-image\|list\|os\|search\|derive] [--json]` | | die Agent-Images und Varianten mit Agent-Version, Alter, Größe und ob sie zu ihrer Erweiterung passen; die Pakete eines Images; Erweiterungen, fertige Rezepte (`media`, `gcc`, `dev`, `hyperframes`, `playwright`, `django`, `android`, `android-dev`) und Varianten (die eigenen jedes Agenten; `NAME@AGENT`, wo mehrere Agenten eine haben) ([Erweiterungen](#erweiterungen-und-varianten)); eigene Images aus Registries und Containerfiles ([eigene Images](#eigene-images-services-neben-dem-agenten-basis-von-varianten)) |
@@ -1391,7 +1392,7 @@ mit dem es das Modell lädt (das `num_ctx` seines Modelfiles, sonst
 (`/api/ps`; ein nicht geladenes Modell wird geladen, wie die erste Anfrage von
 Hermes es laden würde, und der Start sagt es), nennt es Hermes und lehnt weniger
 als 64.000 mit der Abhilfe ab (`OLLAMA_CONTEXT_LENGTH` auf dem Server oder
-`PARAMETER num_ctx` in einem Modelfile); siehe [OpenRouter](#openrouter)). `--model` und
+`PARAMETER num_ctx` in einem Modelfile); siehe [OpenRouter](#openrouter-mistral-und-melious)). `--model` und
 `--effort` (`none` bis `max`, das `--reasoning` von Hermes) wirken wie bei den
 anderen, `-D` setzt `HERMES_YOLO_MODE=1`. Die Skills seiner Kits liegen in
 `~/.agents/skills` (nur lesbar), seine eigenen in `~/.hermes/skills`; sein
@@ -5656,6 +5657,8 @@ sandbox-ai llm unshare lms              # die Kopien (und die geschickten Schlü
 sandbox-ai llm add NAME --kind ollama|lmstudio|llamacpp|vllm|openai-compatible --url URL \
     [--api-key-secret GEHEIMNIS] [--header-secret HEADER=GEHEIMNIS] [--ca DATEI] [--vpn PROFIL] \
     [--model MODELL] [--anthropic] [--insecure-http] [--replace [--no-ca]]
+sandbox-ai llm add NAME --provider openrouter|mistral|melious [--api-key-secret GEHEIMNIS] [--model MODELL]  # eine Cloud-Voreinstellung
+sandbox-ai llm providers [--json]       # die Voreinstellungen: APIs, Schlüssel-Geheimnis, was jeder Agent kann, Ihre Daten
 sandbox-ai llm list [--json]
 sandbox-ai llm show NAME [--json]
 sandbox-ai llm remove NAME              # die Geheimnisse bleiben in sandbox-ai secrets
@@ -6153,30 +6156,71 @@ wenn er gewählt ist; das Web: LLM-Zustand in seiner Zeile).
 | vLLM | `/v1/models` (bereitgestellt = geladen), `max_model_len` | nicht gemeldet | `/metrics` (`kv_cache_usage_perc`) | `/metrics`: laufende, wartende | nicht gemeldet |
 | andere | nicht gemeldet | nicht gemeldet | nicht gemeldet | nicht gemeldet | nicht gemeldet |
 
-### OpenRouter
+### OpenRouter, Mistral und Melious
 
-OpenRouter ist ein OpenAI-kompatibler Dienst mit den Modellen vieler Anbieter
-hinter einem Schlüssel: Legen Sie ihn an wie jeden Server (MODEL so, wie
-OpenRouter es nennt, z. B. `anthropic/claude-sonnet-4.5`).
+Drei Cloud-Anbieter haben Voreinstellungen: `sandbox-ai llm providers` listet sie (`--json`
+für Programme) mit ihren APIs, dem Namen des Schlüssel-Geheimnisses, was jeder Agent mit ihnen
+kann und was bei Ihren Daten dort zu wissen ist; `llm add NAME --provider openrouter|mistral|melious`
+füllt einen gewöhnlichen OpenAI-kompatiblen Endpunkt aus der Voreinstellung (die Art, die URL, die
+Anthropic-kompatible API, wo der Anbieter eine hat, das Geheimnis `OPENROUTER_API_KEY`,
+`MISTRAL_API_KEY` oder `MELIOUS_API_KEY`; `--api-key-secret`, `--model` und `--url` bestimmen Sie).
+Das Anlegen auf die alte Art (`llm add NAME -k openai-compatible -u URL -s SECRET`) geht weiter, und
+der Anbieter wird in beiden Fällen an seinem Host erkannt. Einzelheiten, Quellen und was noch mit einem
+echten Schlüssel zu bestätigen ist: [docs/design/cloud-llm-providers.md](docs/design/cloud-llm-providers.md).
 
 ```bash
-sandbox-ai secrets set SECRET      # Ihr OpenRouter-Schlüssel, im Terminal gelesen
-sandbox-ai llm add openrouter -k openai-compatible -u https://openrouter.ai/api/v1 -s SECRET -m MODEL
-sandbox-ai codex --llm openrouter --no-provider-defaults      # ebenso opencode, opencode2, hermes, dsh, qwen, goose, openhands, nanobot, letta, pi
-sandbox-ai llm add openrouter -k openai-compatible -u https://openrouter.ai/api/v1 -s SECRET -m MODEL -a --replace
-sandbox-ai claude --llm openrouter --no-provider-defaults     # Claude Code: mit -a angelegt
+sandbox-ai secrets set OPENROUTER_API_KEY    # im Terminal gelesen; nie in der Sandbox
+sandbox-ai llm add openrouter --provider openrouter --model anthropic/claude-sonnet-4.5
+sandbox-ai llm models openrouter             # Kontext, Tools, Bilder, USD je Million Tokens
+sandbox-ai llm check openrouter --agent opencode --model anthropic/claude-sonnet-4.5
+sandbox-ai opencode --llm openrouter --no-provider-defaults     # ebenso codex, hermes, dsh, qwen, goose, openhands, nanobot, letta, pi
+sandbox-ai claude --llm openrouter --no-provider-defaults       # Claude Code: die Anthropic-kompatible API von OpenRouter
+
+sandbox-ai secrets set MISTRAL_API_KEY
+sandbox-ai llm add mistral --provider mistral --model mistral-large-latest
+sandbox-ai goose --llm mistral --no-provider-defaults            # nicht Claude Code: Mistral hat keine Messages-API
+
+sandbox-ai secrets set MELIOUS_API_KEY
+sandbox-ai llm add melious --provider melious --model gpt-oss-120b
+sandbox-ai claude --llm melious --no-provider-defaults           # Melious hat beide APIs mit einem Schlüssel
 ```
 
-Codex, OpenCode, OpenCode 2, Qwen Code, DSH, Goose, OpenHands, nanobot, Letta Code und Pi bekommen `https://openrouter.ai/api/v1`, Hermes seinen
-eigenen Anbieter `openrouter` unter dieser URL (mit einem Platzhalter in der
-Form eines OpenRouter-Schlüssels: Hermes prüft das Präfix), Claude Code - mit
-`-a` angelegt, die Anthropic-kompatible API von OpenRouter -
-`ANTHROPIC_BASE_URL` `https://openrouter.ai/api`; der Probelauf (`-n`) zeigt es
-als `agent_url`. Nur `openrouter.ai` wird geöffnet, nur unterhalb von `/api`,
-und der Schlüssel bleibt beim Verbindungs-Proxy. OpenRouter lädt keine Modelle
-für Sie: `llm show` lässt bei einem solchen Dienst (ein OpenAI-kompatibler
-Server an einem öffentlichen Host) die Zeile über geladen gehaltene andere
-Modelle weg.
+| Anbieter | OpenAI-Agenten (Chat Completions; Codex: Responses) | Claude Code (Anthropic Messages) | Schlüssel | Guthaben aufgebraucht |
+|---|---|---|---|---|
+| OpenRouter | `https://openrouter.ai/api/v1` (Codex: seine Responses-Beta) | `https://openrouter.ai/api`, dokumentiert für die Modelle `anthropic/...`; ein Start mit einem anderen Modell sagt es | `OPENROUTER_API_KEY` (`sk-or-...`) | HTTP 402 |
+| Mistral | `https://api.mistral.ai/v1` (nativ; Codex: keine Responses-API bekannt) | keine: abgelehnt, mit Grund und Ausweg | `MISTRAL_API_KEY` | - |
+| Melious | `https://api.melious.ai/v1` (Codex: nicht dokumentiert) | `https://api.melious.ai` | `MELIOUS_API_KEY` (`sk-mel-...`) | HTTP 429 `billing_error` |
+
+Codex, OpenCode, OpenCode 2, Qwen Code, DSH, Goose, OpenHands, nanobot, Letta Code und Pi bekommen die
+OpenAI-URL, Hermes bei OpenRouter seinen eigenen Anbieter `openrouter` (mit einem Platzhalter in der
+Form eines OpenRouter-Schlüssels: Hermes prüft das Präfix) und sonst `custom`; der Probelauf (`-n`)
+zeigt die URL als `agent_url`. Nur der Host des Anbieters wird geöffnet, nur unterhalb seines Pfads
+(`/api` bei OpenRouter), und der Schlüssel bleibt beim Verbindungs-Proxy, der ihn nur für diesen Host
+auf die Leitung legt. sandbox-ai sendet kein `HTTP-Referer`, `X-Title` oder einen anderen Header,
+der sagt, wer Sie sind. Anbieter laden keine Modelle für Sie: `llm show` lässt die Zeile über geladen
+gehaltene andere Modelle weg.
+
+`llm models NAME` zeigt, was die jeweilige API meldet: das Kontextfenster, Tool-Aufrufe, Bilder, die längste
+Antwort und bei OpenRouter die USD je Million Tokens (`--json`: `capabilities`, `context`, `max_output`,
+`price_in`, `price_out`; ein Modell ohne Chat-Completions, etwa Mistrals Embedding-Modelle, ist mit
+`chat: false` markiert und wird keinem Agenten angeboten). `llm check NAME --agent AGENT --model MODEL`
+sagt, ob dieser Agent dieses Modell dort nutzen kann: Tool-Aufrufe (die Coding-Agenten arbeiten über
+Tool-Aufrufe), die API, die der Agent spricht, der Hinweis des Anbieters dazu und bei OpenRouter, wie viel
+vom Limit des Schlüssels übrig ist.
+Bei einem Start erfahren die Agenten das Kontextfenster jedes Modells aus dieser Liste, und keine Anfrage
+verlangt mehr Tokens, als die Liste für eine Antwort nennt. `--llm-models all` (der Standard) bietet die Modelle
+mit Tool-Aufrufen zuerst an und nie einen Bildgenerator; der Proxy gibt Mistral seine eigenen Feldnamen
+(`random_seed`, `max_tokens`).
+
+Geld: Die Kosten einer Anfrage, wie OpenRouter (`usage.cost`, unter einem Budget angefordert) oder Melious
+(`billing_cost`) sie melden, zählen für `sandbox-ai spend` und die Budgets. Ist das Guthaben aufgebraucht
+(OpenRouter HTTP 402, Melious HTTP 429 mit dem Fehlertyp `billing_error`), sagt der Proxy dem Agenten
+*„the credits at OpenRouter are used up ... add credits or raise the key's limit“* im Fehler der jeweiligen
+API (HTTP 402, den Agenten nicht wiederholen; ein gewöhnliches Ratenlimit geht unverändert durch). Ihre Daten:
+OpenRouter leitet jede Anfrage an einen von vielen Modellanbietern (abhängig von diesem Anbieter und Ihren
+Datenschutz-Einstellungen bei OpenRouter), Mistral ist ein französisches Unternehmen (wo Anfragen verarbeitet werden, steht in seinen Bedingungen), Melious gibt an,
+Open-Weight-Modelle auf EU-Infrastruktur zu betreiben (eigene Angabe). Mistrals OpenAI-kompatibler Endpunkt (Public Preview) statt der
+nativen API: `llm add mistral --provider mistral --url https://api.mistral.ai/openai/v1`.
 
 ### OpenCode mit einem Server im LAN, ohne ihn anzulegen
 
@@ -10435,11 +10479,13 @@ eingebaut, abgeleitet und Ihre eigenen, mit Ihren `[[allow]]`-Regeln:
 
 JSON (`\uXXXX`-Escapes aufgelöst), GraphQL-Variablen und -Literale,
 Formulare, Multipart-Teile, gzip- und deflate-Bodys, Chunked-Bodys und
-base64-Dateiinhalte werden gelesen. Ein Body, der sich nicht lesen lässt (über
-1 MiB, 32 MiB bei einem Paket oder Release-Anhang, eine Kodierung wie `br`),
-wird an einem Veröffentlichungs-Endpunkt mit dem Grund verweigert und bei jedem
-anderen Schreibzugriff aufgezeichnet; ebenso ein binärer Body (ein Bild, ein
-Archiv: das Verbindungsprotokoll sagt „not text“). Auf dem Weg wird nichts
+base64-Dateiinhalte werden gelesen. Ein Text-Body, der sich nicht lesen lässt
+(über 1 MiB, 32 MiB bei einem Paket oder Release-Anhang, eine Kodierung wie
+`br`), wird an einem Veröffentlichungs-Endpunkt mit dem Grund verweigert und bei
+jedem anderen Schreibzugriff aufgezeichnet. Ein binärer Body (ein AppImage, ein
+Disk-Image, ein Archiv, ein Bild) geht in jeder Größe durch - ein Release-Anhang
+auch mit dem Formular-Typ, den `curl --data-binary` ihm gibt -, und das
+Verbindungsprotokoll sagt „not text“. Auf dem Weg wird nichts
 geändert: Ein Fund wird verweigert oder erfragt, nie geschwärzt. Die Kosten:
 Ein kleiner Schreibzugriff (einige hundert Bytes) dauert etwa 0,5 ms länger.
 
@@ -10469,6 +10515,9 @@ gelistet von `sandbox-ai approvals remembered` und unter „Gemerkt“ in App un
 Weboberfläche, zurückgenommen mit `sandbox-ai approvals forget PROJEKT
 privacy:REGEL@HOST` oder „Vergessen“). Der Sicherheitsmodus high erlaubt höchstens
 für den Lauf, paranoid einmal.
+Um bei den Pushes und Schreibzugriffen zu einem Host gar nicht mehr gefragt zu werden - in einem Projekt -, gilt
+[`--decide pushes@HOST=allow`](#paketwächter) (`sandbox-ai approvals kinds LAUF pushes@github.com=allow --keep`);
+blockierende Funde werden abgelehnt, was es auch sagt.
 
 **Welche Schreibzugriffe fragen.** `--privacy-writes every` (Standard) fragt
 bei einer Warnung in jedem Schreibzugriff, den die Prüfung abdeckt;
@@ -10751,7 +10800,31 @@ sandbox-ai claude --decide young-packages=allow --decide pushes=deny      # mehr
 sandbox-ai defaults set decide '{"young-packages": "allow"}'              # die Basis jedes Starts
 sandbox-ai approvals allow ID --all-of-kind                               # diese Antwort für jede Frage ihrer Art
 sandbox-ai approvals kinds LAUF [young-packages=ask ...]                  # die Entscheidungen einer laufenden Sandbox
+sandbox-ai claude --decide pushes@github.com=allow                        # Pushes zu github.com nie gefragt (siehe unten)
+sandbox-ai approvals kinds LAUF pushes@github.com=allow --keep            # dasselbe, jetzt, und in der Projektdatei behalten
+sandbox-ai approvals allow ID --all-of-kind --host --keep                 # was die dritte Antwort der Push-Frage tut
 ```
+
+**Pushes zu einem Host, nie gefragt.** `--decide pushes@HOST=allow|deny|ask` beschränkt die Entscheidung `pushes` auf
+einen Host: ein Push, dessen Repository auf HOST oder einem Namen darunter liegt, und ein veröffentlichender
+Schreibzugriff dorthin (`pushes@github.com` deckt `api.github.com` und `uploads.github.com`, nicht `evilgithub.com`).
+HOST ist ein DNS-Name in Kleinbuchstaben, ohne Schema, Port und Pfad (eine IPv4-Adresse deckt nur sich selbst). Sie
+gilt für ihren Host vor dem einfachen `pushes` - der längste deckende Name gewinnt -, mit `--decide pushes=ask
+--decide pushes@github.com=allow` wird also bei jedem Push gefragt außer bei denen zu GitHub, und `pushes=allow` mit
+`pushes@gitlab.com=ask` fragt nur bei GitLab. Die blockierenden Funde der Datenschutzprüfung, der Geheimniswächter, die
+Git-Logins, die Netzwerk-Erlaubnisliste und die Taint-Regeln bleiben unberührt: Nur die Frage zu Warnungen entfällt.
+Die Option gilt überall, wo `--decide` gilt: auf der Kommandozeile, in der Projektdatei, in einer Vorlage, im `decide`
+Ihrer Vorgaben (`{"pushes@github.com": "allow"}`: jedes Projekt) und während eines Laufs mit `sandbox-ai approvals
+kinds LAUF pushes@github.com=allow`, das auch die offenen Fragen zu diesem Host beantwortet. **Für diese Sandbox
+dauerhaft** gilt sie mit `--keep`: Die Entscheidung wird zusätzlich als `--decide pushes@github.com=allow` in die
+Projektdatei des Laufs geschrieben (so vertraut, wie sie geschrieben ist; in einer Zeile gesagt; vorher abgelehnt,
+ohne etwas zu ändern, wo die Richtlinie des Administrators weniger als immer erlaubt oder die Datei nicht mehr ist, was
+Sie vertraut haben); jeder spätere Start des Projekts fragt dann nie nach diesen Pushes. Die Push-Frage (und die eines
+veröffentlichenden Schreibzugriffs) bietet sie als eine Antwort mehr an, **Pushes zu HOST ohne Nachfrage erlauben
+(dieses Projekt)**, neben Alle dieser Art in diesem Lauf erlauben: `sandbox-ai approvals allow ID --all-of-kind --host
+--keep` (das Menü Alle dieser Art der App, der Rechtsklick und die Benachrichtigung; die Frage der Weboberfläche).
+Zurücknehmen für den Lauf mit `approvals kinds LAUF pushes@HOST=ask`, für immer, indem die Option aus
+`.sandbox-ai.json` genommen wird.
 
 In einer Projektdatei oder einer Vorlage ist die Option eine ihrer `options` (`"--decide", "young-packages=allow"`;
 ein `allow` schwächt ab, was die Vertrauensfrage markiert). Die App hat je Art ein Auswahlfeld (Fragen / Erlauben /
@@ -10797,6 +10870,57 @@ ein Abgleich während eines Laufs gelten ab dem nächsten Start (die Antwort „
 sofort). Die Prüfungen von Alter und Namen richten sich nach dem, was ein Paketmanager die Registry fragt: Ein
 Programm, das eine Paketdatei holt, ohne nach ihren Metadaten zu fragen, wird allein nach der Liste der bösartigen
 Pakete beurteilt.
+
+### Lieferketten-Prüfung
+
+Der [Paketwächter](#paketwächter) hält an, was ein Agent herunterlädt. `sandbox-ai supply-chain check` sieht sich an,
+wovon ein Projekt schon abhängt: Es liest die Abhängigkeitsdateien eines Ordners und meldet, was auffällt - eine bekannt
+bösartige Version in einer Lock-Datei, eine Abhängigkeit, die nicht aus der Registry kommt, Anforderungen, die nichts
+festlegt, und die GitHub-Actions-Workflows, die ungeprüften Code ausführen. Es liest die Dateien nur, führt sie nie aus
+und läuft auf dem Host.
+
+```bash
+sandbox-ai supply-chain check                        # dieser Ordner, offline
+sandbox-ai supply-chain check ~/src/app --json       # ein JSON-Dokument
+sandbox-ai supply-chain check . --fail-on warn       # für CI: Exit 1 auch bei einer Warnung
+sandbox-ai supply-chain check . --online             # fragt auch osv.dev und die Registries (sagt vorher, was es sendet)
+```
+
+Was es liest (ohne `node_modules`, `.git`, virtuelle Umgebungen und symbolische Links zu betreten): npm
+(`package-lock.json` v1 bis v3, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock` v1 und Berry, `package.json`),
+PyPI (`requirements*.txt` mit den `-r`-Dateien im Ordner, `poetry.lock`, `uv.lock`, `Pipfile.lock`, `pyproject.toml`; die
+TOML-Dateien brauchen Python 3.11 oder neuer und werden davor mit einem Hinweis übersprungen), `Cargo.lock`, `go.mod` und
+`go.sum` sowie `.github/workflows`. Jeder Fund hat eine Kennung, eine Schwere, eine Art, Paket und Version, Datei und
+Zeile, warum es zählt und die Abhilfe:
+
+| Schwere | Arten |
+|---|---|
+| `block` | `malicious`: die Version steht auf OSVs Liste bekannt bösartiger Pakete (die Offline-Kopie des Paketwächters; mit `--online` auch ein Eintrag `MAL-...`, den OSV inzwischen ergänzt hat, oder eine `CRITICAL`-Schwachstelle, `vulnerable`); `ci-pr-target-checkout`: ein `pull_request_target`-Workflow, der den Code des Pull Requests auscheckt |
+| `warn` | `url-source`: eine Abhängigkeit aus einer Git-URL, einer Tarball-URL oder einem Pfad außerhalb des Ordners; `unpinned`: eine Anforderung ohne `==` oder eine Manifest-Abhängigkeit, die keine Lock-Datei festlegt; `ci-unpinned`: eine Action ohne vollständigen Commit-SHA (lokale `./`-Actions und Image-Digests sind in Ordnung); `ci-pipe-to-shell`: `curl ... \| sh`; mit `--online`: `young` (jünger als das Mindestalter des Paketwächters, 14 Tage, wenn `package_min_age_days` nichts anderes sagt), `new` (die Registry kennt den Namen nicht), `vulnerable` |
+| `note` | `install-script`: npm-Pakete, die bei der Installation ein Skript ausführen; `no-integrity`: Lock-Einträge ohne Prüfsumme; `no-lockfile`: ein Manifest mit Abhängigkeiten ohne Lock-Datei; `offline-copy`: die Kopie der bekannt bösartigen Pakete fehlt oder ist alt (`sandbox-ai packages sync`); `ci-write-all`: `permissions: write-all` |
+
+Ohne `--online` bleibt alles offline: Die bösartigen Pakete werden in der Kopie des Paketwächters auf diesem Rechner
+nachgesehen. Mit `--online` gehen Namen und Versionen der Registry-Pakete an osv.dev (bekannte Schwachstellen) und an
+ihre Registries (npm, PyPI, crates.io, den Go-Modul-Proxy: Veröffentlichungsdaten); der Befehl sagt das, bevor er etwas
+sendet, und ein Paket aus einer privaten Registry oder einem privaten Index, einer Git-URL oder einem Pfad wird nie
+gesendet; dazu zählen die eigenen Quellen der Lockfiles, ein `--index-url` oder `--find-links` einer Requirements-Datei
+(für alle PyPI-Pakete des Projekts), eine Registry in .npmrc oder .yarnrc.yml, eine `[[tool.poetry.source]]` oder ein
+`[tool.uv]`-Index und die Namen aus `[tool.uv.sources]`; eine Registry, die nur die Umgebung oder Ihre globale pip- oder
+npm-Konfiguration nennt, sieht der Befehl nicht, ebenso wenig ein privates Go-Modul auf einem öffentlichen Host
+(GOPRIVATE). Ein Name oder eine Version, die keine Registry verwendet, wird ebenfalls nicht gesendet. Eine gescheiterte
+Anfrage ist ein Hinweis, kein Fehler. Alles ist begrenzt: Dateigrößen (und alle Dateien zusammen), Datei- und
+Paketanzahl, Ordnereinträge, die Hinweise, die aufgelisteten Funde, die Anfragen und die Zeit, die eine Antwort brauchen
+darf. Das Projekt ist nicht vertrauenswürdig: Links werden nie verfolgt, `-r`-Dateien außerhalb des Ordners nicht
+gelesen, eine Datei, die sich nicht lesen lässt (oder an der ein Leser scheitert), ist ein Hinweis, und was Dateien sagen,
+wird vor der Ausgabe und in `--json` von Steuerzeichen und von den Zugangsdaten in URLs befreit.
+
+Die Textausgabe gruppiert die Funde nach Schwere und endet mit einer Zusammenfassung. `--json` gibt
+`{"version": 1, "directory", "checked", "online", "files", "packages": {"npm": N, ...}, "findings": [{"id", "severity",
+"kind", "ecosystem", "package", "version", "file", "line", "why", "fix"}], "summary": {"block", "warn", "note"},
+"notes": [...]}` aus. Der Exit-Status ist 1, wenn ein Fund ab `--fail-on` (`block`, die Vorgabe, `warn` oder `never`)
+existiert, sonst 0, und 2 bei einem Aufruffehler oder einem Ordner, der sich nicht lesen lässt. Das eingebaute Kit
+`supply-chain` (aus, solange Sie es nicht nennen: `--kit supply-chain`) gibt einem Agenten die Methode, dasselbe in der
+Sandbox zu prüfen; den Befehl selbst kann der Agent nicht ausführen - Sie tun das auf dem Host.
 
 ### DNS-Sperrlisten
 
@@ -13622,7 +13746,7 @@ Siehe [Kits, Projekt-Memory und Plugins](#kits-projekt-memory-und-plugins).
 | `-nz`, `--no-dns-lists` | Ohne DNS-Sperrlisten in diesem Lauf, was Sie auch angehakt haben |
 | `-ap`, `--allow-package ÖKOSYSTEM:NAME[@VERSION]` | Der [Paketwächter](#paketwächter) lässt dieses Paket in diesem Lauf durch, ohne nach seinem Alter oder einem neuen Namen zu fragen; nie eine bekannt bösartige Version; mehrfach |
 | `-ng`, `--no-package-guard` | Ohne den [Paketwächter](#paketwächter); in den Modi `high` und `paranoid` abgewiesen |
-| `-dk`, `--decide KATEGORIE=WERT` | Eine Entscheidung für jede Frage einer Art in diesem Lauf ([Paketwächter](#paketwächter)): KATEGORIE `young-packages`, `new-packages` oder `pushes`, WERT `ask` (die Vorgabe), `allow` oder `deny`; jede verzeichnet; nie ein bekannt bösartiges Paket; mehrfach |
+| `-dk`, `--decide KATEGORIE=WERT` | Eine Entscheidung für jede Frage einer Art in diesem Lauf ([Paketwächter](#paketwächter)): KATEGORIE `young-packages`, `new-packages` oder `pushes` (`pushes@HOST`, etwa `pushes@github.com`: nur die Pushes und veröffentlichenden Schreibzugriffe zu diesem Host und den Namen darunter, vor `pushes` für sie), WERT `ask` (die Vorgabe), `allow` oder `deny`; jede verzeichnet; nie ein bekannt bösartiges Paket; mehrfach |
 | `-sd`, `--allow-send WAS@HOST` | Der [Geheimniswächter](#geheimniswächter) lässt diese Art von Wert (eine Token-Form wie `github-token`, einen dem Lauf mitgegebenen Wert wie `env:NAME`, oder `*`) in diesem Lauf zu diesem Host (ein Name, `*.DOMAIN` oder `*`); mehrfach; `high` und `paranoid` weisen ein `*` ab |
 | `-tm`, `--telemetry STUFE` | [Telemetrie der Agenten](#telemetrie-der-agenten): immer aus - `off` (Standard), `strict` (auch kein anderer Aufruf, der nicht dem Modell gilt: Plugin-Downloads, Modelllisten, Language-Server; die Vorgabe von `paranoid`); das frühere `on` wird mit einem Hinweis übergangen |
 
@@ -13772,6 +13896,7 @@ Siehe [Projektkonfiguration](#projektkonfiguration-und-wizard) und
 | `sandbox-ai canaries list [LAUF] [--tokens] [--json]`, `canaries log [LAUF] [--json]`, `canaries resume LAUF` | Die [Köderdateien](#köderdateien-canaries) der Läufe und was mit ihnen geschah; jedes Ereignis mit Prozess, Tool-Aufruf und Modellanfragen; eine von einem Canary pausierte Sandbox fortsetzen |
 | `sandbox-ai dns-lists catalog [--json]`, `dns-lists enable ID... \| --recommended`, `dns-lists disable ID... \| --all`, `dns-lists sync [ID...] [--json]`, `dns-lists status [--json]`, `dns-lists check DOMAIN... [--in-list ID] [--json]`, `dns-lists allow\|forget DOMAIN... [--project VERZEICHNIS \| --everywhere]`, `dns-lists list [--project VERZEICHNIS \| --all] [--json]`, `dns-lists mute\|unmute ID...`, `dns-lists hits [LAUF] [--json]` | Die [DNS-Sperrlisten](#dns-sperrlisten): der Katalog mit dem Angehakten, die angehakten Listen auf diesem Rechner laden, ein Nachsehen hier, Ihre Ausnahmen, die Meldungen einer Liste stummschalten, die Namen, nach denen ein Lauf gefragt hat und die eine Liste abgelehnt hat |
 | `sandbox-ai packages [status] [--json]`, `packages sync [--source URL\|--from VERZEICHNIS] [--sha256 HEX] [--osv] [--json]`, `packages check SPEC... [--json]`, `packages allow\|forget SPEC... [--project VERZEICHNIS]`, `packages list [--project VERZEICHNIS\|--all] [--json]`, `packages build --from VERZEICHNIS --out VERZEICHNIS [--sign SCHLÜSSEL]` | Die Offline-Kopie der bekannt bösartigen Pakete des [Paketwächters](#paketwächter) (ihr Alter, der signierte Abgleich, mit `--osv` hier aus OSVs Abzügen gebaut), ein Nachsehen auf diesem Rechner, die Erlaubnisliste des Projekts; `build`: die Betreuer erstellen die Kopie zum Veröffentlichen |
+| `sandbox-ai supply-chain check [VERZEICHNIS] [--json] [--online] [--fail-on block\|warn\|never]` | Liest die Abhängigkeitsdateien von VERZEICHNIS (Vorgabe: dieser Ordner; führt sie nie aus): npm, PyPI, `Cargo.lock`, Go und GitHub-Actions-Workflows; Funde nach Schwere (`block`, `warn`, `note`) mit Datei, Zeile, Grund und Abhilfe; offline, außer mit `--online` (dann gehen Paketnamen und Versionen an osv.dev und die Registries, vorher gesagt); Exit-Status 1 bei einem Fund ab `--fail-on` (Vorgabe `block`), 2 bei einem Aufruffehler ([Lieferketten-Prüfung](#lieferketten-prüfung)) |
 | `sandbox-ai secret-guard [status] [--project VERZEICHNIS] [--json]`, `secret-guard allow\|forget SPEC... [--project VERZEICHNIS]`, `secret-guard list [--project VERZEICHNIS\|--all] [--json]` | Der [Geheimniswächter](#geheimniswächter): wonach der Proxy in ausgehenden Anfragen sucht (die Werte, die ein Start mitgibt, die Token-Formen), und die Erlaubnisliste des Projekts (`WAS@HOST`) |
 | `sandbox-ai safeguards [LAUF\|--all] [--follow] [--json] [--kind ART]`, `safeguards kinds` | Was die [Schutzmaßnahmen](#warnungen-der-schutzmaßnahmen) abgelehnt oder beendet haben, warum, und der Befehl, der es erlauben würde |
 | `sandbox-ai scan PFAD... [--json]` | Der [Prüfer für verborgenen Text](#verborgener-text-in-dem-was-agenten-lesen) für Dateien oder Ordner: Exit-Code 0 ohne Funde, 1 mit Funden, 2 für einen nicht lesbaren Pfad |
@@ -13843,7 +13968,7 @@ Siehe [Projektkonfiguration](#projektkonfiguration-und-wizard) und
 | `sandbox-ai kits restart-agent START [--json]` | Den Agenten einer laufenden Sandbox in ihr neu starten (das Gespräch geht weiter; Sandbox, Netzwerk und MCP-Server bleiben) |
 | `sandbox-ai plugins attach START NAME@MARKETPLACE [--keep] [--restart] [--json]`, `plugins detach START NAME@MARKETPLACE [--restart] [--json]` | Ein Plugin des Plugin-Speichers für eine laufende Sandbox: bei Bedarf installiert, geprüft, jetzt aktiviert (Claude Code); für den nächsten Start behalten (Codex, OpenCode 2) |
 | `sandbox-ai wizard trust DATEI [--yes\|--show [--json]\|--digest SHA256]`, `wizard trust --list [--json]`, `sandbox-ai wizard forget DATEI` | Projektkonfiguration vertrauen (vorher prüfen; `--digest`: nur den geprüften Inhalt), die vertrauten auflisten oder eine von der Vertrauensliste entfernen |
-| `sandbox-ai llm add NAME --kind ART --url URL [...] [--replace [--no-ca]]`, `list`, `show NAME`, `remove NAME`, `models NAME`, `check NAME [--agent AGENT]`, `status [NAME] [--watch SEKUNDEN]`, `detect [--address IP]... [--json]` | LLM-Server, lokal oder entfernt, für `--llm`; `detect` sucht Server auf dem Loopback dieses Hosts und an den genannten Adressen (lesend: die Modelllisten) (siehe [LLM-Server](#llm-server-lokal-und-entfernt)) |
+| `sandbox-ai llm add NAME --kind ART --url URL [...] [--replace [--no-ca]]` (oder `--provider openrouter\|mistral\|melious`), `providers [--json]`, `list`, `show NAME`, `remove NAME`, `models NAME`, `check NAME [--agent AGENT]`, `status [NAME] [--watch SEKUNDEN]`, `detect [--address IP]... [--json]` | LLM-Server, lokal oder entfernt, für `--llm`; `detect` sucht Server auf dem Loopback dieses Hosts und an den genannten Adressen (lesend: die Modelllisten) (siehe [LLM-Server](#llm-server-lokal-und-entfernt)) |
 | `sandbox-ai llm set NAME [--model MODELL] [--param SCHLÜSSEL=WERT]... [--force-param SCHLÜSSEL=WERT]... [--unset SCHLÜSSEL]... [--reset] [--loop-guard on\|off\|SCHICHT=WERT]... [--evict never\|allow] [--memory GB]`, `llm params [NAME] [--kind ART] [--json]` | Die Sampling-Parameter eines Modells und der Schleifenschutz, vom Verbindungs-Proxy in die Anfragen an diesen Server gesetzt; welche Parameter jede Art von Server nimmt; der Speicher des Servers, für das, was hineinpasst |
 | `sandbox-ai llm recommend [--use-case NAME] [--server NAME] [--agent AGENT] [--host HOST] [--json]` | Das beste gemessene Modell und Harness pro Einsatzzweck der Forschung zu lokalen Modellen, aus den Modellen, die Ihre Server jetzt haben (geladen, was passt), sonst das nächstliegende, mit Begründung, Beleg und Einstellungen ([LLM-Server](#llm-server-lokal-und-entfernt)) |
 | `sandbox-ai llm loaded NAME [--json]`, `llm load NAME MODELL [--context TOKENS] [--ttl SEKUNDEN] [--force]`, `llm unload NAME MODELL\|INSTANZ [--force]` | Was der Server jetzt geladen hat (und welche laufenden Sandboxen es nutzen); ein Modell ausdrücklich laden, damit es bleibt; es entladen (abgelehnt, solange eine laufende Sandbox es nutzt, außer mit `--force`) |

@@ -982,7 +982,8 @@ def entries(include_all=False, prune=True):
                       "ask": ask_of(record_), "attachable": False, "run": run, "pid": None,
                       "started": text(record_.get("started")), "workspace": text(record_.get("workspace")),
                       "mcp": record_mcp(record_) or [], "llm": record_llm(record_), "directory": None,
-                      "run_dir": record_.get("directory")})
+                      "run_dir": record_.get("directory"),
+                      **({"version": text(record_.get("version"))} if text(record_.get("version")) else {})})
     for run, record_ in records.items():
         if not isinstance(run, str) or not isinstance(record_, dict):
             continue  # a damaged run.json ("run": 5): not one of ours to list
@@ -997,6 +998,8 @@ def entries(include_all=False, prune=True):
                 session["mcp_running"] = running_mcp
             if record_llm(record_):  # the server it works with now (its options may name another for its next start)
                 session["llm"] = record_llm(record_)
+            if text(record_.get("version")):  # the sandbox-ai that started it: its proxy and runtime until a restart
+                session["version"] = text(record_.get("version"))
             continue
         server = by_pid.get(record_.get("pid"))
         if server is not None or record_.get("kind") == "mcp" or str(run).startswith("mcp-"):
@@ -1013,7 +1016,8 @@ def entries(include_all=False, prune=True):
                       "attachable": False, "run": run, "pid": record_.get("pid"),
                       "started": text(record_.get("started")), "workspace": text(record_.get("workspace")),
                       "mcp": record_mcp(record_) or [], "llm": record_llm(record_), "directory": None,
-                      "run_dir": record_.get("directory")})
+                      "run_dir": record_.get("directory"),
+                      **({"version": text(record_.get("version"))} if text(record_.get("version")) else {})})
     found = list(starts.values()) + plain + list(servers.values())
     for entry in found:
         entry["attach_why"] = attach_why(entry)
@@ -3482,9 +3486,39 @@ def show(found, out=print, as_json=False, colour=None, flat=False, marks=None, t
                 "without an agent (its tmux session ended)"
             out(t.style(f"{shown} runs {what}", "bad", colour) + f"; its log: {log}; end it with: sandbox-ai stop "
                 f"{shown}, then start it again: sandbox-ai resume {shown}")
+    installed = installed_version()
+    for entry in found:
+        started_by = entry.get("version")
+        if entry.get("state") == "running" and version_tuple(started_by) and version_tuple(installed) and \
+                version_tuple(started_by) < version_tuple(installed):
+            shown = printable(entry["name"])
+            # (a run that is no kept start has nothing to resume: resume --restart refuses it - it is ended and begun)
+            way = f"sandbox-ai resume {shown} --restart" if entry.get("directory") else \
+                f"end it (sandbox-ai stop {shown}) and start it anew"
+            out(t.style(f"{shown} runs on an older sandbox-ai ({printable(started_by)}; installed: "
+                        f"{printable(installed)})", "warn", colour) + ": it keeps that one's proxy and runtime until "
+                f"it is restarted - {way}")
     said = hidden_text(hidden or [])
     if said:
         out(t.style(said, "muted", colour))
+
+
+def version_tuple(value):
+    """A version X.Y.Z as a tuple of numbers to compare, or None for anything else."""
+    match = re.fullmatch(r"([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})", str(value)) if isinstance(value, str) else None
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+def installed_version():
+    """The sandbox-ai installed here (agent_sandbox.py's __version__, read from its first lines: no launcher loaded),
+    or None."""
+    try:
+        with open(Path(__file__).resolve().parent / "agent_sandbox.py", encoding="utf-8") as handle:
+            head = handle.read(65536)
+    except OSError:
+        return None
+    match = re.search(r'^__version__ = "([^"]+)"', head, re.M)
+    return match.group(1) if match else None
 
 
 def event_details(entry):
@@ -3617,8 +3651,9 @@ def watched_entries(since=None, timeout=None, include_all=False, listing=None, s
 LIST_COMMANDS = ("list", "ps")  # ps: another name for list, with its own parser (its usage and help name it)
 LIST_HELP = """What runs, as docker ps shows it: the starts that run, are paused or orphaned, with their helpers.
 --stopped adds the stopped starts (their HOME kept, to resume), --mcp the running MCP server sandboxes, --all
-everything (also the MCP servers that do not run). A line below the table says what is not shown. --json lists
-everything, as before.
+everything (also the MCP servers that do not run). A line below the table says what is not shown, another names a
+running start an older sandbox-ai started (it keeps that one's proxy and runtime until resume NAME --restart).
+--json lists everything, as before.
 
 Grouped by default: each start with the MCP servers and helpers that belong to it below it (├─, └─): the servers
 it was started with or uses, a helper below its lead. A server several starts use is shown once, below the start it

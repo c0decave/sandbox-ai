@@ -96,7 +96,9 @@ class ModelPicker(QDialog):
         self.shown_rows = rows
         self.table.setRowCount(len(rows))
         for index, row in enumerate(rows):
-            cells = [printable(row["label"]), " ".join(f"[{tr(dict(WL.TAGS)[t])}]" for t in row["tags"]),
+            cells = [printable(row["label"]),
+                     " ".join([f"[{tr(dict(WL.TAGS)[t])}]" for t in row["tags"]]
+                              + ([f"[{tr('no tool calling')}]"] if row.get("no_tools") else [])),
                      WL.params_label(row["params"]), WL.size_text(row["size"]) if row["size"] else ""]
             found = row.get("support")
             if self.lights:

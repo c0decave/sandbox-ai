@@ -543,7 +543,24 @@ TORBROWSER_SINCE = (0, 2, 50)
 DECIDE_KINDS_SINCE = (0, 2, 54)
 # The release the DNS blocklists (sandbox-ai dns-lists) ship in - set by the lead at the merge
 DNS_LISTS_SINCE = (0, 2, 54)
+# The release a decision for one host (--decide pushes@HOST, approvals kinds RUN pushes@HOST=allow --keep, approvals allow
+# ID --all-of-kind --host --keep) ships in - set by the lead at the merge
+PUSH_HOST_SINCE = (0, 2, 70)
+# The release the supply-chain check (sandbox-ai supply-chain check) ships in - set by the lead at the merge
+SUPPLY_CHAIN_SINCE = (0, 2, 71)
+# The release the cloud providers (sandbox-ai llm providers, llm add --provider openrouter|mistral|melious) ship in -
+# set by the lead at the merge
+CLOUD_PROVIDERS_SINCE = (0, 2, 72)
 NEWER = (
+    (CLOUD_PROVIDERS_SINCE, "the cloud providers OpenRouter, Mistral and Melious (llm providers, llm add --provider)",
+     lambda a: a[:2] == ["llm", "providers"] or (a[:2] == ["llm", "add"] and any(
+         x == "--provider" or x.startswith("--provider=") for x in a))),
+    (SUPPLY_CHAIN_SINCE, "the supply-chain check (sandbox-ai supply-chain check)",
+     lambda a: a[:1] == ["supply-chain"]),
+    (PUSH_HOST_SINCE, "the decision for the pushes to one host (--decide pushes@HOST, approvals allow --all-of-kind "
+                      "--host --keep)",
+     lambda a: (a[:2] in (["approvals", "allow"], ["approvals", "deny"]) and "--host" in a)
+     or (a[:2] == ["approvals", "kinds"] and ("--keep" in a or any(x.startswith("pushes@") for x in a)))),
     (DECIDE_KINDS_SINCE, "the decisions per kind of question (approvals allow|deny --all-of-kind, approvals kinds, "
                          "--decide, the default decide)",
      lambda a: (a[:1] == ["approvals"] and ("--all-of-kind" in a or a[1:2] == ["kinds"]))
@@ -919,6 +936,15 @@ LLM_URL = re.compile(r"https?://(?:\[[0-9A-Fa-f:.]{2,45}\]|[A-Za-z0-9][A-Za-z0-9
                      r"(?:/[A-Za-z0-9._~/-]{0,200})?")
 
 
+LLM_PROVIDER = re.compile(r"[a-z][a-z0-9-]{0,31}")  # llm add --provider's ids (the command knows which exist)
+
+
+def llm_provider(value):
+    if not (isinstance(value, str) and LLM_PROVIDER.fullmatch(value)):
+        raise Refused(400, "provider is a cloud provider's id (sandbox-ai llm providers lists them)")
+    return value
+
+
 def llm_kind(value):
     if value not in LLM_KINDS:
         raise Refused(400, f"kind is one of {', '.join(LLM_KINDS)}")
@@ -1241,6 +1267,58 @@ def clean_path(value, what):
     return no_dots(host_path(value, what), what)
 
 
+SUPPLY_SEVERITIES = ("block", "warn", "note")
+SUPPLY_FINDINGS = 5000  # the most findings a page is given (the worst first)
+
+
+def supply_text(value, limit):
+    """VALUE as a printable string of at most LIMIT characters (numbers as text; anything else: empty)."""
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return ""
+    return printable(str(value))[:limit]
+
+
+def supply_count(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 1 << 31 else None
+
+
+def clean_supply_chain(data):
+    """The answer of `sandbox-ai supply-chain check --json` as the page is given it: every field checked and bounded
+    (the findings quote lockfiles and registries), the findings worst first, at most SUPPLY_FINDINGS. 502 when it is
+    not that format (version 1)."""
+    if not isinstance(data, dict) or not isinstance(data.get("findings"), list) or data.get("version") != 1 \
+            or isinstance(data.get("version"), bool):
+        raise Refused(502, "the supply-chain check did not answer in its format (version 1): update this web "
+                           "interface or the command")
+    findings = []
+    for item in data["findings"][:SUPPLY_FINDINGS * 2]:
+        if not isinstance(item, dict):
+            continue
+        severity = item.get("severity")
+        findings.append({"id": supply_text(item.get("id"), 200),
+                         "severity": severity if severity in SUPPLY_SEVERITIES else "note",
+                         "kind": supply_text(item.get("kind"), 60), "ecosystem": supply_text(item.get("ecosystem"), 40),
+                         "package": supply_text(item.get("package"), 300),
+                         "version": supply_text(item.get("version"), 200), "file": supply_text(item.get("file"), 1000),
+                         "line": supply_count(item.get("line")) or None, "why": supply_text(item.get("why"), 2000),
+                         "fix": supply_text(item.get("fix"), 2000)})
+    findings.sort(key=lambda f: SUPPLY_SEVERITIES.index(f["severity"]))
+    truncated = len(findings) > SUPPLY_FINDINGS
+    findings = findings[:SUPPLY_FINDINGS]
+    summary = data.get("summary") if isinstance(data.get("summary"), dict) else {}
+    packages = data.get("packages") if isinstance(data.get("packages"), dict) else {}
+    files = data.get("files") if isinstance(data.get("files"), list) else []
+    notes = data.get("notes") if isinstance(data.get("notes"), list) else []
+    return {"directory": supply_text(data.get("directory"), 4096), "checked": supply_text(data.get("checked"), 40),
+            "online": data.get("online") is True,
+            "files": [supply_text(f, 1000) for f in files[:500] if isinstance(f, str)],
+            "packages": {supply_text(k, 40): v for k, v in list(packages.items())[:50] if supply_count(v) is not None},
+            "findings": findings,
+            "summary": {key: supply_count(summary.get(key)) if supply_count(summary.get(key)) is not None else
+                        sum(1 for f in findings if f["severity"] == key) for key in SUPPLY_SEVERITIES},
+            "notes": [supply_text(n, 1000) for n in notes[:50] if isinstance(n, str)], "truncated": truncated}
+
+
 def remote_source(value, what):
     """VALUE when it is a remote folder (sshfs://[USER@]HOST[:PORT]/PATH): its canonical spelling, as the launcher
     takes it (remotefs.parse; that host mounts it with sshfs); None for anything else. 400 with what is wrong."""
@@ -1468,6 +1546,9 @@ NEEDS_CONFIRM = {
                        "project, or of every project",
     "mcp-pin-forget": "forgetting the pin lets the server's next list be pinned without a question (trust on first "
                       "use again)",
+    # sandbox-ai supply-chain check --online: the project's package names and versions leave the host
+    "supply-chain-online": "the online check sends the names and versions of the project's packages to their "
+                           "registries and to osv.dev: they learn what the project uses",
 }
 # The actions only a terminal asks for (its query carries confirm=1): no route names them.
 TERMINAL_CONFIRM = ("login-logout", "kit-hooks-trust")
@@ -1783,6 +1864,8 @@ class Api:
         # hosts install: at most one per host at a time; the last result of each kept (a page whose request was cut
         # off before the install ended - a browser gives up on an answer after some minutes - asks for it)
         self.install_lock, self.installing, self.installed = threading.Lock(), {}, {}
+        # supply-chain check: at most one per host at a time (each reads a whole project, up to minutes)
+        self.supply_lock, self.supplying = threading.Lock(), set()
         H = r"/api/hosts/(?P<host>[^/]+)"
         # (method, path, handler, the NEEDS_CONFIRM actions it may need)
         self.routes = [
@@ -1899,6 +1982,7 @@ class Api:
             ("GET", H + r"/llm", self.llm, ()),
             ("GET", H + r"/llm/(?P<name>[^/]+)/models", self.llm_models, ()),
             ("GET", H + r"/llm-status", self.llm_status, ()),
+            ("GET", H + r"/llm-providers", self.llm_providers, ()),
             # the best tested model and harness per use case, from that host's servers (llm recommend --json)
             ("GET", H + r"/llm-recommend", self.llm_recommend, ()),
             ("GET", H + r"/llm/(?P<name>[^/]+)/status", self.llm_status, ()),
@@ -2000,6 +2084,8 @@ class Api:
             ("POST", H + r"/projects/review", self.project_review, ()),
             ("POST", H + r"/projects/trust", self.project_trust, ("project-trust",)),
             ("POST", H + r"/projects/forget", self.project_forget, ("project-forget",)),
+            # the supply-chain check of a project (sandbox-ai supply-chain check): offline; online only confirmed
+            ("POST", H + r"/supply-chain", self.supply_chain, ("supply-chain-online",)),
             # MCP servers (sandbox-ai mcp)
             ("GET", H + r"/mcp", self.mcp_list, ()),
             ("POST", H + r"/mcp", self.mcp_add, ("mcp-unsigned", "mcp-writable-mount", "mcp-replace", "mcp-lan",
@@ -4320,6 +4406,11 @@ class Api:
         all_of_kind = body.get("all_of_kind", False)
         if not isinstance(all_of_kind, bool) or all_of_kind and scope not in (None, "run"):
             raise Refused(400, "all_of_kind is true or false, and holds for the run (scope run)")
+        # With it: "host" - only the push's host (pushes@HOST: --host), "keep" - also into the project file (--keep)
+        host_only, keep = body.get("host", False), body.get("keep", False)
+        if not isinstance(host_only, bool) or not isinstance(keep, bool) or (host_only or keep) and not all_of_kind \
+                or keep and not host_only:
+            raise Refused(400, "host and keep are true or false, go with all_of_kind, and keep with host")
         name = body.get("name", False)  # a connection question's NAME, not only its address (approvals allow --name)
         # Its DOMAIN and every name below it (approvals allow --domain DOMAIN): asked first on the page (net-allow);
         # below a shared service its risk too (shared-wildcard), then sent with --yes.
@@ -4352,7 +4443,9 @@ class Api:
         # perhaps, with a name to resolve) must outlast that clearly, or the "always" is lost.
         result = self.done(params["host"], ["approvals", decision, ident, *(["--scope", scope] if scope else []),
                                             *(["--no-open"] if no_open else []), *(["--name"] if name else []),
-                                            *(["--all-of-kind"] if all_of_kind else []), *extra],
+                                            *(["--all-of-kind"] if all_of_kind else []),
+                                            *(["--host"] if host_only else []), *(["--keep"] if keep else []),
+                                            *extra],
                            module("approvals").VERIFY_WAIT + 60)
         if callback:
             note = self.relay_callback(params["host"], ident, callback)
@@ -4480,11 +4573,36 @@ class Api:
             args.append("--status")
         return self.json_of(params["host"], [*args, "--json"], 60)
 
+    def llm_providers(self, params, body):
+        """sandbox-ai llm providers --json on the host: OpenRouter, Mistral and Melious as presets - their URL, key
+        secret, data note and what each agent can do there (ok, note or no, with the note). A host's sandbox-ai
+        before 0.2.72 has none: said as host-too-old (this machine's too, which the version check does not cover)."""
+        host = params["host"]
+        status, out, err = self.run(host, ["llm", "providers", "--json"], 30)
+        if status == 2 and re.search(r"invalid choice|unrecognized arguments", err or ""):
+            raise too_old(host_name(host), None, "the cloud providers (llm providers)", CLOUD_PROVIDERS_SINCE)
+        try:
+            return json.loads(out)
+        except (ValueError, RecursionError):
+            raise self.failed(host, ["llm", "providers"], status, out, err) from None
+
     def add_llm(self, params, body):
         name, kind, url, model = (body.get(k) for k in ("name", "kind", "url", "model"))
-        if not all(isinstance(v, str) and v and len(v) <= 2048 and not v.startswith("-") for v in (name, kind, url)):
-            raise Refused(400, "name, kind and url are needed")
-        args = ["llm", "add", name, "--kind", kind, "--url", url]
+        provider = body.get("provider")
+        if provider not in (None, ""):
+            # A cloud provider's preset: sandbox-ai fills the kind, URL, Anthropic API and key secret; a URL or secret
+            # named here replaces the preset's. The kind and the Anthropic flag are the preset's, never sent.
+            if not (isinstance(name, str) and name and len(name) <= 2048 and not name.startswith("-")):
+                raise Refused(400, "name is needed")
+            args = ["llm", "add", name, "--provider", llm_provider(provider)]
+            if url not in (None, ""):
+                if not (isinstance(url, str) and len(url) <= 2048 and not url.startswith("-")):
+                    raise Refused(400, "url is http(s)://HOST[:PORT][/PREFIX]")
+                args += ["--url", url]
+        else:
+            if not all(isinstance(v, str) and v and len(v) <= 2048 and not v.startswith("-") for v in (name, kind, url)):
+                raise Refused(400, "name, kind and url are needed")
+            args = ["llm", "add", name, "--kind", kind, "--url", url]
         if isinstance(model, str) and model:
             if model.startswith("-"):
                 raise Refused(400, "a model does not start with '-'")
@@ -4504,7 +4622,7 @@ class Api:
             args.append(f"--ca={clean_path(body['ca'], 'ca')}")
         if body.get("vpn") not in (None, ""):
             args.append(f"--vpn={vpn_name(body['vpn'])}")
-        if flag(body, "anthropic"):
+        if flag(body, "anthropic") and provider in (None, ""):
             args.append("--anthropic")
         memory = body.get("memory_gb")
         if memory not in (None, ""):  # the server's memory for what fits it (0: forgotten)
@@ -4756,13 +4874,14 @@ class Api:
         if key == "decide":
             # One decision per kind of question (--decide): an "allow" that was not there lowers it - every young
             # package, every new package or every push with warnings then passes without a question.
-            kinds = ("young-packages", "new-packages", "pushes")
-            if value is not None and (not isinstance(value, dict) or any(k not in kinds for k in value) or
+            # (pushes@HOST, a DNS name in lower case, is pushes for one host and the names below it)
+            known = module("runtime").decide_known
+            if value is not None and (not isinstance(value, dict) or any(not known(k) for k in value) or
                                       any(v not in ("ask", "allow", "deny") for v in value.values())):
-                raise Refused(400, "decide is an object of young-packages, new-packages and pushes, each ask, allow "
-                                   "or deny")
+                raise Refused(400, "decide is an object of young-packages, new-packages, pushes and pushes@HOST (a "
+                                   "DNS name in lower case), each ask, allow or deny")
             was = before if isinstance(before, dict) else {}
-            opened = [k for k in kinds if (value or {}).get(k) == "allow" and was.get(k) != "allow"]
+            opened = [k for k in (value or {}) if value[k] == "allow" and was.get(k) != "allow"]
             if not opened:
                 return None
             return ("decide allow: " + ", ".join(opened) + " pass without a question in every start (each recorded)")
@@ -4916,6 +5035,38 @@ class Api:
         path = clean_path(body.get("path"), "path")
         confirmed(body, "project-forget", path)
         return self.done(params["host"], ["wizard", "forget", path], 30)
+
+    def supply_chain(self, params, body):
+        """sandbox-ai supply-chain check PATH --json --fail-on never [--online] on the host: {"path"} of the project's
+        folder there, the answer cleaned (clean_supply_chain). Offline it reads files on the host only. {"online":
+        true} also sends the packages' names and versions to their registries and to osv.dev, so it needs the
+        confirmation (supply-chain-online). Exit status 1 (a finding at the fail level) still has its JSON."""
+        host, path = params["host"], clean_path(body.get("path"), "path")
+        online = body.get("online", False)
+        if not isinstance(online, bool):
+            raise Refused(400, "online is true or false")
+        if online:
+            confirmed(body, "supply-chain-online", path)
+        args = ["supply-chain", "check", path, "--json", "--fail-on", "never", *(["--online"] if online else [])]
+        with self.supply_lock:  # (each check reads a whole project: many at once would exhaust the host)
+            if host in self.supplying:
+                raise Refused(409, f"a supply-chain check runs on {host} already: wait for its end", code="busy",
+                              params={"host": host})
+            self.supplying.add(host)
+        try:
+            status, out, err = self.run(host, args, 420 if online else 180)
+        finally:
+            with self.supply_lock:
+                self.supplying.discard(host)
+        if status == 2 and re.search(r"invalid choice", err or ""):  # (this machine's too: no host to ask the version of)
+            raise too_old(host, None, "the supply-chain check (sandbox-ai supply-chain check)", SUPPLY_CHAIN_SINCE)
+        if status not in (0, 1):
+            raise self.failed(host, args, status, out, err)
+        try:
+            data = json.loads(out)
+        except (ValueError, RecursionError):
+            raise self.failed(host, args, status, out, err) from None
+        return clean_supply_chain(data)
 
     # MCP servers (sandbox-ai mcp)
     def mcp_list(self, params, body):

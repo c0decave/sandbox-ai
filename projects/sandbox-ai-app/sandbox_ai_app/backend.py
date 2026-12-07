@@ -157,6 +157,7 @@ AGENT_PART = re.compile(r"[a-z0-9]{2,12}:[a-z-]{3,16}:[^\x00-\x1f\x7f]{1,500}") 
 SKILL_NAME = r"[a-z0-9][a-z0-9-]{0,63}"  # a new skill's name, as Claude wants it
 DRAIN = 2  # seconds call() still reads the output of a command it ended at its timeout
 CANCELLED = -2  # the exit status call() gives a command cancelled inside watching() (as Task.run says it)
+CUT = -3  # the exit status call() gives a command that printed more than its LIMIT (the read of a sandbox's folder)
 CANCEL_POLL = 0.1  # seconds between two looks at a watching() call's cancel
 KIT_ACTIONS = {"show", "new", "add-skill", "new-skill", "add-plugin", "add-marketplace", "remove-skill",
                "remove-plugin", "add-hook", "remove-hook", "delete", "enable-plugin", "disable-plugin",
@@ -429,16 +430,18 @@ class SandboxAI:
         finally:
             self._watch.value = previous
 
-    def call(self, *args, timeout=120, input=None, argv=None):
+    def call(self, *args, timeout=120, input=None, argv=None, limit=None):
         """(exit status, stdout, stderr) of a sandbox-ai command that does not need a terminal; INPUT, if
         given, is its standard input (how secrets are passed: never as an argument). The command leads a
         process group of its own, so stop_commands() (when the app quits) and a timeout end it with all it
         started. Its lead is reaped only under the signal lock: while a group is signalled, its number cannot
         have been given to another group. Inside watching(): its output is handed on as it comes, and it is
         ended when cancelled. ARGV: the command line that does what `sandbox-ai ARGS` would (host_run's ssh), run
-        instead of it; it is never given with a runner of the tests. Each command is logged (logged_call)."""
+        instead of it; it is never given with a runner of the tests. LIMIT: the most bytes of output (both streams) it may
+        print - past that it is ended and its status is CUT (what a sandbox's process prints is the agent's to choose).
+        Each command is logged (logged_call)."""
         began = time.monotonic()
-        result = self._call(*args, timeout=timeout, input=input, argv=argv)
+        result = self._call(*args, timeout=timeout, input=input, argv=argv, limit=limit)
         try:
             self.logged_call(argv, args, result, time.monotonic() - began, timeout)
         except Exception:  # noqa: BLE001 - a log line never changes a command's outcome
@@ -473,7 +476,7 @@ class SandboxAI:
             return
         applog.changed(key, "INFO", "command", said, quiet="DEBUG", same=(status, why))
 
-    def _call(self, *args, timeout=120, input=None, argv=None):
+    def _call(self, *args, timeout=120, input=None, argv=None, limit=None):
         output, cancelled, errors_only = getattr(self._watch, "value", None) or (None, None, False)
         if cancelled is not None and cancelled():
             return CANCELLED, "", "cancelled"
@@ -505,15 +508,16 @@ class SandboxAI:
             self._processes.add(process)
         # Its output is read in this thread (no reader threads: closing a pipe under a blocked read() never
         # returns, and a descendant that left the group - a daemon, ssh, dbus - may keep the pipes open).
-        pipes = Pipes(process, None if input is None else str(input).encode(), output, errors_only)
+        pipes = Pipes(process, None if input is None else str(input).encode(), output, errors_only, limit)
         deadline = time.monotonic() + timeout
         timed_out = stopped = False
         try:
-            if not pipes.pump(deadline, cancelled):  # still open past the deadline (or cancelled): end the group,
-                stopped = pipes.cancelled            # take what is left
-                timed_out = not stopped
+            if not pipes.pump(deadline, cancelled):  # still open past the deadline (or cancelled, or cut): end the
+                stopped = pipes.cancelled            # group, take what is left
+                timed_out = not stopped and not pipes.cut
                 self.end_groups([process])
-                pipes.pump(time.monotonic() + DRAIN)
+                if not pipes.cut:
+                    pipes.pump(time.monotonic() + DRAIN)
         finally:
             pipes.close()
         while True:
@@ -522,7 +526,7 @@ class SandboxAI:
                     process.wait()
                     self._processes.discard(process)
                     break
-            if not timed_out and not stopped:  # it closed its output but goes on
+            if not timed_out and not stopped and not pipes.cut:  # it closed its output but goes on
                 if cancelled is not None and cancelled():
                     stopped = True
                     self.end_groups([process])
@@ -531,6 +535,8 @@ class SandboxAI:
                     self.end_groups([process])
             time.sleep(0.02)
         text = pipes.text()
+        if pipes.cut:
+            return CUT, text[0], text[1] + f"sandbox-ai {' '.join(args[:2])}: more than {limit} bytes of output"
         if stopped:
             return CANCELLED, text[0], text[1] + "cancelled"
         if timed_out:
@@ -1451,7 +1457,19 @@ class SandboxAI:
             applog.swallowed("backend", "domain_levels", exc)
             return []
 
-    def answer(self, ident, decision, scope="once", name=False, domain=None, yes=False, all_of_kind=False):
+    def kind_host(self, question):
+        """The host a push or a publishing write QUESTION can be allowed for without asking (pushes@HOST: the third
+        answer of its kind), or None: another host's as it listed it, else sandbox-ai's own reading of the question."""
+        if isinstance(question, RemoteQuestion):
+            return next((c["host"] for c in question.get("kind_choices") or [] if c.get("host")), None)
+        try:
+            return self.module("approvals").question_host(question) if question.get("category") == "pushes" else None
+        except Exception as exc:  # noqa: BLE001 - an older sandbox-ai: none offered
+            applog.swallowed("backend", "kind_host", exc)
+            return None
+
+    def answer(self, ident, decision, scope="once", name=False, domain=None, yes=False, all_of_kind=False,
+               keep_host=False):
         """Answer question IDENT through `sandbox-ai approvals allow|deny --scope SCOPE` - an open one, one nobody
         answered in time, or one answered already (the run's decision changed; SCOPE None: sandbox-ai's default, for
         the run); DECISION "ask-again": `sandbox-ai approvals ask-again` (what the run decided is forgotten). Deny
@@ -1460,7 +1478,10 @@ class SandboxAI:
         question's NAME is allowed, not only its address (--name: every address that proves to be it). DOMAIN: its
         domain and every name below it (--domain DOMAIN; YES: a shared service's risk confirmed, --yes). ALL_OF_KIND:
         this answer for every question of its kind in the run (--all-of-kind: young-packages, new-packages, pushes):
-        for the run, an allow or a deny, nothing else with it."""
+        for the run, an allow or a deny, nothing else with it. KEEP_HOST (an allow of a push's kind): only for the
+        push's host (--host: pushes@HOST) and kept in the project file (--keep): later starts never ask."""
+        if keep_host and (not all_of_kind or decision != "allow"):
+            return 2, "", "invalid question or answer"
         if not self.question_id.fullmatch(str(ident)) or decision not in ("allow", "deny", "ask-again") or \
                 scope not in (*SCOPES, None) or (name or domain) and decision != "allow" or name and domain or \
                 domain is not None and not HOST_NAME.fullmatch(str(domain)) or \
@@ -1474,7 +1495,7 @@ class SandboxAI:
         return self.call("approvals", decision, ident, *(["--scope", scope] if scope else []),
                          *(["--name"] if name else []), *(["--domain", domain] if domain else []),
                          *(["--yes"] if domain and yes else []), *(["--all-of-kind"] if all_of_kind else []),
-                         timeout=90)
+                         *(["--host", "--keep"] if keep_host else []), timeout=90)
 
     # -- administrator policy --
 
@@ -3013,12 +3034,13 @@ class SandboxAI:
         except (ValueError, RecursionError):
             raise ValueError((err or out).strip()[-500:] or f"exit status {status}") from None
 
-    def host_run(self, name, *args, timeout=120, input=None):
+    def host_run(self, name, *args, timeout=120, input=None, limit=None):
         """(status, out, err) of `sandbox-ai ARGS` on host NAME (this machine for "local"). INPUT, if given, is its
-        standard input (a secret's value: never an argument); `sandbox-ai hosts run` hands its own on to ssh.
-        Through the host's shared SSH connection, as `sandbox-ai hosts run` does it (shared_connection)."""
+        standard input (a secret's value: never an argument); `sandbox-ai hosts run` hands its own on to ssh. LIMIT: the
+        most bytes of output it may print (call()). Through the host's shared SSH connection, as `sandbox-ai hosts run`
+        does it (shared_connection)."""
         no_empty_command(args)
-        extra = {} if input is None else {"input": input}
+        extra = {**({} if input is None else {"input": input}), **({} if limit is None else {"limit": limit})}
         if name == "local":
             if tuple(args) == ("list", "--json") and input is None and self.run is subprocess.run:
                 return self.local_list_json()
@@ -3322,6 +3344,25 @@ class SandboxAI:
             text = (failed[0].get("error") if failed and isinstance(failed[0], dict) else None) or (err or out).strip()
             raise ValueError(printable_text(str(text).splitlines()[-1] if text else f"exit status {status}")[:500])
         return data
+
+    def supply_chain_check(self, directory, online=False, host=None):
+        """The supply-chain check of DIRECTORY on HOST (this machine: None or "local"): `sandbox-ai supply-chain check DIR
+        --json --fail-on never` there, offline; ONLINE (the human's explicit choice: package names and versions go to
+        the registries and osv.dev) adds --online. The answer, checked and bounded (parse_supply_chain): {"directory",
+        "checked", "online", "files", "packages", "findings", "summary", "notes", "truncated"}. SupplyChainUnavailable:
+        the sandbox-ai there has no such command (needs 0.2.71); ValueError: not answered (its words)."""
+        host = host or "local"
+        if not absolute_line(directory):
+            raise ValueError("a project is an absolute path on one line")
+        args = ["supply-chain", "check", directory, "--json", "--fail-on", "never"] + (["--online"] if online else [])
+        status, out, err = self.host_run(host, *args, timeout=SUPPLY_CHAIN_ONLINE_SECONDS if online else
+                                         SUPPLY_CHAIN_SECONDS)
+        said = printable_text((err or "").strip() or (out or "").strip())
+        if status in (0, 1):  # (1: a finding at or above --fail-on; the JSON is printed all the same)
+            return parse_supply_chain(out)
+        if "invalid choice: 'supply-chain'" in said or "argument command: invalid choice" in said:
+            raise SupplyChainUnavailable()
+        raise ValueError(said.splitlines()[-1][:500] if said else f"exit status {status}")
 
     def mcp_tool_pins(self, host="local"):
         """The MCP tool definitions pinned for every project on HOST (`sandbox-ai mcp tools --all --json`): [{"project",
@@ -6584,6 +6625,21 @@ class SandboxAI:
             raise ValueError(printable_text((err or out).strip())[-500:] or f"exit status {status}")
         return parse_models(out)
 
+    def host_llm_providers(self, host, wait=60):
+        """{provider id: {agent: {"api", "status", "note"}}} of the cloud providers HOST's sandbox-ai knows
+        (`sandbox-ai llm providers --json` there; wizard_llm.parse_providers checks it): what each agent can do at
+        OpenRouter, Mistral and Melious, the reasons included. {} for a sandbox-ai older than 0.2.72 (no such
+        command) or one that does not answer: the Model choice then has only its general words."""
+        from .wizard_llm import ProvidersTooOld, read_providers
+        try:
+            found = read_providers(lambda *argv, timeout=60: self.host_run(host, *argv, timeout=min(timeout, wait)))
+        except ProvidersTooOld:
+            return {}
+        except ValueError as exc:
+            applog.swallowed("backend", "SandboxAI.host_llm_providers: not answered: the general words", exc)
+            return {}
+        return {provider["id"]: provider["agents"] for provider in found}
+
     LLM_MODELS_SECONDS = 15  # a server that has not answered by then is listed without its models (the hint says why)
     LLM_MODELS_AT_ONCE = 8
 
@@ -6600,6 +6656,12 @@ class SandboxAI:
         if not endpoints:
             return endpoints
         timeout = timeout or (self.LLM_MODELS_SECONDS if host == "local" else self.LLM_MODELS_SECONDS + 10)
+        if any(isinstance(e.get("provider"), str) for e in endpoints):
+            # (a cloud provider's server: what each agent can do there, with the reasons - Claude Code at Mistral)
+            matrix = self.host_llm_providers(host, timeout)  # (within the same wait as the models')
+            for endpoint in endpoints:
+                if endpoint.get("provider") in matrix:
+                    endpoint["provider_agents"] = matrix[endpoint["provider"]]
         # (this machine's too: a server added without --model, e.g. LM Studio on a laptop, listed no models, and only
         # its bare name was offered; one after another with a minute each, a few servers that were down took longer
         # than the whole read may and the choice listed none)
@@ -7001,6 +7063,75 @@ def checkpoint_paths(paths):
             raise ValueError("a path is one line")
         found.append(f"--path={path.strip()}")
     return found
+
+
+SUPPLY_CHAIN_SECONDS, SUPPLY_CHAIN_ONLINE_SECONDS = 180, 420  # a big lockfile; online: one request per package
+SUPPLY_CHAIN_FINDINGS, SUPPLY_CHAIN_SEVERITIES = 5000, ("block", "warn", "note")  # the most listed; worst first
+SUPPLY_CHAIN_VERSION = "0.2.71"  # the sandbox-ai that has `supply-chain check`
+
+
+class SupplyChainUnavailable(ValueError):
+    """The sandbox-ai there has no `supply-chain check` (an older one)."""
+
+    def __init__(self):
+        from .i18n import tr  # (no Qt)
+        super().__init__(tr("This sandbox-ai has no supply-chain check: it needs sandbox-ai {version} or newer "
+                            "(sandbox-ai update).", version=SUPPLY_CHAIN_VERSION))
+
+
+def _bounded(value, limit):
+    """VALUE as a string of at most LIMIT characters (a number or text; anything else: empty)."""
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return ""
+    return str(value)[:limit]
+
+
+def _count(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 1 << 31 else None
+
+
+def parse_supply_chain(text):
+    """The answer of `sandbox-ai supply-chain check --json` in TEXT, checked and bounded: {"directory", "checked",
+    "online", "files": [str], "packages": {ecosystem: count}, "findings": [{"id", "severity", "kind", "ecosystem",
+    "package", "version", "file", "line", "why", "fix"}] (worst first, at most SUPPLY_CHAIN_FINDINGS), "summary":
+    {"block", "warn", "note"}, "notes": [str], "truncated": bool}. ValueError: not that JSON, or another version."""
+    try:
+        data = json.loads(text) if isinstance(text, str) and len(text) <= 64 << 20 else None
+    except (ValueError, RecursionError):
+        data = None
+    if not isinstance(data, dict) or not isinstance(data.get("findings"), list):
+        raise ValueError("the supply-chain check did not answer with its JSON")
+    version = data.get("version")
+    if isinstance(version, bool) or version != 1:
+        raise ValueError(f"the supply-chain check answered in format {_bounded(version, 20) or '?'}: this app reads "
+                         f"format 1 (update the app)")
+    findings = []
+    for item in data["findings"][:SUPPLY_CHAIN_FINDINGS * 2]:
+        if not isinstance(item, dict):
+            continue
+        line, severity = item.get("line"), item.get("severity")
+        findings.append({
+            "id": _bounded(item.get("id"), 200),
+            "severity": severity if severity in SUPPLY_CHAIN_SEVERITIES else "note",
+            "kind": _bounded(item.get("kind"), 60), "ecosystem": _bounded(item.get("ecosystem"), 40),
+            "package": _bounded(item.get("package"), 300), "version": _bounded(item.get("version"), 200),
+            "file": _bounded(item.get("file"), 1000), "line": _count(line) or None,
+            "why": _bounded(item.get("why"), 2000), "fix": _bounded(item.get("fix"), 2000)})
+    findings.sort(key=lambda f: SUPPLY_CHAIN_SEVERITIES.index(f["severity"]))  # (stable: the command's order stays)
+    truncated = len(findings) > SUPPLY_CHAIN_FINDINGS
+    findings = findings[:SUPPLY_CHAIN_FINDINGS]
+    summary = data.get("summary") if isinstance(data.get("summary"), dict) else {}
+    counts = {key: _count(summary.get(key)) if _count(summary.get(key)) is not None else
+              sum(1 for f in findings if f["severity"] == key) for key in SUPPLY_CHAIN_SEVERITIES}
+    packages = data.get("packages") if isinstance(data.get("packages"), dict) else {}
+    files = data.get("files") if isinstance(data.get("files"), list) else []
+    notes = data.get("notes") if isinstance(data.get("notes"), list) else []
+    return {"directory": _bounded(data.get("directory"), 4096), "checked": _bounded(data.get("checked"), 40),
+            "online": data.get("online") is True,
+            "files": [_bounded(f, 1000) for f in files[:500] if isinstance(f, str)],
+            "packages": {_bounded(k, 40): v for k, v in list(packages.items())[:50] if _count(v) is not None},
+            "findings": findings, "summary": counts,
+            "notes": [_bounded(n, 1000) for n in notes[:50] if isinstance(n, str)], "truncated": truncated}
 
 
 def valid_run(run):
@@ -7414,6 +7545,9 @@ NEEDS_CONFIRM = {
     # refuses passes, in every run of a project or of every project
     "dns-lists-allow": "an exception lets a name through whatever a DNS blocklist you ticked says: in every run of the "
                        "project, or of every project",
+    # sandbox-ai supply-chain check --online: the project's package names and versions leave the host
+    "supply-chain-online": "the online check sends the names and versions of the project's packages to their "
+                           "registries and to osv.dev: they learn what the project uses",
 }
 APP_NEEDS_CONFIRM = {
     # Settings › Updates: sandbox-ai update --apply and --rollback (the web interface has neither)
@@ -7991,8 +8125,9 @@ class Pipes:
     written to its stdin (then closed), stdout and stderr are read as they come. Nothing blocks: a pipe is
     only read or written when select() says it is ready, so a deadline always holds."""
 
-    def __init__(self, process, data=None, watch=None, errors_only=False):
+    def __init__(self, process, data=None, watch=None, errors_only=False, limit=None):
         self.process = process
+        self.limit, self.size, self.cut = limit, 0, False  # LIMIT: bytes of output kept at most; CUT: it printed more
         self.output = ([], [])  # chunks of stdout and stderr
         self.watch, self.cancelled = watch, False  # WATCH(text): what comes, as it comes (SandboxAI.watching)
         self.watched = {process.stderr.fileno()} if errors_only else {process.stdout.fileno(), process.stderr.fileno()}
@@ -8053,6 +8188,10 @@ class Pipes:
                         chunk = b""
                     if chunk:
                         self.chunks[key.fd].append(chunk)
+                        self.size += len(chunk)
+                        if self.limit is not None and self.size > self.limit:
+                            self.cut = True
+                            return False
                         if self.watch is not None and key.fd in self.watched:
                             decoder = self.decoders.setdefault(key.fd, codecs.getincrementaldecoder("utf-8")("replace"))
                             text = decoder.decode(chunk)
@@ -8927,6 +9066,63 @@ def named_target(target, record):
     return f"{target} ({', '.join(names)})" if names and not any(name in str(target) for name in names) else target
 
 
+PROVIDER_NAMES = {"openrouter": "OpenRouter", "mistral": "Mistral", "melious": "Melious"}
+
+
+def credits_of(record):
+    """{"provider", "label", "status", "text"} when the proxy answered an --llm provider's "credits used up" for this
+    log RECORD (its llm_credits: OpenRouter's 402, Melious' billing error; the agent got HTTP 402), else None. The
+    text is the provider's, printable and short."""
+    found = record.get("llm_credits") if isinstance(record, dict) else None
+    if not isinstance(found, dict) or not isinstance(found.get("provider"), str) or not found["provider"]:
+        return None
+    provider = printable(found["provider"])[:40]
+    status = found.get("status")
+    return {"provider": provider, "label": PROVIDER_NAMES.get(provider, provider),
+            "status": status if isinstance(status, int) and not isinstance(status, bool) else None,
+            "text": printable_text(str(found.get("text") or ""))[:300]}
+
+
+def record_host(record):
+    """The host name of a log RECORD's url (lower case), "" without one."""
+    url = record.get("url") if isinstance(record, dict) else None
+    try:
+        return (urllib.parse.urlsplit(url).hostname or "").lower() if isinstance(url, str) else ""
+    except ValueError:
+        return ""
+
+
+def credits_notices(records):
+    """[text] one line per provider whose credits the proxy told the agent were used up in RECORDS (the newest of
+    each, with its time): the provider named, what the agent got, and what to do. [] when none."""
+    from .i18n import tr  # (no Qt)
+    newest, cleared = {}, set()  # {provider: (time, notice, the host its request went to)}, those answered since
+    for record in records or ():
+        found = credits_of(record)
+        if found:
+            newest[found["provider"]] = (str(record.get("time") or ""), found, record_host(record))
+            cleared.discard(found["provider"])
+        elif newest and isinstance(record, dict) and str(record.get("method") or "").upper() == "POST" \
+                and isinstance(record.get("status"), int) and 200 <= record["status"] < 300:
+            # a request the provider answered after the 402: credits are there again (a model listing says nothing -
+            # OpenRouter's is public -, nor does another host's answer)
+            host = record_host(record)
+            cleared.update(p for p, (_, _, there) in newest.items() if host and there == host)
+    lines = []
+    for provider, (when, found, _) in newest.items():
+        if provider in cleared:
+            continue
+        parts = [tr("{provider}: the credits are used up (the provider answered HTTP {status}; the agent was told so "
+                    "and the request was not repeated). Add credits or raise the key's limit at the provider, then "
+                    "go on.", provider=found["label"], status=found["status"] or 402)]
+        if found["text"]:
+            parts.append(tr("It says: {text}", text=found["text"]))
+        if when:
+            parts.append(tr("Last at {time}.", time=printable(when)))
+        lines.append(" ".join(parts))
+    return lines
+
+
 def summary(record):
     """(time, event, method or protocol, status, target, bytes) of a log record for the table."""
     event = record.get("event", "")
@@ -8945,6 +9141,11 @@ def summary(record):
                                      "sandbox", failure=word, detail=f": {code}" if code else "") + ")"
     elif why and event in ("denied", "error", "tls-refused", "tls-upstream-failed"):
         target = f"{target}  ({why})"
+    credits = credits_of(record)
+    if credits:  # the proxy told the agent that the provider's credits are used up (HTTP 402)
+        from .i18n import tr  # (no Qt)
+        event = tr("credits used up")
+        target = f"{target}  (" + tr("{provider}: credits used up", provider=credits["label"]) + ")"
     size = (record.get("bytes_out") or 0) + (record.get("bytes_in") or 0)
     return (str(record.get("time", "")), event, str(record.get("method") or record.get("protocol") or ""),
             str(record.get("status") or ""), target, str(size) if size else "")
@@ -9574,10 +9775,14 @@ class RemoteQuestion(dict):
         if item.get("category") in KIND_CATEGORIES:
             self["category"] = item["category"]
             if isinstance(item.get("kind_choices"), list):
+                # (the third: allow for the push's host without asking, kept in the project - "host", "keep")
                 self["kind_choices"] = [
                     {"decision": choice["decision"], "enabled": choice.get("enabled") is not False,
-                     "why": printable(choice["why"])[:400] if isinstance(choice.get("why"), str) else ""}
-                    for choice in item["kind_choices"][:2]
+                     "why": printable(choice["why"])[:400] if isinstance(choice.get("why"), str) else "",
+                     **({"host": choice["host"], "keep": True} if choice.get("keep") is True and item["category"] ==
+                        "pushes" and isinstance(choice.get("host"), str) and HOST_NAME.fullmatch(choice["host"])
+                        else {})}
+                    for choice in item["kind_choices"][:3]
                     if isinstance(choice, dict) and choice.get("decision") in ("allow", "deny")]
         # A connection's NAME offered beside its address (sandbox-ai's approvals.name_offer): kept only checked.
         offer = item.get("name_offer")

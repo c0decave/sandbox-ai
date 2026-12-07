@@ -278,7 +278,7 @@ def test_llm_show_hides_the_line_for_openrouter(capsys):
     llm.save_store(store)
     lines = llm.describe(llm.endpoint("openrouter"))
     assert not any("other models" in line for line in lines)
-    assert "  agents: codex, opencode, opencode2, hermes, dsh, qwen, goose, openhands, nanobot, letta, pi" in lines
+    assert "  agents: claude, codex, opencode, opencode2, hermes, dsh, qwen, goose, openhands, nanobot, letta, pi" in lines
     assert any("other models: kept loaded" in line for line in llm.describe(llm.endpoint("box")))
 
 

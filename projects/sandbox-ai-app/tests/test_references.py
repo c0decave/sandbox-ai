@@ -109,6 +109,7 @@ BLOCKING_SAI = {"local_list_json", "host_mcp_logs", "remove_orphan_secret", "hos
                 "mode_plan", "mode_set", "mode_show",
                 "set_limits", "workspaces", "add_workspace", "remove_workspace",
                 "safeguards",  # sandbox-ai safeguards --json: a process, also over SSH
+                "host_llm_providers",  # sandbox-ai llm providers --json (0.2.72): a process, also over SSH
                 # sandbox-ai update mode, --check, --apply, --rollback (Settings › Updates, the Hosts page)
                 "update_status", "set_update_mode", "update_check_now", "update_apply", "update_install",
                 "update_rollback",
@@ -149,6 +150,7 @@ BLOCKING_SAI = {"local_list_json", "host_mcp_logs", "remove_orphan_secret", "hos
                 "checkpoint_delete", "checkpoint_json",
                 # the workspace review and the MCP tool pins (sandbox-ai workspace review, mcp tools; also on a host)
                 "workspace_reviews", "workspace_review_decide", "mcp_tool_pins", "mcp_tool_pin", "mcp_pin_change",
+                "supply_chain_check",  # (0.2.71: `sandbox-ai supply-chain check DIR --json` on a project's host)
                 # a start's agent memory and session files, its folder as an archive (sandbox-ai session, also on a host)
                 "session_memory", "session_files", "session_export", "file_view_json", "session_logins",
                 # the storage check and an item of its plan (sandbox-ai gc --check, gc --only ...; also on a host)
@@ -231,7 +233,7 @@ BLOCKING_ROOT = {"rename_entry", "make_folder", "make_file", "chmod_entry", "sta
 # presets' host_documents (`sandbox-ai presets list --json` on a host: PR.NAME or presets.NAME).
 OPERATOR_AGENTS = {"run", "read", "add_companion", "remove_companion", "add_helper", "remove_helper", "make_team",
                    "add_member", "remove_member", "image_agents", "companion_refusal"}
-BLOCKING_HELPERS = {"WL": {"list_endpoints", "add_and_check", "list_models", "detect"},
+BLOCKING_HELPERS = {"WL": {"list_endpoints", "add_and_check", "list_models", "detect", "read_providers"},
                     # notes_store.write_into_workspace: a session's workspace, over SFTP on a host (notes.py)
                     "notes_store": {"write_into_workspace"}, "S": {"write_into_workspace"},
                     # stop_keep: `sandbox-ai keep NAME --json` / `--yes` on a start's host (the Stop question's list)
@@ -240,7 +242,7 @@ BLOCKING_HELPERS = {"WL": {"list_endpoints", "add_and_check", "list_models", "de
                     "why_view": {"why_text", "why_record"},
                     # tor_read.read: `sandbox-ai tor status START --json` on a start's host (tor_view, the Sessions row)
                     "tor_view": {"read"}, "tor_read": {"read"},
-                    "wizard_llm": {"list_endpoints", "add_and_check", "list_models", "detect"},
+                    "wizard_llm": {"list_endpoints", "add_and_check", "list_models", "detect", "read_providers"},
                     "PR": {"host_documents"}, "presets": {"host_documents"},
                     # chromium.check: a child process tries Chromium's namespaces (up to its timeout)
                     "chromium": {"check", "probe"},

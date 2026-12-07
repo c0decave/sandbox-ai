@@ -111,15 +111,15 @@ def test_the_servers_of_this_machine_and_of_a_host(qapp, sai):
     page.show()
     assert sai.asked == [("local", ("llm", "list", "--json"))]
     assert sai.status_asked == [("local", ("llm", "status", "--json"))], "then what its servers have loaded now"
-    assert cells(page) == ["lm", "lmstudio", "http://192.168.1.20:1234", "qwen2.5-coder:7b", "LLM_KEY", "",
-                           "claude, codex, opencode", ""], "the last column: For all hosts (not shared)"
+    assert cells(page) == ["lm", "lmstudio", "", "http://192.168.1.20:1234", "qwen2.5-coder:7b", "LLM_KEY", "",
+                           "claude, codex, opencode", ""], "the last column: For all hosts (not shared); then Provider"
     assert page.server_status.text() == ("lm: loaded: qwen2.5-coder:7b (4.5 GB; context 8192) · not reported: "
                                          "VRAM/RAM use, KV cache, requests")
     assert "LLM servers on local (this machine): 1" in page.status.text()
     page.host_box.setCurrentIndex(page.host_box.findData("ct1"))
     assert sai.asked[-1] == ("ct1", ("llm", "list", "--json"))
-    assert page.servers.rowCount() == 1 and cells(page)[:3] == ["gpu", "vllm", "http://100.64.0.7:8000"]
-    assert cells(page)[5] == "ts"
+    assert page.servers.rowCount() == 1 and cells(page)[:4] == ["gpu", "vllm", "", "http://100.64.0.7:8000"]
+    assert cells(page)[6] == "ts"
     assert "old: unusable (url: bad)" in page.status.text(), "what the CLI found unusable is said, the rest listed"
     sai.answers[("ct1", ("llm", "list", "--json"))] = (0, json.dumps([dict(REMOTE_SERVER, kind="vllm\x1b[2J")]), "")
     page.refresh_button.click()

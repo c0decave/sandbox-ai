@@ -418,3 +418,15 @@ def test_the_decisions_per_kind_complete_in_a_start_and_in_approvals_kinds(home)
     assert set(pairs) <= set(c.complete(["approvals", "kinds", "", ]))
     assert c.complete(["approvals", "kinds", "some-run", "pushes="]) == ["pushes=ask", "pushes=allow", "pushes=deny"]
     assert "--all-of-kind" in c.complete(["approvals", "allow", "1-2-3", "--all"])
+
+
+def test_a_push_decision_for_one_host_completes_for_the_well_known_hosts():
+    """--decide and approvals kinds offer pushes@HOST=VALUE for the well-known Git hosts; the plain pairs stay as they are."""
+    hosts = c.decide_host_pairs()
+    assert "pushes@github.com=allow" in hosts and "pushes@gitlab.com=deny" in hosts and len(hosts) % 3 == 0
+    assert all(pair.startswith("pushes@") for pair in hosts)
+    assert "pushes@github.com=allow" in c.complete(["claude", "--decide", "pushes@gith"])
+    assert c.complete(["claude", "--decide", "pushes@github.com="]) == [
+        "pushes@github.com=ask", "pushes@github.com=allow", "pushes@github.com=deny"]
+    assert "pushes@github.com=allow" in c.complete(["approvals", "kinds", "some-run", "pushes@gith"])
+    assert len(c.decide_pairs()) == 9

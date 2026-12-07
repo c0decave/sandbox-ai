@@ -1037,7 +1037,8 @@ SECTIONS = (
         "page-approvals", "app", ("Approvals", "Freigaben"),
         ("What your sandboxes ask, what they were refused and why, and what they may reach. What you change here "
          "holds for the running sandbox at once.\n\n"
-         "The page has two tabs: Questions - what is asked now - and Inspection - one sandbox at a time. It opens on "
+         "The page has three tabs: Questions - what is asked now -, Inspection - one sandbox at a time - and Supply "
+         "chain - the packages of the current project. It opens on "
          "Questions; the tab you choose stays while the app runs, and a new question never switches it (the count "
          "in the tab's title and the notification say it).\n\n"
          "## Questions and their tabs\n"
@@ -1125,10 +1126,25 @@ SECTIONS = (
          "removes one, so it is asked again.\n\n"
          "The page is read every second, also while the window is closed to the tray; new questions raise a desktop "
          "notification each and a count in the navigation. One answer anywhere settles the question everywhere. "
-         "Allow once while you are unsure.",
+         "Allow once while you are unsure.\n\n"
+         "## Supply chain: the project's packages\n"
+         "The tab Supply chain checks the current project (the tab shown: its folder, on its host) with "
+         "`sandbox-ai supply-chain check`: its lockfiles, manifests and CI files, for malicious packages, installs "
+         "from a URL, versions that are not pinned, install scripts, missing checksums, young releases, known "
+         "vulnerabilities and unsafe CI steps (an action that is not pinned, a download piped into a shell, "
+         "pull_request_target, write-all permissions).\n\n"
+         "- Check reads the files on the project's host: nothing is sent anywhere. Check online… asks first, then "
+         "also sends the packages' names and versions to their registries and to osv.dev, which learn what the "
+         "project uses; young releases, new packages and known vulnerabilities are found only that way.\n"
+         "- The table lists each finding with its severity (Block, Warning, Note), kind, package, file and line, "
+         "and why; the details below give the fix. Show narrows it to one severity; Copy as text and Export… "
+         "give what is shown; Show in the File manager opens the project's folder. The right-click menu has the "
+         "same buttons, and the right-click menu of a project's tab opens this tab.\n"
+         "- It needs sandbox-ai 0.2.71 or newer, on the project's host too.",
          "Was Ihre Sandboxen fragen, was ihnen abgelehnt wurde und warum, und was sie erreichen dürfen. Was Sie hier "
          "ändern, gilt sofort für die laufende Sandbox.\n\n"
-         "Die Seite hat zwei Tabs: Fragen - was jetzt gefragt wird - und Inspektion - eine Sandbox nach der anderen. "
+         "Die Seite hat drei Tabs: Fragen - was jetzt gefragt wird -, Inspektion - eine Sandbox nach der anderen - "
+         "und Lieferkette - die Pakete des aktuellen Projekts. "
          "Sie öffnet sich mit Fragen; der gewählte Tab bleibt, solange die App läuft, und eine neue Frage wechselt "
          "ihn nie (das sagen die Anzahl im Titel des Tabs und die Benachrichtigung).\n\n"
          "## Fragen und ihre Tabs\n"
@@ -1229,7 +1245,23 @@ SECTIONS = (
          "Vergessen… entfernt eine, dann wird wieder gefragt.\n\n"
          "Die Seite wird jede Sekunde gelesen, auch wenn das Fenster in den Infobereich geschlossen ist; neue Fragen "
          "bringen je eine Desktop-Benachrichtigung und einen Zähler in der Navigation. Eine Antwort irgendwo erledigt "
-         "die Frage überall. Erlauben Sie einmal, solange Sie unsicher sind."),
+         "die Frage überall. Erlauben Sie einmal, solange Sie unsicher sind.\n\n"
+         "## Lieferkette: die Pakete des Projekts\n"
+         "Der Tab Lieferkette prüft das aktuelle Projekt (des gezeigten Tabs: sein Ordner, auf seinem Host) mit "
+         "`sandbox-ai supply-chain check`: seine Lock-Dateien, Manifeste und CI-Dateien, auf bösartige Pakete, "
+         "Installationen von einer URL, nicht festgelegte Versionen, Installationsskripte, fehlende Prüfsummen, "
+         "junge Releases, bekannte Schwachstellen und unsichere CI-Schritte (eine Action ohne feste Version, ein in "
+         "eine Shell geleiteter Download, pull_request_target, write-all-Rechte).\n\n"
+         "- Prüfen liest die Dateien auf dem Host des Projekts: nichts wird irgendwohin gesendet. Online prüfen… "
+         "fragt vorher und sendet dann auch die Namen und Versionen der Pakete an ihre Registries und an osv.dev, "
+         "die so erfahren, was das Projekt verwendet; junge Releases, neue Pakete und bekannte Schwachstellen werden "
+         "nur so gefunden.\n"
+         "- Die Tabelle listet jeden Fund mit Schweregrad (Sperre, Warnung, Hinweis), Art, Paket, Datei und "
+         "Zeile und dem Grund; die Details darunter nennen die Behebung. Zeigen schränkt auf einen Schweregrad "
+         "ein; Als Text kopieren und Exportieren… geben das Gezeigte; Im Dateimanager zeigen öffnet den Ordner des "
+         "Projekts. Das Rechtsklickmenü hat dieselben Schaltflächen, und das Rechtsklickmenü des Tabs eines "
+         "Projekts öffnet diesen Tab.\n"
+         "- Es braucht sandbox-ai 0.2.71 oder neuer, auch auf dem Host des Projekts."),
         cli=("sandbox-ai approvals list [--state open|timeout|allowed|refused|all] [--no-ended]",
              "sandbox-ai approvals allow ID --scope once|run|always [--no-open]",
              "sandbox-ai approvals deny ID --scope run|once|always", "sandbox-ai approvals ask-again ID",
@@ -1260,6 +1292,11 @@ SECTIONS = (
          "- Browser: NAME is the sandbox's own browser (`--browser`) beside its session's terminal: every key, Esc "
          "too, goes to the browser; its right click opens it in its own window (Back into the tabs puts it back). "
          "It closes when its start ends.\n"
+         "- Shell on the host here (right click on a terminal or its tab) opens a shell outside the sandbox, "
+         "with all your rights, on the host where it runs, in the folder the sandbox's process is in (/root "
+         "and /tmp open the workspace's folder); it is a tab that Open in its own window makes a window and "
+         "Back into the tabs docks again (the button, or a double click on its title or tab), and closing it "
+         "ends the shell.\n"
          "- Sessions, below the tabs (folded until you open it), lists every start that runs on this machine or a "
          "host, however it was started, with what belongs to it indented below it (its MCP servers, helpers, a "
          "team's other members); one in tmux opens in a tab with Open terminal.\n"
@@ -1304,6 +1341,11 @@ SECTIONS = (
          "- Browser: NAME ist der eigene Browser der Sandbox (`--browser`) neben dem Terminal ihrer Sitzung: Jede "
          "Taste, auch Esc, geht an den Browser; sein Rechtsklick öffnet ihn in einem eigenen Fenster (Zurück in "
          "die Tabs holt ihn zurück). Er schließt sich, wenn sein Start endet.\n"
+         "- Shell auf dem Host hier (Rechtsklick auf ein Terminal oder seinen Tab) öffnet eine Shell außerhalb"
+         " der Sandbox, mit allen Ihren Rechten, auf dem Host, auf dem sie läuft, in dem Ordner, in dem der "
+         "Prozess der Sandbox ist (/root und /tmp öffnen den Arbeitsordner); sie ist ein Tab, den In eigenem "
+         "Fenster öffnen zum Fenster macht und Zurück in die Tabs wieder andockt (der Knopf, oder ein "
+         "Doppelklick auf Titel oder Tab), und ihr Schließen beendet die Shell.\n"
          "- Sitzungen, unter den Tabs (zugeklappt, bis Sie es öffnen), zeigt jeden Start, der auf diesem Rechner "
          "oder einem Host läuft, gleich wie er gestartet wurde, und eingerückt darunter, was zu ihm gehört (seine "
          "MCP-Server, Helfer, die anderen Mitglieder eines Teams); einer in tmux öffnet sich mit Terminal öffnen in "
@@ -2431,7 +2473,8 @@ SECTIONS = (
          "hosts` (`sandbox-ai llm share`): its entry is copied to each of them, a host added later too, and kept in "
          "sync by every change here; its key goes only to the hosts you tick. The dialog shows each host's state, "
          "and the column For all hosts says for every server whether it is shared and on how many hosts it is "
-         "ready - or that it is a copy kept from another machine. Unsharing removes the copies after asking.\n\n"
+         "ready - or that it is a copy kept from another machine. Unsharing removes the copies after asking.\n"
+         "- Cloud provider in the Add… dialog: OpenRouter, Mistral or Melious (sandbox-ai 0.2.72 or newer: `sandbox-ai llm providers`, `llm add NAME --provider`). The choice fills the kind, URL, Anthropic API and the key's secret name from sandbox-ai's preset, says where your requests go (OpenRouter routes each to one of many model providers, Mistral is a French company, Melious says it runs open-weight models on EU infrastructure (its own statement)) and lists what each agent can do there: ok, note (works, with what the tooltip says) or cannot (Claude Code at Mistral: it has no Anthropic Messages API). The key is typed as for any server and kept as a secret, never shown or logged. The table has a Provider column; the models table shows tool calling, vision, reasoning, context, output and - for OpenRouter - prices (USD per million tokens), a model that takes no chat is greyed and one without tool calling marked. When a provider's credits are used up, the proxy tells the agent (HTTP 402, not retried) and the Connections page names the provider above its table.\n\n"
          "A start uses a server with `--llm NAME` or `--llm NAME:MODEL`, or connect an LLM part to the agent on "
          "the Board: only the server's address and port are opened, and the connection proxy adds the key on the "
          "wire, so the agent only sees a placeholder. Later, while you work: select such a start on the Sessions "
@@ -2479,7 +2522,8 @@ SECTIONS = (
          "hinzugefügten, und mit jeder Änderung hier abgeglichen; sein Schlüssel geht nur an die Hosts, die Sie "
          "ankreuzen. Der Dialog zeigt den Stand jedes Hosts, und die Spalte Für alle Hosts sagt für jeden Server, "
          "ob er geteilt ist und auf wie vielen Hosts er bereit ist - oder dass er eine Kopie ist, die von einem "
-         "anderen Rechner gepflegt wird. Das Aufheben des Teilens entfernt die Kopien nach Rückfrage.\n\n"
+         "anderen Rechner gepflegt wird. Das Aufheben des Teilens entfernt die Kopien nach Rückfrage.\n"
+         "- Cloud-Anbieter im Dialog Hinzufügen…: OpenRouter, Mistral oder Melious (sandbox-ai 0.2.72 oder neuer: `sandbox-ai llm providers`, `llm add NAME --provider`). Die Auswahl füllt Art, URL, Anthropic-API und den Namen des Schlüssel-Geheimnisses aus der Vorgabe von sandbox-ai, sagt, wohin Ihre Anfragen gehen (OpenRouter leitet jede an einen von vielen Modellanbietern, Mistral ist ein französisches Unternehmen, Melious gibt an, offene Modelle auf EU-Infrastruktur zu betreiben (eigene Angabe)), und listet, was jeder Agent dort kann: ok, Hinweis (geht, mit dem, was der Tooltip sagt) oder kann nicht (Claude Code bei Mistral: Es hat keine Anthropic-Messages-API). Der Schlüssel wird wie bei jedem Server eingegeben und als Geheimnis gespeichert, nie angezeigt oder protokolliert. Die Tabelle hat eine Spalte Anbieter; die Modelltabelle zeigt Tool-Aufrufe, Bild-Eingabe, Reasoning, Kontext, Ausgabe und - bei OpenRouter - Preise (USD je Million Tokens), ein Modell ohne Chat ist ausgegraut, eines ohne Tool-Aufrufe markiert. Ist das Guthaben eines Anbieters aufgebraucht, sagt der Proxy es dem Agenten (HTTP 402, nicht wiederholt), und die Seite Verbindungen nennt den Anbieter über ihrer Tabelle.\n\n"
          "Ein Start nutzt einen Server mit `--llm NAME` oder `--llm NAME:MODELL`, oder Sie verbinden auf dem Board "
          "ein LLM-Teil mit dem Agenten: Nur Adresse und Port des Servers werden geöffnet, und der Verbindungs-Proxy "
          "fügt den Schlüssel unterwegs hinzu, sodass der Agent nur einen Platzhalter sieht. Später, während Sie "
@@ -4565,8 +4609,8 @@ SECTIONS = (
          "hat, wird allein nach der Liste der bösartigen Pakete beurteilt."),
         cli=("sandbox-ai packages", "sandbox-ai packages sync", "sandbox-ai packages check npm:NAME@VERSION",
              "sandbox-ai packages allow npm:NAME@VERSION", "--allow-package pypi:NAME", "--no-package-guard",
-             "--decide young-packages=allow|deny|ask", "sandbox-ai approvals kinds RUN",
-             "sandbox-ai safeguards --kind package"),
+             "--decide young-packages=allow|deny|ask", "--decide pushes@HOST=allow|deny|ask",
+             "sandbox-ai approvals kinds RUN", "sandbox-ai safeguards --kind package"),
         see=("proxy", "security-modes", "rulesets", "canaries"),
         tours=()),
     section(
@@ -5790,7 +5834,8 @@ SECTIONS = (
          "reads again).\n"
          "- Start with `--llm NAME[:MODEL]`: it opens exactly that server, configures the agent for it and hands "
          "the agent a placeholder instead of the key. Add `--no-provider-defaults` to reach nothing else.\n"
-         "- A server registered with `--vpn PROFILE` brings its VPN along.\n\n"
+         "- A server registered with `--vpn PROFILE` brings its VPN along.\n"
+         "- OpenRouter, Mistral (La Plateforme) and Melious are presets: `sandbox-ai llm add NAME --provider openrouter|mistral|melious [--model MODEL]` fills the kind, URL and the key's secret name (OPENROUTER_API_KEY, MISTRAL_API_KEY, MELIOUS_API_KEY); `sandbox-ai llm providers` lists them with what each agent can do there (Claude Code cannot use Mistral); `llm models NAME` shows tool calling, context and prices, and a provider whose credits are used up answers the agent HTTP 402.\n\n"
          "Claude Code speaks only the Anthropic Messages API, so a generic OpenAI-compatible server works with "
          "Codex and OpenCode, not Claude. Plain `http` goes only to this host's loopback and to private "
          "networks; anything else needs `llm add --insecure-http` and is warned about at every start.",
@@ -5806,13 +5851,15 @@ SECTIONS = (
          "- Starten Sie mit `--llm NAME[:MODELL]`: Das öffnet genau diesen Server, richtet den Agenten dafür ein "
          "und gibt ihm einen Platzhalter statt des Schlüssels. Mit `--no-provider-defaults` erreicht er sonst "
          "nichts.\n"
-         "- Ein mit `--vpn PROFIL` angelegter Server bringt sein VPN mit.\n\n"
+         "- Ein mit `--vpn PROFIL` angelegter Server bringt sein VPN mit.\n"
+         "- OpenRouter, Mistral (La Plateforme) und Melious sind Vorgaben: `sandbox-ai llm add NAME --provider openrouter|mistral|melious [--model MODELL]` füllt Art, URL und den Namen des Schlüssel-Geheimnisses (OPENROUTER_API_KEY, MISTRAL_API_KEY, MELIOUS_API_KEY); `sandbox-ai llm providers` listet sie mit dem, was jeder Agent dort kann (Claude Code kann Mistral nicht nutzen); `llm models NAME` zeigt Tool-Aufrufe, Kontext und Preise, und ein Anbieter, dessen Guthaben aufgebraucht ist, antwortet dem Agenten mit HTTP 402.\n\n"
          "Claude Code spricht nur die Anthropic-Messages-API; ein allgemeiner OpenAI-kompatibler Server "
          "funktioniert daher mit Codex und OpenCode, nicht mit Claude. Reines `http` geht nur an das Loopback "
          "dieses Hosts und an private Netze; alles andere braucht `llm add --insecure-http` und wird bei jedem "
          "Start angemahnt."),
         cli=("sandbox-ai llm add NAME", "sandbox-ai llm list", "sandbox-ai llm models NAME",
-             "sandbox-ai llm check NAME", "sandbox-ai llm remove NAME", "--llm", "--no-provider-defaults"),
+             "sandbox-ai llm check NAME", "sandbox-ai llm remove NAME", "sandbox-ai llm providers", "--llm",
+             "--no-provider-defaults"),
         see=("page-llm", "llm-openrouter", "vpn-tor", "network", "secrets", "app-presets-gallery"),
         tours=("area:llm",)),
     section(

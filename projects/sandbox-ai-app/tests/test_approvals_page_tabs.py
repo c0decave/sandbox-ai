@@ -61,7 +61,7 @@ def texts(tabs):
 
 
 def test_two_tabs_questions_first_and_inspection_with_the_sections(page):
-    assert texts(page.page_tabs) == ["Questions", "Inspection"]
+    assert texts(page.page_tabs) == ["Questions", "Inspection", "Supply chain"]
     assert page.page_tabs.currentWidget() is page.open_box, "the page opens on Questions"
     assert page.page_tabs.widget(1) is page.inspection
     # Inspection: which sandbox (the header), then its sections, each a tab of the whole height.

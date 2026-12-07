@@ -971,7 +971,8 @@ def fill_model_combo(combo, only, endpoints, agent, sai, value="", only_checked=
     only.blockSignals(True)
     try:
         combo.clear()
-        tags = {row["value"]: row["tags"] for row in WL.picker_rows(endpoints, agent, sai)}  # (text, code, vision ...)
+        picked = {row["value"]: row for row in WL.picker_rows(endpoints, agent, sai)}
+        tags = {value: row["tags"] for value, row in picked.items()}  # (text, code, vision ...)
         for label, item, hint in WL.model_choices(endpoints, agent, sai):
             combo.addItem(label, item)
             index = combo.count() - 1
@@ -979,6 +980,9 @@ def fill_model_combo(combo, only, endpoints, agent, sai, value="", only_checked=
                                                                              "(no --llm)")
             if item and tags.get(item) and not hint:
                 tip += "\n" + " ".join(f"[{tr(dict(WL.TAGS)[t])}]" for t in tags[item])
+            if item and (picked.get(item) or {}).get("no_tools") and not hint:  # (a cloud provider's listing says so)
+                tip += "\n" + tr("No tool calling: the agents work through tool calls, so this model does little in "
+                                  "them.")
             combo.setItemData(index, widgets.safe_tooltip(tip), Qt.ItemDataRole.ToolTipRole)
             if hint:
                 widgets.set_row_enabled(combo, index, False)

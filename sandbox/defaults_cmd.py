@@ -30,7 +30,9 @@ packages`),
 decide (one decision for every question of a kind instead of one answer each, an object such as {"young-packages":
 "allow", "pushes": "deny"}: young-packages, new-packages and pushes take ask - the default, you are asked -, allow -
 passes without a question - or deny - refused without one, each recorded; a known malicious package is never covered;
-every start's --decide comes after it; set it as JSON: sandbox-ai defaults set decide '{"pushes": "deny"}'),
+every start's --decide comes after it; pushes@HOST, such as "pushes@github.com": "allow", decides the pushes and
+publishing writes to that host and the names below it and wins over pushes for them - always allowed there without a
+question, in every project; set it as JSON: sandbox-ai defaults set decide '{"pushes": "deny"}'),
 dns_lists (the DNS blocklists a start enforces without --dns-lists: false - none -, or a list of list ids, instead
 of the lists you ticked; without it the ticked ones; `sandbox-ai dns-lists`),
 agent_intro (false: no start tells its agent what its sandbox has - no /sandbox/session/INTRO.md, no line in its

@@ -463,6 +463,19 @@ def test_a_command_past_its_timeout_ends_with_its_children(tmp_path):
 
 
 
+def test_a_command_that_prints_without_end_is_cut_at_its_limit(tmp_path):
+    """Review 3: the read of a sandbox's folder (host shell) runs a command whose output the agent chooses; nothing
+    bounded what call() kept in memory until its timeout."""
+    import time as clock
+    s = backend.SandboxAI()
+    s.command = lambda *args: [sys.executable, "-c", "import sys\nwhile True: sys.stdout.write('x' * 65536)"]
+    began = clock.monotonic()
+    status, out, err = s.call("shell", "-n", "x", timeout=60, limit=1 << 20)
+    assert status == backend.CUT and clock.monotonic() - began < 20, "ended at the limit, not at the timeout"
+    assert len(out) <= (1 << 20) + 65536 and "more than" in err
+    assert s.stop_commands() == 0
+
+
 DAEMON = """
 import subprocess, sys
 # A descendant that leaves the process group (setsid, like a daemon, ssh or dbus) and keeps stdout and stderr.

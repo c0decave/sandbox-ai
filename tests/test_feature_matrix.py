@@ -2115,13 +2115,10 @@ def llm_claude_needs_the_anthropic_api(m):
 def llm_at_openrouter(m):
     """OpenRouter as `sandbox-ai llm add openrouter -k openai-compatible -u https://openrouter.ai/api/v1 -s SECRET -m
     MODEL` keeps it (the help's section OpenRouter): only openrouter.ai, only below /api; Codex and OpenCode at
-    https://openrouter.ai/api/v1, Claude Code (added with -a, OpenRouter's Anthropic-compatible API) at
+    https://openrouter.ai/api/v1, Claude Code (OpenRouter's Anthropic-compatible API, with or without -a) at
     https://openrouter.ai/api; the key stays with the proxy."""
     record = {"kind": "openai-compatible", "url": "https://openrouter.ai/api", "model": "anthropic/claude-sonnet-4.5"}
-    llm_endpoint(m, name="openrouter", **record)
-    if m.agent == "claude":
-        m.refused("--llm", "openrouter", match="Claude Code speaks only the Anthropic Messages API")
-        llm_endpoint(m, name="openrouter", anthropic=True, **record)
+    llm_endpoint(m, name="openrouter", **record)  # (0.2.72: Claude Code works without -a: OpenRouter's host says it has the API)
     plan = m.plan("--llm", "openrouter", "--no-provider-defaults")
     assert plan["https_hosts"] == ["openrouter.ai"] and plan["llm"]["http_rule"] == "openrouter.ai * /api/**"
     assert plan["llm"]["agent_url"] == ("https://openrouter.ai/api" if m.agent == "claude"
