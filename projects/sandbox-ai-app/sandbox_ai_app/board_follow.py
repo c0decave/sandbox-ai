@@ -71,6 +71,14 @@ def follow(window, previous):
     instance = active(window, previous)
     if why_not(instance) is not None:
         return False
+    board = getattr(window, "board", None)
+    chosen = getattr(board, "host_by_hand", None)
+    # (a choice the Board has left since - a project tab of another host, a restored state, the host gone from the
+    # list - is old: only while the chosen host is the Board's own does it hold)
+    if chosen is not None and board.host() == chosen and (getattr(instance, "host", LOCAL) or LOCAL) != chosen:
+        # the human chose another host on the Board: following a session of this one would take it away (the host
+        # "unten links" reset at every visit of another page - user 2026-12-09); Show on the Board still goes there
+        return False
     return show(window, instance, quiet=True)
 
 
@@ -126,6 +134,8 @@ def show(window, instance, quiet=False, part=None):
         return False
     board, folder = window.board, folder_of(instance)
     host = getattr(instance, "host", LOCAL) or LOCAL
+    if not quiet:
+        board.host_by_hand = None  # (asked to show this session: its host is the Board's from now on)
     applog.log("INFO", "board", f"the Board shows {printable(instance.name)}"
                + (f" on {printable(host)}" if host != LOCAL else "") + (" (followed)" if quiet else ""))
     if host == LOCAL:

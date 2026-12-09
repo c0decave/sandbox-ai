@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import applog
-from . import browser_tabs, button_icons, chromium, host_shell, terminal_text, theme, vnc_view
+from . import browser_tabs, button_icons, chromium, host_shell, l10n, terminal_text, theme, vnc_view
 from .backend import setting as backend_setting
 from .files import printable, printable_text
 from .i18n import N_, tr
@@ -58,6 +58,10 @@ SAVED_LIMIT = 40  # tabs remembered at most
 # read again every REOPEN_RETRY seconds, for REOPEN_PATIENCE seconds at most.
 REOPEN_RETRY = 5
 REOPEN_PATIENCE = 180
+# A note about what happened (tabs not reopened) is news, not a state: it is shown this many seconds above the tabs,
+# then it goes (the space is the terminals'); it is in the log at once and in the page's earlier notes.
+NOTE_SECONDS = 30
+NOTES_KEPT = 30  # earlier notes kept in the page
 # The tab of a session (a start in tmux, an attach) whose command ended normally (exit status 0: detached, the session
 # ended) closes by itself after this moment - the human sees it end; one that failed stays, marked, until closed.
 QUIET_MS = 1000  # ms of no output after which the screen of a start's tab is read for a question (TerminalView.quiet)
@@ -1170,6 +1174,14 @@ class TerminalsPage(QWidget):
                                  "it is used (scripts/vendor_xterm.py)"))
         self.fetch.clicked.connect(self.vendor)
         bar.addWidget(self.fetch)
+        # The notes that went (say_for_a_while): one click shows them with their times.
+        self.earlier_notes, self.note_token = [], 0
+        self.earlier_button = QPushButton(tr("Earlier notes…"))
+        self.earlier_button.setToolTip(safe_tooltip(tr("The notes that were shown here and went: what was not "
+                                                       "reopened, and why (they are in the log too)")))
+        self.earlier_button.clicked.connect(lambda _=False: self.show_earlier_notes())
+        self.earlier_button.hide()
+        bar.addWidget(self.earlier_button)
         layout.addLayout(bar)
         self.command = None
         self.sandbox_problem = ""  # why the last terminal could not be a tab (Chromium's sandbox), until one can
@@ -1208,6 +1220,7 @@ class TerminalsPage(QWidget):
         self.tabs.currentChanged.connect(lambda _index: self.focus_current())
         # A tab that asks (set_asks) is seen once it is the current one and the window is the human's.
         self.tabs.currentChanged.connect(lambda _index: self.seen_current())
+        self.tabs.currentChanged.connect(lambda _index: self.show_host_of_current())
         app = QCoreApplication.instance()
         if app is not None and hasattr(app, "applicationStateChanged"):
             # (the application outlives the page: a lambda holding SELF there kept every closed window - its pages
@@ -1337,6 +1350,21 @@ class TerminalsPage(QWidget):
         """A tour points at TARGET (MainWindow.point_at): Sessions opens to be seen."""
         if target == "starts" and self.starts is not None:
             self.sessions_fold.setChecked(True)
+
+    def show_host_of_current(self):
+        """The Sessions list below the tabs shows the host of the tab shown (user 2026-12-09: "unten nicht der Host,
+        auf dem das Terminal gerade läuft"): a session's tab its host's sessions, this machine's this machine's; a tab
+        of no session (a build, a shell of its own) leaves it as it is."""
+        view = self.tabs.currentWidget()
+        if view is None or not hasattr(self, "host"):
+            return
+        where = getattr(view, "start_host", None)
+        host = where if where not in (None, LOCAL) else LOCAL if getattr(view, "start_name", None) else None
+        if host is None:
+            return
+        index = self.host.findData(host)
+        if index >= 0 and index != self.host.currentIndex():
+            self.host.setCurrentIndex(index)
 
     def hosts_changed(self):
         """The hosts file changed: the chooser again; when its host left, this machine's starts."""
@@ -1563,6 +1591,7 @@ class TerminalsPage(QWidget):
             text += ("\n" if text else "") + tr("Download failed: {error}", error=problem)
         if ok and self.sandbox_problem:
             text = self.sandbox_problem
+        self.state_text = text  # (what the line shows when a note's time is over: note_over)
         self.say(text)
         self.fetch.setVisible(not ok and not MISSING and VENDOR_SCRIPT.is_file())
 
@@ -1571,6 +1600,39 @@ class TerminalsPage(QWidget):
         self.hint.setText(text)
         self.hint.setVisible(bool(text))
         self.fit_hint()
+
+    def say_for_a_while(self, text, seconds=None):
+        """TEXT above the tabs for NOTE_SECONDS (SECONDS), then it goes and the space is the terminals': news (what
+        was not reopened), not a state. It is in the log at once and kept among the earlier notes. A newer note is
+        never taken away by the end of an older one's time."""
+        import time as clock
+        text = str(text)
+        if not text:
+            return
+        if not self.earlier_notes or self.earlier_notes[-1][1] != text:  # (the same again: shown anew, said once)
+            applog.log("INFO", "terminal", text)
+            self.earlier_notes = (self.earlier_notes + [(clock.time(), text)])[-NOTES_KEPT:]
+        self.note_token += 1
+        token = self.note_token
+        self.say(text)
+        QTimer.singleShot(int((NOTE_SECONDS if seconds is None else seconds) * 1000), lambda: self.note_over(token))
+
+    def note_over(self, token):
+        """The time of the note TOKEN is over: its line goes, unless a newer note replaced it."""
+        try:
+            if token != self.note_token:
+                return
+            self.say(getattr(self, "state_text", ""))  # (a state that came meanwhile stays: it is no news)
+            self.earlier_button.setVisible(bool(self.earlier_notes))
+        except RuntimeError:  # the page is gone
+            return
+
+    def show_earlier_notes(self):
+        """The notes that were shown above the tabs, newest last, with their times, in a window to read and copy."""
+        from .widgets import show_text_window
+        lines = [f"{l10n.date_time(when, seconds=True)}  {printable_text(text)}"
+                 for when, text in self.earlier_notes]
+        show_text_window(self, tr("Earlier notes"), "\n".join(lines) or tr("Nothing yet."))
 
     def fit_hint(self):
         """The line above the tabs as high as its text wraps to at its width: a narrow window gets taller, the
@@ -2057,9 +2119,7 @@ class TerminalsPage(QWidget):
                            names=", ".join(printable(e.get("name") or e.get("title") or "?") for e in waiting)))
             QTimer.singleShot(int(REOPEN_RETRY * 1000), lambda: self.reopen_again(waiting, since))
         if said:
-            for line in said:
-                applog.log("INFO", "terminal", line)
-            self.say("\n".join(said))
+            self.say_for_a_while("\n".join(said))  # (in the log too)
         elif getattr(self, "waiting_said", False):  # the wait is over: its line goes
             self.say("")
         self.waiting_said = bool(waiting)
@@ -2491,6 +2551,7 @@ class TerminalsPage(QWidget):
                 self.browser_entry(instance),
                 self.files_entry(instance),
                 self.logs_entry(instance),
+                self.new_from_entry(instance),
                 self.notes_entry(instance),
                 self.shell_entry(instance),
                 self.host_shell_entry(instance, view),
@@ -2553,6 +2614,14 @@ class TerminalsPage(QWidget):
         why = None if request is not None and instance is not None else \
             tr("Not a session the app knows (yet): see Sessions")
         return (tr("Notes…"), why is None, why, lambda: request(instance))
+
+    def new_from_entry(self, instance):
+        """The tab menu's "New from this sandbox" submenu: a new sandbox with this session's settings, a new project on
+        the Board from it, a preset of yours - the Sessions page's own (the window builds it: new_from_menu_request)."""
+        request = getattr(self, "new_from_menu_request", None)
+        if request is None or instance is None:
+            return (tr("New from this sandbox"), False, tr("Not a session the app knows (yet): see Sessions"), None)
+        return request(instance)
 
     def logs_entry(self, instance):
         """The tab menu's "Logs" submenu (user 2026-11-25): the session's own logs, each in a log viewer - the

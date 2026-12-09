@@ -1235,7 +1235,8 @@ def shown(argv):
 
 def names_shown(lines):
     """The NAME column of a plain table's rows (tree markers included)."""
-    return [line[:line.index("  ")] for line in lines[1:] if not ANSI.sub("", line).startswith("Not shown:")]
+    return [line[:line.index("  ")] for line in lines[1:]
+            if not ANSI.sub("", line).startswith("Not shown:") and " is a leftover: " not in line]
 
 
 def flat_show(found, out):
@@ -1246,10 +1247,15 @@ def flat_show(found, out):
     rows = [[printable(e["name"]), e["kind"], printable(e.get("agent") or "-"),
              e["state"] + (", expired" if e.get("expired") else ""), t.ago(e.get("started")), e.get("home") or "-",
              printable(t.home_short(e.get("workspace") or ("serves " + ", ".join(e["serves"]) if e.get("serves")
+                                                            else "leftover: no start uses it" if e.get("leftover")
                                                             else "-")))]
             for e in sorted(found, key=st.newest_first)]
     t.table(["NAME", "KIND", "AGENT", "STATE", "STARTED", "HOME", "WORKSPACE"], rows, out, indent=0,
             colour=False, empty=st.EMPTY)
+    for e in found:  # (a leftover server: why, and how it is ended, below the table)
+        if e.get("kind") == "mcp" and e.get("leftover"):
+            out(f"{printable(e['name'])} is a leftover: {printable(e['leftover'])}; end it with: sandbox-ai mcp stop "
+                f"{printable(e['name'])[len('mcp-'):]} (sandbox-ai gc --dry-run lists them all)")
 
 
 def a_registry(tmp_path):
@@ -1353,7 +1359,7 @@ def test_list_aligns_coloured_columns(tmp_path, terminal):
         header = plain[0]
         starts = [header.index(name) for name in ("KIND", "AGENT", "STATE", "HOME", "STARTED", "WORKSPACE")]
         for line in plain[1:]:
-            if line.startswith("Not shown:"):  # the line below the table: what the default leaves out
+            if line.startswith("Not shown:") or " is a leftover: " in line:  # the lines below the table
                 continue
             for column in starts:
                 assert line[column - 2:column] == "  " and line[column] != " ", (line, column)
@@ -1409,6 +1415,14 @@ def test_list_groups_what_belongs_to_a_start(tmp_path, terminal):
     assert found["mcp-legacy"]["started_for"] is None and found["mcp-legacy"]["listed_under"] == "api"
     assert found["mcp-idle"]["started_for"] is None and found["mcp-idle"]["listed_under"] is None
     assert found["mcp-idle"]["serves"] == []
+    # a leftover: started for a run that has ended, nobody uses it - said in its row and below the table; the servers
+    # a start uses (or that wait for one, or that were started on their own) are none
+    assert "claude-gone0000" in found["mcp-idle"]["leftover"]
+    assert all(found[name]["leftover"] is None for name in ("mcp-search", "mcp-fetch", "mcp-legacy"))
+    idle = next(line for line in lines if line.startswith("mcp-idle"))
+    assert idle.endswith("leftover: no start uses it")
+    assert any(line.startswith("mcp-idle is a leftover: the run claude-gone0000") and "sandbox-ai mcp stop idle" in line
+               for line in lines)
     assert all(found[name]["listed_under"] is None for name in ("api", "web", "old"))
     # The flat listing names every user, the one it was started for first.
     assert next(line for line in shown(["list", "-a", "--flat", "-nc"]) if "mcp-fetch" in line).endswith("serves web, api")
@@ -1506,8 +1520,9 @@ def test_started_for_records(scenario):
     """mcp.json's started_for: what mcp.py records (the launcher's run and start, or what mcp attach sets) and what
     list reads back (anything else from disk: None)."""
     if scenario == "happy":
-        assert mcp.started_for(SimpleNamespace(run_id="claude-12345678", start_key="web", start_id=None)) == {
-            "start": "web", "run": "claude-12345678"}
+        found = mcp.started_for(SimpleNamespace(run_id="claude-12345678", start_key="web", start_id=None))
+        assert {k: found[k] for k in ("start", "run")} == {"start": "web", "run": "claude-12345678"}
+        assert found["launcher"]["pid"] == __import__("os").getpid(), "the launcher that prepares its start"
         assert mcp.started_for(SimpleNamespace(started_for={"start": "web", "run": None}, run_id="x")) == {
             "start": "web", "run": None}
         assert st.started_for({"started_for": {"start": "web", "run": 5}}) == {"start": "web", "run": None}

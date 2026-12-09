@@ -257,3 +257,12 @@ def test_usage_lines_name_podmans_images_by_group():
         assert "anderer Software (Basis-Images, Ihre eigenen): 2, 1 GiB" in "\n".join(usage_lines(usage))
     finally:
         i18n.set_language("en")
+
+
+def test_gc_lines_name_the_mcp_servers_that_nothing_uses_any_more():
+    """Clean up… ends them too (sandbox-ai gc "servers"): the question lists them, as the web's does."""
+    found = {"servers": [{"instance": "fetch.0a1b2c3d", "why": "the run claude-1 it was started for has ended and no "
+                                                               "start uses it\x1b", "stopped": False}]}
+    assert gc_lines(found) == ["the MCP server fetch.0a1b2c3d: the run claude-1 it was started for has ended and no "
+                               "start uses it\\x1b"]
+    assert gc_lines({"servers": "x"}) == [] and gc_lines({"servers": [3]}) == []

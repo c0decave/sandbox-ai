@@ -89,7 +89,7 @@ import io
 import ipaddress
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import queue
 import re
 import shlex
@@ -1435,7 +1435,7 @@ def with_variables(definition, given):
     return changed
 
 
-def entry_variables(entry, specs, where="--env"):
+def entry_variables(entry, specs, where="--env", declare_required=False):
     """{env, env_optional, env_values, env_secrets} of the --env values SPECS (parse_env_spec) for catalog ENTRY,
     whose "env" declares each variable it uses as {name, description, secret, required}: only those, each once, every
     required one. NAME of a required variable is required (env), of another one optional (env_optional: passed where
@@ -1463,6 +1463,12 @@ def entry_variables(entry, specs, where="--env"):
         raise ValueError(f"{entry['name']} does not use {', '.join(unknown)}"
                          + (f" (it takes {', '.join(declared)})" if declared else ""))
     missing = [n for n, v in declared.items() if v.get("required") and n not in given]
+    if missing and declare_required:
+        # (mcp add, user 2026-12-09: a preset's server out of the box) declared by its own name: read from your
+        # environment, else from the secret of that name, when the server starts - a start without it says so then
+        for name in missing:
+            given[name] = ("pass", None)
+        missing = []
     if missing:
         raise ValueError(f"{entry['name']} needs --env {missing[0]} (the variable is read from your environment, else "
                          f"from the secret {missing[0]} of sandbox-ai secrets, when the server starts; --env "
@@ -3511,6 +3517,14 @@ def make_workspace_folders(name, a, mounts):
             make_own_folder(name, target, out=lambda line: None, workspace=workspace)
 
 
+def creatable(path):
+    """Whether the folder PATH (not there) could be made: its first existing parent a folder you can write."""
+    parent = Path(path).parent
+    while not parent.exists() and parent != parent.parent:
+        parent = parent.parent
+    return parent.is_dir() and os.access(parent, os.W_OK | os.X_OK)
+
+
 def mount_host(value, host, mode, create=False, out=None, option="--mount"):
     """The folder HOST (of --mount VALUE) on this machine, resolved: a folder that is there; for MODE rw one that is
     not there yet is created with CREATE (0700, its parents as needed; OUT says so), else only checked to be creatable.
@@ -3527,10 +3541,26 @@ def mount_host(value, host, mode, create=False, out=None, option="--mount"):
     # (one of sandbox-ai's own folders in your HOME - ~/sandbox-ai/PRESET/NAME, a preset's default folder - is made
     # like a writable one, whatever its mode: the launcher's managed_source)
     if mode != "rw" and launcher().managed_source(host) is None:
-        raise ValueError(f"{option} {value}: the folder {path} is not there on {this_machine()}; a read-only folder "
-                         f"must be there (a writable one, :rw, is created)." + (sandbox_path_hint(value, path)
-                                                                                or container_side_hint(value, host)
-                                                                                + f" {help_text}"))
+        hint = sandbox_path_hint(value, path)
+        container = container_side_hint(value, host)
+        text = (f"{option} {value}: the folder {path} is not there on {this_machine()}; a read-only folder "
+                f"must be there (a writable one, :rw, is created)." + (hint or container + f" {help_text}"))
+        if hint or container or not creatable(path):
+            raise ValueError(text)
+        # (user 2026-12-09, a preset's folder: what the start lacks is offered and made - the folder, empty - as the
+        # sandbox's own --mount is (mount_fix); never a path of the sandbox's own, never where it cannot be made, a
+        # name that reads like a file only shown. The path as written, not resolved: `folder create` refuses a
+        # dangling link, and must not be handed where it leads.)
+        given = os.path.abspath(os.path.expanduser(host))
+        name = PurePosixPath(given)
+        manual = ("its name reads like a file's: which of the two it is, is yours to say"
+                  if name.suffix or name.name.startswith(".") else "")
+        fixes = launcher().FIXES
+        title = "make it: a folder (mkdir) or a file (touch)" if manual else "make it, empty (a folder of yours, 0700)"
+        command = [["mkdir", "-p", given]] if manual else [["sandbox-ai", "folder", "create", "--", given]]
+        raise fixes.Missing(text, [fixes.fix("folder", given,
+                                             f"the folder {shown_text(given)} of {option} {shown_text(value)} is not "
+                                             "there", title, command, duration="seconds", manual=manual)])
     parent = path.parent
     while not parent.exists() and parent != parent.parent:
         parent = parent.parent
@@ -3625,8 +3655,16 @@ def definition_from_entry(entry, mounts=(), env=(), network=None, memory=None, p
     limits = {**recommended_limits(entry),
               **checked_limits({key: value for key, value in (("memory", memory), ("cpus", cpus), ("pids", pids),
                                                               ("tmp", tmp)) if value}, "--memory/--cpus/--pids/--tmp")}
-    # --env NAME (required as the entry says, else optional), NAME=VALUE (never for a secret), NAME@SECRET.
-    variables = entry_variables(entry, env)
+    # --env NAME (required as the entry says, else optional), NAME=VALUE (never for a secret), NAME@SECRET; a required
+    # one not given is declared by its own name (said here: where its value comes from when the server starts)
+    variables = entry_variables(entry, env, declare_required=True)
+    named = {parse_env_spec(spec, "--env", check=False)[0] for spec in env or ()}
+    for item in entry.get("env", []) if isinstance(entry.get("env"), list) else []:
+        name = item.get("name") if isinstance(item, dict) else None
+        if isinstance(name, str) and item.get("required") and name not in named and out is not None:
+            out(f"{entry.get('name')}: {name} is read from your environment, else from the secret {name} of "
+                f"sandbox-ai secrets, when the server starts (sandbox-ai secrets set {name}; --env {name}@SECRET "
+                "names another secret)")
     definition = {"image": f"{image}@{digest}", "network": network,
                   "mounts": entry_mounts(entry, mounts, create, out, local=local), **variables,
                   "description": str(entry.get("title") or entry.get("name")),
@@ -3801,7 +3839,7 @@ def add(name, local=None, mounts=(), env=(), network=None, memory=None, pids=Non
                                           "--network, --allow-private, --allow-tcp, --allow-host and --allow-given"))
     definition = {**definition_from_entry(entry, mounts, env, network, memory, pids, vpn, cpus=cpus, tmp=tmp,
                                           allow_private=allow_private, allow_tcp=allow_tcp, local=local,
-                                          allow_hosts=allow_hosts),
+                                          allow_hosts=allow_hosts, out=out),
                   **signed,
                   **({"catalog": entry["_catalog"]} if isinstance(entry.get("_catalog"), str) else {}),
                   **({"built": dict(built["record"])} if built is not None else {})}
@@ -5316,6 +5354,8 @@ def start_problems(a, names, servers=None, present=None, fixes=None):
                 check_start_mounts(a, {name: servers[name]})
         except ValueError as exc:
             problems.append(str(exc))
+            if fixes is not None:  # (a read-only folder that is not there: made, empty, as the sandbox's --mount's is)
+                fixes.extend(getattr(exc, "fixes", None) or [])
             continue
         if "image" in definition or "rootfs" in definition:
             if l.on_machine(a):
@@ -5551,7 +5591,12 @@ def started_for(a):
         start = getattr(a, "start_key", None) or getattr(a, "start_id", None)
         run = getattr(a, "run_id", None)
         found = {"start": start if isinstance(start, str) else None, "run": run if isinstance(run, str) else None}
-    return found if any(found.values()) else None
+    if not any(found.values()):
+        return None
+    if not isinstance(given, dict):  # (the launcher starting it for its own start: it prepares that start until its
+        with contextlib.suppress(Exception):  # run is registered - unused_reason keeps the server while it lives)
+            found["launcher"] = {"pid": os.getpid(), "pid_start": net_module().process_start(os.getpid())}
+    return found
 
 
 def ensure_running_locked(name, a, vpn=None, instance=None, wait=True):
@@ -5641,6 +5686,7 @@ def ensure_running_locked(name, a, vpn=None, instance=None, wait=True):
             usable = False
         if usable:
             LOG.info("mcp", f"{label}: runs already (PID {state.get('pid')}); this start uses it")
+            note_use_of(a, instance)  # (its run is registered only after its servers are up; a live attach's long ago)
             return "running"
         LOG.info("mcp", f"{label}: runs, but its socket or its VPN is gone; it is stopped and started again")
         stop_locked(instance)  # alive but its socket (or its VPN) is gone: replace it rather than start a second one
@@ -6110,6 +6156,7 @@ def stop_locked(name, timeout=30, quiet=False):
                 print(f"agent-sandbox: {exc}", file=sys.stderr)
     (launcher().mcp_socket_dir(name) / "server.sock").unlink(missing_ok=True)
     (state_dir(name) / egress_module().RELEASED_FILE).unlink(missing_ok=True)  # (released until it stops)
+    (state_dir(name) / IN_USE_FILE).unlink(missing_ok=True)  # (the note of who reused it goes with it)
     print(f"sandbox-ai mcp: MCP server {name} stopped", file=sys.stderr)
     return 0
 
@@ -6293,6 +6340,229 @@ def stop_lent(run, timeout=30):
             print(f"agent-sandbox: MCP server {name} could not be stopped ({exc}); it reaches nothing without the "
                   f"tunnel of {run} (sandbox-ai mcp stop {name})", file=sys.stderr)
     return stopped
+
+
+# --- servers nothing uses any more (a run's end, sandbox-ai gc, sandbox-ai list) ----------------------------------
+#
+# A server started FOR a start (its mcp.json's "started_for": --mcp, a helper, a team's board, mcp attach, a link or a
+# lent tunnel) serves the starts that reach it; when the last of them ends, nothing needs it and it is ended
+# (stop_unused: at a run's end, by sandbox-ai gc and its daily pass). Who uses it is read from the registry of the
+# runs that live (net.running, with those whose launcher is gone but whose pod runs: they reach it all the same),
+# never from a counter that can drift. What a person started on its own (sandbox-ai mcp start NAME: no
+# "started_for") is theirs and stays until `mcp stop`, as does one started for a kept start that is not running
+# (mcp start NAME --for START, mcp attach: it waits for that start's next start).
+
+UNUSED_GRACE = 600  # seconds: a server started or reused this recently may belong to a start that is still preparing
+CLOCK_BACK = 86400  # seconds: a time this far ahead is a clock that was wrong, not a start that began a moment ago
+IN_USE_FILE = "in-use.json"  # {"uses": [{"run", "time"}], "run", "time" (the last)}: the runs that reused it lately
+
+
+def recently(then, now=None):
+    """Whether the wall-clock time THEN (seconds since the epoch) is within UNUSED_GRACE seconds before NOW - or ahead of
+    it, up to CLOCK_BACK: a clock set back is taken as "a moment ago", never as long ago (nothing is ended on it)."""
+    delta = (time.time() if now is None else now) - then
+    return -CLOCK_BACK <= delta < UNUSED_GRACE
+
+
+def read_uses(instance):
+    """[(run, time)] of the notes in INSTANCE's in-use.json (note_use); [] when there is none or it is damaged."""
+    try:
+        data = json.loads((state_dir(instance) / IN_USE_FILE).read_text())
+        entries = data["uses"] if isinstance(data.get("uses"), list) else [data]  # (the one note of 0.2.73 itself)
+        return [(item["run"], float(item["time"])) for item in entries
+                if isinstance(item, dict) and isinstance(item.get("run"), str)]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, AttributeError):
+        return []
+
+
+def note_use(instance, run):
+    """Note that the start RUN reuses the running INSTANCE now (a start registers its run only after its servers are
+    up: until then nothing says it needs them, so another run's end or gc leaves a server used this recently alone).
+    Every run that reused it lately stays noted (one that ends must not wipe the note of another that prepares).
+    Called under the server's lock. Never an error of the start."""
+    if not isinstance(run, str) or not run:
+        return
+    with contextlib.suppress(OSError, ValueError):
+        now = time.time()
+        uses = [(other, when) for other, when in read_uses(instance) if other != run and recently(when, now)]
+        uses.append((run, now))
+        write_private(state_dir(instance) / IN_USE_FILE,
+                      {"uses": [{"run": other, "time": when} for other, when in uses], "run": run, "time": now})
+
+
+def note_use_of(a, instance):
+    """note_use for the start A: its run (a.run_id), else the run it was started for (a.started_for: mcp attach --live
+    to a run that registered long ago names its server in run.json only once the relay is open)."""
+    note_use(instance, getattr(a, "run_id", None) or (started_for(a) or {}).get("run"))
+
+
+def used_recently(instance, ending=None, now=None):
+    """Whether a run other than ENDING reused INSTANCE within UNUSED_GRACE seconds (note_use)."""
+    return any(run != ending and recently(when, now) for run, when in read_uses(instance))
+
+
+def claim_server(instance):
+    """`mcp start NAME` on a server that runs already, started for a start: it is the person's now (no "started_for":
+    started on its own), and stays when that start ends. Nothing is made for a server that has no state."""
+    if not load_state(instance).get("started_for"):
+        return
+    with server_lock(instance):
+        state = load_state(instance)
+        if state.get("started_for"):
+            state["started_for"] = None
+            save_state(instance, state)
+
+
+def started_epoch(state):
+    """The time INSTANCE's state says it was started, in seconds since the epoch, or None."""
+    try:
+        import calendar  # (here: list and mcp list load no calendar module)
+        return calendar.timegm(time.strptime(str(state.get("started")), "%Y-%m-%dT%H:%M:%SZ"))
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def live_registry():
+    """{run: record} of the runs that live: registered as running, or orphaned (their launcher is gone, their pod
+    runs on: their agents reach their servers all the same), or not to be judged now (their launcher is gone and Podman
+    does not say whether their pod runs; their run.json is being written): those use everything (instance_users)."""
+    orphans, unjudged = {}, {}
+    runs = dict(net_module().running(orphans, unjudged))
+    for found in (orphans, unjudged):  # (unjudged: Podman did not answer, or run.json is being written: it may use all)
+        for run, record in found.items():
+            runs.setdefault(run, record)
+    return runs
+
+
+def instance_users(instance, runs, ending=None):
+    """The ids of the live runs RUNS ({run: record}, live_registry) that reach INSTANCE of its server, not the run
+    ENDING (it is going: its record may still be there)."""
+    name = server_of(instance)
+    found = []
+    for run, record in runs.items():  # (a run that cannot say what it reaches reaches everything: never nothing)
+        if not isinstance(record, dict) or record.get("kind") == "mcp" or str(run).startswith("mcp-") or \
+                ending is not None and ending in (run, record.get("run")):
+            continue
+        if record.get("unknown") or record.get("unreadable") or not isinstance(record.get("mcp_servers"), list):
+            found.append(run)  # (not judged now, being written, or of a sandbox-ai that did not record its servers)
+    for run, record in serving_runs(name, runs).items():
+        if ending is not None and ending in (run, record.get("run")):
+            continue
+        chosen = record.get("mcp_instances") if isinstance(record.get("mcp_instances"), dict) else {}
+        if chosen.get(name, name) == instance and run not in found:
+            found.append(run)
+    return found
+
+
+def start_exists(start):
+    """Whether the kept start START (its id: its session directory) is still there; True when that cannot be told."""
+    try:
+        sessions = starts_module().module("sessions")
+        return (sessions.session_dir(start) / "session.json").is_file()
+    except Exception:  # noqa: BLE001 - not told: the server is left alone
+        return True
+
+
+def launcher_lives(given):
+    """Whether the launcher GIVEN ({"pid", "pid_start"} of started_for: the one that started the server for its start)
+    still runs - that very process (its start time: a reused PID is not it). Anything else: False."""
+    if not isinstance(given, dict) or not isinstance(given.get("pid"), int) or isinstance(given.get("pid"), bool):
+        return False
+    start = given.get("pid_start")
+    if not isinstance(start, int) or isinstance(start, bool):
+        return False  # (no start time: a reused PID could pass for it - the grace alone holds then)
+    try:
+        return bool(net_module().alive(given["pid"], start))
+    except Exception:  # noqa: BLE001 - not told: the grace alone holds
+        return False
+
+
+def unused_reason(instance, runs, ending=None, now=None):
+    """Why the running INSTANCE serves nobody any more, in words - or None: a live run reaches it (RUNS: live_registry,
+    without the run ENDING), it was started on its own (a person's: mcp stop ends it), it was started for a start that
+    waits for its next start, or it was started or reused so recently that its start may be preparing still."""
+    state = load_state(instance)
+    if instance_users(instance, runs, ending):
+        return None
+    owner = state.get("started_for") if isinstance(state.get("started_for"), dict) else {}
+    runs_named = [value for value in (state.get("linked_run"), state.get("lent_by"), owner.get("run"))
+                  if isinstance(value, str) and value]
+    start = owner.get("start") if isinstance(owner.get("start"), str) and owner.get("start") else None
+    if not runs_named and start is None:
+        return None  # (no owner: started on its own, or before 0.1.78)
+    if any(run in runs and run != ending for run in runs_named):
+        return None  # (the run it was started for lives: it may still be getting ready to reach it)
+    if owner.get("run") != ending and launcher_lives(owner.get("launcher")):
+        return None  # (the launcher that started it still prepares its start: its run is not registered yet)
+    if used_recently(instance, ending, now):
+        return None
+    began = started_epoch(state)
+    if owner.get("run") != ending and began is not None and recently(began, now):
+        return None
+    if runs_named:
+        return f"the run {shown_text(runs_named[0])} it was started for has ended and no start uses it"
+    if not start_exists(start):
+        return "the start it was started for was deleted and no start uses it"
+    return None  # (kept for a start that does not run: its next start reaches it)
+
+
+def running_instances():
+    """The names of the instances of every server with a state here whose supervisor runs."""
+    root = state_dir("x").parent
+    try:
+        names = sorted(path.name for path in root.iterdir() if path.is_dir() and not path.is_symlink())
+    except OSError:
+        return []
+    return [name for name in names if re.fullmatch(INSTANCE_PATTERN, name) and status(name) == "running"]
+
+
+def unused_instances(ending=None, reached=(), runs=None):
+    """[{"instance", "why"}] of the running instances nobody uses any more: with ENDING (a run that ends), those it
+    reached (REACHED: their names) or was the owner of (started for it, linked to its service, borrowing its tunnel);
+    without, every one."""
+    running = running_instances()
+    if not running:
+        return []  # (most hosts: nothing to look at, and no registry of runs to read)
+    runs = live_registry() if runs is None else runs
+    found = []
+    for instance in running:
+        if ending is not None:
+            state = load_state(instance)
+            owner = state.get("started_for") if isinstance(state.get("started_for"), dict) else {}
+            if instance not in reached and ending not in (state.get("linked_run"), state.get("lent_by"),
+                                                           owner.get("run")):
+                continue
+        why = unused_reason(instance, runs, ending)
+        if why:
+            found.append({"instance": instance, "why": why})
+    return found
+
+
+def stop_unused(ending=None, reached=(), dry_run=False, timeout=30, runs=None, out=None):
+    """End the servers nobody uses any more (unused_instances): at the end of the run ENDING those it reached or
+    started, else (sandbox-ai gc) all. DRY_RUN: only list them. Each is checked again under its lock, so a start that
+    reaches it meanwhile keeps it; one that cannot be stopped is said and left, the others are stopped all the same.
+    Returns [{"instance", "why", "stopped"}]. OUT: where what is said goes (default standard error)."""
+    say = out or (lambda line: print(line, file=sys.stderr))
+    done = []
+    for item in unused_instances(ending, reached, runs):
+        instance = item["instance"]
+        if dry_run:
+            done.append({**item, "stopped": False})
+            continue
+        try:
+            with server_lock(instance):
+                if unused_reason(instance, live_registry() if runs is None else runs, ending) is None:
+                    continue  # (a start reached it meanwhile)
+                LOG.info("mcp", f"{instance}: {item['why']}: it is stopped")
+                stop_locked(instance, timeout, quiet=True)
+            done.append({**item, "stopped": True})
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            LOG.warning("mcp", f"{instance}: nothing uses it any more; it could not be stopped", exc)
+            say(f"agent-sandbox: MCP server {instance} serves nobody any more but could not be stopped ({exc}); "
+                f"sandbox-ai mcp stop {instance}")
+            done.append({**item, "stopped": False})
+    return done
 
 
 # --- an MCP server for a named start (mcp start NAME --for START, mcp attach NAME START) ---------------------
@@ -7309,14 +7579,24 @@ class LauncherVersion(argparse._VersionAction):
 
 def server_list(served=None):
     """`mcp list --json`: [{"name", "status" (running: one of its instances runs), "command", "serves", "limits" (its
-    defaults, for every start; None for a helper), "instances": [{"instance", "status", "limits", "started_for"}] (the
-    running ones: NAME, and NAME.HASH of starts with limits of their own), "kind" (image, rootfs, command, helper),
+    defaults, for every start; None for a helper), "instances": [{"instance", "status", "limits", "started_for",
+    "leftover" (why no start uses it any more, else None)}] (the running ones: NAME, and NAME.HASH of starts with limits
+    of their own), "kind" (image, rootfs, command, helper),
     "own" (in your mcp.json: `mcp set` changes it), "definition", "builtin_defaults" (what an empty limit of `mcp set`
     gives), "last_problem" ({time, what, why, fix}: what ended or failed its processes last; None), "below_recommended"
     ({key: value} of the limits below what its catalog entry recommends: `mcp set NAME --recommended`), "newer"
     (newer_pin: the newer image its catalog pins, `mcp update NAME`; None), "catalog", "catalog_source", "signed"}]."""
     served = {} if served is None else served
     found = []
+    registry = []  # (the runs that live, read once and only when a server runs)
+
+    def leftover(instance):
+        try:
+            if not registry:
+                registry.append(live_registry())
+            return unused_reason(instance, registry[0])
+        except Exception:  # noqa: BLE001 - a listing is never refused for it
+            return None
     try:
         own = set(read_config()[1])
     except (OSError, ValueError):
@@ -7331,6 +7611,8 @@ def server_list(served=None):
                 defaults if instance == name else None
             running.append({"instance": instance, "status": "running", "limits": limits,
                             "started_for": state.get("started_for"), "last_problem": last_problem(instance),
+                            # Why nothing uses it any more (started for a start that has ended), else None.
+                            "leftover": leftover(instance),
                             # It runs an older image (or rootfs) than its definition names: mcp restart NAME.
                             "older": any(item["instance"] == instance for item in older),
                             "runs": state.get("image") or state.get("rootfs"),
@@ -8743,6 +9025,10 @@ def cli(argv):
             if e["below_recommended"]:
                 notes.append(f"{e['name']}: below the limits its catalog recommends ({limits_text(e['below_recommended'])})"
                              f": sandbox-ai mcp set {e['name']} --recommended")
+            for i in e["instances"]:
+                if i.get("leftover"):
+                    notes.append(printable(f"{i['instance']}: {i['leftover']}; sandbox-ai mcp stop {i['instance']} "
+                                           "ends it (sandbox-ai gc ends all of them)"))
             if e.get("newer"):
                 notes.append(printable(newer_text(e["name"], e["newer"])))
             if e.get("older"):
@@ -8826,6 +9112,7 @@ def cli(argv):
             if problems:
                 raise ValueError(problems_text(problems, f"the MCP server {a.name}"))
         ensure_running(a.name, given, a.vpn)
+        claim_server(instance_of(given, a.name))  # (it runs already for a start: the person's word makes it theirs)
         return 0
     if a.command in ("attach", "detach"):
         if (a.start is None) != bool(a.helper):

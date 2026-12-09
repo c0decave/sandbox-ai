@@ -1206,3 +1206,21 @@ def test_the_sandbox_ai_installed_beside_the_app_comes_first(tmp_path, monkeypat
     (other / "sandbox-ai").write_text("#!/bin/sh\n")
     assert backend.locate(which=lambda name: str(other / "sandbox-ai"), forbidden=[],
                           package=tmp_path / "projects" / "sandbox_ai_app") == other / "sandbox"
+
+
+def test_clean_up_removes_no_mcp_server_that_it_did_not_show():
+    """gc also ends the MCP servers no start uses any more ("servers"): the dry run now listing one that the shown
+    plan did not have is a change - nothing is removed, as for a kept start."""
+    calls = []
+    server = {"instance": "fetch", "why": "the run claude-1 it was started for has ended and no start uses it",
+              "stopped": False}
+    plan = {"removed": [], "leftovers": [], "histories": [], "servers": [server], "days": None, "dry_run": True}
+    s = backend.SandboxAI(runner=json_runner(calls, {"gc": (0, json.dumps(plan), "")}))
+    s.collect_as_shown("ct1", dict(plan))
+    assert len(calls) == 2 and "--dry-run" not in calls[1]
+    calls.clear()
+    with pytest.raises(backend.GcChanged):
+        s.collect_as_shown("ct1", {**plan, "servers": []})  # one more now than was shown
+    assert len(calls) == 1 and "--dry-run" in calls[0], "nothing removed"
+    assert backend.gc_plan(plan) == backend.gc_plan({**plan, "servers": [{"instance": "fetch"}]})
+    assert backend.gc_plan(plan) != backend.gc_plan({**plan, "servers": [{"instance": "other"}]})

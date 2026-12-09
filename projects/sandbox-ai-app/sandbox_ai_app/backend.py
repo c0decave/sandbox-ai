@@ -56,6 +56,7 @@ LOGIN_AGENTS_ANYWHERE = ("claude", "codex", "opencode", "hermes", "qwen", "pi")
 MIN_VERSION = "0.1.21"  # the first release with approvals, secrets, images and log telemetry
 PLUGINS_WAIT = 1800  # seconds `sandbox-ai plugins claude` may take (each marketplace and plugin is fetched)
 TRANSFER_SECONDS = 1200  # sandbox-ai session copy|move: its dry run there (up to 180 s) and the start (up to 900 s)
+NEW_FROM_SECONDS = 1600  # a new sandbox started from a session (session new-from --start)
 STATE_SECONDS = 7200  # ... with its state: the archive sent over SSH and imported there (session_state.transfer)
 BUNDLE_SECONDS = 3600  # sandbox-ai board export|import: with --images, image archives saved, sent and loaded
 # What the app uses of sandbox-ai: a development checkout may have it before its version number says so.
@@ -750,6 +751,18 @@ class SandboxAI:
         return self.call(*session_transfer_args("move", name, host, new_name, maps, check, replace, **state),
                          timeout=TRANSFER_SECONDS + (STATE_SECONDS if state.get("state") else 0))
 
+    def session_progress_supported(self):
+        """Whether this sandbox-ai says how far a copy or move is (`--progress json`: transfer_progress.py, 0.2.73)."""
+        return (self.directory / "transfer_progress.py").is_file()
+
+    def progress_event(self, line):
+        """The event ({"event", "phase", ...}) one line of `--progress json` is, else None (any other line)."""
+        try:
+            return self.module("transfer_progress").parse(line)
+        except Exception as _exc:  # noqa: BLE001 - not there: every line is output
+            applog.swallowed("backend", "progress_event: transfer_progress.py cannot be loaded", _exc)
+            return None
+
     def session_state_supported(self):
         """Whether this sandbox-ai carries a session's state: session copy|move with it, duplicate, import (0.1.193)."""
         return (self.directory / "session_state.py").is_file()
@@ -783,6 +796,44 @@ class SandboxAI:
         {"options", "asked", "approvals", "warnings", ...} - nothing kept; else the session made. ValueError."""
         return self.session_state_json(*session_import_args(path, new_name, maps, check, replace, grant, no_workspace,
                                                             yes))
+
+    def session_new_supported(self, host="local"):
+        """Whether the sandbox-ai of HOST has `session new-from` and `session preset` (0.2.73 on)."""
+        if host != "local":
+            status = (self.host_statuses(cached=True) or {}).get(host) or {}
+            parts = tuple(int(x) for x in re.findall(r"\d+", str(status.get("version") or ""))[:3])
+            return not parts or parts >= (0, 2, 73)
+        return (self.directory / "session_new.py").is_file()
+
+    def session_new_from(self, name, host="local", new_name=None, workspaces=(), without_workspaces=False,
+                         start=False):
+        """`sandbox-ai session new-from NAME --json [--name NEW] [--without-workspaces | --workspace DIR ...] [--start]`
+        on HOST: a new sandbox with the settings of the session NAME - {"from", "agent", "name", "options",
+        "agent_args", "command", "line", "workspaces", "with_workspaces", "dropped", "problems", "started"}; START
+        starts it there. An answer with problems (a lent VPN, the project's own MCP servers) is returned with them (the
+        command's exit status 1); ValueError for what it could not say (its words)."""
+        if not isinstance(name, str) or not name or name.startswith("-"):
+            raise ValueError("invalid session")
+        if new_name is not None and not SESSION_NAME.fullmatch(str(new_name)):
+            raise ValueError("a session's name is 1-40 letters, digits, '_', '.' or '-', beginning with a letter or "
+                             "digit")
+        folders = [str(folder) for folder in workspaces]
+        if any(not os.path.isabs(folder) and "://" not in folder or "\n" in folder for folder in folders):
+            raise ValueError("a workspace is the absolute path of a folder")
+        if folders and without_workspaces:
+            raise ValueError("a workspace folder replaces the session's: not both")
+        args = ["session", "new-from", name, "--json", *(["--name", new_name] if new_name else []),
+                *(["--without-workspaces"] if without_workspaces else []),
+                *[word for folder in folders for word in ("--workspace", folder)], *(["--start"] if start else [])]
+        status, out, err = self.host_run(host, *args, timeout=NEW_FROM_SECONDS if start else 150)
+        try:
+            data = json.loads(out)
+        except (ValueError, RecursionError):
+            data = None
+        if isinstance(data, dict) and isinstance(data.get("problems"), list):
+            return data
+        lines = [line for line in (err or out or "").strip().splitlines() if line.strip()]
+        raise ValueError(printable_text("\n".join(lines[-12:]) if lines else f"exit status {status}")[:3000])
 
     def board_bundle_supported(self):
         """Whether this sandbox-ai has `sandbox-ai board export|import` (a board or session as one file); looked up
@@ -3546,6 +3597,16 @@ class SandboxAI:
             raise ValueError("not what sandbox-ai gc --check says (sandbox-ai 0.1.99 or later knows it)")
         return data
 
+    def storage_report(self, host="local"):
+        """`sandbox-ai gc --report --json` on HOST: where the space of the kept starts is, per project and per start,
+        by what it is ({"projects": [{"project", "starts", "bytes", "classes", "regenerable"}], "starts": [...],
+        "totals", "recommend", "titles", "scan"}). ValueError: not answered (sandbox-ai 0.2.73 or later knows it)."""
+        data = self.host_json(host, "gc", "--report", "--json", timeout=330)
+        if not isinstance(data, dict) or not isinstance(data.get("projects"), list) \
+                or not isinstance(data.get("starts"), list):
+            raise ValueError("not what sandbox-ai gc --report says (sandbox-ai 0.2.73 or later knows it)")
+        return data
+
     def storage_apply(self, host, argv):
         """One item of the storage check's plan: its command ARGV (storage_argv: only the gc forms the plan names)
         run on HOST, with --json. What gc says ({} when it says no JSON). ValueError: it failed (its words)."""
@@ -4152,6 +4213,12 @@ class SandboxAI:
                 why = self.module("storage").check_value(key, value)
                 if why:
                     raise ValueError(why)
+        elif key == "prune_caches":
+            # Settings > Storage: drop the download caches of a kept start when it ends (starts.prune_at_end)
+            if "prune_caches" not in getattr(self.launcher, "DEFAULTS_KEYS", ()):
+                raise ValueError("this sandbox-ai has no default prune_caches yet; update it")
+            if value is not None and value is not False:
+                raise ValueError("prune_caches is false, or unset (the caches are dropped: the default)")
         elif key == "agent_intro":
             # Settings > New projects: Tell the agent what its sandbox has (intro.py; the default: true)
             if "agent_intro" not in getattr(self.launcher, "DEFAULTS_KEYS", ()):
@@ -7753,14 +7820,15 @@ def defaults_lowered(old, new, canary_default=None):
 
 # The commands of the storage check's plan the app runs (sandbox-ai gc --check: starts.start_plan, global_plan):
 # gc's own forms only - what another host's answer names is checked here before it is run there.
-STORAGE_FLAGS = {"--only", "--caches", "--build-output", "--toolchains", "--images", "--yes"}
-STORAGE_DAYS = {"--compact-transcripts", "--transcripts", "--logs-older-than"}
+STORAGE_FLAGS = {"--only", "--caches", "--models", "--build-output", "--toolchains", "--images", "--yes"}
+STORAGE_DAYS = {"--compact-transcripts", "--transcripts", "--logs-older-than", "--keep-per-project"}
 
 
 def storage_argv(argv):
     """ARGV (a plan item's "argv") when it is one of the gc commands the storage check names - gc alone, gc --only
-    with --caches, --build-output, --toolchains, --images, --compact-transcripts DAYS, --transcripts DAYS,
-    --logs-older-than DAYS, --home NAME, --yes; gc --pack --home NAME --yes; gc --unpack NAME -, else ValueError."""
+    with --caches, --models, --build-output, --toolchains, --images, --compact-transcripts DAYS, --transcripts DAYS,
+    --logs-older-than DAYS, --keep-per-project N, --home NAME, --yes; gc --pack --home NAME --yes; gc --unpack NAME -,
+    else ValueError."""
     if not isinstance(argv, (list, tuple)) or not argv or argv[0] != "gc" or len(argv) > 12 or \
             not all(isinstance(part, str) for part in argv):
         raise ValueError("not a command of the storage check")
@@ -7795,14 +7863,16 @@ class GcChanged(ValueError):
 
 def gc_plan(result):
     """What a `sandbox-ai gc --json` result removes, comparable: (kept starts, leftovers, histories, the HOMEs whose
-    caches are emptied), each sorted. The logs it compresses are not compared: they keep what they hold."""
+    caches are emptied, the MCP servers nothing uses any more that it ends), each sorted. The logs it compresses are
+    not compared: they keep what they hold."""
     result = result if isinstance(result, dict) else {}
 
-    def names(key):
+    def names(key, field="name"):
         value = result.get(key)
-        return tuple(sorted(str(e.get("name") if isinstance(e, dict) else e) for e in value)) \
+        return tuple(sorted(str(e.get(field) if isinstance(e, dict) else e) for e in value)) \
             if isinstance(value, list) else ()
-    return names("removed"), names("leftovers"), names("histories"), tuple(sorted(set(names("caches"))))
+    return (names("removed"), names("leftovers"), names("histories"), tuple(sorted(set(names("caches")))),
+            names("servers", "instance"))
 
 
 def remote_key(host, ident):
@@ -10415,11 +10485,12 @@ def board_import_args(path, host="local", as_name=None, maps=(), values=(), rena
 
 
 def session_transfer_args(command, name, host, new_name=None, maps=(), check=False, replace=False, state=None,
-                          **extra):
+                          progress=False, **extra):
     """The words after `sandbox-ai` of `session copy|move NAME HOST [--as NEW] [--map=LOCAL=REMOTE]... [--check]
     [--replace]`, checked: COMMAND copy or move, NAME and NEW session names, HOST one of sandbox-ai hosts (never this
     machine), MAPS [(local, remote)] absolute paths (a local one without '='); a pair that does not move anything is
-    left out. REPLACE: a session of that name there is deleted first. ValueError says what is wrong."""
+    left out. REPLACE: a session of that name there is deleted first. PROGRESS: `--progress json` (the phases and
+    counts as lines of standard error: session_progress_supported). ValueError says what is wrong."""
     if command not in ("copy", "move"):
         raise ValueError(f"not copy or move: {printable(command)}")
     if not isinstance(name, str) or not SESSION_NAME.fullmatch(name):
@@ -10443,10 +10514,11 @@ def session_transfer_args(command, name, host, new_name=None, maps=(), check=Fal
             args.append(f"--map={local}={remote}")
     if moved > TRANSFER_MAPS:
         raise ValueError("too many folders at once")
-    return args + (["--check"] if check else []) + (["--replace"] if replace else []) + state_words(state, **extra)
+    return (args + (["--check"] if check else []) + (["--replace"] if replace else []) + state_words(state, **extra)
+            + (["--progress", "json"] if progress else []))
 
 
-def state_words(state=None, with_workspace=False, include_secrets=False, grant=False):
+def state_words(state=None, with_workspace=False, include_secrets=False, grant=False, include_caches=False):
     """The words of what a copy, move or duplicate takes along (sandbox-ai 0.1.193 on): STATE False only its
     configuration (--config-only), True its state - with WITH_WORKSPACE its workspace's files, INCLUDE_SECRETS its
     logins and keys, GRANT its network approvals granted again there (both asked first by the dialog: --yes). STATE
@@ -10456,6 +10528,7 @@ def state_words(state=None, with_workspace=False, include_secrets=False, grant=F
     if state is False:
         return ["--config-only"]
     return ((["--with-workspace"] if with_workspace else []) + (["--include-secrets"] if include_secrets else [])
+            + (["--include-caches"] if include_caches else [])
             + (["--grant-approvals"] if grant else []) + (["--yes"] if include_secrets or grant else []))
 
 

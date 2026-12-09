@@ -847,8 +847,21 @@ class ImagesPage(QWidget):
         menu.addAction(tr("Build in a terminal window"), lambda: self.build(embedded=False))
         menu.addAction(tr("Build only the extension layer"), lambda: self.build(extension_only=True))
         menu.addAction(tr("Build with options…"), self.build_with_options)
-        menu.addAction(tr("Build all"), self.build_all)
         self.more_builds.setMenu(menu)
+        # Several at once (user 2026-12-09): Build builds every image selected, one after the other; these two are the
+        # ways to the ones not built yet and to every image.
+        self.build_missing_button = button(tr("Build missing"), tr(
+            "Build every image that is not built yet, one after the other (sandbox-ai build NAME NAME ...)"),
+            self.build_missing)
+        self.build_all_button = button(tr("Build all"), tr(
+            "Build every image sandbox-ai builds - the agents, the team image, the others and your variants - one "
+            "after the other, each a build of its own (sandbox-ai build all)"), self.ask_build_all)
+        self.build_queue, self.build_running, self.build_total, self.build_results = [], None, 0, []
+        self.build_stopped = []  # the images a stop left unbuilt
+        self.stop_builds_button = button(tr("Stop builds"), tr(
+            "The build that runs now goes on; the images still waiting are not built"), self.stop_builds)
+        self.stop_builds_button.hide()
+        self.build_embedded = None
         self.new_button = button(tr("New variant…"), tr("Make a variant of an agent's image with "
                                                         "its own extension (sandbox-ai images new)"), self.new_variant)
         self.delete_button = button(tr("Delete variant…"), tr("Remove the selected variant and its image: "
@@ -864,10 +877,11 @@ class ImagesPage(QWidget):
         more.addAction(tr("Delete the variant, keep its image…"), lambda: self.delete_variant(keep_image=True))
         more.addAction(tr("Drop the extension of the agent's image…"), self.drop_extension)
         self.more_button.setMenu(more)
-        widgets.list_menu(self.images, lambda: [self.build_button, self.more_builds, None, self.new_button,
+        widgets.list_menu(self.images, lambda: [self.build_button, self.build_missing_button, self.build_all_button,
+                                                self.more_builds, None, self.new_button,
                                                 self.delete_button, self.more_button, None, self.refresh_button])
-        images_layout.addWidget(widgets.flow(self.refresh_button, self.build_button, self.more_builds,
-                                             self.new_button, self.delete_button, self.more_button))  # (wraps)
+        images_layout.addWidget(widgets.flow(self.refresh_button, self.build_button, self.build_missing_button,
+                                             self.build_all_button, self.stop_builds_button, self.more_builds, self.new_button, self.delete_button, self.more_button))  # (wraps)
         widgets.set_enabled(self.delete_button, False, tr(
             "Select a variant first: an agent's own image is not deleted here."))  # (until a variant is selected)
         self.status = plain_label(selectable=True, log="images")
@@ -1124,7 +1138,8 @@ class ImagesPage(QWidget):
         entry = self.entry()
         chosen = self.chosen_entries()
         several = len(chosen) > 1
-        widgets.set_enabled(self.build_button, entry is not None and not several,
+        widgets.set_enabled(self.build_button, entry is not None, tr("Select an image first."))
+        widgets.set_enabled(self.more_builds, entry is not None and not several,
                             tr("Acts on one row: {count} are selected.", count=len(chosen)) if several else None)
         variant = any(e["variant"] for e in chosen) if several else bool(entry and entry["variant"])
         widgets.set_enabled(self.delete_button, variant, None if variant else tr(
@@ -1168,6 +1183,10 @@ class ImagesPage(QWidget):
             self.load_extension(entry["target"])
 
     def build(self, embedded=None, extension_only=False):
+        chosen = self.chosen_entries()
+        if len(chosen) > 1 and not extension_only:
+            self.build_selected(chosen, embedded)
+            return
         target = self.agent()
         if not target:
             warn(self, tr("Images"), tr("Select an image first."))
@@ -1179,26 +1198,148 @@ class ImagesPage(QWidget):
 
     rebuild = build
 
+    def build_job(self, target, options, host):
+        """(argv, title) of `sandbox-ai build [OPTIONS] TARGET` on HOST; ValueError when it cannot be made."""
+        # A variant is built as one (--variant): `build tor` would build the Tor VPN's image, not the variant tor.
+        variant = any(e["target"] == target and e["variant"] for e in getattr(self, "entries", []) or [])
+        argv = self.sai.command("build", *(["--extension-only"] if options.get("extension_only") else []),
+                                *(["--variant"] if variant else []), target) if host == LOCAL and not any(
+            options.get(k) for k in ("pin", "uv", "node")) else \
+            self.sai.image_build_argv(host, target, variant=variant, **options)
+        title = "sandbox-ai build " + ("--extension-only " if options.get("extension_only") else "") + target
+        title += "" if host == LOCAL else f" ({host})"
+        return argv, title
+
     def start_build(self, target, options, embedded=None, host=None):
         """`sandbox-ai build [OPTIONS] TARGET` in a terminal on HOST (default: the one chosen; ssh -tt for another
         host)."""
         host = self.host() if host is None else host
-        # A variant is built as one (--variant): `build tor` would build the Tor VPN's image, not the variant tor.
-        variant = any(e["target"] == target and e["variant"] for e in getattr(self, "entries", []) or [])
         try:
-            argv = self.sai.command("build", *(["--extension-only"] if options.get("extension_only") else []),
-                                    *(["--variant"] if variant else []), target) if host == LOCAL and not any(
-                options.get(k) for k in ("pin", "uv", "node")) else \
-                self.sai.image_build_argv(host, target, variant=variant, **options)
+            argv, title = self.build_job(target, options, host)
         except ValueError as exc:
             warn(self, tr("Images"), printable_text(exc))
             return
-        title = "sandbox-ai build " + ("--extension-only " if options.get("extension_only") else "") + target
-        title += "" if host == LOCAL else f" ({host})"
         if embedded is None:
             self.terminal(argv, title)
         else:
             self.terminal(argv, title, embedded=embedded)
+
+    # -- several images: one after the other --
+
+    def build_plan(self, entries, host):
+        """The builds of ENTRIES in order: [(names, title, argv)]. The agents and other plain images in one command
+        (`sandbox-ai build A B C`: each a build of its own, its progress per image and a summary at its end), each
+        variant after them as a build of its own (the command takes no variant among several)."""
+        plain = [e["target"] for e in entries if not e["variant"]]
+        jobs = []
+        if len(plain) > 1:
+            argv = self.sai.command("build", *plain) if host == LOCAL else self.sai.host_terminal(host, "build", *plain)
+            jobs.append((plain, "sandbox-ai build " + " ".join(plain) + ("" if host == LOCAL else f" ({host})"), argv))
+        elif plain:
+            argv, title = self.build_job(plain[0], {}, host)
+            jobs.append((plain, title, argv))
+        for entry in entries:
+            if entry["variant"]:
+                argv, title = self.build_job(entry["target"], {}, host)
+                jobs.append(([entry["target"]], title, argv))
+        return jobs
+
+    def build_selected(self, entries, embedded=None):
+        """Build every one of ENTRIES (asked first: it takes a while), one after the other."""
+        if self.dirty() and self.target in [e["target"] for e in entries]:
+            warn(self, tr("Images"), tr("Save the extension first: a build uses what is saved."))
+            return
+        if not confirm(self, tr("Build images"), widgets.several(tr(
+                "Build these {count} images, one after the other? This can take a long time; each build is its own, "
+                "so one that fails stops none of the others.", count=len(entries)), [e["target"] for e in entries]),
+                tr("Build")):
+            return
+        self.run_builds(entries, embedded)
+
+    def build_missing(self):
+        """Build the images that are not built yet."""
+        missing = [e for e in getattr(self, "entries", []) or [] if not e["present"]]
+        if not missing:
+            inform(self, tr("Images"), tr("Every image is built already. Select images and click Build to build "
+                                          "them again."))
+            return
+        if not confirm(self, tr("Build missing images"), widgets.several(tr(
+                "Build the {count} images that are not built yet, one after the other? This can take a long time.",
+                count=len(missing)), [e["target"] for e in missing]), tr("Build")):
+            return
+        self.run_builds(missing)
+
+    def ask_build_all(self):
+        """The button Build all: asked first (every image: hours on a slow line), then sandbox-ai build all."""
+        if not confirm(self, tr("Build all images"), tr(
+                "Build every image sandbox-ai builds - the agents, the team image, the browser, VPN and Tor images "
+                "and your variants - one after the other? This can take a long time; each build is its own, so one "
+                "that fails stops none of the others, and a summary follows at the end."), tr("Build all")):
+            return
+        self.build_all()
+
+    def run_builds(self, entries, embedded=None):
+        """The builds of ENTRIES in terminals, one after the other (the next starts when the one before ended, as
+        built or failed); the status line says which one runs, a summary names what was built and what failed."""
+        if self.build_queue or self.build_running:
+            warn(self, tr("Images"), tr("Builds are running: wait until they end."))
+            return
+        try:
+            jobs = self.build_plan(entries, self.host())
+        except ValueError as exc:
+            warn(self, tr("Images"), printable_text(exc))
+            return
+        self.build_queue, self.build_total, self.build_results, self.build_stopped = list(jobs), len(jobs), [], []
+        self.build_embedded = embedded
+        self.next_build()
+
+    def next_build(self):
+        if not self.build_queue:
+            self.builds_ended()
+            return
+        names, title, argv = self.build_queue.pop(0)
+        number = self.build_total - len(self.build_queue)
+        self.build_running = names
+        self.stop_builds_button.setVisible(bool(self.build_queue))
+        widgets.set_notice(self.status, tr("Building {number} of {total}: {title}", number=number,
+                                           total=self.build_total, title=title))
+        extra = {} if self.build_embedded is None else {"embedded": self.build_embedded}
+        if self.terminal(argv, title, ended=lambda status, names=names: self.build_finished(names, status),
+                         **extra) is False:
+            self.build_stopped += [name for waiting, _title, _argv in self.build_queue for name in waiting] + names
+            self.build_queue, self.build_running = [], None
+            warn(self, tr("Images"), tr("The build could not be started: {title}", title=title))
+            self.builds_ended()
+
+    def build_finished(self, names, status):
+        self.build_results.append((names, status))
+        self.build_running = None
+        if status < 0 and self.build_queue:  # its terminal was closed (the command ended by a signal): the human
+            self.stop_builds()  # ended it - the images after it are not built, no tab opens that was not asked for
+        self.next_build()
+
+    def stop_builds(self):
+        """The build that runs goes on; the images still waiting are left (named in the summary)."""
+        self.build_stopped += [name for names, _title, _argv in self.build_queue for name in names]
+        self.build_queue = []
+        self.stop_builds_button.hide()
+
+    def builds_ended(self):
+        """All the builds of the queue ended: what was built and what failed, and the list read again."""
+        built = [name for names, status in self.build_results if status == 0 for name in names]
+        failed = [name for names, status in self.build_results if status != 0 for name in names]
+        text = tr("Built: {names}", names=", ".join(built)) if built and not failed else \
+            tr("Built: {built}. Failed: {failed} (see its terminal)", built=", ".join(built) or "-",
+               failed=", ".join(failed)) if failed else ""
+        stopped, self.build_stopped = self.build_stopped, []
+        if stopped:
+            text = (text + "\n" if text else "") + tr("Stopped, not built: {names}", names=", ".join(stopped))
+        self.build_results = []
+        self.stop_builds_button.hide()
+        if text:
+            widgets.set_notice(self.status, text, "error" if failed or stopped else None)
+            (warn if failed or stopped else inform)(self, tr("Images"), text, modal=False)
+        self.refresh()
 
     def build_with_options(self):
         target = self.agent()

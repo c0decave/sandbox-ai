@@ -323,14 +323,10 @@ def test_e2e_a_real_start_says_it_and_goes_on(tmp_path):
         assert "gemma-4-26b-a4b-qat would see 19 MCP tools, more than a small model copes with (about 10; 26B, " \
                "from its name)" in " ".join(done.stderr.split()), done.stderr
         assert host.stop_path.exists(), "the start went on as far as its pod: " + done.stderr[-2000:]
-        # Its MCP servers serve on (they outlive a start, README "Local MCP servers"; the failed start is kept and a
-        # resume uses them) - this host's HOME is the test's own: the test stops them, and nothing of it runs on
-        # (2026-11-20: four processes of every run were left for hours).
+        # Its MCP servers end with it (0.2.73: what a start started never outlives it - its last user ended): nothing
+        # of it runs on (2026-11-20: four processes of every run were left for hours).
         listed = json.loads(host.run("mcp", "list", "--json").stdout)
-        assert {s["name"] for s in listed if s["status"] == "running"} == {"memory", "tasks"}, listed
-        for name in ("memory", "tasks"):
-            stopped = host.run("mcp", "stop", name)
-            assert stopped.returncode == 0, stopped.stderr
+        assert {s["name"] for s in listed if s["status"] == "running"} == set(), listed
         assert host.leftovers() == {}
     finally:
         server.shutdown()

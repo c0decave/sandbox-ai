@@ -62,7 +62,10 @@ could be freed above that is said), storage_growth_gb (2: a start that grew more
 its automatic rules, each off unless set, applied by the check and gc: storage_caches_days (empty the download caches
 of the stopped kept starts unused for that many days), storage_compact_days (compact the transcripts older than that,
 also of a running start), storage_pack_days (pack the stopped kept starts unused for that long), storage_logs_days
-(remove the log folders not written for that long). The update mode's keys (update_mode, update_window,
+(remove the log folders not written for that long). prune_caches (true, the default: the download caches a start made
+in its kept HOME - pip, uv, npm, Cargo, Go, Playwright's browsers ... - are dropped when it ends, and by plain gc and
+its daily pass in the HOMEs of the stopped starts; the tools fetch them again; false: only `gc --caches` empties them).
+The update mode's keys (update_mode, update_window,
 update_source) are shown here and set by `sandbox-ai update mode`, which makes or removes its timer too.
 mcp_update_mode and toolchain_update_mode (off, notify - the default -, ask, auto): what happens when an MCP server's
 catalog pins a newer image or the catalog has a newer version of an installed toolchain line (`sandbox-ai outdated`;

@@ -54,6 +54,7 @@ machine: sandbox-ai update).
 Standard library only.
 """
 import argparse
+import collections
 import concurrent.futures
 import contextlib
 import errno
@@ -64,6 +65,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import signal
 import stat
 import subprocess
 import sys
@@ -726,6 +728,142 @@ def run_with_file(name, args, source, timeout=3600, path=None, runner=subprocess
                     for value in (done.stdout, done.stderr))
     ran(name, f"sandbox-ai {LOG.command_line(args)} < {Path(source).name}", begun, status, err)
     return status, out, err
+
+
+class CountedStream:
+    """The standard input of a command that WRITER writes: every byte that goes in counts as a sign of life."""
+
+    def __init__(self, stream, alive):
+        self.stream, self.alive = stream, alive
+
+    def write(self, data):
+        written = self.stream.write(data)
+        self.alive()
+        return written
+
+    def flush(self):
+        self.stream.flush()
+        self.alive()
+
+    def writable(self):
+        return True
+
+
+def end_group(process, grace=3):
+    """End the command PROCESS leads (a group of its own: ssh and what it started), politely, then for good."""
+    for number in (signal.SIGTERM, signal.SIGKILL):
+        with contextlib.suppress(OSError):
+            os.killpg(process.pid, number)
+        try:
+            process.wait(grace)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        process.wait(grace)
+
+
+STREAM_OUTPUT_LIMIT = 4 << 20  # bytes of a host's standard output, and of its standard error, a streamed command keeps
+
+
+def run_with_stream(name, args, writer, timeout=3600, idle=600, on_event=None, path=None, popen=subprocess.Popen):
+    """(exit status, stdout, stderr) of `sandbox-ai ARGS` on host NAME while WRITER(stream) writes its standard input
+    - a session's state, packed as it is sent: no archive is kept here, and none needs the room. A connection of its
+    own (no shared one: a long transfer never holds up the commands of the app). Bounded: 124 when it did not end within
+    TIMEOUT seconds, or when no byte went in and nothing was said for IDLE seconds (a link that hangs, a host that
+    stopped reading); 255 when SSH failed, 127 without ssh. What the host says of its progress (a line of `--progress
+    json`: {"event": ...}) goes to ON_EVENT(event) and is not part of the error output. A WRITER that raises (a
+    cancel: Interrupted, an export that is refused) ends the connection and everything it started, and raises
+    on."""
+    begun = time.monotonic()
+    command = argv(name, args, path=path)
+    seen = [time.monotonic()]
+    reasons = []
+    out, err = [], collections.deque()
+
+    def alive():
+        seen[0] = time.monotonic()
+    try:
+        process = popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        start_new_session=True)
+    except OSError as exc:
+        status, text = 127, f"{command[0]}: {exc.strerror or exc}"
+        ran(name, f"sandbox-ai {LOG.command_line(args)} < (a stream)", begun, status, text)
+        return status, "", text
+
+    kept = [0, 0]  # bytes of the host's standard output and error kept: the rest is read and dropped
+
+    def read_out():
+        for chunk in iter(lambda: process.stdout.read(65536), b""):
+            if kept[0] < STREAM_OUTPUT_LIMIT:
+                out.append(chunk[:STREAM_OUTPUT_LIMIT - kept[0]])
+                kept[0] += len(chunk)
+            alive()
+
+    def read_err():
+        for line in iter(lambda: process.stderr.readline(65536), b""):  # (a line without end is cut: bounded)
+            alive()
+            text = line.decode("utf-8", "replace")
+            event = None
+            if text.startswith('{"event"'):
+                with contextlib.suppress(ValueError, RecursionError):
+                    event = json.loads(text)
+            if isinstance(event, dict) and on_event is not None:
+                with contextlib.suppress(Exception):  # noqa: BLE001 - a listener never ends the transfer
+                    on_event(event)
+            elif event is None:
+                err.append(text)  # (what it said last is kept: its error comes at the end)
+                kept[1] += len(line)
+                while kept[1] > STREAM_OUTPUT_LIMIT and len(err) > 1:
+                    kept[1] -= len(err.popleft().encode("utf-8", "replace"))
+
+    done = threading.Event()
+
+    def watch():
+        while not done.wait(0.2):
+            now = time.monotonic()
+            if now - begun > timeout:
+                reasons.append(f"sandbox-ai on {name}: no answer within {timeout} s")
+            elif now - seen[0] > idle:
+                reasons.append(f"sandbox-ai on {name}: the host took no byte and said nothing for {idle} s "
+                               "(the connection may hang): ended")
+            else:
+                continue
+            end_group(process)
+            return
+    readers = [threading.Thread(target=target, daemon=True) for target in (read_out, read_err, watch)]
+    for thread in readers:
+        thread.start()
+    try:
+        try:
+            writer(CountedStream(process.stdin, alive))
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # (the host ended before it had it all: what it says of that follows)
+        finally:
+            with contextlib.suppress(OSError, ValueError):
+                process.stdin.close()
+        try:
+            process.wait(max(0.1, timeout - (time.monotonic() - begun)) if not reasons else 5)
+        except subprocess.TimeoutExpired:
+            if not reasons:
+                reasons.append(f"sandbox-ai on {name}: no answer within {timeout} s")
+            end_group(process)
+    except BaseException:
+        end_group(process)  # (a cancel, a refused export: the connection goes with everything it started)
+        raise
+    finally:
+        done.set()
+        for thread in readers[:2]:
+            thread.join(10)
+    stdout, stderr = b"".join(out).decode("utf-8", "replace"), "".join(err)
+    if reasons:
+        status, stderr = 124, (stderr + "\n" if stderr else "") + reasons[0]
+    else:
+        status = process.returncode
+    ran(name, f"sandbox-ai {LOG.command_line(args)} < (a stream)", begun, status, stderr)
+    return status, stdout, stderr
+
+
 
 
 def run_json(name, args, timeout=120, path=None, runner=subprocess.run):

@@ -92,12 +92,16 @@ def test_only_the_plans_commands_are_run():
     for good in (["gc"], ["gc", "--only", "--caches", "--home", "big", "--yes"],
                  ["gc", "--only", "--compact-transcripts", "30", "--home", "big", "--yes"],
                  ["gc", "--only", "--images"], ["gc", "--only", "--logs-older-than", "180"],
-                 ["gc", "--pack", "--home", "big", "--yes"], ["gc", "--unpack", "big"]):
+                 ["gc", "--pack", "--home", "big", "--yes"], ["gc", "--unpack", "big"],
+                 ["gc", "--only", "--keep-per-project", "3", "--yes"],
+                 ["gc", "--only", "--caches", "--models", "--home", "big", "--yes"]):
         assert backend.storage_argv(good) == good
     for bad in (["rm", "-rf", "/"], ["gc", "--older-than", "0"], ["gc", "--only", "--home", "-x"],
                 ["gc", "--only", "--compact-transcripts", "0"], ["gc", "--pack", "--home", "big"],
                 ["gc", "--unpack", "--yes"], ["gc", "--only", "--caches", "--", "x"], "gc", [], ["gc", 1],
-                ["gc", "--only", "--transcripts", "1e3"], ["gc", "--only", "--home", "a\nb"]):
+                ["gc", "--only", "--transcripts", "1e3"], ["gc", "--only", "--home", "a\nb"],
+                ["gc", "--only", "--keep-per-project", "0"], ["gc", "--only", "--keep-per-project", "-1"],
+                ["gc", "--only", "--keep-per-project"], ["gc", "--keep-per-project", "3", "--min-age", "0"]):
         with pytest.raises(ValueError):
             backend.storage_argv(bad)
 
@@ -176,6 +180,50 @@ def test_optimize_then_apply_only_what_was_ticked(qapp, env):
 
 
 @needs_sai
+def test_the_report_below_the_plan_and_the_old_starts_beyond_the_newest_three(qapp, env):
+    """Where the space is, per project (gc --report), and a plan item for a project's starts beyond its newest three:
+    never ticked by itself, asked first like the others, and it takes the old ones with their HOME only."""
+    homes = {name: kept_start(env, name, days) for name, days in (("s1", 2), ("s2", 20), ("s3", 30), ("s4", 40),
+                                                                   ("s5", 50))}
+    dialog = storage_view.StorageDialog(None, backend.SandboxAI(), "local")
+    try:
+        assert dialog.report_tree is not None and not dialog.report_tree.isHidden(), dialog.report_note.text()
+        assert dialog.report_tree.topLevelItemCount() == 1
+        project = dialog.report_tree.topLevelItem(0)
+        assert project.text(0) == "/srv/app" and project.childCount() == 5
+        assert project.text(2) != "0 B" and project.text(4) != "0 B"  # precious (transcripts) and regenerable
+        assert "never removed" in dialog.report_note.text()
+        kinds = [item["kind"] for item in dialog.items]
+        assert "keep_newest" in kinds
+        item = dialog.items[kinds.index("keep_newest")]
+        assert item["checked"] is False and item["argv"] == ["gc", "--only", "--keep-per-project", "3", "--yes"]
+        assert "2 kept start(s)" in item["what"]
+        dialog.tick_all(False)
+        dialog.tree.topLevelItem(kinds.index("keep_newest")).setCheckState(0, QtCore.Qt.CheckState.Checked)
+        dialog.apply()
+        assert [action for action, _ in ASKED] == ["storage-apply"] and "--keep-per-project 3" in ASKED[0][1]
+        assert [name for name, home in homes.items() if home.parent.exists()] == ["s1", "s2", "s3"], \
+            dialog.status.text()
+        assert "keep_newest" not in [entry["kind"] for entry in dialog.items]
+    finally:
+        dialog.close()
+
+
+def test_the_report_of_another_host_is_read_as_data(qapp, env):
+    result = {"projects": [{"project": "/srv/a\x1b[31m", "bytes": 5 << 20, "classes": {"precious": 1 << 20},
+                            "regenerable": "x"}, "junk", {"project": None, "bytes": True}],
+              "starts": [{"name": "one\x1b]0;x\x07", "state": "stopped", "project": "/srv/a\x1b[31m",
+                          "bytes": 5 << 20, "classes": {"precious": 1 << 20, "work": -5}, "regenerable": 1 << 40},
+                         {"name": 5}, "junk"]}
+    rows = storage_view.report_projects(result)
+    assert [row["bytes"] for row in rows] == [5 << 20, 0]
+    first = rows[0]
+    assert "\x1b" not in first["project"] and first["precious"] == 1 << 20 and first["regenerable"] == 0
+    assert len(first["starts"]) == 1 and "\x1b" not in first["starts"][0]["name"] and first["starts"][0]["work"] == 0
+    assert storage_view.report_projects(None) == [] and storage_view.report_projects({"projects": 5}) == []
+
+
+@needs_sai
 def test_the_storage_of_one_start_and_its_transcripts_compacted(qapp, env):
     home = kept_start(env)
     old = (home / ".claude/projects/p/old.jsonl").read_text()
@@ -186,7 +234,7 @@ def test_the_storage_of_one_start_and_its_transcripts_compacted(qapp, env):
         assert "Its HOME:" in summary and "by kind:" in summary and "download caches" in summary
         assert "The logs of its project" in summary and "checkpoints of its project" in summary
         kinds = [item["kind"] for item in dialog.items]
-        assert {"caches", "build", "toolchains", "transcripts", "pack", "compact", "logs"} == set(kinds)
+        assert {"caches", "models", "build", "toolchains", "transcripts", "pack", "compact", "logs"} == set(kinds)
         dialog.tick_all(False)
         dialog.tree.topLevelItem(kinds.index("compact")).setCheckState(0, QtCore.Qt.CheckState.Checked)
         dialog.apply()

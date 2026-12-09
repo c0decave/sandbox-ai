@@ -72,7 +72,9 @@ def test_every_preset_builds_and_says_what_is_left_to_fill_in(preset, tmp_path):
     sai = backend.SandboxAI()
     board = PR.build(sai, preset, tmp_path)
     markers = [m for m, _ in B.placeholders(board)]
-    assert sorted(markers) == sorted(p.marker for p in preset.placeholders), "declared and on the board alike"
+    # out of the box (0.2.73): a default is filled in, an optional one left empty is left out: only the rest is left
+    assert sorted(markers) == sorted(p.marker for p in preset.placeholders if not p.default and not p.optional), \
+        "declared and on the board alike"
     errors = [p for p in B.problems(sai, board) if p.level == "error"]
     assert [e.text for e in errors if not e.text.startswith("Fill in \u201c")] == []
     assert len(errors) == len(markers) and all(e.node is not None for e in errors)
@@ -129,9 +131,12 @@ def test_every_preset_passes_the_launchers_checks_once_filled_in(registered, pre
 def test_placeholders_fill_and_optional_parts(tmp_path):
     sai = backend.SandboxAI()
     browser = PR.find("browser")
-    assert any(n.props.get("name") == "<mcp:browser>" for n in PR.build(sai, browser, tmp_path).of_kind("mcp"))
-    left_out = PR.build(sai, browser, tmp_path, values={})
-    assert left_out.of_kind("mcp") == [] and B.problems(sai, left_out) == []
+    # (0.2.73, out of the box: an optional one nobody filled in is left out, with or without values)
+    for values in (None, {}):
+        left_out = PR.build(sai, browser, tmp_path, values=values)
+        assert left_out.of_kind("mcp") == [] and B.problems(sai, left_out) == []
+    filled = PR.build(sai, browser, tmp_path, values={"<mcp:browser>": "playwright"})
+    assert [n.props.get("name") for n in filled.of_kind("mcp")] == ["playwright"]
     session = PR.build(sai, PR.find("kept-session"), tmp_path, values={})
     assert "--log-dir" not in B.to_argv(sai, session) and "--log-debug" in B.to_argv(sai, session)
     vpns = PR.build(sai, PR.find("vpn-mcp"), tmp_path, values={"<vpn:search>": "mv"})

@@ -837,6 +837,12 @@ class SettingsDialog(QDialog):
             field.valueChanged.connect(lambda number, k=key: self.save_storage(k, int(number) or None))
             self.fields[key] = field
             form.addRow(label, field)
+        prune = WrapCheckBox(tr("Drop the download caches when a start ends"))
+        prune.setChecked(defaults.get("prune_caches") is not False)
+        prune.setEnabled(not problem and "prune_caches" in getattr(sai.launcher, "DEFAULTS_KEYS", ()))
+        prune.toggled.connect(lambda on: self.save_storage("prune_caches", None if on else False))
+        self.fields["prune_caches"] = prune
+        form.addRow("", prune)
         form.addRow(explanation(tr("Automatic rules, each off (0) unless set: applied by the storage check and by "
                                    "sandbox-ai gc, never to a start that runs (compacting transcripts excepted: safe "
                                    "while it runs); each action is logged and said in the next notice. In {path}.",

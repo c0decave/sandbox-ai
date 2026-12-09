@@ -60,6 +60,7 @@ REMOVE_DAYS = 90                      # a start's Storage view offers removing t
 PACK_DAYS = 30                        # ... packing a stopped kept start unused for this long
 LOG_FILE_DAYS = 14                    # ... removing its project's log files not written for this long
 LOG_FOLDER_DAYS = 180                 # the check names the log folders not written for this long
+KEEP_NEWEST = 3                       # ... removing a project's kept starts beyond its newest this many (unused 14 days)
 PACK_RATIO = 0.5                      # what packing a HOME is said to save, at least (tar.zst/xz of mixed files)
 CHECK_CHOICES = ("off", "weekly", "daily")
 DEFAULTS = {"storage_check": "weekly", "storage_threshold_gb": 5, "storage_growth_gb": 2}

@@ -26,6 +26,8 @@ DEFAULTS_KEYS = {"version", "subnet", "subnet6", "mode", "canaries", "keep_days"
                  # the storage check and its automatic rules (storage.py: Settings > Storage in the app)
                  "storage_check", "storage_threshold_gb", "storage_growth_gb", "storage_caches_days",
                  "storage_compact_days", "storage_pack_days", "storage_logs_days", "package_min_age_days",
+                 # false: the download caches of a kept HOME are not dropped by themselves (state_classes.py)
+                 "prune_caches",
                  # one decision per kind of question (--decide): {"young-packages": "allow", "pushes": "deny"}
                  "decide",
                  # what a start lacks (fixes.py): one question for everything (all, the default) or one per fix (each)

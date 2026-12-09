@@ -72,7 +72,7 @@ def export(st, tmp_path, name="work", **kwargs):
 
 
 def members(path):
-    with tarfile.open(path) as tar:
+    with (tarfile.open(fileobj=path) if hasattr(path, "read") else tarfile.open(path)) as tar:
         return {member.name: (tar.extractfile(member).read() if member.isfile() else None) for member in tar}
 
 
@@ -433,6 +433,15 @@ class Host:
         self.archives.append(members(source))
         return self.imported
 
+    def run_stream(self, host, args, writer, timeout=7200, idle=600, on_event=None):
+        """The state streamed: what `session import -` there gets as its standard input (the light archive of a check
+        first, then the state)."""
+        self.calls.append(list(args))
+        buffer = io.BytesIO()
+        writer(buffer)
+        self.archives.append(members(io.BytesIO(buffer.getvalue())))
+        return self.imported
+
     def run(self, host, args, timeout=120):
         self.calls.append(list(args))
         if args == ["session", "import", "--help"]:
@@ -445,13 +454,14 @@ def test_move_sends_the_state_starts_it_there_then_stops_it_here(tmp_path, st, m
     stopped, lines = [], []
     monkeypatch.setattr(m, "stop", lambda key: stopped.append(key))
     host = Host()
-    assert st.transfer(m, "work", "ct1", maps=["/a=/b"], move=True, run=host.run, run_file=host.run_file,
+    assert st.transfer(m, "work", "ct1", maps=["/a=/b"], move=True, run=host.run, run_stream=host.run_stream,
                        out=lines.append) == 0
-    probe, imported, resumed = host.calls
+    probe, check, imported, resumed = host.calls
     assert probe == ["session", "import", "--help"], "the host asked first, before the snapshot"
+    assert "--check" in check and "--check" not in imported, "checked there with a small archive, then the state"
     assert imported[:6] == ["session", "import", "-", "--as", "work", "--json"] and "--map=/a=/b" in imported
     assert "--grant-approvals" not in imported and resumed == ["session", "resume", "work"]
-    assert "work/manifest.json" in host.archives[0]
+    assert "work/manifest.json" in host.archives[1] and not any("/home/" in n for n in host.archives[0])
     assert stopped == [] and "its conversation continued" in lines[-2], "a stopped session is not stopped again"
     assert not [p for p in m.root().iterdir() if p.name.startswith(".transfer-")]
 
@@ -465,15 +475,15 @@ def test_a_move_that_fails_there_thaws_it_here(tmp_path, st, monkeypatch):
     monkeypatch.setattr(m, "stop", lambda key: calls.append("stop"))
     lines = []
     host = Host(resumed=(1, "", "agent-sandbox: no podman there\n"))
-    assert st.transfer(m, "work", "ct1", move=True, run=host.run, run_file=host.run_file, out=lines.append) == 1
+    assert st.transfer(m, "work", "ct1", move=True, run=host.run, run_stream=host.run_stream, out=lines.append) == 1
     assert calls == ["pause", "thaw"] and "its start there failed" in " ".join(lines)
     calls.clear()
     host = Host()
-    assert st.transfer(m, "work", "ct1", move=True, run=host.run, run_file=host.run_file, out=lines.append) == 0
+    assert st.transfer(m, "work", "ct1", move=True, run=host.run, run_stream=host.run_stream, out=lines.append) == 0
     assert calls == ["pause", "stop"], "paused until it runs there, then stopped here"
     calls.clear()
     states.append("running")
-    assert st.transfer(m, "work", "ct1", run=host.run, run_file=host.run_file, out=lines.append) == 0
+    assert st.transfer(m, "work", "ct1", run=host.run, run_stream=host.run_stream, out=lines.append) == 0
     assert calls == ["pause", "thaw"], "a copy thaws it right after the snapshot"
 
 
@@ -485,13 +495,14 @@ def test_what_the_host_says_is_said(tmp_path, st):
                         ((2, "", "sandbox-ai session: error: argument command: invalid choice: 'import'\n"),
                          "is older and cannot take a session's state")):
         host, lines = Host(probe=probe), []
-        assert st.transfer(m, "work", "ct1", run=host.run, run_file=host.run_file, out=lines.append) == 1
+        assert st.transfer(m, "work", "ct1", run=host.run, run_stream=host.run_stream, out=lines.append) == 1
         assert said in " ".join(lines) and host.archives == [], lines
     host, lines = Host(imported=(1, "", "sandbox-ai session: there is a session work here already\n")), []
-    assert st.transfer(m, "work", "ct1", run=host.run, run_file=host.run_file, out=lines.append) == 1
+    assert st.transfer(m, "work", "ct1", run=host.run, run_stream=host.run_stream, out=lines.append) == 1
     assert "cannot be imported on ct1" in " ".join(lines) and len(host.calls) == 2, lines
+    assert len(host.archives) == 1, "refused by the check there: the state itself was never sent"
     host, lines = Host(), []
-    assert st.transfer(m, "work", "ct1", check=True, run=host.run, run_file=host.run_file, out=lines.append) == 0
+    assert st.transfer(m, "work", "ct1", check=True, run=host.run, run_stream=host.run_stream, out=lines.append) == 0
     assert "--check" in host.calls[1] and len(host.calls) == 2 and "nothing kept there" in lines[-1]
 
 
@@ -501,12 +512,12 @@ def test_secrets_and_approvals_go_along_only_when_confirmed(tmp_path, st):
     put(tmp_path / "config" / "sandbox-ai" / "approved.json", "", json.dumps({str(workspace): {"hosts": ["pypi.org"]}}))
     host = Host()
     with pytest.raises(ValueError, match="confirm it with --yes"):
-        st.transfer(m, "work", "ct1", include_secrets=True, run=host.run, run_file=host.run_file, out=print)
+        st.transfer(m, "work", "ct1", include_secrets=True, run=host.run, run_stream=host.run_stream, out=print)
     assert host.calls == []
     assert st.transfer(m, "work", "ct1", include_secrets=True, grant=True, yes=True, run=host.run,
-                       run_file=host.run_file, out=print) == 0
-    assert "--grant-approvals" in host.calls[1]
-    assert "work/home/.claude/.credentials.json" in host.archives[0]
+                       run_stream=host.run_stream, out=print) == 0
+    assert "--grant-approvals" in host.calls[2] and "--grant-approvals" not in host.calls[1]
+    assert "work/home/.claude/.credentials.json" in host.archives[1]
 
 
 def test_where_the_archive_would_write_on_this_machine_is_asked_before_anything_is_written(tmp_path, st):
@@ -625,7 +636,7 @@ def test_a_move_says_what_goes_along_and_that_the_next_resume_there_asks(tmp_pat
     monkeypatch.setattr(m, "stop", lambda key: None)
     lines = []
     host = Host()
-    assert st.transfer(m, "work", "ct1", move=True, run=host.run, run_file=host.run_file, out=lines.append) == 0
-    manifest = json.loads(host.archives[0]["work/manifest.json"])
+    assert st.transfer(m, "work", "ct1", move=True, run=host.run, run_stream=host.run_stream, out=lines.append) == 0
+    manifest = json.loads(host.archives[1]["work/manifest.json"])
     assert [i["id"] for i in manifest["parts"]["released"]] == ["host:cdn.example.net", "dns:192.0.2.53"]
     assert any("released for the run" in line and "resume work" in line and "--again" in line for line in lines), lines

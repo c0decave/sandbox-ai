@@ -15,7 +15,7 @@ import os
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPalette, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QIcon, QPainter, QPainterPath, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import QApplication
 
 from .i18n import N_
@@ -1085,9 +1085,12 @@ GLYPHS = {
     "files": [("poly", [(3, 6), (9, 6), (11, 8), (21, 8), (21, 19), (3, 19)], True)],
     # The file manager's search below a folder: a magnifying glass.
     "search": [("circle", (10, 10, 6)), ("line", (14.5, 14.5, 20.5, 20.5))],
-    "mcp": [("rect", (4, 4, 16, 6)), ("rect", (4, 14, 16, 6)), ("dot", (7, 7)), ("dot", (7, 17))],
-    "llm": [("rect", (3, 4, 18, 12)), ("poly", [(8, 16), (8, 21), (13, 16)], True), ("line", (7, 8, 17, 8)),
-            ("line", (7, 12, 14, 12))],
+    # MCP servers: the letters MCP before a server (user 2026-12-09: "einen Server oder PC und davor MCP")
+    "mcp": [("text", (0, 15.2, 6.6, "MCP", 16.2)), ("rect", (16.8, 3, 6.2, 8)), ("rect", (16.8, 13, 6.2, 8)),
+            ("dot", (19, 7)), ("dot", (19, 17))],
+    # LLM servers: a robot's head (user 2026-12-09: "ein Kopf von einem Roboter") - antenna, eyes, mouth, ears
+    "llm": [("line", (12, 2.5, 12, 5.5)), ("dot", (12, 2.5)), ("rect", (5, 5.5, 14, 13)), ("dot", (9.5, 11)),
+            ("dot", (14.5, 11)), ("line", (9.5, 15, 14.5, 15)), ("line", (3, 10, 3, 14)), ("line", (21, 10, 21, 14))],
     "images": [("poly", [(12, 3), (20, 7.5), (20, 16.5), (12, 21), (4, 16.5), (4, 7.5)], True),
                ("line", (12, 12, 12, 21)), ("line", (4, 7.5, 12, 12)), ("line", (20, 7.5, 12, 12))],
     "team": [("circle", (7, 8, 3)), ("circle", (17, 8, 3)), ("line", (3, 19, 11, 19)), ("line", (13, 19, 21, 19)),
@@ -1144,6 +1147,21 @@ TRUST_GLYPHS = {"none": ("trust-none", "muted"), "trusted": ("trust-trusted", "o
                 "unreadable": ("trust-unreadable", "bad")}
 
 
+def fitted_pixels(font, text, pixels, width=None):
+    """The pixel size (at most PIXELS, in the glyph's 24-unit square) at which TEXT in FONT is no wider than WIDTH:
+    the word of an icon is drawn in the user's own font, wider or narrower than the one it was drawn for."""
+    pixels = max(1, round(pixels))
+    if width is None:
+        return pixels
+    sized = QFont(font)
+    while pixels > 3:
+        sized.setPixelSize(pixels)
+        if QFontMetricsF(sized).horizontalAdvance(text) <= width:
+            break
+        pixels -= 1
+    return pixels
+
+
 def _glyph_pixmap(name, color_, size):
     pixmap = QPixmap(size, size)
     pixmap.fill(Qt.GlobalColor.transparent)
@@ -1171,6 +1189,14 @@ def _glyph_pixmap(name, color_, size):
             painter.setBrush(tint)
             painter.drawEllipse(QPointF(*shape[1]), 1.6, 1.6)
             painter.setBrush(Qt.BrushStyle.NoBrush)
+        elif kind == "text":  # (x, baseline y, pixel size, text): a word of the icon, bold
+            x, y, pixels, text, *room = shape[1]
+            font = painter.font()
+            font.setBold(True)
+            font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, -0.5)
+            font.setPixelSize(fitted_pixels(font, text, pixels, room[0] if room else None))
+            painter.setFont(font)
+            painter.drawText(QPointF(x, y), text)
         elif kind == "poly":
             path = QPainterPath(QPointF(*shape[1][0]))
             for point in shape[1][1:]:

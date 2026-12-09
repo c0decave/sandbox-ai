@@ -186,6 +186,133 @@ def say(text, language=None):
 
 
 TEXTS = {
+    # == New from this sandbox (a session's settings as a new sandbox, a Board project, a preset; 2026-12-09) ==
+    'The settings of {name}, as a new board: Apply writes them into a project file, Start starts them.': {
+        'en': 'The settings of {name}, as a new board: Apply writes them into a project file, Start starts them.',
+        'de': 'Die Einstellungen von {name} als neues Board: Anwenden schreibt sie in eine Projektdatei, Start startet sie.'},
+    'New project on the Board': {
+        'en': 'New project on the Board',
+        'de': 'Neues Projekt auf dem Board'},
+    'With its workspaces': {
+        'en': 'With its workspaces',
+        'de': 'Mit ihren Arbeitsordnern'},
+    "Kept: the session's workspaces are part of the preset (each as a folder to fill in, offered with its path of now when the folders are kept). Not kept: a preset for any project.": {
+        'en': "Kept: the session's workspaces are part of the preset (each as a folder to fill in, offered with its path of now when the folders are kept). Not kept: a preset for any project.",
+        'de': 'Behalten: die Arbeitsordner der Sitzung gehören zur Vorlage (jeder als Ordner zum Ausfüllen, mit seinem jetzigen Pfad angeboten, wenn die Ordner behalten werden). Nicht behalten: eine Vorlage für jedes Projekt.'},
+    'The settings of the session {name} ({agent}).': {
+        'en': 'The settings of the session {name} ({agent}).',
+        'de': 'Die Einstellungen der Sitzung {name} ({agent}).'},
+    'Save a preset from the session {name}': {
+        'en': 'Save a preset from the session {name}',
+        'de': 'Vorlage aus der Sitzung {name} speichern'},
+    'Save as preset': {
+        'en': 'Save as preset',
+        'de': 'Als Vorlage speichern'},
+    'Select one session first.': {
+        'en': 'Select one session first.',
+        'de': 'Wählen Sie zuerst eine Sitzung.'},
+    'Only a session keeps the settings it started with.': {
+        'en': 'Only a session keeps the settings it started with.',
+        'de': 'Nur eine Sitzung behält die Einstellungen, mit denen sie gestartet wurde.'},
+    'New from this sandbox': {
+        'en': 'New from this sandbox',
+        'de': 'Neu aus dieser Sandbox'},
+    'A new board with the settings of {name}: its agent, options, MCP servers, toolchains and limits. Nothing is applied or started until you do it on the Board.': {
+        'en': 'A new board with the settings of {name}: its agent, options, MCP servers, toolchains and limits. Nothing is applied or started until you do it on the Board.',
+        'de': 'Ein neues Board mit den Einstellungen von {name}: Agent, Optionen, MCP-Server, Toolchains und Limits. Nichts wird angewendet oder gestartet, bis Sie es auf dem Board tun.'},
+    'The sandbox-ai on {host} is older and cannot do this: update it (sandbox-ai hosts update).': {
+        'en': 'The sandbox-ai on {host} is older and cannot do this: update it (sandbox-ai hosts update).',
+        'de': 'Das sandbox-ai auf {host} ist älter und kann das nicht: aktualisieren Sie es (sandbox-ai hosts update).'},
+    'This sandbox-ai cannot do this: update it.': {
+        'en': 'This sandbox-ai cannot do this: update it.',
+        'de': 'Dieses sandbox-ai kann das nicht: aktualisieren Sie es.'},
+    'Name of the new session': {
+        'en': 'Name of the new session',
+        'de': 'Name der neuen Sitzung'},
+    'The command line it starts with': {
+        'en': 'The command line it starts with',
+        'de': 'Die Kommandozeile, mit der sie startet'},
+    'Start the new sandbox': {
+        'en': 'Start the new sandbox',
+        'de': 'Die neue Sandbox starten'},
+    'Its settings are being read.': {
+        'en': 'Its settings are being read.',
+        'de': 'Ihre Einstellungen werden gelesen.'},
+    'Reading the settings of {name}…': {
+        'en': 'Reading the settings of {name}…',
+        'de': 'Die Einstellungen von {name} werden gelesen…'},
+    'The new sandbox starts with this command line. Change the name if you like, then Start.': {
+        'en': 'The new sandbox starts with this command line. Change the name if you like, then Start.',
+        'de': 'Die neue Sandbox startet mit dieser Kommandozeile. Ändern Sie den Namen, wenn Sie möchten, dann Start.'},
+    'Choose the folder the new sandbox works in.': {
+        'en': 'Choose the folder the new sandbox works in.',
+        'de': 'Wählen Sie den Ordner, in dem die neue Sandbox arbeitet.'},
+    'Starting {name}… (the first start of an image may take a while)': {
+        'en': 'Starting {name}… (the first start of an image may take a while)',
+        'de': '{name} wird gestartet… (der erste Start eines Images kann dauern)'},
+    'Started: {name}. It is in the list of sessions.': {
+        'en': 'Started: {name}. It is in the list of sessions.',
+        'de': 'Gestartet: {name}. Sie steht in der Liste der Sitzungen.'},
+    'The session {name} runs: sandbox-ai attach {name}': {
+        'en': 'The session {name} runs: sandbox-ai attach {name}',
+        'de': 'Die Sitzung {name} läuft: sandbox-ai attach {name}'},
+    'New sandbox from {name}': {
+        'en': 'New sandbox from {name}',
+        'de': 'Neue Sandbox aus {name}'},
+    'New sandbox from {name}, without its workspaces': {
+        'en': 'New sandbox from {name}, without its workspaces',
+        'de': 'Neue Sandbox aus {name}, ohne ihre Arbeitsordner'},
+    'Workspace folder of the new sandbox': {
+        'en': 'Workspace folder of the new sandbox',
+        'de': 'Arbeitsordner der neuen Sandbox'},
+    'The folder it works in (/work)': {
+        'en': 'The folder it works in (/work)',
+        'de': 'Der Ordner, in dem sie arbeitet (/work)'},
+    'Workspace folder': {
+        'en': 'Workspace folder',
+        'de': 'Arbeitsordner'},
+    'Start the new session with this command line ({command})': {
+        'en': 'Start the new session with this command line ({command})',
+        'de': 'Die neue Sitzung mit dieser Kommandozeile starten ({command})'},
+    'Its settings could not be read: see what sandbox-ai said below.': {
+        'en': 'Its settings could not be read: see what sandbox-ai said below.',
+        'de': 'Ihre Einstellungen konnten nicht gelesen werden: Sehen Sie unten, was sandbox-ai sagte.'},
+    'A new sandbox cannot be made from it as it is:': {
+        'en': 'A new sandbox cannot be made from it as it is:',
+        'de': 'Aus ihr kann so keine neue Sandbox gemacht werden:'},
+    'Left out, as they belong to the run of {name}: {list}': {
+        'en': 'Left out, as they belong to the run of {name}: {list}',
+        'de': 'Weggelassen, weil sie zum Lauf von {name} gehören: {list}'},
+    'Not started: see what sandbox-ai said below.': {
+        'en': 'Not started: see what sandbox-ai said below.',
+        'de': 'Nicht gestartet: Sehen Sie unten, was sandbox-ai sagte.'},
+    'New sandbox with these settings (with its workspaces)…': {
+        'en': 'New sandbox with these settings (with its workspaces)…',
+        'de': 'Neue Sandbox mit diesen Einstellungen (mit ihren Arbeitsordnern)…'},
+    'New sandbox with these settings (without workspaces)…': {
+        'en': 'New sandbox with these settings (without workspaces)…',
+        'de': 'Neue Sandbox mit diesen Einstellungen (ohne Arbeitsordner)…'},
+    'New project on the Board from this sandbox…': {
+        'en': 'New project on the Board from this sandbox…',
+        'de': 'Neues Projekt auf dem Board aus dieser Sandbox…'},
+    'Without workspaces': {
+        'en': 'Without workspaces',
+        'de': 'Ohne Arbeitsordner'},
+    'Saved as your preset {name}: New from preset… on the Board lists it under My presets.': {
+        'en': 'Saved as your preset {name}: New from preset… on the Board lists it under My presets.',
+        'de': 'Als Ihre Vorlage {name} gespeichert: Neu aus Vorlage… auf dem Board führt sie unter Meine Vorlagen auf.'},
+    'A new session with the same settings - agent, options, MCP servers, toolchains, kits, limits and what its project file adds - and a HOME and conversation of its own (Duplicate… takes those along). Nothing is made until Start.': {
+        'en': 'A new session with the same settings - agent, options, MCP servers, toolchains, kits, limits and what its project file adds - and a HOME and conversation of its own (Duplicate… takes those along). Nothing is made until Start.',
+        'de': 'Eine neue Sitzung mit denselben Einstellungen - Agent, Optionen, MCP-Server, Toolchains, Kits, Limits und was ihre Projektdatei hinzufügt - und mit eigenem HOME und eigener Unterhaltung (Duplizieren… nimmt beides mit). Nichts wird gemacht, bis Sie auf Start klicken.'},
+    'It works on the same workspaces.': {
+        'en': 'It works on the same workspaces.',
+        'de': 'Sie arbeitet auf denselben Arbeitsordnern.'},
+    'Without its workspaces: choose the folder it works in.': {
+        'en': 'Without its workspaces: choose the folder it works in.',
+        'de': 'Ohne ihre Arbeitsordner: Wählen Sie den Ordner, in dem sie arbeitet.'},
+    'A new project cannot be made from it as it is:': {
+        'en': 'A new project cannot be made from it as it is:',
+        'de': 'Aus ihr kann so kein neues Projekt gemacht werden:'},
     # == license terms of an MCP server (CodeQL: build it on this machine after you accept them; 2026-11-30) ==
     'No image of {name} is published (its license forbids it): Add builds it on this computer from its source after you accept the {terms} ({url}). That takes minutes and several GB of disk; its output is in a terminal tab.': {
         'en': 'No image of {name} is published (its license forbids it): Add builds it on this computer from its source after you accept the {terms} ({url}). That takes minutes and several GB of disk; its output is in a terminal tab.',
@@ -13972,6 +14099,9 @@ TEXTS = {
     'the history of {name}': {
         'en': 'the history of {name}',
         'de': 'der Verlauf von {name}'},
+    'the MCP server {name}: {why}': {
+        'en': 'the MCP server {name}: {why}',
+        'de': 'der MCP-Server {name}: {why}'},
     'left alone: {name}: {reason}': {
         'en': 'left alone: {name}: {reason}',
         'de': 'belassen: {name}: {reason}'},
@@ -14098,6 +14228,12 @@ TEXTS = {
     '{state}, not seen': {
         'en': '{state}, not seen',
         'de': '{state}, nicht gesehen'},
+    '{state}, leftover: no start uses it': {
+        'en': '{state}, leftover: no start uses it',
+        'de': '{state}, übrig geblieben: kein Start nutzt ihn'},
+    'A leftover: {why}. Stop it (sandbox-ai gc ends all of them): it serves nobody.': {
+        'en': 'A leftover: {why}. Stop it (sandbox-ai gc ends all of them): it serves nobody.',
+        'de': 'Übrig geblieben: {why}. Stoppen Sie ihn (sandbox-ai gc beendet alle): er bedient niemanden.'},
     '{state}, asking': {
         'en': '{state}, asking',
         'de': '{state}, fragt'},
@@ -15630,6 +15766,63 @@ TEXTS = {
     'Checking and starting on {host}… (this can take minutes)': {
         'en': 'Checking and starting on {host}… (this can take minutes)',
         'de': 'Prüfung und Start auf {host}… (das kann Minuten dauern)'},
+    'Checking': {
+        'en': 'Checking',
+        'de': 'Prüfung'},
+    'Packing the state': {
+        'en': 'Packing the state',
+        'de': 'Zustand wird gepackt'},
+    'Sending the state': {
+        'en': 'Sending the state',
+        'de': 'Zustand wird gesendet'},
+    'Unpacking on the host': {
+        'en': 'Unpacking on the host',
+        'de': 'Entpacken auf dem Host'},
+    'Checking and keeping it on the host': {
+        'en': 'Checking and keeping it on the host',
+        'de': 'Prüfen und Übernehmen auf dem Host'},
+    'Starting it on the host': {
+        'en': 'Starting it on the host',
+        'de': 'Start auf dem Host'},
+    'Cleaning up': {
+        'en': 'Cleaning up',
+        'de': 'Aufräumen'},
+    'Progress': {
+        'en': 'Progress',
+        'de': 'Fortschritt'},
+    'Starting…': {
+        'en': 'Starting…',
+        'de': 'Start…'},
+    'Step {step} of {steps}: ': {
+        'en': 'Step {step} of {steps}: ',
+        'de': 'Schritt {step} von {steps}: '},
+    '{done} of {total}': {
+        'en': '{done} of {total}',
+        'de': '{done} von {total}'},
+    ', {files} files': {
+        'en': ', {files} files',
+        'de': ', {files} Dateien'},
+    'Cancel the command': {
+        'en': 'Cancel the command',
+        'de': 'Den Befehl abbrechen'},
+    'Ends the command that runs, the connection and what it started on the host; what it made is removed and the session is thawed': {
+        'en': 'Ends the command that runs, the connection and what it started on the host; what it made is removed and the session is thawed',
+        'de': 'Beendet den laufenden Befehl, die Verbindung und was er auf dem Host gestartet hat; was er angelegt hat, wird entfernt und die Sitzung wieder aufgetaut'},
+    'Cancelling… the command is ended with what it started, and cleans up.': {
+        'en': 'Cancelling… the command is ended with what it started, and cleans up.',
+        'de': 'Abbruch… der Befehl wird mit dem, was er gestartet hat, beendet und räumt auf.'},
+    'A command is still running': {
+        'en': 'A command is still running',
+        'de': 'Ein Befehl läuft noch'},
+    'The copy or move is still running. Cancel it and close? It is ended with the connection and what it started on the host; what it made is removed and the session is thawed. Nothing is kept running in the background.': {
+        'en': 'The copy or move is still running. Cancel it and close? It is ended with the connection and what it started on the host; what it made is removed and the session is thawed. Nothing is kept running in the background.',
+        'de': 'Das Kopieren oder Verschieben läuft noch. Abbrechen und schließen? Es wird mit der Verbindung und dem, was es auf dem Host gestartet hat, beendet; was es angelegt hat, wird entfernt und die Sitzung wieder aufgetaut. Nichts läuft im Hintergrund weiter.'},
+    'Cancel it and close': {
+        'en': 'Cancel it and close',
+        'de': 'Abbrechen und schließen'},
+    'Cancelled: what it made was removed and the session is as it was. Nothing runs in the background.': {
+        'en': 'Cancelled: what it made was removed and the session is as it was. Nothing runs in the background.',
+        'de': 'Abgebrochen: Was angelegt wurde, ist entfernt, die Sitzung ist wie vorher. Im Hintergrund läuft nichts.'},
     'It can start on {host}.': {
         'en': 'It can start on {host}.',
         'de': 'Sie kann auf {host} starten.'},
@@ -28111,4 +28304,215 @@ TEXTS = {
     'Credits used up': {
         'en': 'Credits used up',
         'de': 'Guthaben aufgebraucht'},
+    # == the storage report and the clean-up in depth (gc --report, --keep-per-project, --models) ==
+    'Empty the downloaded models too (fetched again by their tools)': {
+        'en': 'Empty the downloaded models too (fetched again by their tools)',
+        'de': 'Auch die heruntergeladenen Modelle leeren (von ihren Werkzeugen wieder geladen)'},
+    "Remove a project's older starts beyond its newest 3 (their conversations go too)": {
+        'en': "Remove a project's older starts beyond its newest 3 (their conversations go too)",
+        'de': 'Ältere Starts eines Projekts nach den neuesten 3 entfernen (ihre Unterhaltungen gehen mit)'},
+    'Project / start': {
+        'en': 'Project / start',
+        'de': 'Projekt / Start'},
+    'Precious': {
+        'en': 'Precious',
+        'de': 'Wertvoll'},
+    "The agent's work": {
+        'en': "The agent's work",
+        'de': 'Die Arbeit des Agenten'},
+    'Made again by the tools': {
+        'en': 'Made again by the tools',
+        'de': 'Von den Werkzeugen neu erzeugbar'},
+    'Where the space is, per project': {
+        'en': 'Where the space is, per project',
+        'de': 'Wo der Platz liegt, je Projekt'},
+    'Measuring where the space is… (sandbox-ai gc --report)': {
+        'en': 'Measuring where the space is… (sandbox-ai gc --report)',
+        'de': 'Es wird gemessen, wo der Platz liegt… (sandbox-ai gc --report)'},
+    'The report is not available: {error}': {
+        'en': 'The report is not available: {error}',
+        'de': 'Der Bericht ist nicht verfügbar: {error}'},
+    '(no project)': {
+        'en': '(no project)',
+        'de': '(kein Projekt)'},
+    'Where the space is: precious - conversations, memory, settings, logins - is never removed by Clean up; what the tools make again (caches, models, toolchains, build output) can go.': {
+        'en': 'Where the space is: precious - conversations, memory, settings, logins - is never removed by Clean up; what the tools make again (caches, models, toolchains, build output) can go.',
+        'de': 'Wo der Platz liegt: Wertvolles - Unterhaltungen, Gedächtnis, Einstellungen, Anmeldungen - entfernt das Aufräumen nie; was die Werkzeuge neu erzeugen (Caches, Modelle, Toolchains, Build-Ausgabe), kann weg.'},
+    'No kept start here.': {
+        'en': 'No kept start here.',
+        'de': 'Hier ist kein Start gespeichert.'},
+    'Drop the download caches when a start ends': {
+        'en': 'Drop the download caches when a start ends',
+        'de': 'Download-Caches löschen, wenn ein Start endet'},
+    'Build missing': {
+        'en': 'Build missing',
+        'de': 'Fehlende bauen'},
+    'Build every image that is not built yet, one after the other (sandbox-ai build NAME NAME ...)': {
+        'en': 'Build every image that is not built yet, one after the other (sandbox-ai build NAME NAME ...)',
+        'de': 'Jedes noch nicht gebaute Image nacheinander bauen (sandbox-ai build NAME NAME ...)'},
+    'Build every image sandbox-ai builds - the agents, the team image, the others and your variants - one after the other, each a build of its own (sandbox-ai build all)': {
+        'en': 'Build every image sandbox-ai builds - the agents, the team image, the others and your variants - one after the other, each a build of its own (sandbox-ai build all)',
+        'de': 'Jedes Image bauen, das sandbox-ai baut - die Agenten, das Team-Image, die übrigen und Ihre Varianten - nacheinander, jedes als eigener Bau (sandbox-ai build all)'},
+    'Building {number} of {total}: {title}': {
+        'en': 'Building {number} of {total}: {title}',
+        'de': 'Bau {number} von {total}: {title}'},
+    'Built: {names}': {
+        'en': 'Built: {names}',
+        'de': 'Gebaut: {names}'},
+    'Every image is built already. Select images and click Build to build them again.': {
+        'en': 'Every image is built already. Select images and click Build to build them again.',
+        'de': 'Alle Images sind schon gebaut. Wählen Sie Images aus und klicken Sie auf Bauen, um sie neu zu bauen.'},
+    'Build missing images': {
+        'en': 'Build missing images',
+        'de': 'Fehlende Images bauen'},
+    'Build all images': {
+        'en': 'Build all images',
+        'de': 'Alle Images bauen'},
+    'Build every image sandbox-ai builds - the agents, the team image, the browser, VPN and Tor images and your variants - one after the other? This can take a long time; each build is its own, so one that fails stops none of the others, and a summary follows at the end.': {
+        'en': 'Build every image sandbox-ai builds - the agents, the team image, the browser, VPN and Tor images and your variants - one after the other? This can take a long time; each build is its own, so one that fails stops none of the others, and a summary follows at the end.',
+        'de': 'Jedes Image bauen, das sandbox-ai baut - die Agenten, das Team-Image, die Browser-, VPN- und Tor-Images und Ihre Varianten - nacheinander? Das kann lange dauern; jeder Bau ist eigenständig, ein fehlgeschlagener stoppt die anderen nicht, am Ende folgt eine Zusammenfassung.'},
+    'Stop builds': {
+        'en': 'Stop builds',
+        'de': 'Builds stoppen'},
+    'The build that runs now goes on; the images still waiting are not built': {
+        'en': 'The build that runs now goes on; the images still waiting are not built',
+        'de': 'Der laufende Build geht weiter; die noch wartenden Images werden nicht gebaut'},
+    'Stopped, not built: {names}': {
+        'en': 'Stopped, not built: {names}',
+        'de': 'Angehalten, nicht gebaut: {names}'},
+    'Stop adding': {
+        'en': 'Stop adding',
+        'de': 'Hinzufügen stoppen'},
+    'The server being added goes on; the ones still waiting are not added': {
+        'en': 'The server being added goes on; the ones still waiting are not added',
+        'de': 'Der Server, der gerade hinzugefügt wird, wird fertig; die noch wartenden werden nicht hinzugefügt'},
+    'Stopped, not added: {names}': {
+        'en': 'Stopped, not added: {names}',
+        'de': 'Angehalten, nicht hinzugefügt: {names}'},
+    'Builds are running: wait until they end.': {
+        'en': 'Builds are running: wait until they end.',
+        'de': 'Es laufen Builds: Warten Sie, bis sie fertig sind.'},
+    'The build could not be started: {title}': {
+        'en': 'The build could not be started: {title}',
+        'de': 'Der Bau konnte nicht gestartet werden: {title}'},
+    'Built: {built}. Failed: {failed} (see its terminal)': {
+        'en': 'Built: {built}. Failed: {failed} (see its terminal)',
+        'de': 'Gebaut: {built}. Fehlgeschlagen: {failed} (siehe sein Terminal)'},
+    'Build these {count} images, one after the other? This can take a long time; each build is its own, so one that fails stops none of the others.': {
+        'en': 'Build these {count} images, one after the other? This can take a long time; each build is its own, so one that fails stops none of the others.',
+        'de': 'Diese {count} Images nacheinander bauen? Das kann lange dauern; jeder Bau ist eigenständig, ein fehlgeschlagener stoppt die anderen nicht.'},
+    'Build the {count} images that are not built yet, one after the other? This can take a long time.': {
+        'en': 'Build the {count} images that are not built yet, one after the other? This can take a long time.',
+        'de': 'Die {count} noch nicht gebauten Images nacheinander bauen? Das kann lange dauern.'},
+    'finished': {
+        'en': 'finished',
+        'de': 'fertig'},
+    'Minimized windows': {
+        'en': 'Minimized windows',
+        'de': 'Minimierte Fenster'},
+    'Windows hidden here: {names}. Click to open it again; the operation runs on while it is hidden.': {
+        'en': 'Windows hidden here: {names}. Click to open it again; the operation runs on while it is hidden.',
+        'de': 'Hier versteckte Fenster: {names}. Klicken, um es wieder zu öffnen; der Vorgang läuft weiter, solange es versteckt ist.'},
+    'Minimize: the window goes to the status bar and the operation keeps running; click the indicator there to open it again': {
+        'en': 'Minimize: the window goes to the status bar and the operation keeps running; click the indicator there to open it again',
+        'de': 'Minimieren: Das Fenster geht in die Statusleiste, der Vorgang läuft weiter; mit einem Klick auf die Anzeige dort öffnen Sie es wieder'},
+    'Minimized: {count}': {
+        'en': 'Minimized: {count}',
+        'de': 'Minimiert: {count}'},
+    'Earlier notes…': {
+        'en': 'Earlier notes…',
+        'de': 'Frühere Hinweise…'},
+    'Earlier notes': {
+        'en': 'Earlier notes',
+        'de': 'Frühere Hinweise'},
+    'The notes that were shown here and went: what was not reopened, and why (they are in the log too)': {
+        'en': 'The notes that were shown here and went: what was not reopened, and why (they are in the log too)',
+        'de': 'Die Hinweise, die hier standen und verschwunden sind: was nicht wieder geöffnet wurde und warum (sie stehen auch im Protokoll)'},
+    'Nothing yet.': {
+        'en': 'Nothing yet.',
+        'de': 'Noch nichts.'},
+    '{title}: finished - open it from the indicator at the right': {
+        'en': '{title}: finished - open it from the indicator at the right',
+        'de': '{title}: fertig - öffnen Sie es über die Anzeige rechts'},
+    'Copy the whole output': {
+        'en': 'Copy the whole output',
+        'de': 'Die ganze Ausgabe kopieren'},
+    'Add selected': {
+        'en': 'Add selected',
+        'de': 'Ausgewählte hinzufügen'},
+    'Add every catalog entry selected with its defaults, one after the other (sandbox-ai mcp add); an entry that needs a folder or a variable of yours, has no signed image or sits in an unsigned catalog is skipped and named': {
+        'en': 'Add every catalog entry selected with its defaults, one after the other (sandbox-ai mcp add); an entry that needs a folder or a variable of yours, has no signed image or sits in an unsigned catalog is skipped and named',
+        'de': 'Jeden ausgewählten Katalogeintrag mit seinen Standardwerten hinzufügen, einen nach dem anderen (sandbox-ai mcp add); ein Eintrag, der einen Ordner oder eine Variable von Ihnen braucht, kein signiertes Image hat oder in einem unsignierten Katalog steht, wird übersprungen und genannt'},
+    'Add all': {
+        'en': 'Add all',
+        'de': 'Alle hinzufügen'},
+    'Add every catalog entry that is not in your list yet with its defaults, one after the other (sandbox-ai mcp add); an entry that needs a folder or a variable of yours, has no signed image or sits in an unsigned catalog is skipped and named': {
+        'en': 'Add every catalog entry that is not in your list yet with its defaults, one after the other (sandbox-ai mcp add); an entry that needs a folder or a variable of yours, has no signed image or sits in an unsigned catalog is skipped and named',
+        'de': 'Jeden Katalogeintrag, der noch nicht in Ihrer Liste steht, mit seinen Standardwerten hinzufügen, einen nach dem anderen (sandbox-ai mcp add); ein Eintrag, der einen Ordner oder eine Variable von Ihnen braucht, kein signiertes Image hat oder in einem unsignierten Katalog steht, wird übersprungen und genannt'},
+    'is there already': {
+        'en': 'is there already',
+        'de': 'ist schon da'},
+    'its catalog is not signed by a trusted key (Add… asks)': {
+        'en': 'its catalog is not signed by a trusted key (Add… asks)',
+        'de': 'sein Katalog ist nicht von einem vertrauenswürdigen Schlüssel signiert (Hinzufügen… fragt)'},
+    'its folders and variables are not known here (Add… asks)': {
+        'en': 'its folders and variables are not known here (Add… asks)',
+        'de': 'seine Ordner und Variablen sind hier nicht bekannt (Hinzufügen… fragt)'},
+    'it has no signed image yet (Add… builds it from its source after a question)': {
+        'en': 'it has no signed image yet (Add… builds it from its source after a question)',
+        'de': 'es hat noch kein signiertes Image (Hinzufügen… baut es nach einer Frage aus seiner Quelle)'},
+    'it needs a value of yours: {names} (Add… asks for it)': {
+        'en': 'it needs a value of yours: {names} (Add… asks for it)',
+        'de': 'es braucht einen Wert von Ihnen: {names} (Hinzufügen… fragt danach)'},
+    'it needs a folder of yours: {names} (Add… asks for it)': {
+        'en': 'it needs a folder of yours: {names} (Add… asks for it)',
+        'de': 'es braucht einen Ordner von Ihnen: {names} (Hinzufügen… fragt danach)'},
+    'it asks to reach your local network (Add… asks first)': {
+        'en': 'it asks to reach your local network (Add… asks first)',
+        'de': 'es will Ihr lokales Netzwerk erreichen (Hinzufügen… fragt zuerst)'},
+    'is being added already': {
+        'en': 'is being added already',
+        'de': 'wird schon hinzugefügt'},
+    'Adding {number} of {total}: {name}…': {
+        'en': 'Adding {number} of {total}: {name}…',
+        'de': 'Hinzufügen {number} von {total}: {name}…'},
+    'Add servers': {
+        'en': 'Add servers',
+        'de': 'Server hinzufügen'},
+    'Load the catalogs first.': {
+        'en': 'Load the catalogs first.',
+        'de': 'Laden Sie zuerst die Kataloge.'},
+    'Servers are being added: wait until they are.': {
+        'en': 'Servers are being added: wait until they are.',
+        'de': 'Es werden Server hinzugefügt: Warten Sie, bis sie fertig sind.'},
+    'Added {count}: {names}': {
+        'en': 'Added {count}: {names}',
+        'de': 'Hinzugefügt {count}: {names}'},
+    'Nothing was added.': {
+        'en': 'Nothing was added.',
+        'de': 'Es wurde nichts hinzugefügt.'},
+    'Failed: {names}': {
+        'en': 'Failed: {names}',
+        'de': 'Fehlgeschlagen: {names}'},
+    'Skipped: {names}': {
+        'en': 'Skipped: {names}',
+        'de': 'Übersprungen: {names}'},
+    "Add these {count} servers with their defaults, one after the other? Each image is pulled by its digest after its catalog's signature was checked; this can take a while.": {
+        'en': "Add these {count} servers with their defaults, one after the other? Each image is pulled by its digest after its catalog's signature was checked; this can take a while.",
+        'de': 'Diese {count} Server mit ihren Standardwerten nacheinander hinzufügen? Jedes Image wird über seinen Digest geholt, nachdem die Signatur seines Katalogs geprüft wurde; das kann dauern.'},
+    'Nothing to add.': {
+        'en': 'Nothing to add.',
+        'de': 'Nichts hinzuzufügen.'},
+    'Skipped (they need something of yours):': {
+        'en': 'Skipped (they need something of yours):',
+        'de': 'Übersprungen (sie brauchen etwas von Ihnen):'},
+    '{count} are there already.': {
+        'en': '{count} are there already.',
+        'de': '{count} sind schon da.'},
+    'Skipped:': {
+        'en': 'Skipped:',
+        'de': 'Übersprungen:'},
+    'Not added with the others: {why}': {
+        'en': 'Not added with the others: {why}',
+        'de': 'Nicht mit den anderen hinzugefügt: {why}'},
 }

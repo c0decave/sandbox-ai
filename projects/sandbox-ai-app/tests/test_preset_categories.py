@@ -143,8 +143,10 @@ def test_a_preset_with_a_brain_folder_asks_for_it_and_gives_it_to_its_server(env
     assert mcp_add_args(argv, "web-fetch") == ("mcp", "add", "web-fetch")
     assert mcp_add_args(["--mcp-mount", "engram:/data=<folder:brain>:rw"], "engram") == ("mcp", "add", "engram")
     unfilled = PR.build(sai, preset, root / "project", agent="codex")
-    assert sorted(m for m, _ in B.placeholders(unfilled)) == ["<folder:brain>", "<text:github>"], \
-        "left: shown as to fill in"
+    # (0.2.73, out of the box: nothing filled in = the default folder of the preset, the optional server left out)
+    assert B.placeholders(unfilled) == [], "nothing left to fill in"
+    assert "engram:/data=~/sandbox-ai/coding-memory/brain:rw" in B.to_argv(sai, unfilled)
+    assert [n.props["name"] for n in unfilled.of_kind("mcp")] == ["engram"]
     form.deleteLater()
 
 
@@ -355,7 +357,8 @@ def test_the_dialog_and_rename(env):
     dialog.notes.setPlainText("one\n\n two ")
     dialog.category.setCurrentIndex(dialog.category.findData("research"))
     assert dialog.choices() == {"title": "Two lines", "description": "first\nsecond", "category": "research",
-                                "notes": ["one", "two"], "keep": True, "replace": False}
+                                "notes": ["one", "two"], "keep": True, "replace": False,
+                                "workspaces": None}  # (None: not made from a session)
     preset = PR.from_board(sai, rich_board(sai, root), "Original", "d", "development", keep=True)
     PR.add_mine(sai, preset)
     for_it = SavePresetDialog(None, sai, preset)

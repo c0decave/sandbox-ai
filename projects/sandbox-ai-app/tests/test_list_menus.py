@@ -84,7 +84,7 @@ def test_every_list_of_the_app_offers_its_pages_actions(window):
     assert set(button_texts(*m.server_buttons)) <= set(texts(m.servers))
     assert {"Add", "Details"} & set(texts(m.catalog)) or texts(m.catalog)
     i = window.images
-    assert texts(i.images)[:2] == ["Build", "Other builds"] and "Delete variant…" in texts(i.images)
+    assert texts(i.images)[:4] == ["Build", "Build missing", "Build all", "Other builds"] and "Delete variant…" in texts(i.images)
     assert texts(i.user_table)[0] == "Remove…"
     assert texts(i.files) == ["Remove", "Add file…"]
     assert texts(i.lists["apt"].list) == ["Remove"]

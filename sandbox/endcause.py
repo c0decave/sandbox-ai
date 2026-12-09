@@ -18,7 +18,6 @@ is readable without root).
 
 Standard library only.
 """
-import calendar
 import contextlib
 import os
 from pathlib import Path
@@ -86,6 +85,31 @@ def signal_name(number):
 
 def clock_text(seconds):
     return time.strftime("%H:%M:%S", time.localtime(seconds))
+
+
+def logout_ends_sandboxes(env=None, linger_dir=Path("/var/lib/systemd/linger"), backend="podman", uid=None):
+    """A sentence when a start made over SSH on this host ends with the login it was made from - linger is off, so
+    systemd stops the user session at the last logout, and rootless Podman with it - else None (a start on the
+    machine's own session, linger on, no systemd, another backend than Podman - bubblewrap's sandbox is the
+    supervisor's own child -, or root: rootful Podman is no part of a user session). The supervisor itself is in a
+    session of its own: the connection ending (the app closed, a dropped link) does not reach it; this does."""
+    env = os.environ if env is None else env
+    uid = os.getuid() if uid is None else uid
+    if backend != "podman" or uid == 0:
+        return None
+    if not (env.get("SSH_CONNECTION") or env.get("SSH_CLIENT")) or not Path(linger_dir).is_dir():
+        return None
+    user = env.get("USER") or env.get("LOGNAME") or ""
+    if not user:
+        with contextlib.suppress(Exception):  # noqa: BLE001 - the name of the uid, as linger names its files
+            import pwd
+            user = pwd.getpwuid(uid).pw_name
+    user = user or str(uid)
+    if (Path(linger_dir) / user).exists():
+        return None
+    return ("this start was made over SSH on a host where linger is off: systemd stops your user session when your "
+            "last login there ends - the app closed, a dropped connection -, and rootless Podman with it, so its "
+            f"sandboxes end then. Once, on that host: loginctl enable-linger {user}")
 
 
 def words_cause(words):
@@ -654,6 +678,7 @@ def agent_commands(home, since=None, limit=LAST_COMMANDS, width=300):
 def seconds_of(stamp):
     """The time of an ISO stamp (2026-11-27T16:00:31Z), or None."""
     try:  # (timegm: the stamp is UTC; mktime less time.timezone is an hour off in a zone's summer time)
+        import calendar  # (here: the light commands that read endcause load no calendar module)
         return float(calendar.timegm(time.strptime(str(stamp), "%Y-%m-%dT%H:%M:%SZ")))
     except (ValueError, TypeError, OverflowError):
         return None

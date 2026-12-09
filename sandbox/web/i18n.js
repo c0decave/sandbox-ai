@@ -1226,6 +1226,7 @@ const TEXTS = {
   "the history of {names}": { "de": "den Verlauf von {names}" },
   "the host names {names}": { "de": "die Host-Namen {names}" },
   "the kept start {name} with its HOME (last used {when})": { "de": "den aufbewahrten Start {name} mit seinem HOME (zuletzt benutzt {when})" },
+  "the MCP server {name}: {why}": { "de": "der MCP-Server {name}: {why}" },
   "the leftovers of {name} (ended; its HOME was not kept)": { "de": "die Reste von {name} (beendet; sein HOME wurde nicht aufbewahrt)" },
   "the ports {ports} on the host": { "de": "die Ports {ports} auf dem Host" },
   "they need xterm.js on the server: {command}": { "de": "sie brauchen xterm.js auf dem Server: {command}" },

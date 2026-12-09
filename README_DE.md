@@ -659,10 +659,11 @@ Schlüsselbund nicht entsperren).
 | `sandbox-ai checkpoint list [RUN] [--project DIR] [--json]`, `checkpoint show ID [--files] [--json]`, `checkpoint diff ID [ID2] [--path P] [--json]`, `checkpoint delete ID... [--yes]` | | die Sicherungspunkte, einer im Detail, was sich seit einem geändert hat, sie entfernen |
 | `sandbox-ai session …` | | dasselbe für Sitzungen, in der älteren Form |
 | `sandbox-ai session status NAME [--json]` | | was es unter dem Namen einer Sitzung gerade gibt: ihr Agent, ihr Zustand, ob ihr Supervisor läuft, wie weit ihr Terminal ist (`ready`, `starting`, `missing`, `ended`), ob ihr Relay antwortet und Podman ihren Pod listet, ob ihr HOME ein Login hält - worauf ein Start unter diesem Namen träfe |
-| `sandbox-ai session copy\|move NAME HOST [--as NAME] [--map LOKAL=REMOTE] [--with-workspace] [--no-checkpoints] [--include-secrets] [--grant-approvals] [--yes] [--check] [--replace] [--config-only]` | | eine Sitzung mit ihrem Zustand (HOME, das Gespräch des Agenten, Gedächtnis, Checkpoints, Freigaben) auf einen anderen Host und dort fortgesetzt (move: danach hier gestoppt); `--config-only`: nur ihre Konfiguration; [Eine Sitzung auf einen anderen Host](#eine-sitzung-auf-einen-anderen-host) |
-| `sandbox-ai session import DATEI\|- [--as NAME] [--map LOKAL=REMOTE] [--no-workspace] [--check] [--replace] [--grant-approvals] [--yes] [--json]`, `session duplicate NAME NEU [--with-workspace] [--map ...] [--no-checkpoints] [--include-secrets] [--grant-approvals] [--yes] [--json]` | | ein Archiv von `session export` (als nicht vertrauenswürdige Eingabe geprüft) als Sitzung zum Fortsetzen; eine zweite Sitzung hier aus dem Zustand einer Sitzung; [Eine Sitzung als Archiv](#eine-sitzung-als-archiv) |
+| `sandbox-ai session copy\|move NAME HOST [--as NAME] [--map LOKAL=REMOTE] [--with-workspace] [--no-checkpoints] [--include-secrets] [--grant-approvals] [--yes] [--check] [--replace] [--config-only] [--include-caches] [--via-file] [--progress none\|text\|json]` | | eine Sitzung mit ihrem Zustand (HOME, das Gespräch des Agenten, Gedächtnis, Checkpoints, Freigaben) auf einen anderen Host und dort fortgesetzt (move: danach hier gestoppt); `--config-only`: nur ihre Konfiguration; [Eine Sitzung auf einen anderen Host](#eine-sitzung-auf-einen-anderen-host) |
+| `sandbox-ai session import DATEI\|- [--as NAME] [--map LOKAL=REMOTE] [--no-workspace] [--check] [--replace] [--grant-approvals] [--yes] [--json] [--progress MODUS] [--expect-bytes N] [--expect-workspace-bytes N]`, `session duplicate NAME NEU [--with-workspace] [--map ...] [--no-checkpoints] [--include-caches] [--include-secrets] [--grant-approvals] [--yes] [--json] [--progress MODUS]` | | ein Archiv von `session export` (als nicht vertrauenswürdige Eingabe geprüft) als Sitzung zum Fortsetzen; eine zweite Sitzung hier aus dem Zustand einer Sitzung; [Eine Sitzung als Archiv](#eine-sitzung-als-archiv) |
+| `sandbox-ai session new-from NAME [--name NEU] [--without-workspaces \| --workspace VERZ ...] [--start] [--json] [--host HOST]`, `session preset NAME --as PRESET_ID [--title T] [--description D] [--category ID] [--without-workspaces] [--replace] [--json] [--host HOST]` | | eine neue Sandbox mit den Einstellungen einer Sitzung (mit eigenem HOME und eigener Unterhaltung: nicht `duplicate`), mit ihren Code-Workspaces oder ohne sie, ausgegeben als die Kommandozeile, mit der sie startet (`--start` startet sie); ein eigenes Preset aus demselben Start, seine Ordner als Werte mit den Pfaden dieses Rechners als Vorgabe; [Eine neue Sandbox oder ein Preset aus einer Sitzung](#eine-neue-sandbox-aus-einer-sitzung) |
 | `sandbox-ai session memory NAME [--file F \| --all] [--from auto\|home\|store] [--raw] [--show-secret] [--hide-secrets] [--json] [--host HOST]` | | das Gedächtnis des Agenten eines Starts: seine Gedächtnisdatei und sein Auto-Gedächtnis - die lebende Kopie, solange er läuft, sonst was in den Gedächtnisspeicher des Projekts zurückging; [Gedächtnis und Dateien einer Sitzung](#gedaechtnis-und-dateien-einer-sitzung) |
-| `sandbox-ai session files NAME [--file F [--full]] [--raw] [--show-secret] [--hide-secrets] [--json] [--host HOST]`, `session files NAME --search MUSTER [--text TEXT] [--case]`, `session export NAME AUS [--with-workspace] [--no-checkpoints] [--include-secrets [--yes]] [--json] [--host HOST]` | | die Sitzungsdateien der Agenten in seinem HOME, eine als Gespräch gezeigt (Logins und Schlüssel gelistet und markiert, mit `--show-secret` gezeigt); der Start mit seinem Zustand als ein tar.gz mit Manifest (Logins und Schlüssel ausgelassen und genannt, außer mit `--include-secrets`) |
+| `sandbox-ai session files NAME [--file F [--full]] [--raw] [--show-secret] [--hide-secrets] [--json] [--host HOST]`, `session files NAME --search MUSTER [--text TEXT] [--case]`, `session export NAME AUS [--with-workspace] [--no-checkpoints] [--include-caches] [--include-secrets [--yes]] [--json] [--progress MODUS] [--host HOST]` | | die Sitzungsdateien der Agenten in seinem HOME, eine als Gespräch gezeigt (Logins und Schlüssel gelistet und markiert, mit `--show-secret` gezeigt); der Start mit seinem Zustand als ein tar.gz mit Manifest (Logins und Schlüssel ausgelassen und genannt, außer mit `--include-secrets`) |
 | `sandbox-ai board export (--session NAME \| --board DATEI\|NAME\|-) AUS [--images] [--host HOST]` | | eine Sitzung (laufend oder nicht) oder ein Board als eine eigenständige Datei: nie der Wert eines Geheimnisses; [Ein Board oder eine Sitzung als eine Datei](#ein-board-oder-eine-sitzung-als-eine-datei) |
 | `sandbox-ai board import DATEI [--check] [--as NAME] [--map ALT=NEU] [--value NAME=WERT] [--rename ART:ALT=NEU] [--replace ART:NAME] [--images] [--pull] [--yes] [--host HOST]` | | eine solche Datei übernommen: zuerst ihr Plan, dann ihre Teile geschrieben und das Board behalten (nie gestartet); `board list`, `board show NAME [--check]`, `board delete NAME` |
 | `sandbox-ai schedule add NAME (--every SPEC \| --at ZEIT \| --cron SPEC) [--on-push REPO] [--prompt TEXT] ... -- AGENT [OPTIONEN]` | | ein Agent nach Zeitplan oder auf ein Ereignis hin gestartet, mit einem Bericht jedes Laufs; `schedule list\|show\|history\|report\|pause\|resume\|run-now\|remove`, `schedule enable\|disable` (der Timer des Benutzers); [Geplante Läufe](#geplante-läufe) |
@@ -6251,7 +6252,17 @@ Lokale MCP-Server laufen **in einer eigenen Sandbox** (Podman-Pod oder
 Bubblewrap, gleicher Firejail-Guard), ohne Anmeldedaten und, sofern ihre
 Definition nichts anderes sagt, ohne Netz. `--mcp NAME` startet die
 Server-Sandbox, falls sie noch nicht läuft, und verbindet dann den Agenten; der
-Server läuft für weitere Agenten und Sitzungen weiter. Ein Server, der durch einen
+Server bedient jeden Start, der ihn erreicht, und **endet mit dem letzten von ihnen**: Endet ein Start (er endet von
+selbst, `sandbox-ai stop`, ein Neustart, ein Launcher, der beendet wurde und dann gestoppt wird), gehen die Server mit,
+die er für sich gestartet hat und die kein anderer Start nutzt - Helfer, das Board eines Teams, ein an seinen Dienst
+gebundener oder mit seinem Tunnel versorgter Server auch. Wer einen Server nutzt, wird aus den laufenden Starts
+gelesen (und den verwaisten, deren Pod weiterläuft), nie gezählt. Ein Server, den Sie selbst mit `sandbox-ai mcp start
+NAME` gestartet haben, und einer, der für einen gehaltenen, nicht laufenden Start gestartet wurde (`mcp start NAME
+--for START`, `mcp attach`), bleibt bis `sandbox-ai mcp stop NAME` (oder bis der Start gelöscht wird). `sandbox-ai
+list` nennt einen Server, der seinen Start überlebt hat („leftover: no start uses it“, mit dem, was zu tun ist), und
+`sandbox-ai gc` (und sein täglicher Durchlauf) beendet sie - `gc --dry-run` listet sie vorher auf. Ein Server, den ein
+Start eben erst gestartet oder wiederverwendet hat (zehn Minuten), bleibt unberührt: Sein Start bereitet sich vielleicht
+noch vor. Der Server eines Starts, der neu gestartet wird, endet und wird mit ihm neu gestartet. Ein Server, der durch einen
 Befehl definiert ist (der eingebaute `demo`, das Board eines Teams), läuft im
 Image eines Agenten - dem von codex, wenn seine Definition kein anderes nennt
 (`"agent"`): mit Podman muss dieses Image gebaut sein (`sandbox-ai build codex`),
@@ -7754,8 +7765,27 @@ Optionen `--allow-host` und `--allow-tcp` dieser einen Sitzung, nie für das
 Projekt dort). Was ihr Lauf *für den Lauf* freigegeben und das Stoppen nicht
 gespeichert hat (die Liste, nach der ihr nächstes Fortsetzen fragt), geht
 ebenfalls mit und wird dort beim nächsten `resume` gefragt (`--again` gibt es
-frei, `--no-again` vergisst es). `--check` prüft nur (der Probelauf des Imports
-dort, nichts bleibt). Eine Sitzung dieses Namens auf dem Host wird abgelehnt; `--replace`
+frei, `--no-again` vergisst es). `--check` prüft nur, und leicht: Ein kleines Archiv der Konfiguration geht hin (nie
+das HOME), mit den Größen dessen, was kommt; der Host prüft die Ordner, die er braucht (der, an dem es scheitert, wird
+genannt - kein nacktes "Permission denied: '/mnt/ext'" eines Ordners weit darüber), den Platz auf seinen Platten (was
+gebraucht wird und was frei ist), den Namen und den Probelauf des Launchers, in begrenzter Zeit (180 s); nichts wird
+pausiert, nichts bleibt dort. Die echte Kopie prüft vorher genauso, bevor die Sitzung pausiert oder ein Byte ihres
+HOME gesendet wird. Der Zustand wird in einem Durchgang gepackt und gesendet (hier bleibt kein Archiv, hier wird kein
+Platz gebraucht; eine Übertragung, die zehn Minuten lang nichts bewegt, wird beendet); `--via-file` schreibt ihn
+zuerst in eine Datei hier - der Platz dafür wird gemessen, und die Sitzung bleibt nur pausiert, solange sie
+geschrieben wird. Was die Werkzeuge wieder holen oder bauen - die Download-Caches (`~/.cache/pip`, uv ...,
+npm, Cargo-Registry, Go-Module, Gradle-Downloads) und Build-Ausgaben (`node_modules`, `__pycache__` ...) - wird nicht
+kopiert (der Großteil eines großen HOME): Der Befehl sagt, wie viel er ausließ, `--include-caches` nimmt es mit.
+Modelle (Hugging Face, PyTorch Hub) und Werkzeugketten (die Pythons von uv, rustup, nvm, die Browser der Testwerkzeuge ...) gehen mit, denn der Host
+ist vielleicht offline, und `gc` lässt sie stehen, wenn man es nicht verlangt. Ein HOME, das `gc --pack` gepackt hat, wird zuerst
+entpackt. `--progress json` sagt die Phase (checking, transferring, importing, starting, cleaning) und die erledigten
+Bytes und Dateien auf der Standardfehlerausgabe, ein Objekt pro Zeile, so wie die Desktop-App es für ihren
+Fortschrittsbalken liest; `--progress text` ist der Standard auf einem Terminal. Auf dem Host prüft `session import
+--expect-bytes N --expect-workspace-bytes M` den Platz vorher. Eine Kopie oder Verschiebung einer Sitzung läuft zur
+Zeit; mit SIGTERM oder Strg-C beendet (Abbrechen der App) beendet sie die Verbindung und alles, was sie dort begann,
+entfernt ihre halben Dateien und taut die Sitzung auf, und was eine getötete hinterließ (ein Staging-Ordner, eine
+Pause), nimmt die nächste Kopie, Verschiebung, ein Import oder Duplikat weg. Eine Sitzung dieses Namens auf dem Host
+wird abgelehnt; `--replace`
 löscht sie dort zuerst (eine gestoppte), ihr HOME dort auch. Eigene MCP-Server
 und Regelwerke eines Projekts (in seiner `.sandbox-ai.json`) gehen nicht mit:
 Der Befehl sagt es und startet nichts. `--config-only` kopiert nur die
@@ -7763,6 +7793,16 @@ Konfiguration, wie vor 0.1.193: dort neu gestartet, ein neues Gespräch, nichts
 aus ihrem HOME (`session plan NAME --json` zeigt, womit sie startet und welche
 Pfade dieses Rechners sie nennt); ein Start dort, der scheitert, hinterlässt
 keine Sitzung.
+
+**Läuft eine Sandbox auf einem Host weiter, wenn die App weg ist?** Ja. Ein Start auf einem Host (der Terminal-Tab
+der App ist `ssh -tt HOST sandbox-ai AGENT ...`, eine Kopie oder Verschiebung setzt ihn mit `session resume` fort)
+läuft als Sitzung: Sein Supervisor wird in einer eigenen Session gestartet, ohne Terminal und ohne Pipe der Verbindung
+(seine Ausgabe geht in sein `supervisor.log`), und der Tab hängt sich nur an sein tmux. Das Schließen der App, des
+Tabs oder der Verbindung legt das Anhängen auf, nie die Sandbox; `sandbox-ai hosts run HOST -- list` zeigt sie laufen,
+`attach` holt das Terminal zurück. Nur ein Start, der keine Sitzung ist (`--no-tmux`, eine einmalige `-p`-Aufgabe),
+endet mit seinem Terminal. Beenden kann sie noch der Host selbst: Ohne *linger* beendet systemd Ihre
+Benutzersitzung beim letzten Logout dort - und rootless Podman mit ihr. Ein über SSH gemachter Start auf so einem Host
+sagt es einmal (`loginctl enable-linger BENUTZER` auf dem Host behebt es; `sandbox-ai doctor` dort prüft es auch).
 
 Der Zustand ist der Standard von copy und move, weil "eine Sandbox auf ein
 anderes System umziehen" heißt, dass der Agent dort weitermacht, wo er war: eine
@@ -7836,6 +7876,37 @@ sandbox-ai session export web ~/web.tar.gz --with-workspace
 sandbox-ai session import ~/web.tar.gz --as web --map /home/ich/src=/srv/src --check
 sandbox-ai session import ~/web.tar.gz --as web --map /home/ich/src=/srv/src --grant-approvals
 sandbox-ai session duplicate web web-versuch --with-workspace  # eine zweite daneben
+```
+
+<a id="eine-neue-sandbox-aus-einer-sitzung"></a>
+**Eine neue Sandbox oder ein Preset aus einer Sitzung.** Womit eine Sitzung
+gestartet wurde - Agent, Optionen, was ihre vertraute Projektdatei hinzufügt,
+MCP-Server, Toolchains, Kits, Limits, Workspaces - sind ihre Einstellungen.
+`sandbox-ai session new-from NAME` gibt die Kommandozeile einer *neuen* Sitzung
+damit aus (mit eigenem HOME und eigener Unterhaltung: `duplicate` nimmt beides
+mit): `--name NEU` (Vorgabe `NAME-2` ...), die Workspaces von NAME, oder
+`--without-workspaces` (sie arbeitet in dem Ordner, in dem Sie sie starten),
+oder `--workspace VERZ` (wiederholbar) statt der von NAME; `--start` startet
+sie. Die Projektdatei wird nicht noch einmal gelesen (`--no-config`: ihre
+Einstellungen stehen in der Zeile). Weggelassen und genannt wird, was zum alten
+Lauf gehört (Name, Sockets, Pod, HOME-Ordner); ein von einem anderen Lauf
+geliehenes VPN wird abgelehnt. `sandbox-ai session preset NAME --as ID` schreibt
+aus demselben Start ein eigenes Preset (`~/.config/sandbox-ai/presets/ID.json`):
+jeder Ordner - die Workspaces (nicht mit `--without-workspaces`), Mounts, Ordner
+der MCP-Server - wird ein Wert (`{workspace}`, `{mount}` ...) mit dem Pfad dieses
+Rechners als Vorgabe, sodass es hier unverändert startet und anderswo nach einem
+anderen Ordner fragt; ein Regelwerk liegt daneben (`ID.rules.json`). Nie darin:
+Anmeldungen und was ein Preset nicht setzen darf, ein Wert, der wie ein
+Zugangsdatum aussieht (ein Secret wird genannt, nie gegeben); was fehlt, wird
+gesagt und im Preset vermerkt. Beide nehmen `--host HOST` (die Sitzung dort, die
+neue Sitzung oder das Preset dort) und `--json`. In der Desktop-App hat der
+Rechtsklick auf eine Sitzung (Seite Sitzungen) oder einen Terminal-Tab *Neu aus
+dieser Sandbox*: dieselben beiden, ein neues Projekt auf dem Board mit ihrem Start
+und *Als Vorlage speichern…*.
+
+```bash
+sandbox-ai session new-from web --workspace ~/src/other --name web-other      # eine Zeile zum Ausführen, oder --start
+sandbox-ai session preset web --as web-setup --title "Web-Setup"               # danach: sandbox-ai codex --preset web-setup
 ```
 
 <a id="gedaechtnis-und-dateien-einer-sitzung"></a>
@@ -8472,7 +8543,9 @@ aufbewahrtes HOME wird darunter nicht zurückgeholt; `high` bewahrt HOMEs auf.
 Ein aufbewahrtes HOME behält seine [Köder-Dateien](#köderdateien-canaries) von
 Lauf zu Lauf (dieselben Dateien und Tokens).
 
-`sandbox-ai gc` entfernt Reste (Sitzungen, die ohne aufbewahrtes HOME endeten),
+`sandbox-ai gc` entfernt Reste (Sitzungen, die ohne aufbewahrtes HOME endeten, und
+die MCP-Server, die für einen beendeten Start gestartet wurden und die kein Start mehr nutzt - `--dry-run` listet sie
+vorher auf, ein Server, den Sie selbst mit `mcp start` gestartet haben, ist nie darunter),
 `sandbox-ai gc --older-than TAGE` zusätzlich die gestoppten aufbewahrten
 Starts, die so lange unbenutzt sind, und die Verläufe verschwundener Namen;
 `--dry-run` listet nur, `--json` für Programme. Mit `"keep_days": N` in
@@ -8643,8 +8716,9 @@ What gc would free  nothing goes before you run the command
 ```
 
 Warum ein HOME auf mehrere GB wächst, und womit: `sandbox-ai gc --usage --detail` misst jedes aufbewahrte HOME
-nach Art - **Download-Caches** (pip, uv, npm, Yarn, pnpm, die Cargo-Registry, Go-Module, Bun, Hugging Face,
-Playwright-Browser ...), **Werkzeugketten** (rustup, nvm, SDKMAN, pyenv, die Pythons von uv ...),
+nach Art - **Download-Caches** (pip, uv, npm, Yarn, pnpm, die Cargo-Registry, Go-Module, Bun, Hugging Face
+...), **Werkzeugketten** (rustup, nvm, SDKMAN, pyenv, die Pythons von uv, die Browser von Playwright, Puppeteer und
+Cypress ...),
 **Agentenzustand** (die Transkripte von Claude und Codex, Claudes Todos, Shell-Schnappschüsse und Dateiverlauf,
 OpenCode, Goose ...), **Build-Ausgaben und Temporäres** (`node_modules`, Rusts `target/`, virtuelle Umgebungen,
 `__pycache__`, `tmp/` ... wo immer sie liegen) und den Rest, **die Arbeit des Agenten** - eine Zeile je Start, mit
@@ -8723,6 +8797,36 @@ ist): `storage_pack_days` packt die gestoppten aufbewahrten Starts, die so viele
 (auch eines laufenden Starts), `storage_logs_days` entfernt die Log-Ordner, in die so lange nichts geschrieben wurde.
 Die Prüfung und `sandbox-ai gc` wenden sie an; jede Aktion steht in launcher.log und im Hinweis der nächsten Prüfung.
 
+**Was kostbar ist, was neu entsteht** (`sandbox-ai gc --report [--json]`). Ein aufbewahrtes HOME wächst durch das,
+was die Werkzeuge holen, nicht durch das, was zählt: In einem echten waren Download-Caches (uv, pip, npm, Cargos
+Registry, Gos Modul-Cache ...), Modelle, Toolchains und `node_modules` der größte Teil von 7,5 GiB,
+die Unterhaltungen und das Gedächtnis wenige MiB. `gc --report` misst, wo der Platz liegt, je Projekt und je Start,
+und sagt jeweils, was es ist: *wertvoll* (Unterhaltungen, Gedächtnis, Einstellungen, Anmeldungen, Shell-Dateien - von
+keinem Aufräumen je entfernt), *die Arbeit des Agenten* und was die Werkzeuge neu erzeugen - *Caches*, *Modelle*,
+*Toolchains*, *Build-Ausgabe* - sowie die Archive gepackter HOMEs; darunter, was jeder `gc`-Befehl freigäbe. Die eine
+Einteilung dahinter ist `sandbox/state_classes.py` (ein Pfad ist nur dann neu erzeugbar, wenn er dort genannt ist, nie
+innerhalb von etwas Kostbarem, gleich wie er heißt); gc, das Packen und das Kopieren eines Starts nutzen sie.
+
+- `gc --caches` leert die Download-Caches der gestoppten aufbewahrten Starts (die Liste ist `state_classes.CACHES`;
+  auch, was Go schreibgeschützt anlegt), `gc --caches --models` auch die geladenen Modelle (Hugging Face, PyTorch Hub:
+  groß, langsam neu zu holen - vorher aufgelistet und gefragt, oder `--yes`). Ein Start, der läuft, oder dessen HOME
+  Ihr eigener Ordner ist (`--state-dir`), bleibt unberührt.
+- **Standardmäßig aufräumen** (`prune_caches`, true; `sandbox-ai defaults set prune_caches false` behält sie): Die
+  Caches, die ein Start angelegt hat, entfallen beim Ende des Starts (die Werkzeuge holen sie bei seiner Fortsetzung
+  neu), ein einfaches `gc` leert sie in den HOMEs der gestoppten Starts, der tägliche Durchgang in denen, die eine
+  Woche ungenutzt sind, und `gc --pack` lässt sie aus dem Archiv weg. Ein mit `sandbox-ai stop` beendeter Start (auch
+  der Stopp der App) behält sie bis zum nächsten einfachen `gc` oder dem täglichen Durchgang: Der Stopp hält die Sperre
+  des Starts, und das Ende eines Starts räumt nur ein HOME auf, das es sperren kann. Eine Anmeldung, die ein Werkzeug in
+  einem solchen Ordner ablegt (das Token von Hugging Face), bleibt beim Leeren des Ordners erhalten. Warum Caches
+  vorher blieben: Nur neun Ordner waren benannt, nur auf Wunsch (`gc --caches` oder gesetztes `storage_caches_days`),
+  das Packen nahm sie mit, und Gos schreibgeschützter Modul-Cache ging nie.
+- `gc --keep-per-project N [--min-age TAGE]` entfernt von den aufbewahrten Starts jedes Projekts (nach Workspace) die
+  über die neuesten N hinaus, die gestoppt und seit `--min-age` Tagen (14) ungenutzt sind: mit Datum, Rang und Größe
+  aufgelistet und vorher gefragt (oder `--yes`; `--dry-run` listet nur) - samt HOME, also auch ihre Unterhaltungen.
+  Nie ein Start, der läuft, pausiert oder verwaist ist, einer auf Ihrem eigenen Ordner oder einer ohne Projekt. Die
+  Speicherprüfung bietet es als Eintrag an (die neuesten 3, nie von selbst angehakt); **Optimieren…** der App zeigt
+  `gc --report` unter dem Plan, je Projekt.
+
 Das "reclaimable" von Podman selbst (`podman system df`) zählt jedes Image, das kein Container nutzt, jeder
 Software - es kann 56 GiB sein, während `gc --images` 9,8 GiB freigibt. `gc --usage` ordnet die Images von Podman
 danach, was sie für sandbox-ai sind, jede Gruppe mit Anzahl und dem, was ihr Entfernen freigibt (die eindeutige Größe
@@ -8743,7 +8847,7 @@ liest sie, wie sie sind) und teilt ein gemeinsames Log eines Projekts über 96 M
 Seine neuesten 32 MiB, die jeder Leser liest, bleiben, der ältere Teil kommt komprimiert nach `NAME.ZEIT.gz` (1 GiB
 davon je Log). Nie berührt es die Logs eines registrierten Laufs, die gemeinsamen Logs eines Ordners, in den ein
 Lauf schreibt, oder eine Datei, die in der letzten Stunde geschrieben wurde; `--no-compact` lässt die Logs, wie
-sie sind. `--caches` leert die Download-Caches (pip, uv, npm, Go, Yarn, Bun, pnpm) in den HOMEs der gestoppten
+sie sind. `--caches` leert die Download-Caches (pip, uv, npm, Cargo, Go, Gradle, Playwright-Browser ...) in den HOMEs der gestoppten
 aufbewahrten Starts - nie Transkripte, Einstellungen oder die Arbeit des Agenten; `--images` entfernt die Images von
 sandbox-ai, die ein Neubau ohne Namen zurückließ (nie eines, das ein Container noch nutzt). Einmal am Tag, nach
 einem Start mit Logs, läuft dieselbe Verdichtung im Hintergrund, mit niedriger Priorität und höchstens zehn

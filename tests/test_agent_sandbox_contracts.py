@@ -19459,6 +19459,26 @@ def test_unless_outlived(scenario):
         assert s.unless_outlived(a, lambda x: x * 2, 21) == 42
 
 
+def test_stop_unused_servers(scenario, monkeypatch):
+    """The MCP servers a run alone used end with it (mcp.stop_unused; tests/test_mcp_unused_servers.py)."""
+    asked = []
+    fake = SimpleNamespace(stop_unused=lambda ending=None, reached=(), **k: asked.append((ending, reached)) or
+                           [{"instance": "fetch", "why": "x", "stopped": True},
+                            {"instance": "kept", "why": "x", "stopped": False}])
+    monkeypatch.setattr(s, "load_mcp_module", lambda: fake)
+    a = SimpleNamespace(mcp=["fetch", "kept", "fetch"], run_id="claude-1", probe=False, mcp_socket_dir=None,
+                        mcp_instances={})
+    if scenario == "happy":  # what it reached, and the names that were ended
+        assert s.stop_unused_servers(a) == ["fetch"] and asked == [("claude-1", ["fetch", "kept"])]
+    elif scenario == "sad":  # a probe, a server's own sandbox, no server: nothing asked
+        for change in ({"probe": True}, {"mcp_socket_dir": "x"}, {"mcp": []}):
+            assert s.stop_unused_servers(SimpleNamespace(**{**vars(a), **change})) == []
+        assert asked == []
+    else:  # never an error of the run's end
+        monkeypatch.setattr(s, "load_mcp_module", lambda: (_ for _ in ()).throw(OSError("no")))
+        assert s.stop_unused_servers(a) == []
+
+
 def test_keep_ended_answers(scenario, tmp_path, monkeypatch):
     kept = []
     fake = SimpleNamespace(keep_ended=kept.append)

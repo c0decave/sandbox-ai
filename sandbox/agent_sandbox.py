@@ -584,7 +584,7 @@ NAME_STYLES = ("codename", "project")  # starts.NAME_STYLES: how a start without
 SESSION_NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}"
 # The directory of a start: its first name, with a suffix when that directory is taken (sessions.new_key).
 START_ID = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,47}"
-__version__ = "0.2.72"
+__version__ = "0.2.73"
 CONFIG_NAME = ".sandbox-ai.json"
 RULES_NAME = "rules.json"  # ~/.config/sandbox-ai/rules.json: your own rules, for every start
 # Label on session pods: the session's tmux directory, so a stale pod can be told apart from someone else's.
@@ -3807,6 +3807,10 @@ def load_user_defaults(a):
     if "mcp_auto_update" in document and not isinstance(document["mcp_auto_update"], bool):
         raise ValueError(f"{path}: mcp_auto_update is true or false (false: a start does not update an MCP server to "
                          "the image its signed catalog pins; sandbox-ai mcp update does it when you ask)")
+    if "prune_caches" in document and not isinstance(document["prune_caches"], bool):
+        raise ValueError(f"{path}: prune_caches is true or false (false: the download caches of a kept HOME - pip, uv, "
+                         "npm, Playwright's browsers ... - are not dropped at the end of a start, by gc and its daily "
+                         "pass)")
     if "agent_intro" in document and not isinstance(document["agent_intro"], bool):
         # (intro.py: /sandbox/session/INTRO.md and the line that names it in the agent's instructions)
         raise ValueError(f"{path}: agent_intro is true or false (false: a start tells its agent nothing about what its "
@@ -14770,7 +14774,15 @@ def agent_command(a, binary):
         if not explicit:
             args = ["--sandbox", "danger-full-access", *args]
     if stdio_mcp_names(a) and a.binary is None and not a.probe:
-        args = [*mcp_agent_args(a), *args]
+        if a.agent in ("claude", "qwen"):
+            # Claude Code reads --mcp-config's values up to the next option: a task right after it was taken as a
+            # second config ("MCP config file not found: /work/The APKs are ...", user 2026-12-09). After the agent's
+            # own arguments - before a `--` of theirs - it takes nothing else. Qwen Code (a gemini-cli fork, its
+            # --mcp-config a list option too) the same.
+            end = args.index("--") if "--" in args else len(args)
+            args = [*args[:end], *mcp_agent_args(a), *args[end:]]
+        else:
+            args = [*mcp_agent_args(a), *args]
     launchers = []
     if a.llm and a.binary is None and not a.probe:
         launchers = list(load_llm_module().agent_arguments(a))
@@ -16660,6 +16672,22 @@ def unless_outlived(a, function, *args):
     if getattr(a, "sandbox_outlived", None):
         return None
     return function(*args)
+
+
+def stop_unused_servers(a):
+    """When the run A ends (or its start fails after its servers came up): the MCP servers it reached or was started for
+    that no other start uses (a helper, a team's board, a server of --mcp ...) are ended with it, where it was the last
+    to use them - read from the registry of the runs that live (mcp.stop_unused), not counted. A server started on its
+    own (sandbox-ai mcp start) stays. Returns the names ended; never an error of the run's end."""
+    if not getattr(a, "mcp", None) or getattr(a, "probe", False) or getattr(a, "mcp_socket_dir", None):
+        return []
+    try:
+        mcp = load_mcp_module()
+        reached = [mcp_instance(a, name) for name in dict.fromkeys(a.mcp)]
+        return [item["instance"] for item in mcp.stop_unused(ending=a.run_id, reached=reached) if item["stopped"]]
+    except Exception as exc:  # noqa: BLE001 - the run's end goes on; sandbox-ai gc ends what is left
+        LOG.warning("mcp", "the MCP servers nobody uses any more were not ended with the run", exc)
+        return []
 
 
 def keep_ended_answers(a):
@@ -19057,21 +19085,28 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
             # Tailscale node) borrow it - one key, one tunnel - and come up once it is up (below).
             lent_servers = [name for name in names if mcp.lent_of(behind.get(name))[0]]
             start_mcp_servers(mcp, a, [name for name in names if name not in lent_servers], behind, progress)
+        except BaseException:
+            stop_unused_servers(a)  # the start ends here: the servers that came up for it (and nobody else uses) go too
+            raise
         finally:
             looked_up = looked_up_ahead(ahead, resolve)  # waited for also when a server failed: no lookup outlives it
-    if not a.vpn:
-        if ahead is not None:
-            resolve = looked_up
-        elif pod_lookup:
-            resolve = looked_up_together(resolve, *groups)
-        if wanted:
-            progress.step(f"looking up {len(wanted)} allowed host name{'s' if len(wanted) != 1 else ''}")
-        try:
-            hosts = resolve(wanted)
-        except Unresolved as exc:  # each name by itself: a required one refuses the start, any other resolves later
-            hosts = unresolved_names(a, exc)
-        hosts.update(apply_remembered_pins(a, remembered, resolve))
-        settle_network(a, hosts, resolve)
+    try:
+        if not a.vpn:
+            if ahead is not None:
+                resolve = looked_up
+            elif pod_lookup:
+                resolve = looked_up_together(resolve, *groups)
+            if wanted:
+                progress.step(f"looking up {len(wanted)} allowed host name{'s' if len(wanted) != 1 else ''}")
+            try:
+                hosts = resolve(wanted)
+            except Unresolved as exc:  # each name by itself: a required one refuses the start, any other resolves later
+                hosts = unresolved_names(a, exc)
+            hosts.update(apply_remembered_pins(a, remembered, resolve))
+            settle_network(a, hosts, resolve)
+    except BaseException:
+        stop_unused_servers(a)  # the start ends before its sandbox: its servers go too
+        raise
     with contextlib.ExitStack() as cleanup:
         # The run's folder (config, kits, and the HOME of a run without one of its own): removed at the end - unless
         # the sandbox outlives this launcher (sandbox_outlived), whose agent still works in it; liveness.discard
@@ -19081,6 +19116,10 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
         if getattr(a, "mcp_links", None) and not a.probe:
             # The MCP servers linked to a service of this run (--mcp-service) served it alone: stopped with it.
             cleanup.callback(unless_outlived, a, load_mcp_module().stop_linked, a.run_id)
+        if a.mcp and not a.probe:
+            # The MCP servers that no other start uses (helpers, a team's board, --mcp servers started for a start):
+            # ended with the last start that reaches them, after its pod is gone. One started on its own stays.
+            cleanup.callback(unless_outlived, a, stop_unused_servers, a)
         # The remote folders (sshfs://) on this host now: the start's, and those `workspace add` mounts during the
         # run, unmounted last - after the pod (this callback is the first).
         cleanup.callback(unless_outlived, a, release_remote, a)

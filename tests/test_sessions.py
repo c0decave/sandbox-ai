@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import time
+import types
 from pathlib import Path
 import re
 import shutil
@@ -1958,3 +1959,27 @@ def test_a_restart_that_was_checked_before_its_stop_does_not_make_the_dry_run_ag
     assert m.resume("s", options=["--gui"], checked=True) == 0
     assert checked == [] and launch.call_args.args[1]["options"] == ["--workspace", str(work), "--gui"]
     assert m.resume("s", options=["--gui"]) == 0 and checked == [1]  # (not checked before: the dry run is made)
+
+
+def test_a_stop_that_could_not_remove_the_pod_ends_no_server(tmp_path, monkeypatch):
+    """The supervisor was killed (SIGKILL after its time) but the pod, with the agent in it, could not be removed: the
+    agent still runs and uses its MCP servers - they are ended only once its pod is gone."""
+    make_session("x", pid=60, tmp_path=tmp_path)
+    asked = []
+    monkeypatch.setattr(m, "starts", lambda: types.SimpleNamespace(
+        record=lambda *a, **k: None, end_unused_servers=lambda run=None, dry_run=False: asked.append(run) or []))
+    monkeypatch.setattr(m.time, "sleep", lambda _: None)
+    monkeypatch.setattr(m, "alive", lambda name, data: True)  # (it never ends by itself)
+    monkeypatch.setattr(m.os, "kill", lambda pid, sig: None)
+    monkeypatch.setattr(m, "activity_event", lambda *a, **k: None)
+    removed = {"fails": True}
+
+    def clear(name, data):
+        if removed["fails"]:
+            raise ValueError("pod busy")
+    monkeypatch.setattr(m, "clear_stale_pod", clear)
+    assert m.stop("x", timeout=0) == 0
+    assert asked == []
+    removed["fails"] = False
+    assert m.stop("x", timeout=0) == 0
+    assert asked == [m.current_run("x", m.load("x"))]

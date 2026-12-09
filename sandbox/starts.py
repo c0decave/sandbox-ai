@@ -27,10 +27,14 @@
                                          put back what those files held at its last start (small text files)
   sandbox-ai stop NAME [--wait SECONDS]  end a start (or an MCP server sandbox); what it keeps stays
   sandbox-ai delete NAME --yes           remove a stopped start with its kept HOME
-  sandbox-ai gc [--older-than DAYS] [--logs-older-than DAYS] [--caches] [--images[=unnamed|old|prune]]
-                [--no-compact] [--dry-run] [--json]                 remove leftovers, compress the logs of ended runs; with DAYS the kept
+  sandbox-ai gc [--older-than DAYS] [--logs-older-than DAYS] [--caches [--models]] [--images[=unnamed|old|prune]]
+                [--keep-per-project N [--min-age DAYS]] [--no-compact] [--dry-run] [--json]
+                                         remove leftovers, compress the logs of ended runs; with DAYS the kept
                                          starts unused for that long; --logs-older-than: the log folders not
                                          written for that long; --caches: the download caches in their HOMEs
+                                         (plain gc empties them too, prune_caches); --models: and the downloaded
+                                         models; --keep-per-project: of each project's kept starts only the newest
+                                         N stay (older ones, unused for --min-age days, go with their HOME)
   sandbox-ai gc --build-output | --toolchains | --transcripts DAYS [--home NAME] [--yes]
                                          also remove that of the stopped kept HOMEs (shown first, asked)
   sandbox-ai gc --pack [--older-than DAYS] [--home NAME] [--yes] | --unpack NAME
@@ -47,6 +51,9 @@
                                          a summary table first, then a table per part
   sandbox-ai gc --usage --detail [NAME]  what in the kept HOMEs is big, by kind (caches, toolchains, agent
                                          state, build output, the agent's work); NAME: one HOME in depth
+  sandbox-ai gc --report [--json]        where the space of the kept starts is, per project and per start: precious
+                                         (conversations, memory, settings), the agent's work, and what the tools
+                                         make again (caches, models, toolchains, build output); what gc could free
 
 Every interactive start (a terminal, the agent's own interface) runs as a detachable session in tmux: closing
 the terminal or Ctrl-b d detaches, the agent works on, and attach brings it back. Starts that only run a task
@@ -85,6 +92,11 @@ passed through printable() before they are shown.
 A start whose launcher (its supervisor on the host) was killed without its cleanup while its Podman pod runs on is
 "orphaned": its terminal can still be attached to (a session), but approvals, net allow and workspace add do not
 reach it. stop ends its pod and records the end; a kept start is then resumed as any stopped one (liveness.py).
+
+What a start started besides its pod ends with it, an MCP server (a helper, a team's board, a --mcp server) with the
+last start that reaches it (mcp.stop_unused: at a run's end, after an orphaned run was stopped, by delete, gc and the
+daily pass); one that outlived its start is a "leftover" in list (--json: "leftover", the reason), gc ends it (--dry-run
+lists first). Never one started on its own (mcp start NAME), one kept for a start that does not run, or a recent one.
 
 Standard library only.
 """
@@ -370,6 +382,7 @@ def run_event(control_dir, event, status=None, cause=None):
             details["ended_by"] = str(cause["ended_by"])[:40]
         if data.get("start"):
             write_exit(data["start"], run, status, cause)
+            prune_at_end(data["start"], run)  # the caches the run made in its kept HOME (prune_caches)
     return record(data["name"], event, ident, run, **details)
 
 
@@ -436,6 +449,8 @@ def keep_days():
 # (EXPIRY_FILE: when, and which starts it named) and EXPIRY_GRACE days have passed since; keep_days 0 switches it off.
 DEFAULT_KEEP_DAYS = 90
 EXPIRY_GRACE = 14
+# gc --keep-per-project N: a project's older starts go only when they were unused for this long (--min-age DAYS)
+KEEP_MIN_AGE_DAYS = 14
 EXPIRY_FILE = "expiry.json"
 EXPIRY_OFF = "sandbox-ai defaults set keep_days 0"
 
@@ -477,6 +492,21 @@ def log_days_setting():
     if not isinstance(days, int) or isinstance(days, bool) or days < 0:
         return None, "invalid"
     return (days, "log_days") if days >= 1 else (None, "off")
+
+
+PRUNE_CACHES_OFF = "sandbox-ai defaults set prune_caches false"
+PRUNE_CACHES_UNUSED_DAYS = 7  # the daily pass empties the caches of the kept starts unused for this long
+
+
+def prune_caches_on():
+    """Whether the download caches of kept HOMEs are dropped by themselves (prune_caches of your defaults, true
+    without it): at the end of a start, by plain gc and by the daily pass - only those the tools fill again
+    (state_classes: the "cache" tier). A broken defaults file or value counts as off: nothing is removed on a guess."""
+    path = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "sandbox-ai" / "defaults.json"
+    data = read_json(path)
+    if data is None:
+        return not os.path.lexists(path)
+    return data.get("prune_caches", True) is True
 
 
 def expire_logs(dry_run=False, now=None, shown=True):
@@ -843,6 +873,19 @@ def mcp_entries(include_stopped=False):
     return found
 
 
+def leftover_of(instance, server, live):
+    """Why the running MCP server INSTANCE (its entry SERVER) is a leftover - started for a start that has ended, and
+    none uses it (mcp.unused_reason, with LIVE: the registry of the runs that live) - else None: it serves a start, was
+    started on its own, or waits for a kept start. Never an error of the listing."""
+    if server.get("state") != "running":
+        return None
+    try:
+        return module("mcp").unused_reason(instance, live)
+    except Exception as exc:  # noqa: BLE001 - a listing is never refused for it
+        LOG.warning("starts", f"list: whether the MCP server {instance} is a leftover could not be told", exc)
+        return None
+
+
 def started_for(data):
     """The start an MCP server was started for, as its mcp.json records it ({"start": its start directory's id or
     None, "run": its run id or None}; mcp.py writes it when it starts the server), or None (started on its own, or
@@ -1050,6 +1093,7 @@ def entries(include_all=False, prune=True):
     # Whom each MCP server serves: the starts that reach it, or will at their next start (sandbox-ai mcp attach); the
     # start it was started for (its mcp.json says so) first, if it is one of them. That one is named in "started_for"
     # (None: not recorded, or no longer listed).
+    live = {**records, **{run: record_ for run, record_ in orphans.items() if run not in records}}
     for name, server in servers.items():
         users = [entry for entry in found if entry.get("kind") != "mcp"
                  and name in (entry.get("mcp") or []) + (entry.get("mcp_running") or [])]
@@ -1061,6 +1105,7 @@ def entries(include_all=False, prune=True):
         if starter is not None and starter in users:
             users = [starter] + [entry for entry in users if entry is not starter]
         server["serves"] = [entry["name"] for entry in users]
+        server["leftover"] = leftover_of(name, server, live)
     found = sorted(found, key=lambda e: (STATE_ORDER.get(e["state"], 9), e.get("started") or "", e["name"]))
     # Where the grouped listing (list without --flat; the app and the web group alike) shows each row: below this
     # start's name, or at the top (None).
@@ -1490,6 +1535,18 @@ def stop_stray_pod(pod, wait, out=print):
     return 0
 
 
+def end_unused_servers(run=None, dry_run=False):
+    """The MCP servers nobody uses any more (mcp.stop_unused): after the run RUN was ended from outside (its launcher
+    was gone: no cleanup of its own ran) those it reached or was the owner of, else (gc) all of them; DRY_RUN lists
+    them. [{"instance", "why", "stopped"}]; never an error of the caller."""
+    try:
+        return module("mcp").stop_unused(ending=run, reached=[], dry_run=dry_run,
+                                         out=lambda line: print(line, file=sys.stderr))
+    except Exception as exc:  # noqa: BLE001 - what is left is gc's
+        LOG.warning("starts", "the MCP servers nobody uses any more could not be looked at", exc)
+        return []
+
+
 def stop_orphaned_run(entry, wait, out=print):
     """End the run ENTRY (no kept start) whose launcher is gone while its Podman pod runs on: stop and remove the pod,
     then record the end and remove the run's directory (net.running does, now that it has ended)."""
@@ -1509,6 +1566,7 @@ def stop_orphaned_run(entry, wait, out=print):
         raise ValueError(f"{shown}: its pod {pod} could not be stopped ({launcher_printable(said) or 'it still runs'});"
                          f" try: podman pod stop {pod} && podman pod rm {pod}")
     module("net").running()  # ended now: its end is recorded and its directory goes (net.forget_ended)
+    end_unused_servers(entry["run"])  # (its launcher is gone: its cleanup did not end its servers)
     out(f"{shown}: stopped")
     return 0
 
@@ -1582,7 +1640,8 @@ def registered_log_dirs():
 
 
 def gc(days=None, dry_run=False, expired_only=False, compact=True, caches=False, images=False, logs_days=None,
-       kinds=(), transcripts_days=None, homes=(), compact_days=None, only=False, rules=True):
+       kinds=(), transcripts_days=None, homes=(), compact_days=None, only=False, rules=True, models=False,
+       keep_per_project=None, min_age=KEEP_MIN_AGE_DAYS, only_ids=None):
     """Remove what is no longer needed: sessions that ended without keeping their HOME (leftovers of a supervisor
     that died); with DAYS (else keep_days) also the stopped kept starts unused for more than DAYS days, and the
     histories of names no start uses whose last entry is that old; and the Podman pods of sandbox-ai's that nothing
@@ -1599,19 +1658,25 @@ def gc(days=None, dry_run=False, expired_only=False, compact=True, caches=False,
     compacted in place ("transcripts", compact_transcripts - also of a running start). ONLY: nothing but what CACHES,
     KINDS, COMPACT_DAYS, IMAGES and LOGS_DAYS name (no leftovers, no expiry, no log compression: what a storage
     check's plan runs); LOGS_DAYS with HOMES: the log files of those starts' project folders (project_logs). RULES:
-    the automatic storage rules applied too (apply_rules: "rules"; not with ONLY or EXPIRED_ONLY)."""
+    the automatic storage rules applied too (apply_rules: "rules"; not with ONLY or EXPIRED_ONLY). MODELS: the
+    downloaded models (Hugging Face ...) of those HOMEs too, with CACHES. KEEP_PER_PROJECT: of each project's kept
+    starts (by workspace) only the newest that many stay - the older stopped ones unused for MIN_AGE days go with
+    their HOME ("pruned"; ONLY_IDS: only among these ids - the starts a person was shown and agreed to). Without CACHES (and not with ONLY) the download caches of every stopped kept start are
+    emptied when prune_caches is on (the default; "caches")."""
     origin = "older-than" if days is not None else "keep_days" if keep_days() is not None else None
     days = days if days is not None else keep_days()
     # 0 days (--older-than 0) is every stopped kept start, not "no expiry"
     cutoff = time.time() - days * 86400 if days is not None else None
     sessions = module("sessions")
     result = {"days": days, "dry_run": dry_run, "removed": [], "leftovers": [], "histories": [], "damaged": [],
-              "skipped": [], "pods": [], "orphaned_pods": [], "lends": [], "cairn_volumes": [], "compacted": None,
+              "skipped": [], "pods": [], "orphaned_pods": [], "lends": [], "cairn_volumes": [], "servers": [],
+              "compacted": None,
               "caches": [], "images": [], "images_kept": {}, "log_folders": [], "expiring": [], "rootfs": [],
               "mcp_logs": None, "expiry": {"days": days, "origin": origin}, "home_items": [], "log_days": None,
-              "checkpoints": [], "transcripts": [], "project_logs": [], "rules": None, "only": only}
+              "checkpoints": [], "transcripts": [], "project_logs": [], "rules": None, "only": only, "pruned": []}
     if only:
-        return gc_only(result, dry_run, caches, images, logs_days, kinds, transcripts_days, homes, compact_days)
+        return gc_only(result, dry_run, caches, images, logs_days, kinds, transcripts_days, homes, compact_days,
+                       models, keep_per_project, min_age, only_ids)
     if not expired_only:
         for key, entry in start_entries(prune=False).items():
             if entry["state"] == "damaged":
@@ -1624,6 +1689,7 @@ def gc(days=None, dry_run=False, expired_only=False, compact=True, caches=False,
     if not expired_only:
         leftover_pods(found, result, dry_run)
         leftover_lends(result, dry_run)
+        leftover_servers(result, dry_run)
         leftover_cairn_volumes(result, dry_run)
         leftover_remote_mounts(result, dry_run)
     for entry in found:
@@ -1641,6 +1707,10 @@ def gc(days=None, dry_run=False, expired_only=False, compact=True, caches=False,
         result["removed"].append({key: entry.get(key) for key in ("name", "id", "agent", "last_used", "workspace")})
     if days is None and not expired_only:  # no --older-than, no keep_days: the default expiry (or keep_days 0: none)
         apply_default_expiry(found, result, dry_run)
+    if keep_per_project is not None and not expired_only:
+        gone = {entry["id"] for entry in result["removed"]}
+        result["pruned"] = prune_projects([entry for entry in found if entry["id"] not in gone], keep_per_project,
+                                          min_age, dry_run, result["skipped"], only_ids)
     if cutoff is not None and not expired_only:
         removed = {entry["id"] for entry in result["removed"]}
         in_use = names_in_use([entry for entry in found if entry["id"] not in removed])
@@ -1666,9 +1736,12 @@ def gc(days=None, dry_run=False, expired_only=False, compact=True, caches=False,
         result["transcripts"] = compact_transcripts(
             chosen_homes([entry for entry in found if entry["id"] not in removed], homes), compact_days, dry_run,
             result["skipped"])
+    removed |= {entry["id"] for entry in result["pruned"]}
     if caches:
         result["caches"] = clear_caches(chosen_homes([entry for entry in found if entry["id"] not in removed], homes),
-                                        dry_run)
+                                        dry_run, models)
+    elif not homes:  # plain gc: the caches the tools fill again, of every stopped kept start (prune_caches)
+        result["caches"] = prune_caches_auto([entry for entry in found if entry["id"] not in removed], dry_run)
     if kinds:
         result["home_items"] = clear_home_kinds(
             chosen_homes([entry for entry in found if entry["id"] not in removed], homes), kinds, transcripts_days,
@@ -1695,15 +1768,20 @@ def gc(days=None, dry_run=False, expired_only=False, compact=True, caches=False,
     return result
 
 
-def gc_only(result, dry_run, caches, images, logs_days, kinds, transcripts_days, homes, compact_days):
-    """gc --only: what CACHES, KINDS, COMPACT_DAYS, IMAGES and LOGS_DAYS name and nothing else (the storage check's
-    plan runs one at a time), of the starts HOMES names (all without)."""
+def gc_only(result, dry_run, caches, images, logs_days, kinds, transcripts_days, homes, compact_days, models=False,
+            keep_per_project=None, min_age=None, only_ids=None):
+    """gc --only: what CACHES (MODELS), KINDS, COMPACT_DAYS, IMAGES, LOGS_DAYS and KEEP_PER_PROJECT name and nothing
+    else (the storage check's plan runs one at a time), of the starts HOMES names (all without)."""
     found = entries(True, prune=False)
     chosen = chosen_homes([entry for entry in found if entry.get("kind") != "mcp"], homes)
+    if keep_per_project is not None:
+        result["pruned"] = prune_projects(found, keep_per_project, min_age, dry_run, result["skipped"], only_ids)
+        gone = {entry["id"] for entry in result["pruned"]}
+        chosen = [entry for entry in chosen if entry["id"] not in gone]
     if compact_days is not None:
         result["transcripts"] = compact_transcripts(chosen, compact_days, dry_run, result["skipped"])
     if caches:
-        result["caches"] = clear_caches(chosen, dry_run)
+        result["caches"] = clear_caches(chosen, dry_run, models)
     if kinds:
         result["home_items"] = clear_home_kinds(chosen, kinds, transcripts_days, dry_run, result["skipped"])
     if images:
@@ -1987,24 +2065,92 @@ def compact_logs(dry_run=False, budget=None):
     return result
 
 
-def clear_caches(found, dry_run=False):
-    """The download caches (statedirs.CACHES) of the stopped kept starts of FOUND emptied, each under its start's lock
-    (a start being resumed is left alone): [{"name", "path", "bytes"}]."""
+def clear_caches(found, dry_run=False, models=False):
+    """The download caches (statedirs.CACHES; with MODELS the downloaded models too) of the stopped kept starts of
+    FOUND emptied, each under its start's lock (a start being resumed is left alone): [{"name", "path", "bytes"}].
+    A start on a folder of yours (--state-dir) is not one of them: its HOME is not sandbox-ai's to clean."""
     statedirs, sessions = module("statedirs"), module("sessions")
     cleared = []
     for entry in found:
-        if entry.get("kind") == "mcp" or entry.get("state") != "stopped" or not entry.get("keep"):
+        if entry.get("kind") == "mcp" or entry.get("state") != "stopped" or not entry.get("keep") \
+                or entry.get("home") == "own":
             continue
         try:
             with sessions.session_lock(entry["id"]):
-                if sessions.status(entry["id"], sessions.load(entry["id"])) != "stopped":
+                data = sessions.load(entry["id"])
+                if sessions.status(entry["id"], data) != "stopped" or pod_unknown(sessions, entry["id"], data) \
+                        or sessions.transfer_running(entry["id"]):  # (a copy may be reading the caches: left alone)
                     continue
                 home = sessions.session_dir(entry["id"]) / "home"
                 cleared += [{"name": entry["name"], "path": item["path"], "bytes": item["bytes"]}
-                            for item in statedirs.clear_caches([home], dry_run)]
+                            for item in statedirs.clear_caches([home], dry_run, models)]
         except (OSError, ValueError):  # busy (another command holds it), or gone meanwhile
             continue
     return cleared
+
+
+def pod_unknown(sessions, key, data):
+    """Whether the start KEY (DATA: its session.json) that looks stopped may still run: its supervisor is gone and
+    Podman does not answer, so whether its pod still uses the HOME cannot be told (sessions.delete refuses it the
+    same way) - nothing of its HOME is removed on that guess."""
+    try:
+        return sessions.lost(key, data) is None
+    except (OSError, ValueError, TypeError, AttributeError):
+        return True
+
+
+def prune_caches_auto(found, dry_run=False, unused_days=None):
+    """What plain gc and the daily pass do with prune_caches on: the download caches of the stopped kept starts of
+    FOUND emptied (clear_caches) - those unused for UNUSED_DAYS days or more (all without). [] with prune_caches
+    off."""
+    if not prune_caches_on():
+        return []
+    cutoff = time.time() - unused_days * 86400 if unused_days is not None else None
+    chosen = [entry for entry in found if cutoff is None or (seconds(entry.get("last_used")) or cutoff + 1) <= cutoff]
+    return clear_caches(chosen, dry_run)
+
+
+def prune_at_end(key, run):
+    """A start's end (run_event "exit"): the download caches the run made in its kept HOME dropped (prune_caches, on
+    by default) - the tools fetch them again when the start is resumed. Only the HOME sandbox-ai keeps itself (not a
+    --state-dir of yours), only when no later run of the start began, under the start's lock (busy: left for gc and
+    the daily pass). The names and sizes dropped; [] when nothing was or it is off. Never fails the end."""
+    try:
+        if not prune_caches_on():
+            return []
+        sessions, statedirs = module("sessions"), module("statedirs")
+        directory = sessions.session_dir(key)
+        data = read_json(directory / "session.json")
+        if data is None or not sessions.keeps_home(data) or sessions.own_home(data) or directory.is_symlink():
+            return []
+        if isinstance(data.get("run"), str) and data["run"] != run:
+            return []  # a later run of the start began: its HOME is in use
+        home = directory / "home"
+        if not home.is_dir() or home.is_symlink():
+            return []
+        with sessions.session_lock(key):
+            if sessions.transfer_running(key):  # (a copy or move reads the HOME: left for gc and the daily pass)
+                return []
+            # (a resume may have begun and ended its own locked step since the read above: the start is read again)
+            data = read_json(directory / "session.json")
+            if data is None or not sessions.keeps_home(data) or sessions.own_home(data) \
+                    or (isinstance(data.get("run"), str) and data["run"] != run) or home.is_symlink():
+                return []
+            dropped = statedirs.clear_caches([home])
+        if dropped:
+            LOG.info("starts", f"end of {data.get('name') or key}: dropped "
+                               f"{statedirs.human(sum(item['bytes'] for item in dropped))} of download caches from "
+                               f"its HOME ({', '.join(item['path'] for item in dropped[:6])}); the tools fetch them "
+                               f"again; to keep them: {PRUNE_CACHES_OFF}")
+        return dropped
+    except Exception as exc:  # noqa: BLE001 - a convenience: the end of a start never fails for it
+        if isinstance(exc, getattr(module("sessions"), "Locked", ())):
+            # (sandbox-ai stop holds the lock while its supervisor ends: gc and the daily pass drop them later)
+            LOG.info("starts", f"end of {key}: its lock is held (a stop, a resume ...): the caches are left for gc and "
+                               "the daily pass")
+        else:
+            LOG.warning("starts", "the caches of an ended start were not dropped", exc)
+        return []
 
 
 def images_wanted():
@@ -2087,6 +2233,58 @@ def stopped_kept(entry):
     return entry.get("kind") != "mcp" and entry.get("state") == "stopped" and entry.get("keep")
 
 
+def project_overflow(found, keep, min_age_days=KEEP_MIN_AGE_DAYS, now=None):
+    """The kept starts of FOUND that gc --keep-per-project KEEP would remove: of each project (its workspace) the
+    starts beyond the newest KEEP - counted by last use, the ones that run, are paused or orphaned among them -
+    that are stopped, keep a HOME of their own (not your --state-dir folder) and were unused for MIN_AGE_DAYS days
+    or more. Never an MCP server, a start without a project or without a last use. Each entry with "rank" (1 =
+    newest of its project) and "of" (the project's kept starts)."""
+    now = time.time() if now is None else now
+    cutoff = now - min_age_days * 86400
+    projects = {}
+    for entry in found:
+        if entry.get("kind") == "mcp" or not entry.get("keep") or entry.get("home") == "own" \
+                or not entry.get("workspace") or not isinstance(entry.get("id"), str):
+            continue
+        projects.setdefault(entry["workspace"], []).append(entry)
+    chosen = []
+    for members in projects.values():
+        members.sort(key=lambda entry: now if entry.get("state") != "stopped" else seconds(entry.get("last_used")) or 0,
+                     reverse=True)
+        for rank, entry in enumerate(members, 1):
+            used = seconds(entry.get("last_used"))
+            if rank > keep and stopped_kept(entry) and used is not None and used <= cutoff:
+                chosen.append({**entry, "rank": rank, "of": len(members)})
+    return sorted(chosen, key=lambda entry: (entry["workspace"], entry["rank"]))
+
+
+def prune_projects(found, keep, min_age_days=KEEP_MIN_AGE_DAYS, dry_run=False, skipped=None, only_ids=None):
+    """gc --keep-per-project: project_overflow's starts removed with their HOME (DRY_RUN: listed), each under its
+    start's lock and only while it is stopped. ONLY_IDS: only those of them with these ids (the list a person was shown
+    and agreed to: a start that ended since, and shifted the others' ranks, takes none of them along unasked). [{"name", "id", "agent", "last_used", "workspace", "rank", "of",
+    "bytes"}] of what went (would go); a start busy meanwhile is named in SKIPPED."""
+    statedirs, sessions = module("statedirs"), module("sessions")
+    scan, gone = statedirs.Scan(), []
+    for entry in project_overflow(found, keep, min_age_days):
+        if only_ids is not None and entry["id"] not in only_ids:
+            continue
+        item = {key: entry.get(key) for key in ("name", "id", "agent", "last_used", "workspace", "rank", "of")}
+        item["bytes"] = 0
+        with contextlib.suppress(OSError, ValueError):
+            item["bytes"] = scan.size(sessions.session_dir(entry["id"]))
+        if not dry_run:
+            try:
+                sessions.delete(entry["id"], yes=True)
+            except (OSError, ValueError) as exc:  # busy (another command holds it), or gone meanwhile
+                if skipped is not None:
+                    skipped.append({"name": entry["name"], "reason": str(exc)})
+                continue
+            LOG.info("starts", f"gc --keep-per-project {keep}: removed the kept start {entry['name']} "
+                               f"({statedirs.human(item['bytes'])}; last used {entry.get('last_used')})")
+        gone.append(item)
+    return gone
+
+
 def clear_home_kinds(found, kinds, days=None, dry_run=False, skipped=None):
     """KINDS (statedirs.home_removable: "build", "toolchains", "transcripts" older than DAYS days) of the HOMEs of
     the stopped kept starts of FOUND removed, each under its start's lock and only while it is stopped (one being
@@ -2100,9 +2298,13 @@ def clear_home_kinds(found, kinds, days=None, dry_run=False, skipped=None):
         try:
             with sessions.session_lock(entry["id"]):
                 data = sessions.load(entry["id"])
-                if sessions.status(entry["id"], data) != "stopped":
+                if sessions.status(entry["id"], data) != "stopped" or pod_unknown(sessions, entry["id"], data):
                     continue
                 home = sessions.session_dir(entry["id"]) / "home"
+                if sessions.transfer_running(entry["id"]):
+                    if skipped is not None:
+                        skipped.append({"name": entry["name"], "reason": "a copy or move of it reads its HOME now"})
+                    continue
                 if sessions.homepack().packed(home.parent):
                     if skipped is not None:
                         skipped.append({"name": entry["name"], "reason": "its HOME is packed (gc --pack): nothing "
@@ -2148,6 +2350,8 @@ def pack_homes(found, out=print):
     statedirs, sessions = module("statedirs"), module("sessions")
     packs = sessions.homepack()
     result = {"packed": [], "skipped": []}
+    # (the download caches are left out of the archive: the tools fetch them again; prune_caches false packs them)
+    skip = statedirs.classes().skip_in_pack() if prune_caches_on() else None
     for entry in found:
         shown = launcher_printable(entry["name"])
         try:
@@ -2157,17 +2361,20 @@ def pack_homes(found, out=print):
                     raise ValueError("it is not stopped any more")
                 if sessions.lost(entry["id"], data) is None:
                     raise ValueError("Podman does not answer whether it still runs in its pod")
+                if sessions.transfer_running(entry["id"]):
+                    raise ValueError("a copy or move of it reads its HOME now")
                 directory = sessions.session_dir(entry["id"])
                 size = statedirs.Scan().size(directory / "home")
                 out(f"packing the HOME of {shown} ({statedirs.human(size)}) ...")
-                record = packs.pack(directory, size=size)
+                record = packs.pack(directory, size=size, skip=skip)
         except (OSError, ValueError, packs.PackError) as exc:
             result["skipped"].append({"name": entry["name"], "reason": str(exc)})
             continue
         LOG.info("starts", f"gc --pack: the HOME of {entry['name']} packed: {statedirs.human(size)} into "
                            f"{statedirs.human(record['archive_bytes'])} ({record['archive']})")
         result["packed"].append({"name": entry["name"], "id": entry["id"], "bytes": size,
-                                 "archive_bytes": record["archive_bytes"], "archive": record["archive"]})
+                                 "archive_bytes": record["archive_bytes"], "archive": record["archive"],
+                                 "left_out": record.get("left_out") or []})
     return result
 
 
@@ -2198,7 +2405,7 @@ def compact_transcripts(found, days, dry_run=False, skipped=None, deadline=None)
         try:
             with sessions.session_lock(entry["id"]):
                 directory = sessions.session_dir(entry["id"])
-                if sessions.homepack().packed(directory):
+                if sessions.homepack().packed(directory) or sessions.transfer_running(entry["id"]):
                     continue
                 home = directory / "home"
                 if home.is_symlink() or not home.is_dir():
@@ -2318,9 +2525,14 @@ def start_plan(item, full=False):
     if stopped and not packed:
         caches = sum((home_info.get("caches") or {}).values())
         if caches or full:
-            plan.append(plan_item("caches", "empty its download caches (pip, uv, npm, Go, Yarn, Bun, pnpm; filled "
-                                  "again when needed)", caches, ["gc", "--only", "--caches", "--home", name, "--yes"],
-                                  item, checked=True))
+            plan.append(plan_item("caches", "empty its download caches (pip, uv, npm, Cargo, Go, Playwright's "
+                                  "browsers ...; filled again when needed)", caches,
+                                  ["gc", "--only", "--caches", "--home", name, "--yes"], item, checked=True))
+        models = sum((home_info.get("models") or {}).values())
+        if models or full:
+            plan.append(plan_item("models", "empty its downloaded models (Hugging Face ...) and caches; fetched "
+                                  "again by their tools, which can be slow", models,
+                                  ["gc", "--only", "--caches", "--models", "--home", name, "--yes"], item))
         build = sum(entry["bytes"] for entry in kinds if entry.get("kind") == "build")
         if build or full:
             plan.append(plan_item("build", "remove its build output and temp folders (node_modules, target/, "
@@ -2396,6 +2608,16 @@ def global_plan(measured):
         plan.append(plan_item("images", f"remove {images.get('count', 0)} Podman image(s) of sandbox-ai's that a "
                               "rebuild left without a name (never one a container uses)", images["bytes"],
                               ["gc", "--only", "--images"], safe=True, checked=True))
+    try:  # a project's older starts beyond its newest KEEP_NEWEST (never ticked: their conversations go with them)
+        beyond = prune_projects(entries(True, prune=False), storage.KEEP_NEWEST, KEEP_MIN_AGE_DAYS, dry_run=True)
+    except (OSError, ValueError, RuntimeError):
+        beyond = []
+    if beyond:
+        plan.append(plan_item("keep_newest", f"remove {len(beyond)} kept start(s) beyond the newest "
+                              f"{storage.KEEP_NEWEST} of their project, unused for {KEEP_MIN_AGE_DAYS} days or more, "
+                              "with their HOME - the conversations and memory in it too, for good",
+                              sum(item["bytes"] for item in beyond),
+                              ["gc", "--only", "--keep-per-project", str(storage.KEEP_NEWEST), "--yes"], safe=True))
     folders = next((entry for entry in would.get("logs_older_than") or []
                     if entry.get("days") == storage.LOG_FOLDER_DAYS), None)
     if folders and folders.get("bytes"):
@@ -2575,6 +2797,29 @@ def confirm(question, yes=False, ask=None):
     return answer in ("y", "yes", "j", "ja")
 
 
+def show_cache_plan(items, verb, out=print, colour=None):
+    """The caches (clear_caches' answer) that VERB ("would remove", "removed") as a table, with the total."""
+    statedirs, t = module("statedirs"), module("textout")
+    size = statedirs.human
+    out(f"{verb}:")
+    t.grid(["START", "PATH", "SIZE"], [[launcher_printable(item["name"]), item["path"], size(item["bytes"])]
+                                        for item in items], right={2}, out=out, colour=colour,
+           footer=["Total", "", size(sum(item["bytes"] for item in items))] if len(items) > 1 else None)
+
+
+def show_pruned(items, verb, out=print, colour=None):
+    """The kept starts gc --keep-per-project removes (prune_projects' answer): per project, newest first, with when each
+    was last used, its place among the project's starts and its size."""
+    statedirs, t = module("statedirs"), module("textout")
+    size, printable = statedirs.human, launcher_printable
+    out(f"{verb} the kept starts below, with their HOME (the newest of each project stay):")
+    t.grid(["PROJECT", "START", "AGENT", "LAST USED", "RANK", "SIZE"],
+           [[printable(item.get("workspace") or "-"), printable(item["name"]), printable(item.get("agent") or "-"),
+             shown_time(item.get("last_used"))[:16], f"{item['rank']} of {item['of']}", size(item["bytes"])]
+            for item in items], right={4, 5}, out=out, colour=colour,
+           footer=["Total", "", "", "", "", size(sum(item["bytes"] for item in items))] if len(items) > 1 else None)
+
+
 def show_home_items(items, verb, out=print, colour=None):
     """KINDS removed (or that would go) of the HOMEs as a table, the biggest first, with the total."""
     t, size = module("textout"), module("statedirs").human
@@ -2637,6 +2882,15 @@ def leftover_lends(result, dry_run):
         LOG.warning("starts", "gc: the lent VPN tunnels' leftovers were not looked at", exc)
 
 
+def leftover_servers(result, dry_run):
+    """The MCP servers started for a start that has ended and that no start uses (helpers, a team's board, --mcp
+    servers; mcp.unused_reason) into RESULT["servers"] - [{"instance", "why", "stopped"}] - ended unless DRY_RUN. Never
+    one a running start (or an orphaned one: its launcher gone, its pod running) reaches, one started on its own
+    (sandbox-ai mcp start), one started for a kept start that does not run, or one started or reused within the last
+    ten minutes (its start may be preparing still)."""
+    result["servers"] = end_unused_servers(dry_run=dry_run)
+
+
 def leftover_cairn_volumes(result, dry_run):
     """The Podman volumes of Cairn's relay (macOS) that runs which ended without their cleanup left behind into
     RESULT["cairn_volumes"] - the runs' names - removed unless DRY_RUN (liveness.leftover_cairn_volumes). A run is
@@ -2678,6 +2932,8 @@ def show_gc(result, out=print, as_json=False):
             f"{shown_time(entry.get('last_used'))} UTC" + (f"; unused for more than {DEFAULT_KEEP_DAYS} days, the "
                                                          "default expiry" if entry.get("expiry") == "default" else "")
             + ")")
+    if result.get("pruned"):
+        show_pruned(result["pruned"], verb, out)
     for entry in result.get("expiring") or []:
         out(f"the kept start {printable(entry['name'])} (last used {shown_time(entry.get('last_used'))} UTC) will be "
             f"removed from {shown_time(entry.get('removed_from'))} UTC on")
@@ -2694,6 +2950,12 @@ def show_gc(result, out=print, as_json=False):
     if result.get("lends"):
         out(f"{verb} what {len(result['lends'])} ended run(s) left of their lent VPN tunnel: "
             f"{', '.join(map(printable, result['lends']))}")
+    for item in result.get("servers") or []:
+        if item.get("stopped") or result["dry_run"]:
+            out(f"{verb} the MCP server {printable(item['instance'])}: {printable(item['why'])}")
+        else:
+            out(f"left alone: the MCP server {printable(item['instance'])} ({printable(item['why'])}) could not be "
+                f"stopped; sandbox-ai mcp stop {printable(item['instance'])}")
     if result.get("cairn_volumes"):
         out(f"{verb} the Cairn relay volume of {len(result['cairn_volumes'])} ended run(s): "
             f"{', '.join(map(printable, result['cairn_volumes']))}")
@@ -2791,7 +3053,9 @@ def show_gc(result, out=print, as_json=False):
     for directory in result["damaged"]:
         out(f"left alone: {printable(directory)} is damaged (no readable session.json); remove it by hand")
     if not (result["leftovers"] or result["removed"] or result["histories"] or result.get("pods")
-            or result.get("lends") or result.get("cairn_volumes") or result.get("caches") or result.get("images")
+            or result.get("pruned")
+            or result.get("lends") or result.get("servers") or result.get("cairn_volumes") or result.get("caches")
+            or result.get("images")
             or result.get("home_items") or result.get("transcripts") or result.get("project_logs")
             or (result.get("rules") or {}).get("actions")
             or result.get("remote_mounts")
@@ -3032,7 +3296,7 @@ def usage_detail(name=None, scan=None):
     for key, entry in chosen:
         item = {"id": key, "name": entry.get("name") or key, "state": entry.get("state"), "keep": entry.get("keep"),
                 "agent": entry.get("agent"), "last_used": entry.get("last_used"), "busy": None,
-                "bytes": 0, "kinds": {}, "items": [], "other": [], "biggest": [], "caches": {}}
+                "bytes": 0, "kinds": {}, "items": [], "other": [], "biggest": [], "caches": {}, "models": {}}
         if scan.spent():
             item["busy"] = "not measured: the measurement ran out of time"
         else:
@@ -3114,6 +3378,173 @@ def show_usage_detail(result, out=print, as_json=False, colour=None):
     if cleared and item.get("state") == "stopped":
         out(t.style(f"  sandbox-ai gc --caches empties {size(cleared)} of it (the download caches the tools fill "
                     "again)", "muted", colour))
+
+
+REPORT_KEEPS = (1, 3, 5)  # the report says what gc --keep-per-project N would free for these N
+
+
+def report(scan=None):
+    """sandbox-ai gc --report: where the space of the kept starts is, per project and per start, by what it is
+    (state_classes): precious (conversations, memory, settings, logins), the agent's own work, and what the tools make
+    again - caches, models, toolchains, build output - plus what lies in a start's folder outside its HOME (a packed
+    HOME's archive, its logs). Each HOME read once its start's lock was seen free (one a command holds is "busy" and
+    not read; the lock is not held while measuring: a resume or a stop never waits for a report), never following a
+    link, within the time budget of one measurement. {"starts": [{"id", "name", "state", "project",
+    "last_used", "bytes", "home_bytes", "packed_bytes", "other_bytes", "classes", "items", "busy"}] the biggest
+    first, "projects": [{"project", "starts", "bytes", "classes", "regenerable", "overflow": {N: bytes}}], "totals":
+    {"bytes", "classes", "regenerable"}, "recommend": [{"what", "bytes", "command"}], "titles", "scan"}."""
+    statedirs, sessions = module("statedirs"), module("sessions")
+    classes = statedirs.classes()
+    scan = scan or statedirs.Scan()
+    started = time.monotonic()
+    found = start_entries(prune=False)
+    homes = []
+    for key, entry in sorted(found.items()):
+        if entry.get("kind") == "mcp" or not entry.get("keep"):
+            continue
+        item = {"id": key, "name": entry.get("name") or key, "state": entry.get("state"), "agent": entry.get("agent"),
+                "project": entry.get("workspace"), "last_used": entry.get("last_used"), "home": entry.get("home"),
+                "bytes": 0, "home_bytes": 0, "packed_bytes": 0, "other_bytes": 0, "classes": {}, "items": [],
+                "busy": None}
+        homes.append(item)
+        if entry.get("home") == "own":
+            item["busy"] = "its HOME is your own folder: not measured"
+            continue
+        if scan.spent():
+            item["busy"] = "not measured: the measurement ran out of time"
+            continue
+        directory = sessions.session_dir(key)
+        try:
+            with sessions.session_lock(key):
+                pass  # (only to see that no command is starting, stopping or changing it: the lock is not held while
+                #       measuring, which takes up to the time budget - a resume, a stop or a delete must not wait for it)
+        except (OSError, ValueError) as exc:  # another command holds it: it is being started, stopped or changed
+            item["busy"] = str(exc)
+            continue
+        try:
+            item["bytes"] = scan.size(directory)
+            home = directory / "home"
+            if home.is_dir() and not home.is_symlink():
+                found_here = classes.breakdown(home, seconds=max(1, int(statedirs.SCAN_SECONDS - (
+                    time.monotonic() - started))))
+                item.update(home_bytes=found_here["bytes"], classes=found_here["classes"],
+                            items=found_here["items"])
+                if found_here["partial"]:
+                    scan.partial = True
+            archive = sum(path.stat().st_size for path in sessions.homepack().archives(directory)
+                          if not path.is_symlink())
+            item["packed_bytes"] = archive
+            item["other_bytes"] = max(0, item["bytes"] - item["home_bytes"] - archive)
+        except OSError as exc:  # (it went meanwhile: deleted, packed)
+            item["busy"] = str(exc)
+    homes.sort(key=lambda item: (-item["bytes"], item["name"]))
+    regen = ("caches", "models", "toolchains", "build")
+    for item in homes:
+        item["regenerable"] = sum(item["classes"].get(name, 0) for name in regen)
+    projects = {}
+    for item in homes:
+        row = projects.setdefault(item["project"] or "", {"project": item["project"] or "", "starts": 0, "bytes": 0,
+                                                          "classes": {}, "regenerable": 0, "packed_bytes": 0})
+        row["starts"] += 1
+        row["bytes"] += item["bytes"]
+        row["packed_bytes"] += item["packed_bytes"]
+        row["regenerable"] += item["regenerable"]
+        for name, value in item["classes"].items():
+            row["classes"][name] = row["classes"].get(name, 0) + value
+    sizes = {item["id"]: item["bytes"] for item in homes}
+    for keep in REPORT_KEEPS:
+        for entry in project_overflow(list(found.values()), keep):
+            row = projects.get(entry.get("workspace") or "")
+            if row is not None:
+                row.setdefault("overflow", {}).setdefault(str(keep), 0)
+                row["overflow"][str(keep)] += sizes.get(entry["id"], 0)
+    totals = {"bytes": sum(item["bytes"] for item in homes), "classes": {}, "packed_bytes": 0, "regenerable": 0}
+    for item in homes:
+        totals["packed_bytes"] += item["packed_bytes"]
+        totals["regenerable"] += item["regenerable"]
+        for name, value in item["classes"].items():
+            totals["classes"][name] = totals["classes"].get(name, 0) + value
+    stopped = [item for item in homes if item["state"] == "stopped"]
+    recommend = []
+    for name, what, command in (("caches", "the download caches the tools fetch again (pip, uv, npm, Playwright ...)",
+                                 "sandbox-ai gc --only --caches"),
+                                ("models", "the downloaded models (Hugging Face ...)",
+                                 "sandbox-ai gc --only --caches --models"),
+                                ("build", "build output (node_modules, __pycache__ ...)",
+                                 "sandbox-ai gc --only --build-output"),
+                                ("toolchains", "toolchains (rustup, nvm, uv's Pythons ...)",
+                                 "sandbox-ai gc --only --toolchains")):
+        size = sum(item["classes"].get(name, 0) for item in stopped)
+        if size:
+            recommend.append({"what": f"{what} of the stopped starts", "bytes": size, "command": command})
+    for row in sorted(projects.values(), key=lambda row: -row["bytes"]):
+        row["overflow"] = row.get("overflow", {})
+    keep = REPORT_KEEPS[1]
+    older = sum(row["overflow"].get(str(keep), 0) for row in projects.values())
+    if older:
+        recommend.append({"what": f"the starts of a project beyond its newest {keep}, unused for {KEEP_MIN_AGE_DAYS} "
+                                  "days or more (with their HOME, conversations included)", "bytes": older,
+                          "command": f"sandbox-ai gc --only --keep-per-project {keep}"})
+    return {"starts": homes, "projects": sorted(projects.values(), key=lambda row: -row["bytes"]), "totals": totals,
+            "recommend": recommend, "titles": dict(classes.TITLES), "min_age_days": KEEP_MIN_AGE_DAYS,
+            "scan": {"seconds": round(time.monotonic() - started, 2), "partial": scan.partial,
+                     "unreadable": scan.unreadable}}
+
+
+def show_report(result, out=print, as_json=False, colour=None):
+    """gc --report as text: the totals by class, a table per project, a table per start, and what could be freed."""
+    if as_json:
+        out(json.dumps(result, indent=2))
+        return
+    statedirs, t = module("statedirs"), module("textout")
+    colour = t.colour_enabled() if colour is None else colour
+    size, printable = statedirs.human, launcher_printable
+    scan, totals, titles = result["scan"], result["totals"], result["titles"]
+
+    def big(value):
+        return t.style(size(value), "bold", colour) if (value or 0) >= 1 << 30 else size(value) if value else "-"
+    if scan["partial"]:
+        out(t.style("partial: the measurement ran out of time; the sizes are at least these", "warn", colour))
+    t.section(f"What the kept starts hold: {size(totals['bytes'])} in {len(result['starts'])} start(s)", out, colour,
+              f"measured in {scan['seconds']:g} s; precious: never removed by gc; the rest is made again by the tools")
+    rows = [[name, big(totals["classes"].get(name, 0)),
+             f"{totals['classes'].get(name, 0) * 100 / totals['bytes']:.1f}%" if totals["bytes"] else "-",
+             printable(titles.get(name, ""))]
+            for name in ("precious", "work", "caches", "models", "toolchains", "build")]
+    rows.append(["packed", big(totals.get("packed_bytes", 0)),
+                 f"{totals.get('packed_bytes', 0) * 100 / totals['bytes']:.1f}%" if totals["bytes"] else "-",
+                 "packed HOMEs (gc --pack): archives"])
+    t.grid(["CLASS", "SIZE", "SHARE", "WHAT"], rows, right={1, 2}, out=out, colour=colour,
+           footer=["Total", size(totals["bytes"]), "100%", ""] if totals["bytes"] else None)
+    out("")
+    days = result.get("min_age_days", KEEP_MIN_AGE_DAYS)
+    t.section("Projects", out, colour, "biggest first; BEYOND 3: what gc --keep-per-project 3 would free "
+                                       f"(starts unused for {days} days or more)")
+    rows = [[printable(row["project"] or "(no project)"), str(row["starts"]), big(row["bytes"]),
+             big(row["classes"].get("precious", 0)), big(row["classes"].get("work", 0)), big(row["regenerable"]),
+             big((row.get("overflow") or {}).get("3", 0))] for row in result["projects"]]
+    t.grid(["PROJECT", "STARTS", "SIZE", "PRECIOUS", "WORK", "REGENERABLE", "BEYOND 3"], rows, right={1, 2, 3, 4, 5, 6},
+           out=out, colour=colour, empty="no kept start")
+    out("")
+    t.section("Starts", out, colour, "REGENERABLE: caches, models, toolchains and build output")
+    rows = []
+    for item in result["starts"][:30]:
+        rows.append([printable(item["name"]), item.get("state") or "?", big(item["bytes"]),
+                     big(item["classes"].get("precious", 0)), big(item["classes"].get("work", 0)),
+                     big(item.get("regenerable", 0)), big(item.get("packed_bytes", 0)),
+                     t.ago(item.get("last_used")),
+                     printable(item["busy"]) if item["busy"] else ", ".join(
+                         f"{printable(entry['path'])} {size(entry['bytes'])}" for entry in item["items"][:1]) or "-"])
+    rest = result["starts"][30:]
+    t.grid(["NAME", "STATE", "SIZE", "PRECIOUS", "WORK", "REGENERABLE", "PACKED", "LAST USED", "BIGGEST"], rows,
+           right={2, 3, 4, 5, 6}, out=out, colour=colour, empty="no kept start",
+           footer=[f"and {len(rest)} more", "", size(sum(i["bytes"] for i in rest)), "", "", "", "", "",
+                   "all of them: --json"] if rest else None)
+    if result["recommend"]:
+        out("")
+        t.section("What could be freed", out, colour, "each command shows what it removes first")
+        t.grid(["SIZE", "WHAT", "COMMAND"], [[big(item["bytes"]), printable(item["what"]), item["command"]]
+                                              for item in result["recommend"]], right={0}, out=out, colour=colour)
 
 
 def rootfs_usage():
@@ -3380,7 +3811,8 @@ def row(entry, colour, mark="", under=None):
     printable = module("sessions").printable  # the launcher's (a listing loads no launcher)
     serves = entry.get("serves") or []
     if under is None:
-        where = entry.get("workspace") or ("serves " + ", ".join(serves) if serves else "-")
+        where = entry.get("workspace") or ("serves " + ", ".join(serves) if serves else
+                                           "leftover: no start uses it" if entry.get("leftover") else "-")
     else:
         others = [name for name in serves if name != under]
         also = "also serves " + ", ".join(others) if others else ""
@@ -3478,6 +3910,10 @@ def show(found, out=print, as_json=False, colour=None, flat=False, marks=None, t
     for entry in found:
         if entry.get("state") == "orphaned" and entry.get("orphaned_why"):
             out(t.style(f"{printable(entry['name'])} is orphaned: ", "bad", colour) + printable(entry["orphaned_why"]))
+        elif entry.get("kind") == "mcp" and entry.get("leftover"):
+            shown = printable(str(entry["name"])[len("mcp-"):])
+            out(t.style(f"{printable(entry['name'])} is a leftover: ", "bad", colour) + printable(entry["leftover"])
+                + f"; end it with: sandbox-ai mcp stop {shown} (sandbox-ai gc --dry-run lists them all)")
         elif entry.get("state") == "running" and entry.get("terminal") in ("missing", "ended"):
             # "(no terminal: see its log)" in its row: which log, and what to do
             shown = printable(entry["name"])
@@ -3729,11 +4165,28 @@ def parser():
     collect.add_argument("-o", "--older-than", type=int, metavar="DAYS",
                          help="also the stopped kept starts (with their HOME) unused for more than DAYS days, and old "
                               "histories (default: keep_days of defaults.json, else none)")
-    collect.add_argument("-n", "--dry-run", action="store_true", help="say what would go, remove nothing")
+    collect.add_argument("-n", "--dry-run", action="store_true",
+                         help="say what would go (the MCP servers no start uses any more included), remove nothing")
     collect.add_argument("-j", "--json", action="store_true", help="as JSON")
     collect.add_argument("--caches", action="store_true",
-                         help="also empty the download caches (pip, uv, npm, Go, Yarn, Bun, pnpm) in the HOMEs of the "
-                              "stopped kept starts; the tools fill them again when needed")
+                         help="also empty the download caches (pip, uv, npm, Cargo's registry, Go's modules, Gradle, "
+                              "Maven ...) in the HOMEs of the stopped kept starts; the tools fill them again when needed "
+                              "(state_classes.CACHES lists them; the test tools' browsers only with --toolchains)")
+    collect.add_argument("--models", action="store_true",
+                         help="with --caches: also the downloaded models (Hugging Face, PyTorch hub) in the HOMEs of "
+                              "the stopped kept starts - large, fetched again by their tools; shown first and asked "
+                              "(or --yes)")
+    collect.add_argument("--keep-per-project", type=int, metavar="N",
+                         help="also remove, of each project's kept starts, those beyond the newest N that are stopped "
+                              "and unused for --min-age days (default 14) - with their HOME, conversations included; "
+                              "listed with dates and sizes first and asked (or --yes), never a start that runs, is "
+                              "paused or orphaned, nor one on a folder of yours (--state-dir)")
+    collect.add_argument("--min-age", type=int, metavar="DAYS",
+                         help="with --keep-per-project: only starts unused for that many days (default 14)")
+    collect.add_argument("--report", action="store_true",
+                         help="remove nothing: where the space of the kept starts is - per project and per start, "
+                              "by what it is: precious (conversations, memory, settings, logins), the agent's work, "
+                              "caches, models, toolchains, build output, packed HOMEs - and what gc could free")
     collect.add_argument("--images", nargs="?", const="unnamed", choices=["unnamed", "old", "prune"],
                          metavar="LEVEL",
                          help="also remove Podman images, never one a container uses: unnamed (the default) "
@@ -3791,10 +4244,10 @@ def parser():
                          help="leave the logs as they are (by default gc compresses the logs of runs that ended and "
                               "splits large shared logs)")
     collect.add_argument("--color", dest="color", choices=["auto", "always", "never"], default="auto", metavar="WHEN",
-                         help="with --usage: colour its tables: auto (the default: on a terminal, not with NO_COLOR "
-                              "set), always or never")
+                         help="with --usage or --report: colour its tables: auto (the default: on a terminal, not with "
+                              "NO_COLOR set), always or never")
     collect.add_argument("--no-color", dest="color", action="store_const", const="never",
-                         help="with --usage: without colour (the same as --color=never)")
+                         help="with --usage or --report: without colour (the same as --color=never)")
     collect.add_argument("--detail", nargs="?", const="", metavar="NAME",
                          help="with --usage: what is in the kept HOMEs by kind - download caches, toolchains, agent "
                               "state (transcripts ...), build output and temp, the agent's other work; with NAME: "
@@ -3997,6 +4450,33 @@ def main(argv, out=print, ask=None, err=None):
                 raise ValueError("--logs-older-than DAYS: 1 or more")
             if args.detail is not None and not args.usage:
                 raise ValueError("--detail goes with --usage: sandbox-ai gc --usage --detail [NAME]")
+            if args.keep_per_project is not None and args.keep_per_project < 1:
+                raise ValueError("--keep-per-project N: 1 or more")
+            if args.min_age is not None and (args.keep_per_project is None or args.min_age < 0):
+                raise ValueError("--min-age DAYS (0 or more) goes with --keep-per-project N")
+            if args.models and not args.caches:
+                raise ValueError("--models goes with --caches: sandbox-ai gc --caches --models")
+            if args.keep_per_project is not None and (args.older_than is not None or args.home):
+                raise ValueError("--keep-per-project N counts a project's starts: it goes without --older-than "
+                                 "(use --min-age DAYS for the age) and --home")
+            if (args.models or args.keep_per_project is not None) and (
+                    args.usage or args.check or args.pack or args.unpack or args.report):
+                raise ValueError("--models and --keep-per-project remove: they go with --caches, --only and the "
+                                 "other removing options, not with --usage, --report, --check, --pack or --unpack")
+            if args.report:
+                others = [option for option, given in (
+                    ("--usage", args.usage), ("--detail", args.detail is not None), ("--dry-run", args.dry_run),
+                    ("--caches", args.caches), ("--images", args.images), ("--build-output", args.build_output),
+                    ("--toolchains", args.toolchains), ("--transcripts", args.transcripts is not None),
+                    ("--compact-transcripts", args.compact_transcripts is not None), ("--pack", args.pack),
+                    ("--unpack", args.unpack), ("--only", args.only), ("--yes", args.yes), ("--check", args.check),
+                    ("--home", args.home), ("--older-than", args.older_than is not None),
+                    ("--no-compact", args.no_compact), ("--logs-older-than", args.logs_older_than is not None)) if given]
+                if others:
+                    raise ValueError("--report removes nothing: it goes with --json and --color only, not with "
+                                     + ", ".join(others))
+                show_report(report(), out, args.json, colour_choice(args.color))
+                return 0
             if args.usage and (args.pack or args.unpack or args.build_output or args.toolchains or args.home
                                or args.transcripts is not None or args.yes or args.check or args.only
                                or args.compact_transcripts is not None):
@@ -4048,16 +4528,16 @@ def main(argv, out=print, ask=None, err=None):
                 raise ValueError("--home goes with --caches, --build-output, --toolchains, --transcripts, "
                                  "--compact-transcripts, --logs-older-than, --check or --pack")
             if args.only and not (kinds or args.caches or args.images or compact_days is not None
-                                  or logs_days is not None):
+                                  or logs_days is not None or args.keep_per_project is not None):
                 raise ValueError("--only goes with what it does: --caches, --build-output, --toolchains, --transcripts, "
-                                 "--compact-transcripts, --images or --logs-older-than")
+                                 "--compact-transcripts, --images, --logs-older-than or --keep-per-project")
             if args.only and (args.older_than is not None or args.no_compact):
                 raise ValueError("--only does what the options name and nothing else: it goes without --older-than "
                                  "and --no-compact")
-            if args.yes and not (kinds or args.caches or compact_days is not None or logs_days is not None) \
-                    and args.images not in ("old", "prune"):
+            if args.yes and not (kinds or args.caches or compact_days is not None or logs_days is not None
+                                 or args.keep_per_project is not None) and args.images not in ("old", "prune"):
                 raise ValueError("--yes goes with --build-output, --toolchains, --transcripts, --compact-transcripts, "
-                                 "--caches, --logs-older-than, --images=old|prune or --pack")
+                                 "--caches, --logs-older-than, --keep-per-project, --images=old|prune or --pack")
             if args.images in ("old", "prune") and not args.dry_run and not args.yes:
                 plan = image_plan(args.images)
                 if plan:
@@ -4071,6 +4551,28 @@ def main(argv, out=print, ask=None, err=None):
                 if planned:
                     show_home_items(planned, "would remove", out)
                     if not confirm("Remove these (they are gone for good; gc then does the rest)?", ask=ask):
+                        out("nothing removed")
+                        return 1
+            if args.models and not args.dry_run and not args.yes:
+                planned = [item for item in clear_caches(chosen_homes([e for e in entries(True, prune=False)
+                                                                       if e.get("kind") != "mcp"], args.home),
+                                                         True, models=True)
+                           if item["path"] in module("statedirs").MODELS]
+                if planned:
+                    show_cache_plan(planned, "would remove", out)
+                    if not confirm("Remove these downloaded models (fetched again by their tools, which can be "
+                                   "slow and large)?", ask=ask):
+                        out("nothing removed")
+                        return 1
+            confirmed = None  # (the ids of the starts shown and agreed to: only these go)
+            if args.keep_per_project is not None and not args.dry_run and not args.yes:
+                planned = prune_projects(entries(True, prune=False), args.keep_per_project,
+                                         args.min_age if args.min_age is not None else KEEP_MIN_AGE_DAYS, True)
+                confirmed = {item["id"] for item in planned}
+                if planned:
+                    show_pruned(planned, "would remove", out)
+                    if not confirm("Remove these kept starts with their HOME - their conversations and memory too, "
+                                   "for good?", ask=ask):
                         out("nothing removed")
                         return 1
             if compact_days is not None and not args.dry_run and not args.yes:
@@ -4093,7 +4595,9 @@ def main(argv, out=print, ask=None, err=None):
             show_gc(gc(args.older_than, args.dry_run, compact=not args.no_compact, caches=args.caches,
                        images=args.images, logs_days=logs_days, kinds=kinds,
                        transcripts_days=args.transcripts, homes=args.home, compact_days=compact_days,
-                       only=args.only), out, args.json)
+                       only=args.only, models=args.models, keep_per_project=args.keep_per_project,
+                       **({} if confirmed is None else {"only_ids": confirmed}),
+                       **({} if args.min_age is None else {"min_age": args.min_age})), out, args.json)
             return 0
         if args.command == "shell":
             return shell(args.name, shell_command, False if args.no_tty else None, out)

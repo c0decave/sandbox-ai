@@ -245,7 +245,8 @@ def test_several_image_variants_are_deleted_at_once(window, monkeypatch, wait):
                         ["sh", "-c", "echo gpu is in use >&2; exit 1" if args[2] == "gpu" else "exit 0"])
     monkeypatch.setattr(page, "refresh", lambda *a, **k: None)
     select_all(page.images)
-    assert page.delete_button.isEnabled() and not page.build_button.isEnabled()
+    # (0.2.73: Build builds the selected images one after the other; its More… menu acts on one row only)
+    assert page.delete_button.isEnabled() and page.build_button.isEnabled() and not page.more_builds.isEnabled()
     widgets.SHOWN.clear()
     press_delete(page.images)  # the Delete key: as Delete variant…
     question = widgets.SHOWN[0][1]

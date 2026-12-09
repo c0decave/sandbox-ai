@@ -187,24 +187,24 @@ def test_a_server_that_needs_named_hosts_is_added_with_only_them_without_a_quest
     assert defined["network"] == "allowlist" and defined["hosts"] == ["html.duckduckgo.com:443"]
     assert "reaches only html.duckduckgo.com:443" in result.stdout
 
-def test_after_a_failed_step_the_steps_not_tried_are_said_as_not_tried(board_page, user):
+def test_after_a_failed_step_the_others_are_still_made_and_each_is_said(board_page, user):
     """Story: tor-research-v2's nine MCP servers added in the tab Preparing the start; the first pull failed and the
-    tab stopped there ("the start waits"). The Board then said each of the nine "see the terminal tab Preparing the
-    start (exit status 1)" - eight of them were never tried. Now only the one that failed points to the tab; the rest
-    are said as not tried."""
+    tab stopped there, eight never tried. User 2026-12-09: "warum wird der Rest nicht erledigt, wenn der stirbt? ...
+    dann weiß man wenigstens, was alles scheitert". Each step is made on its own: one that fails stops nothing else,
+    and each is said with its own outcome (here all three fail: no image can be pulled in the test)."""
     page = board_page
     gallery(page, "sandbox-ai:sai-research-memory", user.workspace)
     (argv, title, ended), = page.tabs
     widgets.SHOWN.clear()
     result = run_tab(as_user(argv, user), env=user.env)
     assert result.returncode != 0
+    assert result.stdout.count("going on with the rest") == 3 and "3 of 3 failed" in result.stdout, result.stdout
     ended(result.returncode)
     said = next(text for title_, text, _ in widgets.SHOWN if title_ == "Preparing the start")
     lines = said.splitlines()[1:]
     assert len(lines) == 3, said
-    assert "see the terminal tab Preparing the start (exit status 1)" in lines[0], said
-    for line in lines[1:]:
-        assert "not tried" in line and "exit status" not in line, said
+    for line in lines:
+        assert "see the terminal tab Preparing the start (exit status 1)" in line and "not tried" not in line, said
 
 
 # --- Copy for a bug report: the tokens the privacy check knows are masked -----------------------------------------

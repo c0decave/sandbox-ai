@@ -506,7 +506,8 @@ def test_clear_caches(tmp_path):
     write(home / ".cache/pip/a", 1000)
     write(home / ".npm/_cacache/b", 1000)
     write(home / ".claude/projects/t.jsonl", 1000)
-    write(home / ".cache/ms-playwright/chromium", 1000)  # a browser download: not a cache gc empties
+    write(home / ".cache/some-tool/state", 1000)  # a folder no rule names: left alone, like the agent's own work
+    write(home / ".cache/huggingface/hub/model", 1000)  # a model: only with models=True
     outside = write(tmp_path / "outside/keep", 1000)
     (home / ".cache/uv").symlink_to(outside.parent)
     planned = sd.clear_caches([home], dry_run=True)
@@ -515,7 +516,9 @@ def test_clear_caches(tmp_path):
     done = sd.clear_caches([home, tmp_path / "missing"])
     assert sorted(item["path"] for item in done) == [".cache/pip", ".npm/_cacache"]
     assert not (home / ".cache/pip").exists() and (home / ".claude/projects/t.jsonl").exists()
-    assert (home / ".cache/ms-playwright/chromium").exists() and outside.exists()
+    assert (home / ".cache/some-tool/state").exists() and outside.exists()
+    assert (home / ".cache/huggingface/hub/model").exists()
+    assert [item["path"] for item in sd.clear_caches([home], models=True)] == [".cache/huggingface"]
 
 
 def test_gc_caches_and_images_end_to_end(env, tmp_path):
@@ -810,7 +813,7 @@ def test_gc_removes_mcp_root_file_systems_no_server_uses(env, tmp_path):
 
 def detail_home(home):
     write(home / ".cache/pip/wheel", 300_000)
-    write(home / ".cache/ms-playwright/chromium/chrome", 200_000)
+    write(home / ".cache/pre-commit/repo/hook", 200_000)
     write(home / ".cache/fontconfig/x", 1000)
     write(home / ".cargo/registry/index/a", 100_000)
     write(home / ".cargo/bin/rg", 50_000)
@@ -839,7 +842,7 @@ def test_home_detail_by_kind(tmp_path):
     assert list(found["kinds"]) == ["caches", "toolchains", "agent", "build", "other"]
     items = {item["path"]: item for item in found["items"]}
     assert items[".cache/pip"]["kind"] == "caches" and items[".cache/pip"]["what"] == "pip"
-    assert items[".cache/ms-playwright"]["what"] == "Playwright browsers"
+    assert items[".cache/pre-commit"]["what"] == "pre-commit"
     assert items[".cache"]["what"] == ".cache (other)" and items[".cache"]["bytes"] < 20_000
     assert items[".cargo/registry"]["kind"] == "caches" and items[".cargo"]["kind"] == "toolchains"
     assert items[".bun/install/cache"]["kind"] == "caches"
@@ -854,7 +857,7 @@ def test_home_detail_by_kind(tmp_path):
     assert other["scratch"] >= 530_000 and other["scratch"] < 600_000  # its build output is not in it
     assert "(files directly in HOME)" in other
     assert [entry["path"] for entry in found["biggest"]][:2] == ["scratch", ".cache"]
-    assert set(found["caches"]) == {".cache/pip", ".bun/install/cache"}
+    assert set(found["caches"]) == {".cache/pip", ".bun/install/cache", ".cache/pre-commit", ".cargo/registry"}
     assert [item["bytes"] for item in found["items"]] == sorted((i["bytes"] for i in found["items"]), reverse=True)
 
 

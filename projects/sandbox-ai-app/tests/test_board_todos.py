@@ -837,3 +837,86 @@ def test_show_on_board_in_both_languages(qapp, isolated, sai, language, text):
     finally:
         i18n.set_language("en")
         close(qapp, shown)
+
+
+def test_a_host_chosen_on_the_board_stays_when_the_board_is_left_and_shown_again(qapp, window, projects, monkeypatch):
+    """User 2026-12-09: "wenn man das Board verlässt, wird der Rechner, der vorher unten links eingestellt war,
+    zurückgesetzt" - the host chosen on the Board (sandbox-dev-102) was back at another one after a visit to the
+    Terminals page: coming back, the Board followed the session of the terminal shown there and took its host. A host
+    the human chose on the Board stays; a session of another host is followed only when asked (Show on the Board)."""
+    web, _api = projects
+    board = window.board
+    monkeypatch.setattr(window.sai, "hosts_supported", lambda: True, raising=False)
+    monkeypatch.setattr(window.sai, "host_entries", lambda: [{"name": "dev-102", "ssh": "u@dev-102"}], raising=False)
+    board.host_choice.reload()
+    window.set_project(str(web))
+    window.show_page("board")
+    index = board.host_choice.findData("dev-102")
+    assert index > 0
+    board.host_choice.setCurrentIndex(index)
+    board.host_choice.activated.emit(index)  # (the human's choice in the list)
+    assert board.host() == "dev-102"
+    window.show_page("terminals")
+    terminal_tab(window, "task")  # a session of this machine
+    window.show_page("board")
+    qapp.processEvents()
+    assert board.host() == "dev-102", "the host the human chose stays"
+
+
+# --- review 2026-12-09: every path that changes the Board's host ----------------------------------------------------
+
+def follow_with(monkeypatch, by_hand, board_host, instance_host):
+    """follow() of a window whose Board has the host chosen by hand BY_HAND and now shows BOARD_HOST, coming from a page
+    where the session is of INSTANCE_HOST: whether the Board went to show it."""
+    instance = SimpleNamespace(kind="session", host=instance_host, project="/p", name="s", record={})
+    board = SimpleNamespace(host_by_hand=by_hand, host=lambda: board_host)
+    window = SimpleNamespace(board=board, follow_held=False)
+    shown = []
+    monkeypatch.setattr(board_follow, "active", lambda _window, _page: instance)
+    monkeypatch.setattr(board_follow, "show", lambda _window, found, quiet=False: shown.append(found) or True)
+    board_follow.follow(window, "terminals")
+    return bool(shown)
+
+
+def test_a_host_chosen_by_hand_holds_only_while_it_is_the_boards_host(monkeypatch):
+    """The hand's choice was another host a project tab, a restored state or the list falling back to this machine
+    took the Board to since: the choice is old, and following a session is as before."""
+    assert follow_with(monkeypatch, "dev-102", "dev-102", "local") is False, "the host the human chose stays"
+    assert follow_with(monkeypatch, "dev-102", "dev-102", "dev-102") is True, "a session of that very host is followed"
+    assert follow_with(monkeypatch, "dev-102", "local", "local") is True, "the Board has left the chosen host since"
+    assert follow_with(monkeypatch, None, "local", "dev-102") is True, "no host chosen by hand: followed as ever"
+
+
+@pytest.fixture
+def hosted(qapp, window, projects, monkeypatch):
+    web, _api = projects
+    board = window.board
+    monkeypatch.setattr(window.sai, "hosts_supported", lambda: True, raising=False)
+    monkeypatch.setattr(window.sai, "host_entries", lambda: [{"name": "dev-102", "ssh": "u@dev-102"}], raising=False)
+    board.host_choice.reload()
+    window.set_project(str(web))
+    window.show_page("board")
+    return board
+
+
+def test_use_for_a_new_start_on_a_host_is_a_host_chosen_by_hand(hosted):
+    """The Credentials page's Use for a new start... names the host: the human's command, like the list: following a
+    session of this machine does not take the Board away from it."""
+    assert hosted.use_session_login("dev-102", "claude", "other") is True
+    assert hosted.host() == "dev-102" and hosted.host_by_hand == "dev-102"
+
+
+def test_a_new_project_from_a_sandbox_of_a_host_is_a_host_chosen_by_hand(hosted):
+    assert hosted.new_from_start("dev-102", "claude", ["--offline"], [], "work") is True
+    assert hosted.host() == "dev-102" and hosted.host_by_hand == "dev-102"
+
+
+def test_the_host_chosen_by_hand_is_kept_with_the_state(hosted):
+    hosted.host_choice.choose("dev-102")
+    hosted.host_by_hand = "dev-102"
+    hosted.keep_boards()
+    assert hosted.state.data["board_host"] == "dev-102" and hosted.state.data["board_host_by_hand"] == "dev-102"
+    hosted.host_by_hand = None
+    hosted.host_choice.choose("local")
+    hosted.restore_host(hosted.state)
+    assert hosted.host() == "dev-102" and hosted.host_by_hand == "dev-102"

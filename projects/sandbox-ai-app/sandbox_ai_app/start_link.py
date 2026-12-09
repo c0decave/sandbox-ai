@@ -314,7 +314,7 @@ class StartLink(QObject):
             return False
         self.line_problem = ""
         if host != self.board_page.host():
-            self.board_page.host_choice.choose(host)
+            self.board_page.choose_host_by_hand(host)  # (typed in the Expert view: the human's choice)
         if wanted.state() != self.board.state():
             self.board_page.take_start(agent, argv, agent_args, "line")
         else:

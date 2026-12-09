@@ -388,6 +388,24 @@ def tor_window(window, name):
     return dialog
 
 
+def new_from_dialog(window, name, with_workspaces):
+    """New sandbox with these settings…, its plan read (a long command line, what was left out) - without a command."""
+    from sandbox_ai_app import session_new_dialogs
+    instance = backend.Instance("session", f"session:{name}", name, session=name, agent="claude", state="running")
+    plan = {"from": name, "agent": "claude", "name": name + "-2", "dropped": ["--pod-name", "--tmux-socket-dir"],
+            "options": ["--workspace", LONG_FOLDER, "--mount", LONG_FOLDER + ":/mnt/daten:ro", "--backend", "podman",
+                        "--mcp", "fetch", "--mcp", "files", "--toolchain", "python"],
+            "agent_args": ["--model", "opus"], "problems": []}
+    original = session_new_dialogs.background
+    session_new_dialogs.background = lambda *a, **k: None
+    try:
+        dialog = session_new_dialogs.NewFromDialog(window, window.sai, instance, with_workspaces)
+    finally:
+        session_new_dialogs.background = original
+    dialog.planned(plan, None)
+    return dialog
+
+
 def more_dialogs(window):
     """[(what, make)]: the rest of the app's dialog classes (test_every_dialog_class_is_measured: none left out)."""
     from sandbox_ai_app import (agent_parts_view, agents_live_view, bridges_view, bundle_dialogs, checkpoints_dialog, file_editor,
@@ -498,11 +516,17 @@ def more_dialogs(window):
         ("session transfer", lambda: session_transfer.SessionTransferDialog(window, window.sai, name, move=True)),
         ("session duplicate", lambda: session_state_dialogs.DuplicateDialog(window, window.sai, name)),
         ("session export with state", lambda: session_state_dialogs.StateExportDialog(window, window.sai, name)),
+        ("session new from", lambda: new_from_dialog(window, name, True)),
+        ("session new from, without workspaces", lambda: new_from_dialog(window, name, False)),
         ("session import", lambda: session_state_dialogs.ImportDialog(window, window.sai, path=LONG_FOLDER + "/s.tar.gz")),
         ("remote source", lambda: remote_source.RemoteSourceDialog(window, "ssh://build-box" + LONG_FOLDER)),
         ("questions", lambda: pages.QuestionsWindow(window.approvals)),
         ("secret value", lambda: widgets.SecretValueDialog(window, tr("Keep the key"),
                                                            "ANTHROPIC_API_KEY: " + tr("Value"), tr("Keep"))),
+        ("dropdown choice", lambda: widgets.DropdownChoice(window, tr("New project"), tr(
+            "Where is the new project? On this machine the wizard sets it up step by step. On a host, its folder "
+            "there is chosen (and created there if it is not), and the board starts on that host."),
+            [("local", tr("This machine")), ("lab", LONG_FOLDER)], tr("New project"))),
         ("chat", lambda: traffic_page.ChatWindow(window, tr("Request #{n} · {model}", n=3, model="qwen"),
                                                  "<p>" + "Hallo " * 200 + "</p>")),
         ("add server", lambda: ui.AddServerDialog(window, {"name": "files", "mounts": [{"target": "/data"}]})),

@@ -3617,6 +3617,7 @@ function gcCard(main, host) {
     for (const name of r.leftovers || []) items.push(t("the leftovers of {name} (ended; its HOME was not kept)", { name }));
     for (const e of r.removed || []) items.push(t("the kept start {name} with its HOME (last used {when})", { name: e.name, when: String(e.last_used || "?").replace("T", " ").replace("Z", "") }));
     if ((r.histories || []).length) items.push(t("the history of {names}", { names: r.histories.join(", ") }));
+    for (const e of r.servers || []) items.push(t("the MCP server {name}: {why}", { name: e.instance, why: e.why }));
     for (const e of r.skipped || []) items.push(t("left alone: {name}: {why}", { name: e.name, why: e.reason }));
     for (const d of r.damaged || []) items.push(t("left alone: {path} is damaged (no readable session.json); remove it by hand", { path: d }));
     return items;
@@ -3630,11 +3631,11 @@ function gcCard(main, host) {
     catch (e) { result.append(errorNotice(e)); return; }
     r = r && typeof r === "object" ? r : {};
     const found = lines(r);
-    const removing = (r.leftovers || []).length + (r.removed || []).length + (r.histories || []).length;
+    const removing = (r.leftovers || []).length + (r.removed || []).length + (r.histories || []).length + (r.servers || []).length;
     result.append(found.length ? el("ul", {}, found.map(line => el("li", {}, line))) : el("p", { class: "hint" }, t("Nothing to remove.")));
     if (!removing) return;
     // the service runs a dry run first and removes nothing when it would now remove more than this preview showed
-    const expected = { removed: (r.removed || []).map(e => String((e && (e.id || e.name)) || "")), leftovers: (r.leftovers || []).map(String), histories: (r.histories || []).map(String) };
+    const expected = { removed: (r.removed || []).map(e => String((e && (e.id || e.name)) || "")), leftovers: (r.leftovers || []).map(String), histories: (r.histories || []).map(String), servers: (r.servers || []).map(e => String((e && e.instance) || "")) };
     const go = el("button", { class: "danger", onclick: () => confirmIn(actions, t("Remove these from {host} for good? A kept start's HOME goes with it.", { host }), t("Yes, remove them"), async () => {
       if (days.value.trim() !== asked) {
         clear(result).append(notice(t("The days were changed after the preview: nothing was removed. Preview again."), "warn"));

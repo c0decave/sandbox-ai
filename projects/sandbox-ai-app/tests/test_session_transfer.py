@@ -44,6 +44,7 @@ def sai(tmp_path, monkeypatch):
     monkeypatch.setattr(sai, "call", call)
     monkeypatch.setattr(sai, "hosts_supported", lambda: True)
     monkeypatch.setattr(sai, "host_entries", lambda: [dict(h) for h in HOSTS])
+    monkeypatch.setattr(sai, "session_progress_supported", lambda: False)  # (the tests of the progress ask for it)
     return sai
 
 
@@ -311,3 +312,153 @@ def test_the_dialog_in_both_languages(ui, sai, monkeypatch, language):
         assert dialog.windowTitle() == "Sitzung web auf einen Host verschieben"
         assert dialog.go_button.text() == "Verschieben"
     dialog.close()
+
+
+# -- progress, and a command that is ended with its window (user reports 2026-12-09) --
+
+
+def event_line(**fields):
+    return json.dumps(fields)
+
+
+def test_the_words_ask_for_progress_lines_when_this_sandbox_ai_says_them(sai):
+    assert backend.session_transfer_args("copy", "web", "ct1", progress=True)[-2:] == ["--progress", "json"]
+    assert "--progress" not in backend.session_transfer_args("copy", "web", "ct1")
+    sai.session_copy("web", "ct1", None, [], False, False, state=True, progress=True)
+    assert sai.calls[-1] == ("session", "copy", "web", "ct1", "--progress", "json")
+    assert backend.session_transfer_args("move", "web", "ct1", state=True, include_caches=True, progress=True) == [
+        "session", "move", "web", "ct1", "--include-caches", "--progress", "json"]
+
+
+def test_the_dialog_shows_the_phase_and_how_far_it_is_and_keeps_the_progress_lines_out_of_the_output(ui, sai,
+                                                                                                    monkeypatch):
+    monkeypatch.setattr(sai, "session_progress_supported", lambda: True)
+    dialog, _ = dialog_of(ui, sai, monkeypatch)
+    pending = []
+    monkeypatch.setattr(ui_module(), "background", lambda function, *args, done, **kw: pending.append((function, done)))
+    dialog.show()
+    dialog.go_button.click()
+    assert sai.calls == [] and pending and dialog.running and not dialog.progress_box.isHidden()
+    assert dialog.bar.maximum() == 0, "busy until a phase says its size"
+    assert not dialog.cancel_button.isHidden() and dialog.cancel_button.isEnabled()
+    chunk = (event_line(event="phase", phase="checking", step=1, steps=5, text="asking ct1") + "\n"
+             + event_line(event="phase", phase="transferring", step=2, steps=5, bytes_total=4 << 20) + "\n"
+             + event_line(event="progress", phase="transferring", step=2, steps=5, bytes_done=1 << 20,
+                          bytes_total=4 << 20, files_done=12, files_total=40) + "\n")
+    # (a line may arrive in two pieces)
+    dialog.fed(chunk[:50])
+    dialog.fed(chunk[50:] + "sandbox-ai session copy: web: warning: x")
+    assert dialog.bar.maximum() == 1000 and dialog.bar.value() == 250
+    assert dialog.phase.text() == "Step 2 of 5: Sending the state: 1.0 MiB of 4.0 MiB, 12 files"
+    assert "{" not in dialog.output.toPlainText(), "no progress line is shown as output"
+    dialog.fed("\n")
+    assert "warning: x" in dialog.output.toPlainText()
+    function, done = pending[0]
+    done((0, "sandbox-ai session copy: web runs on ct1 as web\n" + chunk, ""), None)
+    assert dialog.progress_box.isHidden() and dialog.cancel_button.isHidden() and not dialog.running
+    assert "{" not in dialog.output.toPlainText() and "runs on ct1" in dialog.output.toPlainText()
+    dialog.close()
+
+
+def test_close_while_it_runs_asks_and_ends_the_command_never_leaves_it_in_the_background(ui, sai, monkeypatch):
+    dialog, succeeded = dialog_of(ui, sai, monkeypatch)
+    pending = []
+    monkeypatch.setattr(ui_module(), "background", lambda function, *args, done, **kw: pending.append((function, done)))
+    dialog.show()
+    dialog.go_button.click()
+    assert dialog.running
+    # Kept running: the window stays, nothing is cancelled.
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", False)
+    dialog.close_button.click()
+    assert dialog.isVisible() and not dialog.cancel_event.is_set() and dialog.running
+    assert widgets.SHOWN[-1][0] == "A command is still running"
+    # Cancel it and close: the command is told to end; the window closes when it has.
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
+    dialog.close_button.click()
+    assert dialog.cancel_event.is_set() and dialog.cancelling and dialog.isVisible()
+    assert "Cancelling" in dialog.status.text() and not dialog.cancel_button.isEnabled()
+    function, done = pending[0]
+    done((backend.CANCELLED, "", "cancelled"), None)  # (the command ended: its group got SIGTERM and cleaned up)
+    assert not dialog.isVisible() and dialog.result() == QtWidgets.QDialog.DialogCode.Rejected
+    assert succeeded == [] and not dialog.running
+    dialog.deleteLater()
+
+
+def test_cancel_without_closing_says_that_nothing_runs_on(ui, sai, monkeypatch):
+    dialog, succeeded = dialog_of(ui, sai, monkeypatch)
+    pending = []
+    monkeypatch.setattr(ui_module(), "background", lambda function, *args, done, **kw: pending.append((function, done)))
+    dialog.show()
+    dialog.go_button.click()
+    dialog.cancel_button.click()
+    assert dialog.cancel_event.is_set()
+    pending[0][1]((backend.CANCELLED, "", "cancelled"), None)
+    assert dialog.isVisible() and not dialog.running
+    assert "Cancelled: what it made was removed" in dialog.status.text() and "Nothing runs in the background" in \
+        dialog.status.text()
+    assert dialog.go_button.isEnabled(), "a new try is not refused by what the first left"
+    assert dialog.cancel_event.is_set()
+    pending.clear()
+    dialog.go_button.click()
+    assert not dialog.cancel_event.is_set() and dialog.running, "a new run starts clean"
+    dialog.close_when_done = False
+    dialog.close()
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
+
+
+def test_a_real_command_that_is_closed_with_the_window_ends_with_its_group_and_cleans_up(ui, sai, monkeypatch, tmp_path,
+                                                                                         qapp):
+    """The whole way: the dialog's command is a real process (stood in for by a script that says its phases, starts a
+    helper like ssh and cleans up at SIGTERM as the sandbox-ai does); closing the window ends all of them."""
+    import signal
+    import subprocess
+    import sys
+    import time
+    marker, helper = tmp_path / "cleaned", tmp_path / "helper.pid"
+    script = f"""
+import json, os, signal, subprocess, sys, time
+helper = subprocess.Popen(["sleep", "120"])
+open({str(helper)!r}, "w").write(str(helper.pid))
+def ended(number, frame):
+    open({str(marker)!r}, "w").write("cleaned")
+    sys.exit(143)
+signal.signal(signal.SIGTERM, ended)
+print(json.dumps({{"event": "phase", "phase": "transferring", "bytes_total": 100}}), file=sys.stderr, flush=True)
+print(json.dumps({{"event": "progress", "phase": "transferring", "bytes_done": 40, "bytes_total": 100}}),
+      file=sys.stderr, flush=True)
+time.sleep(120)
+"""
+    monkeypatch.setattr(sai, "call", backend.SandboxAI.call.__get__(sai))  # (the real call: a real process)
+    monkeypatch.setattr(sai, "command", lambda *args: [sys.executable, "-c", script])
+    monkeypatch.setattr(sai, "session_progress_supported", lambda: True)
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
+    from sandbox_ai_app import session_transfer
+    monkeypatch.setattr(session_transfer, "background", widgets.background)
+    dialog, _ = dialog_of(ui, sai, monkeypatch)
+    dialog.show()
+    dialog.go_button.click()
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline and dialog.bar.value() != 400:
+        qapp.processEvents()
+        time.sleep(0.02)
+    assert dialog.bar.value() == 400 and "Sending the state" in dialog.phase.text(), dialog.phase.text()
+    pid = int(helper.read_text())
+    dialog.close_button.click()  # (AUTO_ANSWER: Cancel it and close)
+    while time.monotonic() < deadline and dialog.isVisible():
+        qapp.processEvents()
+        time.sleep(0.02)
+    assert not dialog.isVisible() and marker.read_text() == "cleaned", "it cleaned up at SIGTERM"
+    for _ in range(100):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError("what the command started is still running")
+    dialog.deleteLater()
+
+
+def ui_module():
+    from sandbox_ai_app import session_transfer
+    return session_transfer

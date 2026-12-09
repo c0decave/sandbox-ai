@@ -1317,6 +1317,13 @@ def clear_stale_pod(name, data):
               file=sys.stderr)
 
 
+def logout_note(backend="podman"):
+    """Why a start made over SSH would end with its login (endcause.logout_ends_sandboxes: linger is off), else None."""
+    with contextlib.suppress(Exception):  # noqa: BLE001 - a note, never a reason for a start to fail
+        return starts().module("endcause").logout_ends_sandboxes(backend=backend)
+    return None
+
+
 def launch(name, data, agent_args, a=None, event="rebirth", extra=(), last_config=False):
     """Start the session's supervisor. A: the merged launcher arguments if the caller has them. EVENT: what the
     history notes (start, rebirth). EXTRA: launcher options of this run alone (released again at a resume: never
@@ -1404,6 +1411,9 @@ def launch(name, data, agent_args, a=None, event="rebirth", extra=(), last_confi
         raise RuntimeError(f"{exc}; {shown_text} still runs (sandbox-ai list): end it with sandbox-ai stop "
                            f"{shown_text}") from exc
     LOG.info("session", f"{shown}: its terminal is ready after {time.monotonic() - begun:.1f} s")
+    note = logout_note(data.get("backend") or "podman")
+    if note:
+        print(f"agent-sandbox: warning: {note}", file=sys.stderr)
     watch_supervisor(name, process, run)  # reaped when it ends (never a zombie); its end is acted on
     if not data.get("ready"):
         data["ready"] = True
@@ -1583,7 +1593,7 @@ def discard_unready(key):
     if data.get("ready") or status(key, data) != "stopped":
         return False
     LOG.info("session", f"{display(key, data)}: not kept, its first start failed")
-    shutil.rmtree(session_dir(key), onerror=make_writable_and_retry)
+    remove_session_dir(key)
     print(f"agent-sandbox: {launcher().printable(display(key, data))} was not kept: its first start failed (repeat "
           "the start once the reason is fixed)", file=sys.stderr)
     return True
@@ -3141,6 +3151,8 @@ def stop_locked(name, timeout, by=None):
         except (ValueError, subprocess.CalledProcessError) as exc:
             LOG.warning("session", f"{shown}: its pod could not be removed", exc)
             print(f"agent-sandbox: {exc}", file=sys.stderr)
+        else:  # (a pod that stays: its agent may run on, and uses its servers)
+            starts().end_unused_servers(current_run(name, data))  # (killed: its cleanup did not end its servers)
     LOG.info("session", f"{shown}: stopped after {time.monotonic() - begun:.1f} s")
     print(f"agent-sandbox: session {shown} stopped; state kept in {session_dir(name)}", file=sys.stderr)
     return 0
@@ -3177,9 +3189,17 @@ def stop_orphaned(name, data, timeout=30):
     left = launcher().runs_dir() / run  # its launcher's run directory, if a killed launcher left it
     if left.is_dir() and not left.is_symlink():
         liveness().discard(left)
+    starts().end_unused_servers(run)  # (its launcher is gone: its cleanup did not end its servers)
     print(f"agent-sandbox: session {shown} stopped; state kept in {session_dir(name)}"
           + (f"; continue it with: sandbox-ai resume {shown}" if keeps_home(data) else ""), file=sys.stderr)
     return 0
+
+
+def transfer_running(name):
+    """Whether a copy, move or duplicate of the session NAME runs now (transfer_guard.busy)."""
+    with contextlib.suppress(Exception):  # noqa: BLE001 - not told: not busy
+        return bool(session_state().module("transfer_guard").busy(session_dir(name)))
+    return False
 
 
 def delete(name, yes=False):
@@ -3195,15 +3215,19 @@ def delete_locked(name, yes):
     if lost(name, data) is None:  # "stopped" only because Podman did not say: its pod may still use this HOME
         raise ValueError(f"Podman does not answer: whether {shown} still runs in its pod cannot be told, so it is "
                          "not deleted; try again once Podman answers (or stop it first)")
+    if transfer_running(name):
+        raise ValueError(f"A copy, move or duplicate of {shown} runs and reads its HOME: wait for it (or cancel it) "
+                         "before deleting it")
     if not yes:
         raise ValueError(f"Deleting removes {session_dir(name)}"
                          + (f", but not its HOME: that is your own folder ({launcher().printable(own_home(data))})"
                             if own_home(data) else " including its HOME") + "; repeat with --yes")
     home = home_dir(name, data)
-    shutil.rmtree(session_dir(name), onerror=make_writable_and_retry)
+    remove_session_dir(name)
     if not own_home(data):
         forget_canaries(home)  # (your own folder stays as it is, its canaries' record with it)
     forget_service_volumes(name)
+    starts().end_unused_servers()  # (the servers that were started for it and that nobody else uses)
     starts().record(display(name, data), "delete", name)
     print(f"agent-sandbox: session {shown} deleted", file=sys.stderr)
     return 0
@@ -3234,6 +3258,15 @@ def forget_canaries(home):
         canary.home_state(home).unlink(missing_ok=True)
     except (OSError, ImportError, AttributeError):
         pass  # nothing recorded, or no canaries in this version
+
+
+def remove_session_dir(name):
+    """The directory of the session NAME removed with what is in it (read-only folders made writable); a tree deeper
+    than Python's recursion limit - the agent can leave one in its HOME - is removed without recursion."""
+    try:
+        shutil.rmtree(session_dir(name), onerror=make_writable_and_retry)
+    except RecursionError:
+        homepack().rmtree_deep(session_dir(name))
 
 
 def make_writable_and_retry(function, path, _):
@@ -3560,13 +3593,26 @@ def check_warnings(stderr):
             for line in (stderr or "").splitlines() if "warning:" in line][:12]
 
 
-def copy_to_host(name, host, new_name=None, maps=(), move=False, start=True, run=None, out=print, replace=False):
+def copy_to_host(name, host, new_name=None, maps=(), move=False, start=True, run=None, out=print, replace=False,
+                 progress=None):
     """Session NAME to HOST (a host of sandbox-ai hosts): its configuration checked there (a dry run with exactly
     those options), then started there as a session of its own (NEW_NAME, else the same name); MOVE stops this
     one afterwards (its HOME stays here until it is deleted). A session of that name there already would be resumed
     with its own options instead: refused, unless REPLACE (it is deleted there first, its HOME there too). A start
     there that fails leaves no session there (a new try starts afresh, with the folders as mapped then). Logins and
-    the session's HOME are not copied: the other host uses its own (sandbox-ai login there). The exit status."""
+    the session's HOME are not copied: the other host uses its own (sandbox-ai login there). PROGRESS:
+    transfer_progress.Progress (checking, starting, done). The exit status."""
+    progress = progress or session_state().module("transfer_progress").Progress("none")
+    progress.steps = ["checking", "starting"] if start else ["checking"]
+    status = 1
+    try:
+        status = copy_to_host_steps(name, host, new_name, maps, move, start, run, out, replace, progress)
+    finally:
+        progress.finish(status == 0)
+    return status
+
+
+def copy_to_host_steps(name, host, new_name, maps, move, start, run, out, replace, progress):
     run = run or hosts().run
     printable = launcher().printable
     shown = printable(display(name, load(name)))
@@ -3574,6 +3620,7 @@ def copy_to_host(name, host, new_name=None, maps=(), move=False, start=True, run
     there = printable(host)
     if not re.fullmatch(launcher().SESSION_NAME, str(target)):
         raise ValueError(f"not a session name: {printable(target)}")
+    progress.phase("checking", f"checking it on {there}")
     agent, options, agent_args, problems = transfer_plan(name, maps, lambda rules: receive_rules(host, rules, run,
                                                                                               out))
     if problems:
@@ -3625,6 +3672,7 @@ def copy_to_host(name, host, new_name=None, maps=(), move=False, start=True, run
             return 1
         out(f"sandbox-ai session copy: the session {printable(target)} on {there} was deleted (--replace)")
     command = [agent, "--session", target, "--no-config", *options, *(["--", *agent_args] if agent_args else [])]
+    progress.phase("starting", f"starting it on {there}")
     status, stdout, stderr = run(host, command, timeout=900)
     if status != 0:
         out(f"sandbox-ai session copy: the start on {there} failed (exit {status}):")
@@ -3705,12 +3753,24 @@ def session_state():
     return loaded
 
 
+def session_new():
+    """session_new.py (a new sandbox, or a preset, from a session's settings), loaded once."""
+    loaded = sys.modules.get("sandbox_ai_session_new")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_session_new", HERE / "session_new.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_session_new", loaded)
+    return loaded
+
+
 def cli(argv):
     p = argparse.ArgumentParser(prog="sandbox-ai session", formatter_class=help_style,
                                 description="Manage named sandbox sessions (the older form of sandbox-ai list, attach, "
                                             "pause, resume, stop and delete), copy, move or duplicate one with its "
                                             "state (to another host, or here), export it into an archive and import "
-                                            "one, and read a start's agent memory and session files. "
+                                            "one, make a new sandbox or a preset of yours from a session's "
+                                            "settings, and read a start's agent memory and session files. "
                                             "Start one with: sandbox-ai AGENT --session NAME [options]")
     p.add_argument("-V", "--version", action=LauncherVersion)
     commands = p.add_subparsers(dest="command", required=True)
@@ -3750,6 +3810,10 @@ def cli(argv):
         sub.add_argument("--config-only", action="store_true",
                          help="only its configuration, started afresh there: no HOME, memory, checkpoints or "
                               "approvals (the agent begins a new conversation)")
+        sub.add_argument("--via-file", action="store_true",
+                         help="write the state into an archive on this machine first, then send it (the room for it is "
+                              "measured first; the session stays paused only while it is written). Default: the state "
+                              "is packed and sent in one pass, nothing is kept here")
         session_state().add_state_options(sub)
     shown = commands.add_parser("status", help="What is there under a name now: its agent, state, supervisor, "
                                                "terminal")
@@ -3762,6 +3826,7 @@ def cli(argv):
     session_inspect().add_parsers(commands)  # memory, files, export: read only (session_inspect.py)
     session_parts().add_parser(commands)  # parts: what a running start's sandbox has now (session_parts.py)
     session_state().add_parsers(commands)  # import, duplicate (session_state.py)
+    session_new().add_parsers(commands)  # new-from, preset: a new sandbox or a preset from a session's settings
     a = p.parse_args(argv)
     here = sys.modules.get(__name__) or SimpleNamespace(**globals())  # (loaded by path in tests: not registered)
     if a.command == "export":
@@ -3770,6 +3835,10 @@ def cli(argv):
         return session_state().run_import(here, a)
     if a.command == "duplicate":
         return session_state().run_duplicate(here, a)
+    if a.command == "new-from":
+        return session_new().run_new_from(here, a)
+    if a.command == "preset":
+        return session_new().run_preset(here, a)
     if a.command in ("memory", "files"):
         return session_inspect().run(a)
     if a.command == "parts":
@@ -3785,16 +3854,19 @@ def cli(argv):
         if a.config_only:
             state_only = [option for option, given in (("--with-workspace", a.with_workspace),
                                                        ("--no-checkpoints", a.no_checkpoints),
+                                                       ("--include-caches", a.include_caches),
+                                                       ("--via-file", a.via_file),
                                                        ("--include-secrets", a.include_secrets),
                                                        ("--grant-approvals", a.grant_approvals)) if given]
             if state_only:
                 raise ValueError(f"--config-only copies no state: not with {', '.join(state_only)}")
             return copy_to_host(resolve(a.name), a.host, a.new_name, a.map, move=a.command == "move",
-                                start=not a.check, replace=a.replace)
+                                start=not a.check, replace=a.replace, progress=session_state().progress_of(a))
         return session_state().transfer(here, a.name, a.host, a.new_name, a.map, move=a.command == "move",
                                         check=a.check, replace=a.replace, include_secrets=a.include_secrets,
                                         with_workspace=a.with_workspace, checkpoints=not a.no_checkpoints,
-                                        grant=a.grant_approvals, yes=a.yes)
+                                        grant=a.grant_approvals, yes=a.yes, include_caches=a.include_caches,
+                                        via_file=a.via_file, progress=session_state().progress_of(a))
     key = resolve(a.name)
     if a.command == "delete":
         return delete(key, a.yes)
@@ -3840,3 +3912,10 @@ if __name__ == "__main__":
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
         print(f"sandbox-ai session: {exc}", file=sys.stderr)
         sys.exit(1)
+    except KeyboardInterrupt as exc:
+        # A transfer ended by SIGTERM or SIGHUP (the app's Cancel, a closed terminal; transfer_guard.Interrupted) has
+        # cleaned up: its pause is undone, its partial files and its connection are gone.
+        ended = type(exc).__name__ == "Interrupted"
+        print(f"sandbox-ai session: {exc if ended and str(exc) else 'interrupted'}: what it made is removed, the "
+              "session is thawed", file=sys.stderr)
+        sys.exit(143 if ended else 130)

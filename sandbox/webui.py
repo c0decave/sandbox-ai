@@ -551,7 +551,15 @@ SUPPLY_CHAIN_SINCE = (0, 2, 71)
 # The release the cloud providers (sandbox-ai llm providers, llm add --provider openrouter|mistral|melious) ship in -
 # set by the lead at the merge
 CLOUD_PROVIDERS_SINCE = (0, 2, 72)
+# The release the storage clean-up in depth (gc --report, --keep-per-project, --models, the default prune_caches) ships
+# in - set by the lead at the merge
+STORAGE_REPORT_SINCE = (0, 2, 73)
 NEWER = (
+    (STORAGE_REPORT_SINCE, "the storage report and the clean-up of old starts and caches (gc --report, "
+                           "--keep-per-project, --models, the default prune_caches)",
+     lambda a: (a[:1] == ["gc"] and any(x in ("--report", "--models") or x.startswith("--keep-per-project")
+                                        for x in a))
+     or (a[:1] == ["defaults"] and a[1:3] in (["set", "prune_caches"], ["unset", "prune_caches"]))),
     (CLOUD_PROVIDERS_SINCE, "the cloud providers OpenRouter, Mistral and Melious (llm providers, llm add --provider)",
      lambda a: a[:2] == ["llm", "providers"] or (a[:2] == ["llm", "add"] and any(
          x == "--provider" or x.startswith("--provider=") for x in a))),
@@ -1006,14 +1014,14 @@ def start_name(value):
 
 
 # The commands of the storage check's plan (starts.start_plan, global_plan) the page may run: gc's own forms only.
-STORAGE_FLAGS = {"--only", "--caches", "--build-output", "--toolchains", "--images", "--yes"}
-STORAGE_DAYS = {"--compact-transcripts", "--transcripts", "--logs-older-than"}
+STORAGE_FLAGS = {"--only", "--caches", "--models", "--build-output", "--toolchains", "--images", "--yes"}
+STORAGE_DAYS = {"--compact-transcripts", "--transcripts", "--logs-older-than", "--keep-per-project"}
 
 
 def storage_argv(argv):
-    """ARGV when it is one of the gc commands the storage check names (gc; gc --only with --caches, --build-output,
-    --toolchains, --images, --compact-transcripts DAYS, --transcripts DAYS, --logs-older-than DAYS, --home NAME,
-    --yes; gc --pack --home NAME --yes; gc --unpack NAME), else Refused (400)."""
+    """ARGV when it is one of the gc commands the storage check names (gc; gc --only with --caches, --models,
+    --build-output, --toolchains, --images, --compact-transcripts DAYS, --transcripts DAYS, --logs-older-than DAYS,
+    --keep-per-project N, --home NAME, --yes; gc --pack --home NAME --yes; gc --unpack NAME), else Refused (400)."""
     refused = Refused(400, "argv is a command of the storage check's plan (sandbox-ai gc --check)")
     if not isinstance(argv, list) or not argv or argv[0] != "gc" or len(argv) > 12 or \
             not all(isinstance(part, str) for part in argv):
@@ -1567,6 +1575,8 @@ DEFAULT_KEYS = ("ask_timeout", "budget", "canaries", "checkpoint_count", "checkp
                 # the storage check and its automatic rules (storage.py checks each value)
                 "storage_check", "storage_threshold_gb", "storage_growth_gb", "storage_caches_days",
                 "storage_compact_days", "storage_pack_days", "storage_logs_days", "package_min_age_days",
+                # the download caches of a kept HOME dropped at a start's end, by plain gc and the daily pass
+                "prune_caches",
                 # one decision per kind of question (--decide): an allow is asked first
                 "decide",
                 "fix_questions",
@@ -1939,6 +1949,7 @@ class Api:
             ("GET", H + r"/starts/(?P<name>[^/]+)/review", self.review_home, ()),
             ("GET", H + r"/gc", self.gc_preview, ()),
             # the storage check (sandbox-ai gc --check): its plan, of the host or of one start, and an item applied
+            ("GET", H + r"/gc/report", self.storage_report, ()),
             ("GET", H + r"/gc/check", self.storage_check, ()),
             ("GET", H + r"/gc/check/(?P<name>[^/]+)", self.storage_check, ()),
             ("POST", H + r"/gc/apply", self.storage_apply, ("storage-apply",)),
@@ -3046,9 +3057,9 @@ class Api:
         """What a gc (--dry-run) result removes, as a set: ("removed", id), ("leftovers", name), ("histories", name)."""
         found = found if isinstance(found, dict) else {}
         plan = set()
-        for key in ("removed", "leftovers", "histories"):
+        for key in ("removed", "leftovers", "histories", "servers"):
             for item in found.get(key) or []:
-                ident = (item.get("id") or item.get("name")) if isinstance(item, dict) else item
+                ident = (item.get("id") or item.get("name") or item.get("instance")) if isinstance(item, dict) else item
                 plan.add((key, str(ident)))
         return plan
 
@@ -3058,17 +3069,18 @@ class Api:
 
     def gc(self, params, body):
         """sandbox-ai gc --json [--older-than DAYS]: the clean-up itself (asked first: the page shows the preview).
-        With "expected" (what the preview showed: {"removed": [ids], "leftovers": [names], "histories": [names]})
+        With "expected" (what the preview showed: {"removed": [ids], "leftovers": [names], "histories": [names],
+        "servers": [the MCP servers nobody uses any more]})
         a dry run comes first: when it would now remove anything the preview did not show, nothing is removed
         (409), and the page shows the new preview."""
         days = self.gc_days(body.get("older_than"))
         confirmed(body, "gc")
         expected = body.get("expected")
         if expected is not None:
-            if not (isinstance(expected, dict) and set(expected) <= {"removed", "leftovers", "histories"}
+            if not (isinstance(expected, dict) and set(expected) <= {"removed", "leftovers", "histories", "servers"}
                     and all(isinstance(v, list) and len(v) <= 10000 and all(isinstance(i, str) for i in v)
                             for v in expected.values())):
-                raise Refused(400, "expected is {removed: [ids], leftovers: [names], histories: [names]}")
+                raise Refused(400, "expected is {removed: [ids], leftovers: [names], histories: [names], servers: [names]}")
             shown = {(key, item) for key, items in expected.items() for item in items}
             now = self.gc_plan(self.json_of(params["host"], ["gc", "--dry-run", "--json", *days], 120))
             more = sorted(now - shown)
@@ -3077,6 +3089,11 @@ class Api:
                     f"{key} {item}" for key, item in more[:10]) + (" ..." if len(more) > 10 else "")
                               + "): nothing was removed; preview it again")
         return self.json_of(params["host"], ["gc", "--json", *days], 300)
+
+    def storage_report(self, params, body):
+        """sandbox-ai gc --report --json: where the space of the kept starts is, per project and per start, by what it
+        is (precious, the agent's work, caches, models, toolchains, build output); measures, removes nothing."""
+        return self.json_of(params["host"], ["gc", "--report", "--json"], 330)
 
     def storage_check(self, params, body):
         """sandbox-ai gc --check --dry-run --json [--home NAME]: what could be freed, each with how much, its command
@@ -4732,6 +4749,9 @@ class Api:
             raise Refused(400, "telemetry is off or strict: the agents' telemetry is always off (there is no on)")
         if key == "hide_secrets" and value is not None and not isinstance(value, bool):
             raise Refused(400, "hide_secrets is true or false (true: logins and keys are left out of the file views)")
+        if key == "prune_caches" and value is not None and not isinstance(value, bool):
+            raise Refused(400, "prune_caches is true or false (false: the download caches of a kept HOME are not "
+                               "dropped by themselves)")
         if key == "agent_intro" and value is not None and not isinstance(value, bool):
             raise Refused(400, "agent_intro is true or false (false: a start tells its agent nothing about what its "
                                "sandbox has)")
@@ -4801,7 +4821,7 @@ class Api:
         # (the storage settings: when the check runs, what it says, and its rules - each opt-in, each action of a
         # rule logged and said: no protection lowered)
         if body.get("confirm") is not True and key not in ("name_style", "safeguard_mute", "loop_guard",
-                                                           "hide_secrets", "agent_intro") \
+                                                           "hide_secrets", "agent_intro", "prune_caches") \
                 and not key.startswith("storage_"):
             weakest = {"mode": MODE_ORDER[0]}.get(key)
             if weakest is not None and value == weakest or key == "canaries" and no_canaries(value):

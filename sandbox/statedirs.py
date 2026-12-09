@@ -34,6 +34,7 @@ import argparse
 import collections
 import contextlib
 import gzip
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -52,10 +53,24 @@ SCAN_ENTRIES = 5_000_000    # nor does it look at more files and folders than th
 DEPTH_LIMIT = 200           # folders deeper than this are not looked into
 TOP = 10                    # the biggest items listed per part
 HOME_TOP = 8                # the biggest folders of a HOME listed (each with its own biggest three)
-# Caches in a HOME that the tools fill again on their own (downloads and build output only): gc --caches empties
-# them in the stopped kept starts. Never transcripts, settings, logins or the agent's own work.
-CACHES = (".cache/pip", ".cache/uv", ".npm/_cacache", ".cache/go-build", ".cache/yarn", ".bun/install/cache",
-          ".cache/pnpm", ".cache/node-gyp", ".cache/puppeteer-tmp")
+
+
+def classes():
+    """state_classes.py (what of a HOME is precious and what the tools make again), loaded once by path."""
+    loaded = sys.modules.get("sandbox_ai_state_classes")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_state_classes", HERE / "state_classes.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_state_classes", loaded)
+    return loaded
+
+
+# Caches in a HOME that the tools fill again on their own (downloads only): gc --caches empties them in the stopped
+# kept starts, a start's end and plain gc too (prune_caches). The one list is state_classes.CACHES (with MODELS, the
+# downloaded models gc --caches --models also empties). Never transcripts, settings, logins or the agent's own work.
+CACHES = classes().cache_paths((classes().CACHE,))
+MODELS = classes().cache_paths((classes().MODELS,))
 # monitor-*: the system monitor's series of a run (monitor.py: samples, minutes, hours; trimmed while it runs).
 PER_RUN = re.compile(r"(connections|llm-traffic|spend|monitor-1h|monitor-1m|monitor)-(\d{8}-\d{6})-([A-Za-z0-9._-]{1,128}?)"
                      r"\.jsonl(\.\d{1,3})?(\.gz)?")
@@ -429,6 +444,8 @@ HOME_PATHS = {
     ".cache/Cypress": ("caches", "Cypress"), ".cache/electron": ("caches", "Electron"),
     ".cache/selenium": ("caches", "Selenium"), ".cache/pypoetry": ("caches", "Poetry"),
     ".cache/typescript": ("caches", "TypeScript"), ".cache": ("caches", ".cache (other)"),
+    ".npm/_logs": ("caches", "npm logs"), ".cache/pypoetry/cache": ("caches", "Poetry"),
+    ".cache/pypoetry/artifacts": ("caches", "Poetry"),
     ".rustup": ("toolchains", "rustup (Rust)"), ".cargo": ("toolchains", "Cargo (bin, other)"),
     ".nvm": ("toolchains", "nvm (Node.js)"), ".sdkman": ("toolchains", "SDKMAN"), ".pyenv": ("toolchains", "pyenv"),
     ".local/share/uv": ("toolchains", "uv (Pythons, tools)"), ".local/share/mise": ("toolchains", "mise"),
@@ -483,7 +500,7 @@ def home_detail(scan, home, top=HOME_TOP):
     add up to "bytes"."""
     home = Path(home)
     sizes, claimed, other, below = {}, collections.Counter(), collections.Counter(), collections.Counter()
-    empty = {"bytes": 0, "kinds": {}, "items": [], "other": [], "biggest": [], "caches": {}}
+    empty = {"bytes": 0, "kinds": {}, "items": [], "other": [], "biggest": [], "caches": {}, "models": {}}
     try:
         info = os.lstat(home)
     except OSError:
@@ -575,17 +592,18 @@ def home_detail(scan, home, top=HOME_TOP):
                         if child.startswith(name + "/") and "/" not in child[len(name) + 1:]), key=lambda item: -item[1])
         biggest.append({"path": name, "bytes": size,
                         "biggest": [{"path": child, "bytes": value} for child, value in inner[:3] if value]})
-    caches = {}
-    for relative in CACHES:
-        found = next((item["bytes"] for item in items if item["path"] == relative), 0)
-        if found:
-            caches[relative] = found
+    caches, models = {}, {}
+    for target, paths in ((caches, CACHES), (models, MODELS)):
+        for relative in paths:
+            found = next((item["bytes"] for item in items if item["path"] == relative), 0)
+            if found:
+                target[relative] = found
     return {"bytes": total, "kinds": {kind: kinds[kind] for kind in HOME_KINDS if kinds[kind]}, "items": items,
             "other": [{"path": path, "bytes": size,
                        "biggest": [{"path": child, "bytes": value} for child, value in below.most_common()
                                    if child.startswith(path + "/")][:3]}
                       for path, size in other.most_common() if size],
-            "biggest": biggest, "caches": caches}
+            "biggest": biggest, "caches": caches, "models": models}
 
 
 def home_usage(scan, home):
@@ -593,7 +611,8 @@ def home_usage(scan, home):
     size by kind (home_detail's "kinds"), and the build output and toolchains it holds ("items": what gc
     --build-output and --toolchains would take, for the storage check's plan)."""
     found = home_detail(scan, home)
-    return {"bytes": found["bytes"], "biggest": found["biggest"], "caches": found["caches"], "kinds": found["kinds"],
+    return {"bytes": found["bytes"], "biggest": found["biggest"], "caches": found["caches"],
+            "models": found["models"], "kinds": found["kinds"],
             "items": [item for item in found["items"] if item["kind"] in ("build", "toolchains")]}
 
 
@@ -602,8 +621,7 @@ def home_usage(scan, home):
 # GOPATH with the agent's sources, nor .cargo, .local/lib, .gradle, .m2: they hold more than a toolchain); the
 # transcripts in these folders older than DAYS - never the newest of a conversation's group (what resume continues:
 # Claude's newest per project folder, Codex's newest of all).
-REMOVABLE_TOOLCHAINS = (".rustup", ".nvm", ".sdkman", ".pyenv", ".local/share/uv", ".local/share/mise", ".asdf",
-                        ".volta", ".bun", ".deno", "sdk", ".local/share/fnm", ".juliaup", ".ghcup", ".dotnet")
+REMOVABLE_TOOLCHAINS = classes().cache_paths((classes().TOOLCHAIN,))
 # {folder: (what, the depth below it whose folders are each one group: 0 - all of it one group)}
 TRANSCRIPTS = {".claude/projects": ("Claude transcripts", 1), ".codex/sessions": ("Codex transcripts", 0),
                ".codex/archived_sessions": ("Codex transcripts (archived)", 0)}
@@ -700,15 +718,8 @@ def remove_home_items(home, items, days=None, now=None):
 
 def remove_tree(path):
     """The folder PATH removed with what it holds - read-only folders made writable on the way (Go's module cache),
-    links removed as links, never followed."""
-    def writable(function, failed, _):
-        for target in (os.path.dirname(failed), failed):
-            with contextlib.suppress(OSError):
-                if not os.path.islink(target):
-                    os.chmod(target, 0o700)
-        with contextlib.suppress(OSError):
-            function(failed)
-    shutil.rmtree(path, onerror=writable)
+    links removed as links, never followed; a tree deeper than Python's recursion limit too (force_rmtree)."""
+    force_rmtree(path)
 
 
 def podman_usage(run=subprocess.run, timeout=PODMAN_SECONDS):
@@ -936,7 +947,7 @@ def usage(starts=None, live_runs=(), podman=True, scan=None, env=None, run=subpr
         entry = starts.get(directory.name) or {}
         home = directory / "home"
         found = home_usage(scan, home) if home.is_dir() and not home.is_symlink() else \
-            {"bytes": 0, "biggest": [], "caches": {}, "kinds": {}}
+            {"bytes": 0, "biggest": [], "caches": {}, "models": {}, "kinds": {}}
         size = found["bytes"] + sum(value for name, value, _ in children(scan, directory, skip={"home"}))
         entries.append({"id": directory.name, "name": entry.get("name") or directory.name,
                         "state": entry.get("state"), "keep": entry.get("keep"), "agent": entry.get("agent"),
@@ -1654,24 +1665,94 @@ def remove_log_folder(path, busy=None):
     return not os.path.lexists(aside)
 
 
-def clear_caches(homes, dry_run=False):
-    """Empty the caches (CACHES) of each HOME of HOMES (stopped kept starts): [{"home", "path", "bytes"}] of what
-    went (or would go). A cache that is a link is left alone."""
+def force_rmtree(path):
+    """Remove the folder PATH with everything in it, also what a tool made read-only (Go's module cache is): a folder
+    that cannot be entered is made writable first; a link is removed, never followed. A tree deeper than Python's
+    recursion limit (an agent can leave one: a path of one-letter folders a thousand deep) is removed without
+    recursion (rmtree_deep): shutil.rmtree itself fails on it with RecursionError."""
+    def writable(function, failed, _):
+        for target in (os.path.dirname(failed), failed):
+            with contextlib.suppress(OSError):
+                if not os.path.islink(target):
+                    os.chmod(target, 0o700)
+        with contextlib.suppress(OSError):
+            function(failed)
+    try:
+        shutil.rmtree(path, onerror=writable)
+    except RecursionError:
+        rmtree_deep(path)
+
+
+def rmtree_deep(path):
+    """PATH removed without recursion (homepack.rmtree_deep: a tree of any depth, never through a link)."""
+    loaded = sys.modules.get("sandbox_ai_homepack")
+    if loaded is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_homepack", HERE / "homepack.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded = sys.modules.setdefault("sandbox_ai_homepack", loaded)
+    return loaded.rmtree_deep(path)
+
+
+def keep_removed(path, relative, keep):
+    """The folder PATH (RELATIVE below the HOME) emptied of everything but KEEP (paths below it that are precious: a
+    login a tool keeps in its cache folder); the folders on the way to a KEEP stay. A link is unlinked, never followed."""
+    wanted = {item.rsplit("/", index)[0] for item in keep for index in range(1, item.count("/") + 1)}
+    pending, visited = [(os.fspath(path), "")], []
+    while pending:
+        folder, prefix = pending.pop()
+        visited.append(folder)
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            continue
+        for name in names:
+            child, below = os.path.join(folder, name), f"{prefix}{name}"
+            if below in keep:
+                continue
+            if below in wanted and os.path.isdir(child) and not os.path.islink(child):
+                pending.append((child, below + "/"))
+            elif os.path.isdir(child) and not os.path.islink(child):
+                force_rmtree(child)
+            else:
+                with contextlib.suppress(OSError):
+                    os.unlink(child)
+    for folder in reversed(visited):  # (a folder left empty goes too; one that holds a KEEP stays)
+        with contextlib.suppress(OSError):
+            os.rmdir(folder)
+
+
+def entries_in(folder):
+    """Whether the folder FOLDER holds anything (one that cannot be read counts as holding something)."""
+    try:
+        with os.scandir(folder) as listing:
+            return next(listing, None) is not None
+    except OSError:
+        return True
+
+
+def clear_caches(homes, dry_run=False, models=False):
+    """Empty the caches (CACHES; MODELS too) of each HOME of HOMES (stopped kept starts): [{"home", "path", "bytes"}]
+    of what went (or would go). A cache that is a link is left alone."""
     scan, found = Scan(), []
     for home in homes:
         home = Path(home)
         if home.is_symlink() or not home.is_dir():
             continue
-        for relative in CACHES:
+        for relative in CACHES + (MODELS if models else ()):
             path = home / relative
             if any(part.is_symlink() for part in [path, *list(path.parents)[:relative.count("/")]]) or \
                     not path.is_dir():
                 continue
             size = scan.size(path)
-            if not size:
+            if not size and not entries_in(path):  # (an empty one: nothing to free; one that measures 0 is not empty)
                 continue
             if not dry_run:
-                shutil.rmtree(path, ignore_errors=True)
+                keep = classes().precious_inside(relative)
+                if keep:
+                    keep_removed(path, relative, keep)
+                else:
+                    force_rmtree(path)
                 if path.exists():
                     size -= scan.size(path)
             found.append({"home": str(home), "path": relative, "bytes": size})
@@ -1735,6 +1816,19 @@ def auto_main():
         expired = starts.expire_by_default()
     except (OSError, ValueError, RuntimeError) as exc:
         expired = {"removed": [], "expiring": [], "skipped": [{"name": "-", "reason": str(exc)}]}
+    # the MCP servers started for a start that has ended, which no start uses (a run killed with its launcher, a start
+    # that was deleted): ended as gc ends them; never one started on its own
+    try:
+        ended = [item["instance"] for item in starts.end_unused_servers() if item["stopped"]]
+    except Exception:  # noqa: BLE001 - the daily pass goes on; sandbox-ai gc says what is left
+        ended = []
+    # the download caches of the kept starts unused for a week (prune_caches; a start's own end drops its caches)
+    try:
+        dropped = starts.prune_caches_auto(starts.entries(True, prune=False),
+                                           unused_days=starts.PRUNE_CACHES_UNUSED_DAYS)
+    except (OSError, ValueError, RuntimeError) as exc:
+        dropped = []
+        result["errors"].append(str(exc))
     with contextlib.suppress(OSError):
         (state_root() / AUTO_STAMP).write_text(json.dumps(
             {"started": iso(time.time()), "compressed": len(result["compressed"]), "split": len(result["split"]),
@@ -1742,12 +1836,21 @@ def auto_main():
              "unfinished": result["unfinished"], "old_logs": len(aged["removed"]), "old_logs_freed": aged["freed"],
              "expired": [e["name"] for e in expired["removed"]],
              "expiring": [e["name"] for e in expired.get("expiring") or []],
-             "expiry_skipped": expired.get("skipped") or []}))
+             "expiry_skipped": expired.get("skipped") or [], "caches": len(dropped),
+             "caches_freed": sum(item["bytes"] for item in dropped)}))
     if result["compressed"] or result["split"] or result["errors"]:
         starts.LOG.info("statedirs", f"daily compaction of the logs: {len(result['compressed'])} compressed, "
                                      f"{len(result['split'])} split, {human(result['saved'])} freed"
                         + (f"; {len(result['errors'])} left as they were" if result["errors"] else "")
                         + ("; the rest tomorrow" if result["unfinished"] else ""))
+    if dropped:
+        starts.LOG.info("statedirs", f"daily pass: dropped {human(sum(item['bytes'] for item in dropped))} of download "
+                                     f"caches from {len({item['name'] for item in dropped})} kept start(s) unused for "
+                                     f"{starts.PRUNE_CACHES_UNUSED_DAYS} days (prune_caches; "
+                                     f"{starts.PRUNE_CACHES_OFF} keeps them)")
+    if ended:
+        starts.LOG.info("statedirs", f"daily pass: ended {len(ended)} MCP server(s) nobody used any more: "
+                                     + ", ".join(ended))
     if aged["removed"]:
         starts.LOG.info("statedirs", f"daily pass: removed {len(aged['removed'])} log file(s) older than "
                                      f"{aged.get('days')} days ({human(aged['freed'])}; log_days)")

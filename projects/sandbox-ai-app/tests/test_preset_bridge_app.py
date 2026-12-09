@@ -39,8 +39,14 @@ def test_a_preset_with_a_bridge_puts_a_bridge_part_on_the_board(tmp_path):
     assert nodes[0].props == {"peer": "", "direction": "out", "ask": True, "read": ["src"], "ask_mode": "first"}
     problems = [p for p in B.problems(sai, board) if p.node == nodes[0].id]
     assert [p.level for p in problems] == ["warning"] and "no bridge is made" in problems[0].text
-    # Not filled in: the folder stays a placeholder of the board, to fill in there.
-    left = PR.build(sai, preset, tmp_path)
+    # Not filled in (0.2.73, out of the box): the folder takes its default, the project's own (".")...
+    unfilled = PR.build(sai, preset, tmp_path)
+    assert B.bridge_nodes(unfilled)[0].props["read"] == ["."] and B.placeholders(unfilled) == []
+    # ...and one without a default stays a placeholder of the board, to fill in there.
+    import dataclasses
+    bare = dataclasses.replace(preset, placeholders=tuple(dataclasses.replace(p, default="")
+                                                          for p in preset.placeholders))
+    left = PR.build(sai, bare, tmp_path)
     assert ("<text:code>", B.bridge_nodes(left)[0].id) in B.placeholders(left)
     # Never written into the project file.
     document, _ = B.project_document(sai, board)

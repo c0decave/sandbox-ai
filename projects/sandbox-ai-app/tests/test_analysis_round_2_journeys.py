@@ -122,7 +122,12 @@ def test_a_presets_service_left_to_fill_in_was_said_to_be_unreadable(tmp_path, m
     (tmp_path / "home").mkdir()
     sai = backend.SandboxAI()
     preset = next(p for p in P.catalogue(sai).presets if p.id.endswith("database-services"))
-    board = P.build(sai, preset, directory=tmp_path)
+    # (0.2.73: the images' defaults are filled in out of the box; a value without a default is what stays to fill in)
+    import dataclasses
+    bare = dataclasses.replace(preset, placeholders=tuple(dataclasses.replace(p, default="", optional=False)
+                                                          for p in preset.placeholders))  # (and nothing optional)
+    board = P.build(sai, bare, directory=tmp_path)
+    assert {"<text:postgres>", "<text:redis>"} <= {m for m, _ in B.placeholders(board)}
     texts = [p.text for p in B.problems(sai, board) if p.node is not None
              and board.node(p.node).kind == "service"]
     assert texts and all(text.startswith("Fill in") for text in texts), texts

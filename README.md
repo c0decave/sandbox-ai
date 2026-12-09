@@ -631,10 +631,11 @@ never listed, a Tab must not unlock the keyring).
 | `sandbox-ai checkpoint list [RUN] [--project DIR] [--json]`, `checkpoint show ID [--files] [--json]`, `checkpoint diff ID [ID2] [--path P] [--json]`, `checkpoint delete ID... [--yes]` | | the checkpoints, one in detail, what changed since one, removing them |
 | `sandbox-ai session …` | | the same for sessions, in the older form |
 | `sandbox-ai session status NAME [--json]` | | what is there under a session's name right now: its agent, state, whether its supervisor runs, how far its terminal is (`ready`, `starting`, `missing`, `ended`), whether its relay answers and Podman lists its pod, whether its HOME holds a login - what a start of that name would meet |
-| `sandbox-ai session copy\|move NAME HOST [--as NAME] [--map LOCAL=REMOTE] [--with-workspace] [--no-checkpoints] [--include-secrets] [--grant-approvals] [--yes] [--check] [--replace] [--config-only]` | | a session with its state (HOME, the agent's conversation, memory, checkpoints, approvals) to another host and continued there (move: then stopped here); `--config-only`: only its configuration; [a session to another host](#a-session-to-another-host) |
-| `sandbox-ai session import FILE\|- [--as NAME] [--map LOCAL=REMOTE] [--no-workspace] [--check] [--replace] [--grant-approvals] [--yes] [--json]`, `session duplicate NAME NEW [--with-workspace] [--map ...] [--no-checkpoints] [--include-secrets] [--grant-approvals] [--yes] [--json]` | | an archive of `session export` (checked as untrusted input) as a session to resume; a second session here from a session's state; [a session as an archive](#a-session-as-an-archive) |
+| `sandbox-ai session copy\|move NAME HOST [--as NAME] [--map LOCAL=REMOTE] [--with-workspace] [--no-checkpoints] [--include-caches] [--include-secrets] [--grant-approvals] [--yes] [--check] [--replace] [--config-only] [--via-file] [--progress none\|text\|json]` | | a session with its state (HOME, the agent's conversation, memory, checkpoints, approvals) to another host and continued there (move: then stopped here); `--config-only`: only its configuration; [a session to another host](#a-session-to-another-host) |
+| `sandbox-ai session import FILE\|- [--as NAME] [--map LOCAL=REMOTE] [--no-workspace] [--check] [--replace] [--grant-approvals] [--yes] [--json] [--progress MODE] [--expect-bytes N] [--expect-workspace-bytes N]`, `session duplicate NAME NEW [--with-workspace] [--map ...] [--no-checkpoints] [--include-caches] [--include-secrets] [--grant-approvals] [--yes] [--json]` | | an archive of `session export` (checked as untrusted input) as a session to resume; a second session here from a session's state; [a session as an archive](#a-session-as-an-archive) |
+| `sandbox-ai session new-from NAME [--name NEW] [--without-workspaces \| --workspace DIR ...] [--start] [--json] [--host HOST]`, `session preset NAME --as PRESET_ID [--title T] [--description D] [--category ID] [--without-workspaces] [--replace] [--json] [--host HOST]` | | a new sandbox with the settings of a session (its own HOME and conversation: not `duplicate`), with its code workspaces or without them, printed as the command line it starts with (`--start` starts it); a preset of yours from the same start, its folders as values with this machine's paths as defaults; [a new sandbox or a preset from a session](#a-new-sandbox-from-a-session) |
 | `sandbox-ai session memory NAME [--file F \| --all] [--from auto\|home\|store] [--raw] [--show-secret] [--hide-secrets] [--json] [--host HOST]` | | the agent's memory of a start: its memory file and auto memory - the live copy while it runs, else what went back to the project's memory store; [a session's memory and files](#a-sessions-memory-and-files) |
-| `sandbox-ai session files NAME [--file F [--full]] [--raw] [--show-secret] [--hide-secrets] [--json] [--host HOST]`, `session files NAME --search PATTERN [--text TEXT] [--case]`, `session export NAME OUT [--with-workspace] [--no-checkpoints] [--include-secrets [--yes]] [--json] [--host HOST]` | | the agents' session files in its HOME, one shown as a conversation (logins and keys listed and marked, shown with `--show-secret`); the start with its state as one tar.gz with a manifest (logins and keys left out and named unless `--include-secrets`) |
+| `sandbox-ai session files NAME [--file F [--full]] [--raw] [--show-secret] [--hide-secrets] [--json] [--host HOST]`, `session files NAME --search PATTERN [--text TEXT] [--case]`, `session export NAME OUT [--with-workspace] [--no-checkpoints] [--include-caches] [--include-secrets [--yes]] [--json] [--progress MODE] [--host HOST]` | | the agents' session files in its HOME, one shown as a conversation (logins and keys listed and marked, shown with `--show-secret`); the start with its state as one tar.gz with a manifest (logins and keys left out and named unless `--include-secrets`) |
 | `sandbox-ai board export (--session NAME \| --board FILE\|NAME\|-) OUT [--images] [--host HOST]` | | a session (running or not) or a board as one self-sufficient file: never a secret's value; [a board or session as one file](#a-board-or-session-as-one-file) |
 | `sandbox-ai board import FILE [--check] [--as NAME] [--map OLD=NEW] [--value NAME=VALUE] [--rename KIND:OLD=NEW] [--replace KIND:NAME] [--images] [--pull] [--yes] [--host HOST]` | | such a file taken in: its plan first, then its parts written and the board kept (never started); `board list`, `board show NAME [--check]`, `board delete NAME` |
 | `sandbox-ai schedule add NAME (--every SPEC \| --at TIME \| --cron SPEC) [--on-push REPO] [--prompt TEXT] ... -- AGENT [OPTIONS]` | | an agent started on a timetable or a trigger, with a report of each run; `schedule list\|show\|history\|report\|pause\|resume\|run-now\|remove`, `schedule enable\|disable` (the user-level timer); [scheduled runs](#scheduled-runs) |
@@ -5809,8 +5810,16 @@ and use the host's LAN IP, or register it with `sandbox-ai llm add` as
 Local MCP servers run **in their own sandbox** (Podman pod or Bubblewrap,
 same Firejail guard), without credentials and, unless their definition says
 otherwise, without network. `--mcp NAME` starts the server sandbox if it is not
-already running, then connects the agent; the server keeps running for other
-agents and sessions. A server defined by a command (the built-in `demo`, a team's
+already running, then connects the agent; the server serves every start that reaches it and
+**ends with the last of them**: when a start ends (it exits, `sandbox-ai stop`, a restart, a launcher that was
+killed and then stopped), the servers it started for itself and that no other start uses go with it - helpers, a
+team's board, a server linked to its service or lent its tunnel too. Who uses a server is read from the starts that
+run (and the orphaned ones, whose pod runs on), never counted. A server you started yourself with `sandbox-ai mcp
+start NAME`, and one started for a kept start that does not run (`mcp start NAME --for START`, `mcp attach`), stays
+until `sandbox-ai mcp stop NAME` (or the start is deleted). `sandbox-ai list` says a server that outlived its start
+("leftover: no start uses it", with what to do), and `sandbox-ai gc` (and its daily pass) ends those - `gc --dry-run`
+lists them first. A server a start only just started or reused (ten minutes) is left alone: its start may still be
+preparing. A server of a start that is restarted is ended and started again with it. A server defined by a command (the built-in `demo`, a team's
 board) runs in an agent's image - codex's unless its definition names another
 (`"agent"`): with Podman that image must be built (`sandbox-ai build codex`), which
 the start's check says before anything starts.
@@ -7202,13 +7211,44 @@ are shown and granted again there only with `--grant-approvals` (asked; as
 project there). What its run released *for the run* and the stop did not save
 (the list its next resume asks about) goes along as well and is asked about at
 the next `resume` there (`--again` releases it, `--no-again` forgets it).
-`--check` only checks (the import's dry run there, nothing kept). A session of that name on the host is refused; `--replace` deletes it
+`--check` only checks, and it is light: a small archive of the configuration goes (never the HOME) with the sizes
+that are coming, and the host looks at the folders it needs (the one that stops it is named, not a bare
+"Permission denied: '/mnt/ext'" of a folder far above), the room on its disks (what is needed and what is free), the
+name and the launcher's dry run, in a time that is bounded (180 s); nothing is paused, nothing kept there. The real
+copy does the same check first, before the session is paused or a byte of its HOME is sent. The state is packed and
+sent in one pass (no archive is kept here, so no room is needed here; a transfer that stops moving for ten minutes is
+ended); `--via-file` writes it into a file here first - the room for it is measured, and the session stays paused only
+while it is written. What the tools fetch or build again - the download caches (`~/.cache/pip`, uv ..., npm,
+Cargo's registry, Go modules, Gradle downloads) and build output (`node_modules`, `__pycache__` ...) - is not copied
+(the bulk of a big HOME): the command says how much it left out, `--include-caches` takes it along. Models (Hugging
+Face, PyTorch hub) and toolchains (uv's Pythons, rustup, nvm, the test tools' browsers ...) do go along, as the host may be offline, and
+`gc` keeps them unless asked. A HOME that `gc --pack` packed is unpacked first. `--progress json`
+says the phase (checking, transferring, importing, starting, cleaning) and the bytes and files done on standard error,
+one object a line (`{"event": "progress", "phase": ..., "bytes_done": ..., "bytes_total": ...}`), as the desktop app
+reads it for its progress bar; `--progress text` is the default on a terminal. On the host, `session import
+--expect-bytes N --expect-workspace-bytes M` checks the room first. One copy or move of a session runs at a
+time; ended with SIGTERM or Ctrl-C (the app's Cancel) it ends the connection and everything it started there, removes
+its partial files and thaws the session, and what a killed one left (a staging folder, a pause) is taken away by the
+next copy, move, import or duplicate. A session of that name on the host is refused; `--replace` deletes it
 there first (a stopped one), its HOME there too. A project's own MCP servers and
 ruleset (in its `.sandbox-ai.json`) are not taken along: the command says so and
 starts nothing. `--config-only` copies only the configuration, as before
 0.1.193: started afresh there, a new conversation, nothing of its HOME (`session
 plan NAME --json` shows what it starts with and the host paths it names); a
 start there that fails leaves no session behind.
+
+**Does a sandbox on a host go on when the app is gone?** Yes. A start on a host
+(the app's terminal tab is `ssh -tt HOST sandbox-ai AGENT ...`, a copy or move
+resumes it with `session resume`) runs as a session: its supervisor is started in a
+session of its own, with no terminal and no pipe of the connection (its output goes
+to its `supervisor.log`), and the tab only attaches to its tmux. Closing the app,
+the tab or the connection hangs up the attach, never the sandbox; `sandbox-ai
+hosts run HOST -- list` shows it running, `attach` brings the terminal back. Only
+a start that is not a session (`--no-tmux`, a one-shot `-p` task) ends with its
+terminal. What can still end one is the host itself: without *linger* systemd
+stops your user session at the last logout there - and rootless Podman with it.
+A start made over SSH on such a host says so once (`loginctl enable-linger USER`
+on that host fixes it; `sandbox-ai doctor` there checks it too).
 
 State is the default of copy and move because "move a sandbox to another
 system" means the agent goes on where it was: a copy of only its configuration
@@ -7276,6 +7316,34 @@ sandbox-ai session export web ~/web.tar.gz --with-workspace
 sandbox-ai session import ~/web.tar.gz --as web --map /home/me/src=/srv/src --check
 sandbox-ai session import ~/web.tar.gz --as web --map /home/me/src=/srv/src --grant-approvals
 sandbox-ai session duplicate web web-try --with-workspace     # a second one beside it
+```
+
+<a id="a-new-sandbox-from-a-session"></a>
+**A new sandbox, or a preset, from a session.** What a session started with - its
+agent, options, what its trusted project file adds, MCP servers, toolchains, kits,
+limits, workspaces - is its settings. `sandbox-ai session new-from NAME` prints
+the command line of a *new* session with them (a HOME and conversation of its
+own: `duplicate` takes those along): `--name NEW` (default `NAME-2` ...), the
+workspaces of NAME, or `--without-workspaces` (it works in the folder you start
+it in), or `--workspace DIR` (repeatable) instead of NAME's; `--start` starts it.
+The project file is not read again (`--no-config`: its settings are in the line).
+Left out and said: what belongs to the old run (its name, sockets, pod, HOME
+folder); a VPN lent by another run is refused. `sandbox-ai session preset NAME
+--as ID` writes a preset of yours (`~/.config/sandbox-ai/presets/ID.json`) from the
+same start: each folder - the workspaces (not with `--without-workspaces`), mounts,
+MCP servers' folders - becomes a value (`{workspace}`, `{mount}` ...) with this
+machine's path as its default, so it starts as it is here and asks for another
+folder elsewhere; a ruleset is kept beside it (`ID.rules.json`). Never in it: logins
+and what a preset may not set, a value that looks like a credential (a secret is
+named, never given); what is left out is said and noted in the preset. Both take
+`--host HOST`: the session there, the new session or preset there, and `--json`.
+In the desktop app the right click on a session (Sessions page) or a terminal tab
+has *New from this sandbox*: the same two, a new project on the Board seeded with
+its start, and *Save as preset…*.
+
+```bash
+sandbox-ai session new-from web --workspace ~/src/other --name web-other      # a line to run, or add --start
+sandbox-ai session preset web --as web-setup --title "Web setup"               # then: sandbox-ai codex --preset web-setup
 ```
 
 <a id="a-sessions-memory-and-files"></a>
@@ -7859,7 +7927,9 @@ brought back under it; `high` keeps HOMEs. A kept HOME keeps its
 [canary files](#canary-files) from run to run (the same files and tokens).
 
 `sandbox-ai gc` removes what is left over (sessions that ended without keeping
-their HOME), `sandbox-ai gc --older-than DAYS` also the stopped kept starts
+their HOME, and the MCP servers started for a start that has ended which no start uses any more - `--dry-run`
+lists them first, a server you started yourself with `mcp start` is never one of them),
+`sandbox-ai gc --older-than DAYS` also the stopped kept starts
 unused for that long and the histories of names that are gone; `--dry-run` only
 lists, `--json` for programs. With `"keep_days": N` in
 `~/.config/sandbox-ai/defaults.json` kept starts expire: every new start removes
@@ -8015,8 +8085,8 @@ What gc would free  nothing goes before you run the command
 ```
 
 Why a HOME grows to several GB, and what of it: `sandbox-ai gc --usage --detail` measures every kept HOME by
-kind - **download caches** (pip, uv, npm, Yarn, pnpm, the Cargo registry, Go modules, Bun, Hugging Face, Playwright
-browsers ...), **toolchains** (rustup, nvm, SDKMAN, pyenv, uv's Pythons ...), **agent state** (Claude's and
+kind - **download caches** (pip, uv, npm, Yarn, pnpm, the Cargo registry, Go modules, Bun, Hugging Face
+...), **toolchains** (rustup, nvm, SDKMAN, pyenv, uv's Pythons, the browsers of Playwright, Puppeteer and Cypress ...), **agent state** (Claude's and
 Codex's transcripts, Claude's todos, shell snapshots and file history, OpenCode, Goose ...), **build output and
 temp** (`node_modules`, Rust `target/`, virtualenvs, `__pycache__`, `tmp/` ... wherever they are) and the rest,
 **the agent's own work** - one row per start, with the total; `--detail NAME` shows one HOME in depth with its
@@ -8088,6 +8158,34 @@ compacts the transcripts older than that (also of a running start), `storage_log
 written for that long. The check and `sandbox-ai gc` apply them; each action goes into launcher.log and is said in
 the next check's notice.
 
+**What is precious, what is made again** (`sandbox-ai gc --report [--json]`). A kept HOME grows with what the tools
+fetch, not with what matters: in a real one the download caches (uv, pip, npm, Cargo's registry, Go's module cache,
+Playwright's browsers ...), models, toolchains and `node_modules` were most of 7.5 GiB, the conversations and memory
+a few MiB. `gc --report` measures where the space is, per project and per start, and says for each what it is:
+*precious* (conversations, memory, settings, logins, the shell's files - never removed by any cleanup), *the agent's
+work*, and what the tools make again - *caches*, *models*, *toolchains*, *build output* - plus the archives of packed
+HOMEs; below it what each `gc` command would free. The one classification behind it is `sandbox/state_classes.py`
+(a path is regenerable only when it is named there, never inside anything precious, whatever its name); gc, packing
+and the copying of a start use it.
+
+- `gc --caches` empties the download caches of the stopped kept starts (the list is `state_classes.CACHES`; also what
+  Go leaves read-only), `gc --caches --models` also the downloaded models (Hugging Face, PyTorch hub: large, slow to
+  fetch again - listed first and asked, or `--yes`). A start that runs, or whose HOME is yours (`--state-dir`), is
+  left alone.
+- **Prune by default** (`prune_caches`, true; `sandbox-ai defaults set prune_caches false` keeps them): the caches a
+  start made are dropped when it ends (the tools fetch them again at its resume), plain `gc` empties them in the
+  HOMEs of the stopped starts, the daily pass in those unused for a week, and `gc --pack` leaves them out of the
+  archive. A start ended by `sandbox-ai stop` (the app's Stop too) keeps them until plain `gc` or the daily pass: the stop
+  holds the start's lock, and a start's end only cleans a HOME it can lock. A login a tool keeps inside such a folder
+  (Hugging Face's token) stays when the folder is emptied. Why caches stayed before: only nine folders were named,
+  opt-in (`gc --caches`, or `storage_caches_days` set), packing took them along, and Go's read-only module cache never
+  went.
+- `gc --keep-per-project N [--min-age DAYS]` removes, of each project's kept starts (by workspace), those beyond the
+  newest N that are stopped and unused for `--min-age` days (14): listed with date, rank and size and asked first (or
+  `--yes`; `--dry-run` only lists) - with their HOME, so their conversations too. Never a start that runs, is paused
+  or orphaned, one on your own folder, or one without a project. The storage check offers it as an item (the newest 3,
+  never ticked by itself); the app's **Optimize…** shows `gc --report` below the plan, per project.
+
 Podman's own "reclaimable" (`podman system df`) counts every image no container uses, of every software - so it
 can be 56 GiB while `gc --images` frees 9.8 GiB. `gc --usage` sorts Podman's images by what they are to sandbox-ai,
 each group with its count and what removing it frees (`podman system df -v`'s unique size): sandbox-ai's that kept
@@ -8106,7 +8204,7 @@ beside where they were; every reader - `sandbox-ai logs`, `report`, `llm traffic
 are) and splits a project's shared log over 96 MiB (`files.jsonl`, `dns.jsonl` ...): its newest 32 MiB, what
 every reader reads, stay, the older part goes compressed into `NAME.TIME.gz` (1 GiB of those per log). It never
 touches a registered run's logs, the shared logs of a folder a run logs into, or a file written within the hour;
-`--no-compact` leaves the logs alone. `--caches` empties the download caches (pip, uv, npm, Go, Yarn, Bun, pnpm) in
+`--no-compact` leaves the logs alone. `--caches` empties the download caches (pip, uv, npm, Cargo, Go, Gradle, Playwright's browsers ...) in
 the HOMEs of the stopped kept starts - never transcripts, settings or the agent's work; `--images` removes the
 images of sandbox-ai's that a rebuild left without a name (never one a container still uses). Once a day, after a
 start that logs, the same compaction runs in the background, niced and for at most ten minutes

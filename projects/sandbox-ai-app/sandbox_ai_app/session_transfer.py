@@ -7,7 +7,11 @@ the session's options name, each where it lies there (the same path unless chang
 agent, a session of that name there already); Copy (Move) checks and starts it there - Move then stops the session here,
 asked first (session-move). A session of that name there is refused, or replaced when chosen (--replace, asked first:
 session-replace). The command runs in the background; what it says (the problems, the dry run's complaints and
-warnings) is shown in the dialog.
+warnings) is shown in the dialog, with a progress bar and the phase it is in (checking, sending, importing, starting:
+`--progress json`, which the command says on standard error as it goes). Cancel - and Close while it runs, after a
+question - end the command (SIGTERM to its group: it ends the connection and what it started there, removes its partial
+files and thaws the session), so that nothing keeps running unseen in the background and the next copy is not refused
+by what this one left.
 
 With a sandbox-ai that carries a session's state (0.1.193 on), Its state along (on by default) takes its HOME with the
 agent's conversation, its memory, checkpoints and network approvals too (sandbox-ai session_state.transfer: the archive
@@ -19,27 +23,47 @@ from __future__ import annotations
 
 import functools
 import os
+import threading
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLineEdit, QPlainTextEdit, QPushButton, QScrollArea,
-    QToolButton, QVBoxLayout, QWidget,
+    QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLineEdit, QPlainTextEdit, QProgressBar,
+    QPushButton, QScrollArea, QToolButton, QVBoxLayout, QWidget,
 )
 
 from . import applog
 from . import backend
+from . import l10n
 from .files import printable, printable_text
 from .host_choice import HostChooser, follow_hosts
 from .i18n import tr
 from .name_fields import alive
-from .widgets import ask_first, background, output_text, outcome, plain_label, safe_tooltip, set_enabled
+from .widgets import ask_first, background, confirm, output_text, outcome, plain_label, safe_tooltip, set_enabled
 
 OUTPUT_LINES = 400  # lines of the command's output the dialog keeps (the last ones)
+PROGRESS_STEPS = 1000  # the bar's resolution
+
+
+def phase_texts():
+    """The phase a command says it is in (transfer_progress.PHASES), as the dialog shows it."""
+    return {"checking": tr("Checking"), "packing": tr("Packing the state"),
+            "transferring": tr("Sending the state"), "unpacking": tr("Unpacking on the host"),
+            "importing": tr("Checking and keeping it on the host"), "starting": tr("Starting it on the host"),
+            "cleaning": tr("Cleaning up"), "done": tr("Done")}
+
+
+def size_text(size):
+    size = float(size or 0)
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if size < 1024 or unit == "GiB":
+            return f"{size:.0f} {unit}" if unit == "B" else f"{l10n.decimal(size, 1)} {unit}"  # (the language's mark)
+        size /= 1024
 
 
 class SessionTransferDialog(QDialog):
     """Session NAME of this machine to a host: copied (MOVE False) or moved. OWNER (the page) counts the command as
     its work; SUCCEEDED(host) runs after a copy or move that succeeded (the page reads its lists again)."""
+    _fed = Signal(str)  # what the command says, from the worker thread: queued to the GUI thread
 
     def __init__(self, parent, sai, name, move=False, owner=None, succeeded=None):
         super().__init__(parent)
@@ -48,6 +72,8 @@ class SessionTransferDialog(QDialog):
         self.sai, self.name, self.moving = sai, name, move
         self.owner, self.succeeded = owner, succeeded
         self.paths, self.edits, self.problems, self.running, self.done_on = [], {}, [], False, None
+        self.cancel_event, self.cancelling, self.close_when_done, self.said = threading.Event(), False, False, ""
+        self._fed.connect(self.fed)
         self.setWindowTitle(tr("Move session {name} to a host", name=printable(name)) if move else
                             tr("Copy session {name} to a host", name=printable(name)))
         layout = QVBoxLayout(self)
@@ -114,6 +140,19 @@ class SessionTransferDialog(QDialog):
         self.status = plain_label(tr("Reading the session's folders…"), role="secondary", selectable=True)
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.status)
+        # How far it is: the phase it is in and a bar (busy while its size is not known); only while it runs.
+        self.progress_box = QWidget()
+        row = QHBoxLayout(self.progress_box)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.bar = QProgressBar()
+        self.bar.setAccessibleName(tr("Progress"))
+        self.bar.setTextVisible(False)
+        self.bar.setMaximumHeight(14)
+        self.phase = plain_label("", role="secondary")
+        row.addWidget(self.bar, 1)
+        row.addWidget(self.phase, 2)
+        self.progress_box.hide()
+        layout.addWidget(self.progress_box)
         self.output = QPlainTextEdit()
         self.output.setReadOnly(True)
         self.output.setAccessibleName(tr("What sandbox-ai said"))
@@ -135,10 +174,18 @@ class SessionTransferDialog(QDialog):
         if move:
             self.go_button.setProperty("role", "danger")
         self.go_button.clicked.connect(lambda _=False: self.run(check=False))
+        self.cancel_button = QPushButton(tr("Cancel"))
+        self.cancel_button.setAccessibleName(tr("Cancel the command"))
+        self.cancel_button.setToolTip(safe_tooltip(tr(
+            "Ends the command that runs, the connection and what it started on the host; what it made is removed "
+            "and the session is thawed")))
+        self.cancel_button.clicked.connect(lambda _=False: self.cancel())
+        self.cancel_button.hide()
         self.close_button = QPushButton(tr("Close"))
         self.close_button.clicked.connect(lambda _=False: self.reject())
         buttons.addButton(self.check_button, QDialogButtonBox.ButtonRole.ActionRole)
         buttons.addButton(self.go_button, QDialogButtonBox.ButtonRole.ActionRole)
+        buttons.addButton(self.cancel_button, QDialogButtonBox.ButtonRole.ActionRole)
         buttons.addButton(self.close_button, QDialogButtonBox.ButtonRole.RejectRole)
         layout.addWidget(buttons)
         self.resize(640, 480)
@@ -239,6 +286,7 @@ class SessionTransferDialog(QDialog):
         go_why = why or (tr("Done: it runs on {host}.", host=printable(self.done_on))
                          if self.done_on and (self.moving or self.done_on == host) else None)
         set_enabled(self.go_button, go_why is None, go_why)
+        self.cancel_button.setVisible(self.running)
 
     def run(self, check=False):
         """Check only (CHECK) or Copy/Move: `sandbox-ai session copy|move ...` in the background; a move is asked
@@ -250,8 +298,9 @@ class SessionTransferDialog(QDialog):
         command = "move" if self.moving else "copy"
         maps = self.maps()
         replace = not self.replace.isHidden() and self.replace.isChecked()
+        progress = _progress_supported(self.sai)
         try:
-            backend.session_transfer_args(command, self.name, host, new_name, maps, check, replace)
+            backend.session_transfer_args(command, self.name, host, new_name, maps, check, replace, progress=progress)
         except ValueError as exc:
             applog.log("INFO", "session transfer", f"{command} of session {printable(self.name)} to "
                                                    f"{printable(host)} refused: {applog.error_text(exc)}")
@@ -285,50 +334,171 @@ class SessionTransferDialog(QDialog):
         function = self.sai.session_move if self.moving else self.sai.session_copy
         if self.state_supported:  # (an older sandbox-ai is called as before: it knows none of these)
             function = functools.partial(function, state=state, with_workspace=state and self.with_workspace.isChecked(),
-                                         include_secrets=secrets, grant=grant)
+                                         include_secrets=secrets, grant=grant, progress=progress)
+        elif progress:
+            function = functools.partial(function, progress=progress)
         applog.log("INFO", "session transfer", f"{'check of the ' if check else ''}{command} of session "
                    f"{printable(self.name)} to {printable(host)} as {printable(new_name)}"
                    + (f", folders mapped: {len(maps)}" if maps else "") + (", replacing it there" if replace else "")
                    + (", with its state" if state else ", only its configuration" if self.state_supported else ""))
         self.running = True
+        self.cancel_event.clear()
+        self.cancelling, self.said = False, ""
         self.status.setText(tr("Checking on {host}…", host=printable(host)) if check else
                             tr("Checking and starting on {host}… (this can take minutes)", host=printable(host)))
+        self.begin_progress()
         self.update_buttons()
         # --replace only when chosen: a sandbox-ai without it is called as before
         args = (self.name, host, new_name, maps, check) + ((True,) if replace else ())
-        background(function, *args, owner=self.owner, work=True,
+
+        def watched():
+            # what the command says comes into the dialog as it comes; Cancel ends it with everything it started
+            with self.sai.watching(output=self.feed, cancelled=self.cancel_event.is_set):
+                return function(*args)
+        background(watched, owner=self.owner, work=True,
                    what=f"sandbox-ai session {command} {self.name} {host}" + (" (check only)" if check else ""),
                    source=[self.check_button, self.go_button],
                    timeout=backend.TRANSFER_SECONDS + 60 + (backend.STATE_SECONDS if state else 0),
                    done=lambda result, error: self.ran(host, check, result, error))
 
+    # -- how far it is --
+
+    def feed(self, text):
+        """What the command says (any thread): its progress lines move the bar, the rest is shown as it comes."""
+        try:
+            self._fed.emit(str(text))
+        except RuntimeError:  # the dialog is gone
+            pass
+
+    @Slot(str)
+    def fed(self, text):
+        self.said += text
+        *lines, self.said = self.said.split("\n")
+        shown = []
+        for line in lines:
+            event = self.sai.progress_event(line)
+            if event is None:
+                shown.append(line)
+            else:
+                self.apply_event(event)
+        if shown and self.running:
+            self.output.show()
+            self.output.appendPlainText(output_text("\n".join(shown)))
+
+    def begin_progress(self):
+        self.progress_box.show()
+        self.bar.setRange(0, 0)  # busy until a phase gives a size
+        self.phase.setText(tr("Starting…"))
+
+    def apply_event(self, event):
+        """One line of `--progress json` (transfer_progress): the phase, and how far it is."""
+        if not self.running:
+            return
+        name = phase_texts().get(event.get("phase"), str(event.get("phase")))
+        step = (tr("Step {step} of {steps}: ", step=event["step"], steps=event["steps"])
+                if isinstance(event.get("step"), int) and isinstance(event.get("steps"), int) else "")
+        total, done = event.get("bytes_total"), event.get("bytes_done")
+        if event.get("event") == "phase" or event.get("phase") == "done":
+            if isinstance(total, int) and total > 0:
+                self.bar.setRange(0, PROGRESS_STEPS)
+                self.bar.setValue(0)
+            else:
+                self.bar.setRange(0, 0)
+            self.phase.setText(f"{step}{name}")
+            return
+        if isinstance(total, int) and total > 0 and isinstance(done, int):
+            self.bar.setRange(0, PROGRESS_STEPS)
+            self.bar.setValue(min(PROGRESS_STEPS, int(PROGRESS_STEPS * done / total)))
+            files = event.get("files_done")
+            self.phase.setText(f"{step}{name}: " + tr("{done} of {total}", done=size_text(done), total=size_text(total))
+                               + (tr(", {files} files", files=files) if isinstance(files, int) and files else ""))
+        else:
+            self.bar.setRange(0, 0)
+            self.phase.setText(f"{step}{name}")
+
+    def end_progress(self):
+        self.progress_box.hide()
+        self.bar.setRange(0, PROGRESS_STEPS)
+
+    # -- cancelling: what runs is ended, never left in the background --
+
+    def cancel(self):
+        """End the command (Cancel, or Close while it runs): its group gets SIGTERM and cleans up - the connection,
+        what it started on the host, its partial files, the pause of the session - and the dialog says so."""
+        if not self.running or self.cancelling:
+            return
+        self.cancelling = True
+        self.cancel_event.set()
+        self.cancel_button.setEnabled(False)
+        self.status.setText(tr("Cancelling… the command is ended with what it started, and cleans up."))
+        applog.log("INFO", "session transfer", f"cancel asked: {'move' if self.moving else 'copy'} of session "
+                                               f"{printable(self.name)}")
+
+    def reject(self):
+        """Close: while a command runs, asked - it is ended (never left running in the background, never silently
+        kept: a copy that went on unseen made the next one fail) - or the dialog stays and shows it."""
+        if self.running and not self.cancelling:
+            if not confirm(self, tr("A command is still running"),
+                           tr("The copy or move is still running. Cancel it and close? It is ended with the "
+                              "connection and what it started on the host; what it made is removed and the session "
+                              "is thawed. Nothing is kept running in the background."),
+                           tr("Cancel it and close"), reject=tr("Keep it running")):
+                return
+            self.close_when_done = True
+            self.cancel()
+            return
+        if self.running:  # (asked to cancel already: closes when it has ended)
+            self.close_when_done = True
+            return
+        super().reject()
+
     def ran(self, host, check, result, error):
         status, out, err = outcome(result, error)
+        cancelled = status == backend.CANCELLED
         applog.log("INFO" if status == 0 else "WARNING", "session transfer",
                    f"{'check of the ' if check else ''}{'move' if self.moving else 'copy'} of session "
-                   f"{printable(self.name)} to {printable(host)}: exit status {status}"
+                   f"{printable(self.name)} to {printable(host)}: "
+                   + ("cancelled" if cancelled else f"exit status {status}")
                    + (f"\n{applog.tail(err or out)}" if status != 0 or "warning:" in (out + err) else ""))
         if status == 0 and not check and self.succeeded is not None:
             self.succeeded(host)  # the lists follow, also when the dialog was closed meanwhile
         if not alive(self):
             return
         self.running = False
+        self.cancelling = False
+        self.cancel_button.setEnabled(True)
+        self.end_progress()
         if status == 0 and not check:
             self.done_on = host
-        said = (out + err).strip()
-        self.show_output(said or (tr("Done.") if status == 0 else tr("It failed (exit {status}).", status=status)))
+        said = "\n".join(line for line in (out + err).strip().splitlines() if self.sai.progress_event(line) is None)
+        self.show_output(said or (tr("Done.") if status == 0 else tr("Cancelled.") if cancelled else
+                                  tr("It failed (exit {status}).", status=status)))
         warned = "warning:" in said
         self.status.setText(
+            tr("Cancelled: what it made was removed and the session is as it was. Nothing runs in the background.")
+            if cancelled else
             (tr("It can start on {host}, with warnings: see below.", host=printable(host)) if warned else
              tr("It can start on {host}.", host=printable(host))) if status == 0 and check else
             (tr("Done: it runs on {host}, with warnings: see below.", host=printable(host)) if warned else
              tr("Done: it runs on {host}.", host=printable(host))) if status == 0 else
             tr("It failed (exit {status}): see what sandbox-ai said below.", status=status))
         self.update_buttons()
+        if self.close_when_done:
+            self.close_when_done = False
+            super().reject()
 
     def show_output(self, text):
         self.output.show()
         self.output.setPlainText(output_text(text))
+
+
+def _progress_supported(sai):
+    """Whether this sandbox-ai says how far a copy or move is (--progress json)."""
+    try:
+        return bool(sai.session_progress_supported())
+    except Exception as _exc:  # noqa: BLE001 - not known: no bar, as before
+        applog.swallowed("session_transfer", "_progress_supported: not known: no progress", _exc)
+        return False
 
 
 def _state_supported(sai):

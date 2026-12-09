@@ -154,7 +154,7 @@ BLOCKING_SAI = {"local_list_json", "host_mcp_logs", "remove_orphan_secret", "hos
                 # a start's agent memory and session files, its folder as an archive (sandbox-ai session, also on a host)
                 "session_memory", "session_files", "session_export", "file_view_json", "session_logins",
                 # the storage check and an item of its plan (sandbox-ai gc --check, gc --only ...; also on a host)
-                "storage_check", "storage_apply",
+                "storage_check", "storage_report", "storage_apply",
                 "import_session_login",
                 "mcp_servers", "mcp_serving", "mcp_attach", "mcp_attach_targets",
                 # the parity section: the Manage pages, Activity, Statistics and Teams on every host
@@ -199,7 +199,7 @@ BLOCKING_SAI = {"local_list_json", "host_mcp_logs", "remove_orphan_secret", "hos
                 # and its plan (the session's files and its project file, read in the session's directory)
                 "session_copy", "session_move", "session_transfer_plan",
                 # a session's state: duplicated, imported (an archive read and checked, the launcher's dry run)
-                "session_duplicate", "session_import", "session_state_json"}
+                "session_duplicate", "session_import", "session_state_json", "session_new_from"}
 # (approvals_snapshot and questions read the registry with live_runs: files and /proc only, never Podman.)
 # (host_statuses(cached=True) reads what `sandbox-ai hosts list` kept, without SSH: the Hosts page lists it at once.)
 # Slow, but on the GUI thread on purpose (each call site says so with a comment "on the GUI thread on purpose"):

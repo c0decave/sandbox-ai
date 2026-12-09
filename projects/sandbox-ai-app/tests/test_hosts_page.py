@@ -452,7 +452,7 @@ def test_install_sandbox_ai_on_a_host_for_the_user_or_the_system_and_a_password_
     assert calls[-1] == ("hosts", "install", "ct1", "--user", "--from-here", "--json")
     title, text, details = widgets.SHOWN[-1]
     assert "ct1: sandbox-ai - -> 0.1.80" in text and "add ~/.local/bin to PATH" in text
-    assert details == "installed \\x1b[2J", "the output, escaped, in the details"
+    assert details == "installed \x1b[2J", "the output as it is: the details window resolves the terminal's escapes"
 
     def accept_system(dialog):
         dialog.for_system.setChecked(True)
@@ -685,3 +685,20 @@ def test_update_asks_which_installation_when_a_host_has_two(qapp, env, monkeypat
     page.update_host()
     assert asked == [("ct1", "user"), ("ct1", "system")]
     page.close()
+
+
+def test_a_hosts_install_output_reaches_its_details_with_its_line_breaks(qapp, env, monkeypatch):
+    """User 2026-12-09 ("Details-Fenster zu klein ... Buchstabenchaos"): the output of an installation went through
+    printable(), which shows every line break and escape as \\x0a / \\x1b: one long line broken anywhere. It is given
+    as it is (the details window resolves the terminal's escapes and progress lines)."""
+    sai = backend.SandboxAI()
+    if not sai.hosts_supported():
+        pytest.skip("this sandbox-ai has no hosts.py")
+    sai.host_add("ct1", "admin@192.0.2.10", 22, "", "")
+    monkeypatch.setattr(widgets, "SHOWN", [])
+    page = HostsPage(sai, lambda argv, title: None)
+    output = "\x1b[32m==> step one\x1b[0m\n 10%\r100%\nstep two\n"
+    page.installed("ct1", {}, {"name": "ct1", "error": "failed at the end", "output": output}, None)
+    details = [shown[2] for shown in widgets.SHOWN if shown[2]]
+    assert details and details[-1] == output
+    assert "\\x0a" not in details[-1] and "\\x1b" not in details[-1]

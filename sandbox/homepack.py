@@ -114,7 +114,8 @@ def state(directory):
 
 
 def remove_tree(path):
-    """PATH removed (a folder: with what is in it, read-only folders made writable; links never followed)."""
+    """PATH removed (a folder: with what is in it, read-only folders made writable; links never followed; a tree deeper
+    than Python's recursion limit, which shutil.rmtree cannot take, too)."""
     path = Path(path)
     if path.is_symlink() or not path.is_dir():
         with contextlib.suppress(FileNotFoundError):
@@ -127,7 +128,59 @@ def remove_tree(path):
                 if not os.path.islink(target):
                     os.chmod(target, 0o700)
         function(failed)
-    shutil.rmtree(path, onerror=writable)
+    try:
+        shutil.rmtree(path, onerror=writable)
+    except RecursionError:
+        rmtree_deep(path)
+
+
+def rmtree_deep(path):
+    """PATH removed with all below it, one folder after the other (no recursion), never through a link; a folder that
+    cannot be entered or changed is made writable first. What cannot go (a path longer than the system takes, a file
+    system that says no) stays: the caller looks again."""
+    def writable(folder):
+        with contextlib.suppress(OSError):
+            if not os.path.islink(folder):
+                os.chmod(folder, 0o700)
+    order, pending = [], [os.fspath(path)]
+    while pending:
+        folder = pending.pop()
+        order.append(folder)
+        try:
+            listing = os.scandir(folder)
+        except PermissionError:
+            writable(folder)
+            try:
+                listing = os.scandir(folder)
+            except OSError:
+                continue
+        except OSError:
+            continue
+        with listing:
+            for entry in listing:
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(entry.path)
+                        continue
+                except OSError:
+                    pass
+                try:
+                    os.unlink(entry.path)
+                except PermissionError:
+                    writable(folder)
+                    with contextlib.suppress(OSError):
+                        os.unlink(entry.path)
+                except OSError:
+                    pass
+    for folder in reversed(order):  # (a folder after everything in it)
+        try:
+            os.rmdir(folder)
+        except PermissionError:
+            writable(os.path.dirname(folder))
+            with contextlib.suppress(OSError):
+                os.rmdir(folder)
+        except OSError:
+            pass
 
 
 def zstd():
@@ -203,9 +256,10 @@ def reader(path, kind=None):
             yield tar
 
 
-def entries(home):
+def entries(home, skip=None):
     """Every file, folder and link below HOME (a folder before what it holds), never following a link or leaving
-    its file system: (path, name in the archive) one after another."""
+    its file system: (path, name in the archive) one after another. SKIP(name) true: that entry and everything below
+    it is left out (what the tools make again: state_classes.skip_in_pack)."""
     home = Path(home)
     device = os.lstat(home).st_dev
     pending = [(str(home), "")]
@@ -215,6 +269,8 @@ def entries(home):
             items = sorted(((entry.path, entry.name, entry.stat(follow_symlinks=False)) for entry in listing),
                            key=lambda item: item[1])
         for path, name, info in items:
+            if skip is not None and skip(prefix + name):
+                continue
             if stat.S_ISDIR(info.st_mode):
                 if info.st_dev != device:
                     raise PackError(f"{path} is another file system (a mount): not packed")
@@ -222,10 +278,12 @@ def entries(home):
             yield path, prefix + name
 
 
-def pack(directory, size=None, now=None):
+def pack(directory, size=None, now=None, skip=None):
     """Pack the HOME of the start directory DIRECTORY (its start stopped, its lock held by the caller): the archive
     written aside, read back and its digest compared, then put in place and the HOME removed. SIZE: the HOME's size
-    (recorded; unpack checks the free space for it). The record (meta). PackError: nothing changed."""
+    (recorded; unpack checks the free space for it). SKIP(name): a name below the HOME that is left out with all below
+    it (the caches the tools fetch again: state_classes.skip_in_pack); the record's "left_out" lists them. The record
+    (meta). PackError: nothing changed."""
     directory = Path(directory)
     home = directory / "home"
     if home.is_symlink() or not home.is_dir():
@@ -237,10 +295,16 @@ def pack(directory, size=None, now=None):
     found = zstd()
     archive = "home.tar.zst" if found else "home.tar.xz"
     partial = directory / f".home.tar.{os.getpid()}.partial"
-    digest, count, skipped = hashlib.sha256(), 0, []
+    digest, count, skipped, left_out = hashlib.sha256(), 0, [], []
+
+    def cut(name):
+        if skip is not None and skip(name):
+            left_out.append(name)
+            return True
+        return False
     try:
         with writer(partial, found) as tar:
-            for path, name in entries(home):
+            for path, name in entries(home, cut):
                 info = tar.gettarinfo(path, arcname=name)
                 if info is None:  # a socket: nothing to keep
                     skipped.append(name)
@@ -260,7 +324,7 @@ def pack(directory, size=None, now=None):
         record = {"archive": archive, "format": "zstd" if found else "xz",
                   "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), "bytes": size,
                   "archive_bytes": partial.stat().st_size, "entries": count, "digest": digest.hexdigest(),
-                  "skipped": skipped[:100]}
+                  "skipped": skipped[:100], "left_out": left_out[:100]}
         os.replace(partial, directory / archive)
     except BaseException as exc:
         with contextlib.suppress(OSError):

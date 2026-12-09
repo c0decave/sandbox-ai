@@ -265,7 +265,7 @@ def test_the_storage_view_of_one_start(host):
     assert found.returncode == 0, found.stderr
     result = json.loads(found.stdout)
     kinds = {item["kind"] for item in result["plan"]}
-    assert kinds == {"caches", "build", "toolchains", "transcripts", "pack", "compact", "logs"}
+    assert kinds == {"caches", "models", "build", "toolchains", "transcripts", "pack", "compact", "logs"}
     assert result["detail"]["starts"][0]["name"] == "big" and result["notice"] is None
     assert result["logs"]["days"] == 14 and "checkpoints" in result
     assert not (host.home / ".local/state/sandbox-ai/storage-history.json").exists()  # a view records nothing
@@ -343,7 +343,10 @@ def test_the_web_runs_only_the_plans_commands():
     spec.loader.exec_module(web)
     assert web.storage_argv(["gc", "--only", "--caches", "--home", "big", "--yes"])
     assert web.storage_argv(["gc", "--pack", "--home", "big", "--yes"]) and web.storage_argv(["gc"])
+    assert web.storage_argv(["gc", "--only", "--keep-per-project", "3", "--yes"])
+    assert web.storage_argv(["gc", "--only", "--caches", "--models", "--home", "big", "--yes"])
     for bad in (["gc", "--older-than", "0"], ["rm"], ["gc", "--only", "--home", "--yes"], "gc", None,
+                ["gc", "--only", "--keep-per-project", "0"], ["gc", "--only", "--keep-per-project", "3x"],
                 ["gc", "--pack", "--home", "big"], ["gc", "--only", "--compact-transcripts", "0"]):
         with pytest.raises(web.Refused):
             web.storage_argv(bad)

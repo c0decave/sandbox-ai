@@ -173,17 +173,18 @@ def test_copy_with_state_by_default_or_only_its_configuration(ui, sai, monkeypat
     dialog.grant.setChecked(True)
     dialog.go_button.click()
     assert [a for a, _ in ui.asked] == ["session-grant-approvals"]
-    assert sai.calls[-1] == ("session", "copy", "web", "ct1", "--with-workspace", "--grant-approvals", "--yes")
+    assert sai.calls[-1] == ("session", "copy", "web", "ct1", "--with-workspace", "--grant-approvals", "--yes",
+                              "--progress", "json")
     dialog = SessionTransferDialog(None, sai, "web")
     dialog.host.set_host("ct1")
     dialog.state.setChecked(False)
     assert not dialog.with_workspace.isEnabled() and "configuration starts again" in dialog.intro.text()
     dialog.go_button.click()
-    assert sai.calls[-1] == ("session", "copy", "web", "ct1", "--config-only")
+    assert sai.calls[-1] == ("session", "copy", "web", "ct1", "--config-only", "--progress", "json")
     # An older sandbox-ai: no state options shown, called as before.
     monkeypatch.setattr(sai, "session_state_supported", lambda: False)
     dialog = SessionTransferDialog(None, sai, "web")
     assert not dialog.state.isVisibleTo(dialog)
     dialog.host.set_host("ct1")
     dialog.go_button.click()
-    assert sai.calls[-1] == ("session", "copy", "web", "ct1")
+    assert sai.calls[-1] == ("session", "copy", "web", "ct1", "--progress", "json")

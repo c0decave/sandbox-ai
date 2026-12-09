@@ -1871,7 +1871,7 @@ class HostsPage(QWidget):
         self.load_hosts()
         if result.get("error"):
             warn(self, tr("Uninstall sandbox-ai on {host}", host=name), text,
-                 details=printable(result.get("output") or "") or None, modal=False)
+                 details=result.get("output") or None, modal=False)
 
     # -- installing sandbox-ai on a host --
 
@@ -1931,7 +1931,7 @@ class HostsPage(QWidget):
                 self.updates.appendPlainText(printable_text(f"  {exc}"))
         else:
             (warn if result.get("error") else inform)(self, tr("Install sandbox-ai on {host}", host=name), text,
-                                                       details=printable(result.get("output") or "") or None,
+                                                       details=result.get("output") or None,
                                                        modal=False)
         self.load_versions(refresh=True)
 

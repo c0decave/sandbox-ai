@@ -1105,10 +1105,11 @@ class SavePresetDialog(QDialog):
     filled in are kept (offered as defaults at the next use), and - for a board made from a preset of yours (PRESET) -
     whether it replaces that one."""
 
-    def __init__(self, parent=None, sai=None, preset=None, edit=False):
+    def __init__(self, parent=None, sai=None, preset=None, edit=False, session=None):
         super().__init__(parent)
         self.edit = edit
-        self.setWindowTitle(tr("Change the preset") if edit else tr("Save the board as a preset"))
+        self.setWindowTitle(tr("Change the preset") if edit else tr("Save the board as a preset") if session is None
+                            else tr("Save a preset from the session {name}", name=printable(session[0])))
         self.resize(560, 420)
         form = QFormLayout(self)
         self.name = QLineEdit()
@@ -1126,8 +1127,18 @@ class SavePresetDialog(QDialog):
         self.keep.setChecked(True)
         self.keep.setToolTip(tr("Kept: at the next use each folder is offered with its path of now, to change. Not "
                                 "kept: no workspaces, every folder asked for anew. Secrets are never kept."))
+        self.from_session = session is not None  # (made from a session: a tick for its workspaces)
+        self.workspaces = QCheckBox(tr("With its workspaces"))
+        self.workspaces.setChecked(True)
+        self.workspaces.setToolTip(tr("Kept: the session's workspaces are part of the preset (each as a folder to "
+                                      "fill in, offered with its path of now when the folders are kept). Not kept: a "
+                                      "preset for any project."))
         self.replace = QCheckBox()
         self.replacing = False  # a preset of yours the board came from: it is replaced unless unticked
+        if session is not None:
+            self.name.setText(str(session[0])[:80])
+            self.description.setPlainText(tr("The settings of the session {name} ({agent}).", name=session[0],
+                                             agent=session[1]))
         if preset is not None:
             self.name.setText(preset.text(preset.title))
             self.description.setPlainText(preset.text(preset.description))
@@ -1146,6 +1157,9 @@ class SavePresetDialog(QDialog):
         form.addRow(tr("Notes"), self.notes)
         if not edit:
             form.addRow("", self.keep)
+            if session is not None:
+                form.addRow("", self.workspaces)
+                self.workspaces.setEnabled(bool(session[2]))
             form.addRow("", self.replace)
             self.replace.setVisible(self.replacing)
             form.addRow(plain_label(tr("Secrets are never kept: a board with one is not saved. Paths of this "
@@ -1162,7 +1176,8 @@ class SavePresetDialog(QDialog):
         return {"title": self.name.text().strip(), "description": self.description.toPlainText().strip(),
                 "category": self.category.currentData(),
                 "notes": [line.strip() for line in self.notes.toPlainText().splitlines() if line.strip()],
-                "keep": self.keep.isChecked(), "replace": self.replacing and self.replace.isChecked()}
+                "keep": self.keep.isChecked(), "replace": self.replacing and self.replace.isChecked(),
+                "workspaces": self.workspaces.isChecked() if self.from_session else None}
 
     def values(self):
         return self.name.text(), self.description.toPlainText(), self.category.currentData()
@@ -1182,7 +1197,7 @@ def save_board_preset(parent, sai, board, choices, replacing=None, host=None):
     try:
         preset = PR.from_board(sai, board, choices["title"], choices.get("description", ""),
                                choices.get("category") or "simple", ident=ident, keep=choices.get("keep", True),
-                               notes=choices.get("notes", ()), host=host)
+                               notes=choices.get("notes", ()), host=host, workspaces=choices.get("workspaces"))
         PR.add_mine(sai, preset)
     except (OSError, ValueError) as exc:
         warn(parent, tr("Not saved"), printable_text(exc))

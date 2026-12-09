@@ -108,3 +108,87 @@ def test_a_hostile_archive_is_refused_through_the_entry_point(two, tmp_path):
     piped = subprocess.run(there.command("session", "import", "-"), input=path.read_bytes(), capture_output=True,
                            env=there.env, cwd=there.workspace, timeout=120)
     assert piped.returncode == 1 and b"is a link" in piped.stderr
+
+
+def test_a_move_ended_with_sigterm_cleans_up_here_and_there_and_the_next_one_is_not_blocked(two, tmp_path):
+    """The app's window closed during a copy: it ends the command (SIGTERM). Nothing is left running or paused or
+    staged, and a new copy right after is not refused by anything the first left (user report 2026-12-09)."""
+    import os
+    import signal
+    import time
+    here, there = two
+    here.route_ssh("user@192.0.2.9", there)
+    assert here.run("hosts", "add", "ct1", "user@192.0.2.9").returncode == 0
+    wrapper = there.home / ".local/bin/sandbox-ai"
+    real = wrapper.resolve()
+    wrapper.unlink()
+    pids = tmp_path / "stalled.pid"
+    wrapper.write_text(f"""#!/bin/sh
+case " $* " in
+  *" import - "*)
+    case " $* " in *" --check "*) exec {real} "$@" ;; esac
+    echo $$ > {pids}
+    exec sleep 300 ;;
+esac
+exec {real} "$@"
+""")
+    wrapper.chmod(0o755)
+    maps = f"--map={here.workspace}={there.workspace}"
+    process = here.popen("session", "move", "s1", "ct1", maps, start_new_session=True)
+    deadline = time.time() + 60
+    while not pids.exists() and time.time() < deadline:
+        time.sleep(0.1)
+    assert pids.exists(), "the state is on its way to the stalled host"
+    stalled = int(pids.read_text())
+    os.killpg(process.pid, signal.SIGTERM)  # (what the app's Cancel does to the command's group)
+    out, err = process.communicate(timeout=60)
+    assert process.returncode == 143, (out, err)
+    assert "what it made is removed" in err and "Traceback" not in err, err
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        try:
+            os.kill(stalled, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError("the host's command is still running")
+    root = here.home / ".local/state/sandbox-ai/sessions"
+    assert not [p for p in root.iterdir() if p.name.startswith((".transfer-", ".import-"))]
+    assert sessions(here)["s1"]["state"] == "stopped", "(as it was: a move that did not happen stops nothing)"
+    wrapper.unlink()
+    wrapper.symlink_to(real)
+    again = here.run("session", "copy", "s1", "ct1", maps, timeout=600)
+    assert "is running already" not in again.stdout + again.stderr
+    assert "the state of s1" in again.stdout, again.stdout + again.stderr
+
+
+def progress_events(text):
+    return [json.loads(line) for line in text.splitlines() if line.startswith('{"event"')]
+
+
+def test_progress_json_says_the_phases_of_a_copy_a_check_and_an_import_through_the_entry_point(two, tmp_path):
+    here, there = two
+    here.route_ssh("user@192.0.2.9", there)
+    assert here.run("hosts", "add", "ct1", "user@192.0.2.9").returncode == 0
+    maps = f"--map={here.workspace}={there.workspace}"
+    checked = here.run("session", "copy", "s1", "ct1", maps, "--check", "--progress", "json", timeout=600)
+    assert checked.returncode == 0, checked.stderr
+    events = progress_events(checked.stderr)
+    assert [e["phase"] for e in events if e["event"] == "phase"] == ["checking"], events
+    assert events[-1] == {"event": "done", "phase": "done", "ok": True}
+    assert "can start on ct1" in checked.stdout
+    copied = here.run("session", "copy", "s1", "ct1", maps, "--progress", "json", timeout=600)
+    events = progress_events(copied.stderr)
+    phases = [e["phase"] for e in events if e["event"] == "phase"]
+    assert phases[:2] == ["checking", "transferring"] and "importing" in phases, (phases, copied.stderr)
+    assert all(e["step"] <= e["steps"] for e in events if "step" in e)
+    sent = [e for e in events if e["event"] == "progress" and e["phase"] == "transferring"]
+    assert sent and sent[-1]["bytes_done"] > 0
+    archive = tmp_path / "s1.tar.gz"
+    exported = here.run("session", "export", "s1", str(archive), "--progress", "json")
+    assert exported.returncode == 0 and progress_events(exported.stderr)[0]["phase"] == "packing"
+    imported = there.run("session", "import", str(archive), "--as", "s1-b", maps, "--progress", "json", "--json")
+    assert imported.returncode == 0, imported.stderr
+    assert [e["phase"] for e in progress_events(imported.stderr) if e["event"] == "phase"] == ["unpacking", "importing"]
+    json.loads(imported.stdout)  # (standard output stays one JSON document)

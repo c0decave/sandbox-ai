@@ -1354,6 +1354,10 @@ SETTING_TIPS = _terms(
      "öffnet."),
     ("storage_growth_gb", "A start that grew more than this many GB since the last check is named in its notice.",
      "Ein Start, der seit der letzten Prüfung um mehr als so viele GB gewachsen ist, wird im Hinweis genannt."),
+    ("prune_caches", "On (default): a start's download caches (pip, uv, npm, Cargo ...) are dropped when it ends "
+     "and by Clean up; the tools refetch them. Off: only gc --caches.",
+     "An (Standard): Die Download-Caches eines Starts (pip, uv, npm, Cargo ...) werden bei seinem Ende und vom "
+     "Aufräumen gelöscht; neu geladen. Aus: nur gc --caches."),
     ("storage_caches_days", "Off (0) or days: the download caches of stopped kept starts unused that long are "
      "emptied by the check and gc.", "Aus (0) oder Tage: Die Download-Caches gestoppter aufbewahrter Starts, so "
      "lange ungenutzt, leeren die Prüfung und gc."),

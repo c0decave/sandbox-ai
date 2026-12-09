@@ -156,6 +156,29 @@ def test_the_sandboxes_page_shows_each_start_with_everything_that_belongs_to_it(
         i18n.set_language("en")
 
 
+def test_a_server_nobody_uses_any_more_says_so_in_its_row(window, monkeypatch):
+    """sandbox-ai list's "leftover" (a server started for a start that ended, which no start uses): its state and
+    tooltip say it, so the human sees the zombie; a server of its own, or one a start uses, says nothing."""
+    why = "the run claude-gone0000 it was started for has ended and no start uses it"
+    zombie = server("zombie", started_for={"start": None, "run": "claude-gone0000"}, owner_recorded=True, leftover=why)
+    alone = server("demo", started_for=None, owner_recorded=True, leftover=None)
+    monkeypatch.setattr(window.sai, "instances", lambda: ([zombie, alone], []))
+    page = window.sandboxes
+    read_now(page)
+    group = tree_item(page, "local", start_tree.ORPHANS)
+    items = {group.child(i).text(1): group.child(i) for i in range(group.childCount())}
+    assert "leftover: no start uses it" in items["zombie"].text(6) and "leftover" not in items["demo"].text(6)
+    assert why in items["zombie"].toolTip(0) and "leftover" not in items["demo"].toolTip(0)
+    i18n.set_language("de")
+    try:
+        page.only_project.setChecked(True)
+        page.only_project.setChecked(False)
+        assert "übrig geblieben" in tree_item(page, "local", start_tree.ORPHANS).child(1).text(6) or \
+            "übrig geblieben" in tree_item(page, "local", start_tree.ORPHANS).child(0).text(6)
+    finally:
+        i18n.set_language("en")
+
+
 # -- one tab per start --
 
 

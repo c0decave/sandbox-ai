@@ -43,7 +43,7 @@ from .short_notices import short_notice
 from . import mcp_fields as MF
 from . import remote_chooser as RC
 from .board_view import BoardPage, HostCombo
-from . import copying, dock_fold, drafts, help_view, labels, short_notices, storage_hosts
+from . import copying, dock_fold, drafts, help_view, labels, minimized, short_notices, storage_hosts
 from . import device_picker as DP
 from .prerequisites import Prerequisites
 from . import prerequisites as PREREQ
@@ -3098,6 +3098,9 @@ def gc_lines(result):
     lines += [tr("the leftovers of {name} (ended; its HOME was not kept)", name=printable(str(name)))
               for name in listed("leftovers")]
     lines += [tr("the history of {name}", name=printable(str(name))) for name in listed("histories")]
+    # the MCP servers no start uses any more, which gc ends (never one started on its own)
+    lines += [tr("the MCP server {name}: {why}", name=printable(str(e.get("instance"))),
+                 why=printable(str(e.get("why") or ""))) for e in listed("servers") if isinstance(e, dict)]
     caches = [e for e in listed("caches") if isinstance(e, dict) and isinstance(e.get("bytes"), int)]
     if caches:
         lines.append(tr("the download caches in {count} kept HOME(s), {size}: {where}", count=len(
@@ -4489,6 +4492,11 @@ class SandboxesPage(SessionComponents, QWidget):
             i.state in ("running", "paused") else ""
         if bridged:
             state = tr("{state}, {bridged}", state=state or "?", bridged=bridged)
+        # An MCP server started for a start that has ended, which no start uses (sandbox-ai list: "leftover"): said.
+        leftover = (i.record or {}).get("leftover") if i.kind == "mcp" and i.state == "running" else None
+        leftover = leftover if isinstance(leftover, str) and leftover else None
+        if leftover:
+            state = tr("{state}, leftover: no start uses it", state=state or "?")
         cells = [tr(KIND_TITLES.get(i.kind, i.kind)), printable(i.name), printable(i.project), printable(i.agent),
                  printable(i.backend), local_time(i.started), state,
                  "" if i.proxy is None else tr("on") if i.proxy else tr("off"),
@@ -4517,6 +4525,10 @@ class SandboxesPage(SessionComponents, QWidget):
             tip.append(tr("Its network is cut by the kill switch ({mode}): {what}. Kill switch › Lift the cut gives it "
                           "back.", mode=cut, what="; ".join(tr(next(text for key, _, text in CUT_CHOICES if key == part))
                                                             for part in cut.split("+"))))
+        if leftover:
+            color = "warn" if color != "bad" else color
+            tip.append(tr("A leftover: {why}. Stop it (sandbox-ai gc ends all of them): it serves nobody.",
+                          why=printable(leftover)))
         if belongs == "orphan":
             tip.append(tr(ORPHANS_HELP))
         elif belongs is not None:
@@ -5421,9 +5433,19 @@ class SandboxesPage(SessionComponents, QWidget):
                                       self.folders_group(), self.notes_entry()]),
             group(tr("Copy, move, export"), pick(transfer, "copy", "move", "duplicate", "export", "export-state",
                                                  "import")),
+            self.new_from_group(),
             group(tr("Manage"), [*pick(manage, "rename"), *pick(session, "delete"), self.stop_all_button, None,
                                  *pick(manage, "usage", "clean", "optimize")]),
             None, self.refresh_button]
+
+    def new_from_group(self, instance=None):
+        """New from this sandbox ▸ (the right click on a session, and a terminal tab's): a new sandbox with its
+        settings, with or without its workspaces; a new project on the Board seeded with its start; a preset of yours
+        (session_new_dialogs). INSTANCE: the selected start by default."""
+        from . import session_new_dialogs as SND
+        if instance is None:
+            instance = None if self.several() else self.current()
+        return SND.group(self, instance)
 
     def logs_group(self, instance=None):
         """Logs ▸ (Look inside, and a terminal tab's right click): the start's own logs, each in a log viewer
@@ -8939,6 +8961,7 @@ class McpPage(QWidget):
         self.catalog = table([tr("Entry"), tr("Network"), tr("Title"), tr("Published"), tr("Signature"),
                               tr("Catalog")], stretch=2, compact=(1, 3, 5))
         self.catalog.setAccessibleName(tr("Catalog"))
+        widgets.multi_select(self.catalog)  # several at once (Ctrl, Shift): Add selected takes them all
         catalog_layout.addWidget(self.catalog)
         # An entry: Add… by a double click or Enter, and a menu with Add… and Details…
         self.catalog.doubleClicked.connect(lambda _index: self.add())
@@ -8966,7 +8989,29 @@ class McpPage(QWidget):
         row.addWidget(self.details_button)
         row.addWidget(add)
         catalog_layout.addLayout(row)
-        table_menu(self.catalog, lambda: [self.add_button, self.details_button, None, self.load_button])
+        # Several at once (user 2026-12-09: "in MCP-Server ... Option fuer alles installieren"): each server added with
+        # its defaults, one after the other; one that needs a value of yours is skipped, with why, never guessed.
+        self.add_selected_button = QPushButton(tr("Add selected"))
+        self.add_selected_button.setToolTip(tr("Add every catalog entry selected with its defaults, one after the "
+                                               "other (sandbox-ai mcp add); an entry that needs a folder or a "
+                                               "variable of yours, has no signed image or sits in an unsigned catalog "
+                                               "is skipped and named"))
+        self.add_selected_button.clicked.connect(lambda _=False: self.add_selected())
+        self.add_all_button = QPushButton(tr("Add all"))
+        self.add_all_button.setToolTip(tr("Add every catalog entry that is not in your list yet with its defaults, one "
+                                          "after the other (sandbox-ai mcp add); an entry that needs a folder or a "
+                                          "variable of yours, has no signed image or sits in an unsigned catalog is "
+                                          "skipped and named"))
+        self.add_all_button.clicked.connect(lambda _=False: self.add_all())
+        self.add_queue, self.add_total, self.add_results, self.add_stopped = [], 0, [], []
+        self.add_stop_button = QPushButton(tr("Stop adding"))
+        self.add_stop_button.setToolTip(tr("The server being added goes on; the ones still waiting are not added"))
+        self.add_stop_button.clicked.connect(lambda _=False: self.stop_adding())
+        self.add_stop_button.hide()
+        catalog_layout.addWidget(flow(self.add_selected_button, self.add_all_button, self.add_stop_button))
+        widgets.one_only(self.catalog, [self.add_button, self.details_button])
+        table_menu(self.catalog, lambda: [self.add_button, self.add_selected_button, self.add_all_button,
+                                          self.details_button, None, self.load_button])
         # The page's message area: what loading the catalogs and adding said (a refusal of sandbox-ai with a URL in
         # it too), wrapped in the page, selectable, never widening the window.
         self.catalog_status = MessageText()
@@ -9690,6 +9735,164 @@ class McpPage(QWidget):
                        done=lambda result, error: self.add_known(key, entry, result, error))
             return
         self.add_entry(key, entry)
+
+    # -- several catalog entries at once: Add selected, Add all --
+
+    def add_skip_reason(self, key, entry, there):
+        """Why KEY (its catalog ENTRY) is not added with its defaults - nothing is guessed: the words, or None when it
+        is. THERE: the names of the servers the host has already."""
+        if key.split(":")[-1] in there:
+            return tr("is there already")
+        if (entry.get("_signature") or {}).get("state", "unsigned") != "good":
+            return tr("its catalog is not signed by a trusted key (Add… asks)")
+        if entry.get("_listed"):
+            return tr("its folders and variables are not known here (Add… asks)")
+        if backend.mcp_entry_unpublished(entry):
+            return tr("it has no signed image yet (Add… builds it from its source after a question)")
+        needed = [printable(str(v.get("name"))) for v in entry.get("env") or []
+                  if isinstance(v, dict) and v.get("required") is not False]
+        if needed:
+            return tr("it needs a value of yours: {names} (Add… asks for it)", names=", ".join(needed))
+        folders = [printable(str(m.get("target"))) for m in entry.get("mounts") or []
+                   if isinstance(m, dict) and m.get("required")]
+        if folders:
+            return tr("it needs a folder of yours: {names} (Add… asks for it)", names=", ".join(folders))
+        if backend.mcp_network(entry.get("network", "")) == "lan":
+            return tr("it asks to reach your local network (Add… asks first)")
+        if any(k == key for _h, k in self.__dict__.get("adding", {})):
+            return tr("is being added already")
+        return None
+
+    def add_selected(self):
+        """Add selected: the catalog entries selected, each with its defaults."""
+        keys = [self.catalog.item(row, 0).text() for row in widgets.selected_rows(self.catalog)]
+        if not keys:
+            widgets.inform(self, tr("Add"), tr("Load the catalogs and select an entry first."))
+            return
+        self.add_many(keys)
+
+    def add_all(self):
+        """Add all: every catalog entry that is not in the list yet, each with its defaults."""
+        if not self.entries:
+            widgets.inform(self, tr("Add"), tr("Load the catalogs first."))
+            return
+        self.add_many(sorted(self.entries), every=True)
+
+    def add_many(self, keys, every=False):
+        """The plan of KEYS first (what is added, what is skipped and why), asked once, then one `mcp add` after the
+        other in the background with the progress in the page's message, a summary at the end."""
+        if self.add_queue or self.__dict__.get("adding"):
+            warn(self, tr("Add"), tr("Servers are being added: wait until they are."))
+            return
+        host, source = self.catalog_of or (self.host(), "")
+        there = {self.servers.item(r, 0).text() for r in range(self.servers.rowCount())} if host == self.host() \
+            else set()
+        todo, skipped, present = [], [], 0
+        for key in keys:
+            entry = self.entries.get(key)
+            if entry is None:
+                continue
+            why = self.add_skip_reason(key, entry, there)
+            if why is None:
+                todo.append(key)
+            elif every and key.split(":")[-1] in there:
+                present += 1  # (Add all: what is there is no news)
+            else:
+                skipped.append((key, why))
+        listing = "\n".join(f"- {printable(key)}: {why}" for key, why in skipped)
+        if not todo:
+            self.explain_skipped(skipped)
+            inform(self, tr("Add"), tr("Nothing to add.") + (" " + tr("{count} are there already.", count=present)
+                                                             if present else "") + (
+                "\n\n" + tr("Skipped:") + "\n" + listing if skipped else ""))
+            return
+        where = tr("On {host}: ", host=printable(host)) if host != LOCAL else ""
+        question = where + tr("Add these {count} servers with their defaults, one after the other? Each image is pulled "
+                              "by its digest after its catalog's signature was checked; this can take a while.",
+                              count=len(todo)) + "\n\n" + widgets.listing([printable(key) for key in todo])
+        if skipped:
+            question += "\n\n" + tr("Skipped (they need something of yours):") + "\n" + listing
+        if not confirm(self, tr("Add servers"), question, tr("Add")):
+            return
+        applog.log("INFO", "mcp", f"Add several: {', '.join(printable(key) for key in todo)} on {printable(host)}"
+                   + (f"; skipped {', '.join(printable(key) for key, _ in skipped)}" if skipped else ""))
+        self.add_queue, self.add_total, self.add_results, self.add_stopped = list(todo), len(todo), [], []
+        self.add_skipped, self.add_present, self.add_host, self.add_source = skipped, present, host, source
+        self.add_next()
+
+    def add_next(self):
+        if not self.add_queue:
+            self.adds_ended()
+            return
+        key = self.add_queue.pop(0)
+        number = self.add_total - len(self.add_queue)
+        host = self.add_host
+        self.add_stop_button.setVisible(bool(self.add_queue))
+        try:
+            args, _writable = backend.mcp_add_args(entry=key, catalogs=[self.add_source] if self.add_source else [])
+        except ValueError as exc:
+            self.add_results.append((key, 1, printable_text(exc)))
+            self.add_next()
+            return
+        self.__dict__.setdefault("adding", {})[(host, key)] = True
+        self.catalog_status.setText(tr("Adding {number} of {total}: {name}…", number=number, total=self.add_total,
+                                       name=printable(key)))
+        background(lambda: self.sai.host_run(host, *args, timeout=900), owner=self, work=True, timeout=930,
+                   done=lambda result, error, key=key: self.add_one_done(key, result, error))
+
+    def stop_adding(self):
+        """The server being added goes on (its command runs to its end); the ones still waiting are left, named in the
+        summary."""
+        self.add_stopped += list(self.add_queue)
+        self.add_queue = []
+        self.add_stop_button.hide()
+
+    def add_one_done(self, key, result, error):
+        self.__dict__.setdefault("adding", {}).pop((self.add_host, key), None)
+        status, out, err = outcome(result, error)
+        said = printable_text((out + err).strip())
+        applog.log("INFO" if status == 0 else "WARNING", "mcp", f"Add several: {printable(key)} on "
+                   f"{printable(self.add_host)} " + ("added" if status == 0 else
+                                                      f"not added (exit status {status})\n{applog.tail(out + err)}"))
+        self.add_results.append((key, status, said.splitlines()[-1][:300] if said and status != 0 else ""))
+        self.add_next()
+
+    def adds_ended(self):
+        """The servers of the plan were tried: what was added, what failed (with why), what was skipped."""
+        added = [printable(key) for key, status, _why in self.add_results if status == 0]
+        failed = [(printable(key), why) for key, status, why in self.add_results if status != 0]
+        self.add_results = []
+        lines = [tr("Added {count}: {names}", count=len(added), names=", ".join(added)) if added else
+                 tr("Nothing was added.")]
+        if failed:
+            lines.append(tr("Failed: {names}", names=", ".join(key for key, _ in failed)))
+        if self.add_skipped:
+            lines.append(tr("Skipped: {names}", names=", ".join(printable(key) for key, _ in self.add_skipped)))
+        stopped, self.add_stopped = self.add_stopped, []
+        if stopped:
+            lines.append(tr("Stopped, not added: {names}", names=", ".join(printable(key) for key in stopped)))
+        self.add_stop_button.hide()
+        self.catalog_status.setText("\n".join(lines))
+        self.explain_skipped(self.add_skipped)
+        self.refresh()
+        details = [f"{key}: {why}" for key, why in failed] + [f"{printable(key)}: {why}" for key, why in
+                                                                 self.add_skipped]
+        (warn if failed or stopped else inform)(self, tr("Add servers"), "\n".join(lines),
+                                                 details="\n".join(details) or None,
+                                     modal=False)
+
+    def explain_skipped(self, skipped):
+        """What was skipped says why on its row of the catalog (its tooltip) and its first row is selected: Add… is
+        then one click, asking for what the entry needs."""
+        first = None
+        for key, why in skipped:
+            row = widgets.find_row(self.catalog, key)
+            item = self.catalog.item(row, 0) if row is not None and row >= 0 else None
+            if item is not None:
+                item.setToolTip(safe_tooltip(tr("Not added with the others: {why}", why=why)))
+                first = row if first is None else first
+        if first is not None:
+            self.catalog.selectRow(first)
 
     def add_known(self, key, entry, result, error):
         """The folders this machine's catalog names for KEY (another host's line alone), then Add… for it."""
@@ -11478,6 +11681,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(tr("sandbox-ai {version} from {path}", version=sai.version(), path=sai.directory),
                                      START_MESSAGE_MS)
         self.make_busy_indicator()
+        self.make_minimized_indicator()
         self.tray, self.tray_timer = None, None
         # The emergency stop and Lift every cut (request_cut): those on their way, the one to go after them.
         self.cut_jobs, self.cut_next, self.cut_serial, self.lift_question = [], None, 0, None
@@ -11678,6 +11882,7 @@ class MainWindow(QMainWindow):
             page.view_wanted.connect(self.choose_view)
         elif key == "sandboxes":
             page.board_request = self.show_on_board  # its "Show on the Board" (button and right-click menu)
+            page.new_board_request = self.new_board_from_start  # New from this sandbox › New project on the Board
             page.folder_request = self.show_local_folder  # a log viewer's Open in the file manager
             page.operator_request = self.open_operator  # its "Operator mode" (button and right-click menu)
             page.notes_request = self.open_notes  # Look inside › Notes…
@@ -11895,7 +12100,7 @@ class MainWindow(QMainWindow):
         stay where they are) and the page shown in the view chosen last: for what leads to a start from elsewhere."""
         board = self.board
         if host and host != board.host():
-            board.host_choice.choose(host)
+            board.choose_host_by_hand(host)  # (what leads to a start asked for it: the Board stays there)
         if self.start_link is not None:
             self.start_link.flush()
         board.take_start(agent, list(argv), list(agent_args))
@@ -12789,6 +12994,7 @@ class MainWindow(QMainWindow):
             page.folders_menu_request = lambda instance: self.sandboxes.folders_group(instance, tr("File manager"))
             page.mode_menu_request = self.mode_menu_for
             page.board_request = self.show_on_board  # a tab's "Show on the Board"
+            page.new_from_menu_request = lambda instance: self.sandboxes.new_from_group(instance)  # New from this sandbox ▸
             page.operator_request = self.open_operator  # a tab's "Operator mode"
             page.notes_request = self.open_notes  # a tab's "Notes…"
             QTimer.singleShot(0, page.reopen)
@@ -13948,6 +14154,14 @@ class MainWindow(QMainWindow):
         nothing asked, nothing said, the page not changed."""
         return board_follow.show(self, instance, quiet=quiet, part=part)
 
+    def new_board_from_start(self, host, agent, argv, agent_args, name):
+        """New from this sandbox › New project on the Board: the Board page with a new board of the start AGENT ARGV --
+        AGENT_ARGS of the session NAME of HOST (BoardPage.new_from_start), not applied."""
+        if self.board.new_from_start(host, agent, argv, agent_args, name):
+            self.show_page("board")
+            return True
+        return False
+
     def fit_inspector(self, opened=False):
         """The Board's properties show a part's rows: big enough for all of them - floating: sized to what they need
         and, when the panel was just opened (OPENED), centred over the window; docked at a side: at least as wide as
@@ -14975,6 +15189,17 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.version_label)
         widgets.activity().changed.connect(self.show_busy)
         self.show_busy()
+
+    def make_minimized_indicator(self):
+        """At the right of the status bar, while a long-running window (a copy or move, an export) is minimized
+        (minimized.py): how many, whether one still runs; a click opens it again. Told when one ended meanwhile."""
+        self.minimized_indicator = minimized.Indicator()
+        self.statusBar().addPermanentWidget(self.minimized_indicator)
+        minimized.windows().ended.connect(self.minimized_ended)
+
+    def minimized_ended(self, title):
+        self.statusBar().showMessage(tr("{title}: finished - open it from the indicator at the right", title=title),
+                                     15000)
 
     def make_version_label(self):
         """Bottom right, always: the app's version, and sandbox-ai's where it differs (an app left running through an

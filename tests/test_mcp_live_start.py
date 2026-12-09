@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -224,15 +225,22 @@ def test_e2e_a_start_s_server_answers_the_handshake_where_podman_sets_no_limits(
     added = host.run("mcp", "add", "radare2", "--catalog", str(catalog), "--no-pull", "--unsigned", timeout=120)
     assert added.returncode == 0, added.stderr
     (host.workspace / "a.bin").write_bytes(b"\x7fELF")
-    started = host.run("codex", "--backend", "podman", "--workspace", str(host.workspace), "--mcp", "radare2",
-                       "--no-auth", "--", "true", timeout=600)
-    assert started.returncode == 0, started.stderr[-3000:]
-    instances = [p.name for p in (host.home / ".local/state/sandbox-ai/mcp").iterdir() if p.name.startswith("radare2.")]
-    assert len(instances) == 1, instances
+    # The start runs for a while (its sandbox is up for 40 s): its server answers while it does, and goes with it.
+    process = host.popen("codex", "--backend", "podman", "--workspace", str(host.workspace), "--mcp", "radare2",
+                         "--no-auth", "--", "true", env={"FAKE_PODMAN_RUN": "0:40"})
+    root = host.home / ".local/state/sandbox-ai/mcp"
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline and process.poll() is None and not any(root.glob("radare2.*/sock/server.sock")):
+        time.sleep(0.2)
+    instances = [p.name for p in root.iterdir() if p.name.startswith("radare2.")]
+    assert len(instances) == 1 and process.poll() is None, (instances, process.poll())
+    pid = json.loads((root / instances[0] / "mcp.json").read_text())["pid"]
     done = connect(host, instances[0], [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}])
+    process.terminate()
+    _, started_stderr = process.communicate(timeout=300)
     answers = [json.loads(line) for line in done.stdout.splitlines() if line.strip()]
     assert [a.get("id") for a in answers] == [1, 2], (done.stdout, done.stderr)
     assert "error" not in answers[0], answers[0]
@@ -241,4 +249,44 @@ def test_e2e_a_start_s_server_answers_the_handshake_where_podman_sets_no_limits(
             if json.loads(line)[:1] == ["run"] and IMAGE in json.loads(line)]
     assert runs and all(f"--volume={host.workspace.resolve()}:/work:ro" in run for run in runs), runs
     if not Path(f"/run/user/{os.getuid()}/bus").exists():
-        assert "are not enforced here" in started.stderr, started.stderr[-2000:]
+        assert "are not enforced here" in started_stderr, started_stderr[-2000:]
+    # The zombie check: the start that started the server was its only user, so it ended with the start.
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline and Path(f"/proc/{pid}").exists():
+        time.sleep(0.2)
+    assert not Path(f"/proc/{pid}").exists(), "the server of the ended start still runs"
+
+
+def test_e2e_a_clean_exit_ends_the_server_it_alone_used_and_leaves_one_started_on_its_own(host, tmp_path):
+    """Zombies (2026-12-09): the agent exits by itself (not stopped), and the server it started for it keeps running.
+    Now it goes with it - the last start that reaches it. A server a person started with `mcp start` stays, also
+    after a start that used it ended."""
+    catalog = tmp_path / "catalog.json"
+    catalog.write_text(json.dumps({"schema": "axross-mcp-catalog", "version": 1, "entries": [ENTRY]}))
+    added = host.run("mcp", "add", "radare2", "--catalog", str(catalog), "--no-pull", "--unsigned", timeout=120)
+    assert added.returncode == 0, added.stderr
+    root = host.home / ".local/state/sandbox-ai/mcp"
+    argv = ["codex", "--backend", "podman", "--workspace", str(host.workspace), "--mcp", "radare2", "--no-auth", "--",
+            "true"]
+
+    def gone(pid):
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline and Path(f"/proc/{pid}").exists():
+            time.sleep(0.2)
+        return not Path(f"/proc/{pid}").exists()
+    # started for the start: ended with it
+    started = host.run(*argv, timeout=600)
+    assert started.returncode == 0, started.stderr[-3000:]
+    for_start = [p.name for p in root.iterdir() if p.name.startswith("radare2.")]
+    assert len(for_start) == 1, for_start
+    assert gone(json.loads((root / for_start[0] / "mcp.json").read_text())["pid"]), \
+        "the server of the start that ended on its own still runs"
+    # started on its own, with a folder of its own: a start uses it and ends - it stays
+    assert host.run("mcp", "set", "radare2", "--mount", f"/work={host.workspace}", timeout=60).returncode == 0
+    own = host.run("mcp", "start", "radare2", timeout=300)
+    assert own.returncode == 0, own.stderr[-2000:]
+    on_its_own = json.loads((root / "radare2" / "mcp.json").read_text())
+    assert on_its_own["started_for"] is None
+    started = host.run(*argv, timeout=600)
+    assert started.returncode == 0, started.stderr[-3000:]
+    assert Path(f"/proc/{on_its_own['pid']}").exists(), "the server started on its own was ended"

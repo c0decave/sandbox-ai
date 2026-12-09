@@ -44,3 +44,23 @@ def test_a_tab_of_this_machine_has_no_icon(page, sai):
 
 def test_the_remote_drawing_is_one_of_the_apps_own():
     assert "remote" in button_icons.SVGS and button_icons.SVGS["remote"].startswith("<svg")
+
+
+def test_the_sessions_host_below_the_tabs_follows_the_tab_shown(page, sai, tmp_path, monkeypatch):
+    """User 2026-12-09: "bei Terminals wird unten nicht der Host angezeigt, auf dem das Terminal gerade läuft" - the
+    host of the Sessions list below the tabs stayed where it was. Showing a tab of another host shows that host's
+    sessions there; a tab of this machine this machine's; a tab that is no session's leaves it as it is."""
+    monkeypatch.setattr(sai, "hosts_supported", lambda: True, raising=False)
+    monkeypatch.setattr(sai, "host_entries", lambda: [{"name": "ct1", "ssh": "u@ct1"}], raising=False)
+    page.load_hosts()
+    local = open_tab(page, sai.command("attach", "web"), "web")
+    monkeypatch.setattr(page, "host_of", lambda argv: "ct1" if "ct1" in argv else None)
+    remote = open_tab(page, [fake_ssh(tmp_path), "-tt", "ct1", "sandbox-ai attach web"], "ct1: web")
+    page.tabs.setCurrentWidget(remote)
+    assert page.host.currentData() == "ct1"
+    page.tabs.setCurrentWidget(local)
+    assert page.host.currentData() == "local"
+    plain = open_tab(page, ["sh", "-c", "sleep 30"], "build")
+    page.tabs.setCurrentWidget(remote)
+    page.tabs.setCurrentWidget(plain)
+    assert page.host.currentData() == "ct1", "a tab of no session leaves it"

@@ -72,6 +72,13 @@ def files(home):
     return sorted(str(path.relative_to(home)) for path in home.rglob("*") if path.is_file() or path.is_symlink())
 
 
+def packable(names):
+    """NAMES (files() of a HOME) as they come back from a packed HOME: the download caches are left out of the archive
+    (the tools fetch them again; prune_caches), the rest is whole."""
+    classes = sd.classes()
+    return [name for name in names if not classes.regenerable(name, [classes.CACHE])]
+
+
 # -- removal by kind -----------------------------------------------------------------------------------------------
 
 def test_home_removable_and_removal_by_kind(tmp_path):
@@ -160,6 +167,7 @@ def test_pack_then_resume_unpacks_it_end_to_end(host):
     home = kept_session(host, "old", last_used_days=40)
     recent = kept_session(host, "recent", last_used_days=2)
     before = files(home)
+    assert packable(before) != before
     refused = host.run("gc", "--pack", "--older-than", "30")
     assert refused.returncode == 1 and "would pack" not in refused.stdout and "old" in refused.stdout
     assert "--yes" in refused.stderr and home.is_dir()
@@ -183,14 +191,14 @@ def test_pack_then_resume_unpacks_it_end_to_end(host):
     # --review-home unpacks it first (under the start's lock), then resume uses it as it was
     review = host.run("resume", "old", "--review-home")
     assert review.returncode == 0, review.stderr
-    assert "unpacking the HOME of old" in review.stderr and files(home) == before
+    assert "unpacking the HOME of old" in review.stderr and files(home) == packable(before)
     host.run("gc", "--pack", "--home", "old", "--yes")
     assert not home.exists()
     resumed = host.run("resume", "old")
     assert "unpacking the HOME of old" in resumed.stderr, resumed.stderr
     assert host.stopped_at() is not None, "the resume got to its pod: " + resumed.stderr
     # (the start went on: it put its canaries into the HOME, as every start does)
-    assert set(before) <= set(files(home)) and not (home.parent / "home.pack.json").exists()
+    assert set(packable(before)) <= set(files(home)) and not (home.parent / "home.pack.json").exists()
     assert (home / "notes.md").read_text() == "mine\n"
 
 
@@ -203,7 +211,7 @@ def test_unpack_by_hand_and_what_is_refused(host):
     assert host.run("gc", "--usage", "--pack").returncode == 1
     assert host.run("gc", "--unpack", "old", "--dry-run").returncode == 1
     done = host.run("gc", "--unpack", "old")
-    assert done.returncode == 0 and "unpacked the HOME of old" in done.stdout and files(home) == before
+    assert done.returncode == 0 and "unpacked the HOME of old" in done.stdout and files(home) == packable(before)
 
 
 def test_a_damaged_archive_is_never_unpacked_over_and_stays(host):

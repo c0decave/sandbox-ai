@@ -552,6 +552,7 @@ ACTIONS = [
     ("GET", "/gc/14", None, [["gc", "--dry-run", "--json", "--older-than=14"]]),
     ("POST", "/gc", {"older_than": 14, "confirm": True}, [["gc", "--json", "--older-than=14"]]),
     # the storage check: its plan of the host and of one start (nothing applied), an item of it applied (asked)
+    ("GET", "/gc/report", None, [["gc", "--report", "--json"]]),
     ("GET", "/gc/check", None, [["gc", "--check", "--dry-run", "--json"]]),
     ("GET", "/gc/check/web", None, [["gc", "--check", "--dry-run", "--json", "--home", "web"]]),
     ("POST", "/gc/apply", {"argv": ["gc", "--only", "--compact-transcripts", "30", "--home", "web", "--yes"],

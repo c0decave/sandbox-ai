@@ -812,7 +812,8 @@ FREE_TEXT = {
                      "--until", "--watch", "--request",
                      "--bootstrap-attempts", "--bootstrap-stall", "--bootstrap-timeout", "--port", "--artex-port",
                      "--for", "--idle", "--password-fd", "--ask-timeout", "--rate", "--quiet", "--every", "--at",
-                     "--cron", "--keep-starts", "--budget", "--expect",
+                     "--cron", "--keep-starts", "--budget", "--expect", "--keep-per-project", "--min-age",
+                     "--expect-bytes", "--expect-workspace-bytes",
                      "--checkpoint-every"),
                     # (--for: a DURATION, secrets unlock; --rate, --quiet: notify add's seconds and hours; --every,
                     # --at, --cron: schedule add's times; --budget: USD; --expect: login --from-session's
@@ -835,7 +836,7 @@ FREE_TEXT = {
                      "--llm-models", "--llm-tools", "--canaries", "--publish", "--cairn-workers", "--gui-screen",
                      "--loop-guard", "--events", "--template", "--language", "--chat", "--phone-id", "--recipient",
                      "--prompt", "--commit", "--push",
-                     "--label",
+                     "--label", "--title",
                      "--ca-of"), "a text or name of your own"),
     ("session", "duplicate", "new"): "the new session's name, of your own",
     # the package guard: a package of a registry, named by you (never looked up anywhere: not on a Tab either)
@@ -904,6 +905,7 @@ VALUES = {"--size": lambda: browser_sizes(),  # browser start: its display (any 
           "--board": lambda: board_names(),
           "--server": llm_names, "--use-case": use_case_names,  # llm recommend, a start's --use-case
           "--to": lambda: ["local", *(host_names() or [])],  # mcp copy: the target host
+          "--category": lambda: list(module("presets").CATEGORIES),  # session preset --category: a preset's category
           "--session": start_names, "--auth-from-session": start_names, "--from-session": start_names,
           "--name": start_names, "--for": start_names, "--host": host_names,
           "--key-to": lambda: [name for name in host_names() or [] if name != "local"],  # llm share: other hosts

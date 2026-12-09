@@ -4,6 +4,7 @@ stay, `sandbox-ai list` shows it "orphaned", `stop` ends its pod and records the
 import importlib.util
 import json
 import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -319,6 +320,55 @@ def test_stop_ends_an_orphaned_run(podman):
     assert lines[-1] == "quiet-run: stopped"
 
 
+# --- what the ended run started: its MCP servers --------------------------------------------------------------------
+
+
+def watch_servers(monkeypatch, starts_module):
+    """mcp.stop_unused of STARTS_MODULE's mcp.py recorded: [(ending run, dry_run)]."""
+    asked = []
+    mcp = starts_module.module("mcp")
+    monkeypatch.setattr(mcp, "stop_unused", lambda ending=None, reached=(), dry_run=False, **k: asked.append(
+        (ending, dry_run)) or [])
+    return asked
+
+
+def test_stop_of_an_orphaned_session_also_ends_the_servers_started_for_its_run(podman, monkeypatch):
+    """Its launcher was killed: its cleanup (which ends the servers it alone used) never ran. The stop that ends its
+    pod ends them, as the launcher's end does - for the run that ended, not for every server."""
+    make_session("claude-axross-public-cbcf")
+    podman.add("agent-claude-3123c2f0", live=1, labels=session_label("claude-axross-public-cbcf"))
+    asked = watch_servers(monkeypatch, sessions.starts())
+    assert st.main(["stop", "claude-axross-public-cbcf"]) == 0
+    assert asked == [("claude-3123c2f0", False)]
+
+
+def test_stop_of_an_orphaned_run_also_ends_the_servers_started_for_it(podman, monkeypatch):
+    register("codex-12345678", agent="codex", name="quiet-run")
+    podman.add("agent-codex-12345678", live=1)
+    asked = watch_servers(monkeypatch, st)
+    assert st.act("stop", "quiet-run", out=lambda line: None, wait=5) == 0
+    assert asked == [("codex-12345678", False)]
+
+
+def test_a_pod_that_could_not_be_stopped_ends_no_server(podman, monkeypatch):
+    """The run still lives (its pod runs): its servers are used."""
+    register("codex-12345678", agent="codex", name="quiet-run")
+    podman.add("agent-codex-12345678", live=1)
+    podman.answer = False
+    asked = watch_servers(monkeypatch, st)
+    with pytest.raises(ValueError):
+        st.act("stop", "quiet-run", out=lambda line: None, wait=5)
+    assert asked == []
+
+
+def test_deleting_a_start_ends_the_servers_nothing_uses_any_more(podman, monkeypatch):
+    make_session("claude-gone", keep=True)
+    asked = watch_servers(monkeypatch, sessions.starts())
+    monkeypatch.setattr(sessions, "forget_service_volumes", lambda key: [])
+    assert sessions.delete("claude-gone", yes=True) == 0
+    assert asked == [(None, False)] and not sessions.session_dir("claude-gone").exists()
+
+
 # --- gc: leftover pods --------------------------------------------------------------------------------------------
 
 
@@ -494,3 +544,31 @@ def test_a_session_without_its_terminal_says_so_once(tmp_path):
     text = launcher_log(tmp_path)
     assert text.count("s-term: runs without a terminal to attach to") == 1
     assert "Error: something broke" in text
+
+
+def test_the_runs_that_cannot_be_judged_are_told_to_a_caller_that_asks(podman, monkeypatch):
+    """A caller that must not end anything a run may still use (mcp.live_registry) asks for UNJUDGED: the run whose
+    launcher is gone and whose pod Podman cannot say anything of, and a run.json that cannot be read now (a start
+    registering writes it as it goes) - a damaged one only while it is fresh. Judged runs are not in it."""
+    unknown = register("claude-00000001", pod="agent-claude-00000001")
+    podman.answer = False
+    orphans, unjudged = {}, {}
+    assert net.running(orphans, unjudged) == {} and orphans == {} and unknown.is_dir()
+    assert list(unjudged) == ["claude-00000001"] and unjudged["claude-00000001"]["directory"] == str(unknown)
+    podman.answer = True
+    live._cache.clear()
+    podman.add("agent-claude-00000001", live=1)
+    unjudged.clear()
+    net.running({}, unjudged)
+    assert unjudged == {}  # orphaned now: judged
+    partial = launcher.runs_dir() / "claude-00000002"
+    partial.mkdir()
+    (partial / "run.json").write_text('{"run": "claude-00000002", "pi')
+    net.running({}, unjudged)
+    assert list(unjudged) == ["claude-00000002"]
+    old = time.time() - 3 * 3600
+    os.utime(partial / "run.json", (old, old))
+    os.utime(partial, (old, old))
+    unjudged.clear()
+    net.running({}, unjudged)
+    assert unjudged == {}  # damaged for hours: nobody writes it any more

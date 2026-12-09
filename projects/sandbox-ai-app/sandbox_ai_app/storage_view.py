@@ -19,6 +19,8 @@ from .name_fields import alive
 from .widgets import ask_first, background, explanation, plain_label, safe_tooltip, set_enabled
 
 KIND_TITLES = {"caches": N_("Empty the download caches (filled again when needed)"),
+               "models": N_("Empty the downloaded models too (fetched again by their tools)"),
+               "keep_newest": N_("Remove a project's older starts beyond its newest 3 (their conversations go too)"),
                "build": N_("Remove the build output and temp folders (made again by a build)"),
                "toolchains": N_("Remove the toolchains (installed again by their tools)"),
                "transcripts": N_("Remove old transcripts for good (never the newest)"),
@@ -37,6 +39,8 @@ RULE_TITLES = {"caches": N_("emptied the caches of {name} ({size})"),
                "pack": N_("packed the HOME of {name} ({size})"),
                "logs": N_("removed the log folder {name} ({size})")}
 COLUMNS = (N_("What"), N_("Frees"), N_("Name"), N_("While it runs"), N_("Command"))
+REPORT_COLUMNS = (N_("Project / start"), N_("Size"), N_("Precious"), N_("The agent's work"),
+                  N_("Made again by the tools"))
 
 
 def size_text(value):
@@ -61,6 +65,37 @@ def plan_items(result):
                       "checked": item.get("checked") is True, "argv": list(item["argv"]),
                       "command": printable(str(item.get("command") or ""))})
     return found
+
+
+def count_of(value):
+    """VALUE as a whole number of bytes (another host answers: anything else is 0)."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def report_projects(result):
+    """The projects of a gc --report answer, each with its starts, as the report tree shows them: [{"project",
+    "bytes", "precious", "work", "regenerable", "starts": [{"name", "state", "bytes", "precious", "work",
+    "regenerable"}]}] the biggest first. Every text through printable, every size checked (another host answers)."""
+    result = result if isinstance(result, dict) else {}
+    starts = {}
+    for item in result.get("starts") if isinstance(result.get("starts"), list) else []:
+        if not isinstance(item, dict):
+            continue
+        classes = item.get("classes") if isinstance(item.get("classes"), dict) else {}
+        starts.setdefault(printable(str(item.get("project") or "")), []).append({
+            "name": printable(str(item.get("name") or "")), "state": printable(str(item.get("state") or "")),
+            "bytes": count_of(item.get("bytes")), "precious": count_of(classes.get("precious")),
+            "work": count_of(classes.get("work")), "regenerable": count_of(item.get("regenerable"))})
+    found = []
+    for row in result.get("projects") if isinstance(result.get("projects"), list) else []:
+        if not isinstance(row, dict):
+            continue
+        project = printable(str(row.get("project") or ""))
+        classes = row.get("classes") if isinstance(row.get("classes"), dict) else {}
+        found.append({"project": project, "bytes": count_of(row.get("bytes")),
+                      "precious": count_of(classes.get("precious")), "work": count_of(classes.get("work")),
+                      "regenerable": count_of(row.get("regenerable")), "starts": starts.get(project, [])})
+    return sorted(found, key=lambda row: -row["bytes"])
 
 
 def summary_lines(result, name=None):
@@ -151,6 +186,18 @@ class StorageDialog(QDialog):
         layout.addWidget(self.tree, 1)
         self.status = plain_label("", role="secondary", selectable=True)
         layout.addWidget(self.status)
+        self.report_tree = None
+        if not name:  # where the space is, per project and start (sandbox-ai gc --report): read after the plan
+            self.report_note = plain_label("", role="secondary", selectable=True)
+            layout.addWidget(self.report_note)
+            self.report_tree = QTreeWidget()
+            self.report_tree.setAccessibleName(tr("Where the space is, per project"))
+            self.report_tree.setHeaderLabels([tr(title) for title in REPORT_COLUMNS])
+            self.report_tree.setUniformRowHeights(True)
+            tables.setup(self.report_tree, 0, (1, 2, 3, 4))
+            self.report_tree.setMaximumHeight(200)
+            self.report_tree.hide()
+            layout.addWidget(self.report_tree)
         row = QHBoxLayout()
         self.apply_button = QPushButton(tr("Apply selected…"))
         self.apply_button.setAccessibleName(tr("Apply selected"))
@@ -249,6 +296,38 @@ class StorageDialog(QDialog):
                             tr("{count} item(s); the biggest first. Hover one for its command.",
                                count=len(self.items)))
         self.update_buttons()
+        if self.report_tree is not None:
+            self.report_note.setText(tr("Measuring where the space is… (sandbox-ai gc --report)"))
+            background(lambda: self.sai.storage_report(self.host), owner=self.owner,
+                       what="sandbox-ai gc --report", timeout=330, done=self.report_loaded)
+
+    def report_loaded(self, result, error):
+        """The report below the plan: a row per project (its starts below it), the sizes by what they are."""
+        if not alive(self) or self.report_tree is None:
+            return
+        if error is not None:
+            self.report_tree.hide()
+            self.report_note.setText(tr("The report is not available: {error}", error=printable_text(error)))
+            return
+        projects = report_projects(result)
+        self.report_tree.clear()
+        for project in projects:
+            top = QTreeWidgetItem([project["project"] or tr("(no project)"), size_text(project["bytes"]),
+                                   size_text(project["precious"]), size_text(project["work"]),
+                                   size_text(project["regenerable"])])
+            for entry in project["starts"]:
+                top.addChild(QTreeWidgetItem([f"{entry['name']} ({entry['state']})", size_text(entry["bytes"]),
+                                              size_text(entry["precious"]), size_text(entry["work"]),
+                                              size_text(entry["regenerable"])]))
+            for column in range(1, len(REPORT_COLUMNS)):
+                top.setTextAlignment(column, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self.report_tree.addTopLevelItem(top)
+        self.report_tree.setVisible(bool(projects))
+        tables.fit_columns(self.report_tree, force=True)
+        self.report_note.setText(
+            tr("Where the space is: precious - conversations, memory, settings, logins - is never removed by "
+               "Clean up; what the tools make again (caches, models, toolchains, build output) can go.")
+            if projects else tr("No kept start here."))
 
     # --- applying -----------------------------------------------------------------------------------------------
 

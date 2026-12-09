@@ -146,8 +146,8 @@ def test_agent_injection_per_agent(scenario):
     if scenario == "happy":
         a = s.parse_args(["claude", "--mcp", "demo", "--", "-p", "hi"])
         cmd = s.agent_command(a, "claude")
-        assert cmd[:2] == ["claude", "--mcp-config"] and cmd[-2:] == ["-p", "hi"]
-        assert json.loads(cmd[2]) == {"mcpServers": {"demo": {"command": "python3", "args": bridge,
+        assert cmd[:3] == ["claude", "-p", "hi"] and cmd[3] == "--mcp-config"  # (after the task: it takes nothing else)
+        assert json.loads(cmd[4]) == {"mcpServers": {"demo": {"command": "python3", "args": bridge,
                                                               "timeout": s.DEFAULT_MCP_TOOL_TIMEOUT * 1000}}}
     elif scenario == "sad":
         # Custom binaries and probes get nothing injected.
@@ -679,8 +679,10 @@ def test_catalog_entry_becomes_a_checked_definition(tmp_path):
     # (0.1.212) no --mount: /work is the start's workspace, /out a folder of its own (test_mcp_folder_defaults.py)
     assert m.add("t:binwalk", catalogs=sources, pull=False, out=out.append)["mounts"][0]["host"] == "@workspace"
     m.add("binwalk", mounts=[f"/work={firmware}"], catalogs=sources, pull=False, out=out.append)
-    with pytest.raises(ValueError, match="needs --env BRAVE_API_KEY"):
-        m.add("brave-search", network="full", catalogs=sources, pull=False, out=out.append)
+    # (0.2.73) a required variable not given is declared by its own name and said: read when the server starts
+    assert m.add("brave-search", network="full", catalogs=sources, pull=False, out=out.append)["env"] == \
+        ["BRAVE_API_KEY"]
+    assert any("BRAVE_API_KEY is read from your environment, else from the secret" in line for line in out)
     with pytest.raises(ValueError, match="not published"):
         m.add("pending", network="full", catalogs=sources, pull=False, out=out.append)
     servers = m.definitions()
@@ -1109,9 +1111,6 @@ def test_an_unsigned_entry_refused_afterwards_is_not_said_to_be_added(tmp_path):
         m.add("telegram", env=["TELEGRAM_BOT_TOKEN"], catalogs=sources, pull=False, out=out.append, unsigned=True)
     assert not any("added" in line for line in out)
     sources = catalog(tmp_path, [{**TELEGRAM, "digest": DIGEST}], signed=False)
-    with pytest.raises(ValueError, match="needs --env TELEGRAM_BOT_TOKEN"):
-        m.add("telegram", network="full", catalogs=sources, pull=False, out=out.append, unsigned=True)
-    assert not any("added" in line for line in out)
     definition = m.add("telegram", env=["TELEGRAM_BOT_TOKEN"], network="full", catalogs=sources, pull=False,
                        out=out.append, unsigned=True)
     assert definition["env"] == ["TELEGRAM_BOT_TOKEN"] and definition["network"] == "full"
@@ -2331,7 +2330,7 @@ def test_a_start_with_limits_of_its_own_gets_its_own_instance(tmp_path, monkeypa
     listed = {e["name"]: e for e in m.server_list()}["pw"]
     assert listed["status"] == "running" and listed["limits"]["memory"] == "512m"
     assert listed["instances"] == [{"instance": instance, "status": "running", "limits": state["limits"],
-                                    "started_for": None, "last_problem": None, "older": False,
+                                    "started_for": None, "last_problem": None, "leftover": None, "older": False,
                                     "runs": state.get("image") or state.get("rootfs"), "vpn": None,
                                     "started": state["started"]}]
 

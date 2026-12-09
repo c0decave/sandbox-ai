@@ -1987,6 +1987,10 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
         # Where it starts: this machine or a host (its own launcher checks and starts it; paths are that host's).
         self.host_choice = HostCombo(sai)
         self.host_choice.chosen.connect(lambda _host: self.host_changed())
+        # The host the human chose in the list (None: none since the Board last showed a session it was asked to):
+        # following the session of another page never takes it away (board_follow.follow; user 2026-12-09)
+        self.host_by_hand = None
+        self.host_choice.activated.connect(lambda _index: setattr(self, "host_by_hand", self.host()))
         self.host_known = {}  # {(host, agent): the option strings of that host's launcher, or None: not known}
         # {(host, agent): time.monotonic() of a read that failed}: asked again after HOST_RETRY s, or at once when the
         # host is chosen again or a start or dry run needs them (never "not known" for good after one failure).
@@ -4152,7 +4156,7 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
         """The Credentials page's Use for a new start…: this board on HOST, its agent AGENT, its part HOME and login
         taking the login of the session NAME (one step of Undo); that part's properties shown. False when HOST is not
         one of the board's hosts."""
-        if not self.host_choice.choose(host or LOCAL):
+        if not self.choose_host_by_hand(host or LOCAL):
             inform(self, tr("Use for a new start"), tr("{host} is not among the Board's hosts.", host=printable(host)))
             return False
 
@@ -7238,14 +7242,21 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
         saved = state.get("boards", {})
         self.saved_boards = {k: v for k, v in saved.items() if isinstance(k, str) and isinstance(v, dict)}
         state.collect(self.keep_boards)
-        if isinstance(state.get("board_host"), str):
-            self.host_choice.choose(state.get("board_host"))
+        self.restore_host(state)
         self.restore_unnamed(self.saved_boards.get(""))
         self.resume_bridge_waits(state.get("bridge_waits", [], list))
         self.host_choice.chosen.connect(lambda _host: state.schedule())
         self.undo_group.cleanChanged.connect(lambda _clean: state.schedule())
         self.undo_group.indexChanged.connect(lambda _index: state.schedule())
         self.show_cli(state.get("board_cli", False) is True)
+
+    def restore_host(self, state):
+        """The host the Board was left with, and that it was the human's choice (board_host_by_hand: kept only while it
+        is still the Board's host), from STATE."""
+        if isinstance(state.get("board_host"), str):
+            self.host_choice.choose(state.get("board_host"))
+        kept = state.get("board_host_by_hand")
+        self.host_by_hand = kept if isinstance(kept, str) and kept == self.host() else None
 
     def restore_unnamed(self, entry):
         """The board of no project folder as it was left (keep_boards' entry of the key ""), on the board the page
@@ -7343,6 +7354,7 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
         if not getattr(self, "bridges_ended", False):  # (after the quit's end_bridge_waits: as it was written then)
             self.state.data["bridge_waits"] = self.bridge_waits_kept()
         self.state.data["board_host"] = self.host()
+        self.state.data["board_host_by_hand"] = self.host_by_hand if self.host_by_hand == self.host() else None
 
     def restore_saved(self, entry, key=None, directory=None):
         """The draft kept for this project (as an undo step: Undo goes back to the file; Discard drops it),
@@ -8135,6 +8147,43 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
         """A built-in preset by name, its placeholders left to fill in (kept for older callers)."""
         return self.new_from_preset(name or "development")
 
+    def choose_host_by_hand(self, host):
+        """Choose HOST on the Board for something the human asked for here (New project, New project on the Board from
+        a sandbox, Use for a new start, a start line, a profile): it counts as the list's own choice - following the
+        session of another page does not take it away (board_follow.follow). False: not among the Board's hosts."""
+        if not self.host_choice.choose(host or LOCAL):
+            return False
+        self.host_by_hand = self.host()
+        return True
+
+    def new_from_start(self, host, agent, argv, agent_args=(), name=""):
+        """A new board of no project folder for the start AGENT ARGV -- AGENT_ARGS of a session NAME of HOST (New project
+        on the Board from this sandbox): HOST chosen beside Apply, the parts of its start, nothing applied - Apply
+        writes a project file, Start starts it. False when the board shown has changes the human keeps, HOST is not a
+        host the Board starts on, or the settings cannot be shown as a board."""
+        if not self.may_discard():
+            return False
+        if self.dirty_for(None) and self.directory is not None and not self.may_discard_unnamed():
+            return False  # (a board of no folder kept with changes: shown, not replaced unasked)
+        if host != self.host() and not self.choose_host_by_hand(host):
+            warn(self, tr("New project on the Board"), tr("{host} is not among the hosts the Board starts on.",
+                                                          host=printable(host)))
+            return False
+        try:
+            board = B.from_argv(self.sai, agent, list(argv), list(agent_args))
+            B.Board.checked(board.state(), self.sai, self.policy())
+        except Exception as exc:  # noqa: BLE001 - settings of a session this app cannot show as a board
+            applog.log("INFO", "board", f"the settings of {printable(name)} are not shown: {applog.error_text(exc)}")
+            warn(self, tr("New project on the Board"), printable_text(exc))
+            return False
+        applog.log("INFO", "board", f"new board from the start of the session {printable(name)}"
+                   + (f" on {printable(host)}" if host != LOCAL else ""))
+        self.load(board, None)
+        self.undo.resetClean()  # (not applied: no project file says this board)
+        self.show_notice(tr("The settings of {name}, as a new board: Apply writes them into a project file, Start "
+                            "starts them.", name=printable(name)), "notice-ok")
+        return True
+
     # -- New project…: on this machine (the wizard) or in a folder of a host (todos.txt board 10) --
 
     def new_project(self, ask=True):
@@ -8145,15 +8194,16 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
         hosts = [self.host_choice.itemData(index) for index in range(self.host_choice.count())]
         if len(hosts) <= 1:
             return self.open_wizard(ask)
-        host = widgets.choose(self, tr("New project"), tr(
+        host = widgets.choose_in_list(self, tr("New project"), tr(
             "Where is the new project? On this machine the wizard sets it up step by step. On a host, its folder "
             "there is chosen (and created there if it is not), and the board starts on that host."),
-            [(host, tr("This machine") if host == LOCAL else printable(host)) for host in hosts])
+            [(host, tr("This machine") if host == LOCAL else printable(host)) for host in hosts], tr("New project"),
+            default=self.host())
         if host is None:
             return None
         if host == LOCAL:
             if self.host() != LOCAL:
-                self.host_choice.choose(LOCAL)
+                self.choose_host_by_hand(LOCAL)
             return self.open_wizard(ask)
         return self.new_project_on(host)
 
@@ -8216,7 +8266,7 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
                 return False
             self.new_project_folder(host, folder, create=True)
             return True
-        if self.host() != host and not self.host_choice.choose(host):
+        if self.host() != host and not self.choose_host_by_hand(host):
             warn(self, title, tr("{host} is not among the hosts the Board starts on.", host=printable(host)))
             return False
         RC.remember_folder(host, folder)  # (the folders of HOST offered first next time: Recent folders on HOST)

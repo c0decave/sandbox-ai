@@ -232,13 +232,27 @@ def run_dirs():
     return found
 
 
-def running(orphans=None):
+def unreadable_fresh(entry, now=None, within=600):
+    """Whether the run.json in the run directory ENTRY is there but cannot be read now, and was written lately: a
+    start registering writes it as it goes (a half file), and nothing says yet that this is no run - unlike a damaged
+    file nobody writes any more. A clock set back (a stamp in the future) counts as lately."""
+    path = entry / "run.json"
+    try:
+        stamps = [path.stat().st_mtime, entry.stat().st_mtime]
+    except OSError:
+        return False
+    return (time.time() if now is None else now) - max(stamps) < within
+
+
+def running(orphans=None, unjudged=None):
     """{run: record} of the sandboxes registered whose launcher still runs (the first of a name wins). A run whose
     launcher is gone is removed only when it has ended for certain (liveness.verdict: where this process sees the
     launcher's processes, and with Podman once no container of its pod runs): its end is recorded, its pod and its
     directories go. One whose pod still runs a container ("orphaned": the launcher was killed without its cleanup)
     is kept, and put into ORPHANS (a dict, when given) with "orphaned": True; one this process cannot judge (inside
-    a sandbox, Podman not answering) is kept and left out."""
+    a sandbox, Podman not answering) is kept and left out - put into UNJUDGED (a dict, when given: for a caller that
+    must not end what such a run may use) with "unknown": True, as is a run.json that cannot be read now but was
+    written lately ("unreadable": True; its directory's name is the run)."""
     runs = {}
     for directory in run_dirs():
         try:
@@ -248,7 +262,10 @@ def running(orphans=None):
         for entry in entries:
             try:
                 record = json.loads((entry / "run.json").read_text())
-            except (OSError, ValueError, RecursionError):  # (damaged: nested beyond what Python reads)
+            except (OSError, ValueError, RecursionError) as exc:  # (damaged: nested beyond what Python reads)
+                if unjudged is not None and not isinstance(exc, (FileNotFoundError, NotADirectoryError)) \
+                        and unreadable_fresh(entry):
+                    unjudged.setdefault(entry.name, {"run": entry.name, "directory": str(entry), "unreadable": True})
                 continue
             if not isinstance(record, dict):
                 continue
@@ -259,6 +276,9 @@ def running(orphans=None):
                 elif verdict == "orphaned" and orphans is not None:
                     orphans.setdefault(record.get("run", entry.name), {**record, "directory": str(entry),
                                                                        "orphaned": True})
+                elif verdict == "unknown" and unjudged is not None:
+                    unjudged.setdefault(record.get("run", entry.name), {**record, "directory": str(entry),
+                                                                        "unknown": True})
                 continue
             record["directory"] = str(entry)
             cut = cut_state(entry)

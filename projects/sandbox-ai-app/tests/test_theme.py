@@ -275,3 +275,34 @@ def test_a_second_hacker_look_has_turquoise_orange_yellow_and_two_greens():
     assert neon["colors"]["accent"] in turquoise and neon["status"]["warn"] in orange
     assert neon["colors"]["title"] in yellow
     assert i18n.tr(neon["label"]) and neon["label"] != theme.THEMES_DATA["hacker"]["label"]
+
+
+def test_the_word_of_an_icon_fits_its_room_in_any_font(qapp):
+    """The MCP icon's letters sit beside the server's boxes: in a wide font of the user's they shrink, never run
+    into it (the glyph's text primitive names its room)."""
+    from PySide6.QtGui import QFont, QFontMetricsF
+    shape = next(s for s in theme.GLYPHS["mcp"] if s[0] == "text")
+    x, _y, pixels, text, room = shape[1]
+    for family in ("DejaVu Serif", "DejaVu Sans Mono", "Liberation Sans Narrow", "Liberation Sans"):
+        font = QFont(family)
+        font.setBold(True)
+        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, -0.5)
+        fitted = theme.fitted_pixels(font, text, pixels, room)
+        font.setPixelSize(fitted)
+        assert fitted >= 4 and x + QFontMetricsF(font).horizontalAdvance(text) <= room + 0.01, family
+    rects = [s[1][0] for s in theme.GLYPHS["mcp"] if s[0] == "rect"]
+    assert x + room < min(rects), "the word ends before the server's boxes"
+
+
+def test_every_glyph_draws_at_every_size_in_every_theme(qapp):
+    try:
+        for name in theme.THEMES:
+            theme.apply(name)
+            for glyph_name in ("mcp", "llm"):
+                for size in (16, 20, 24, 32, 48):
+                    pixmap = theme.glyph(glyph_name, size=size).pixmap(size, size)
+                    image = pixmap.toImage()
+                    assert not pixmap.isNull() and any(
+                        image.pixelColor(x, y).alpha() for x in range(size) for y in range(size)), (name, glyph_name, size)
+    finally:
+        theme.apply("system")

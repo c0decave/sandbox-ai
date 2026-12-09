@@ -197,3 +197,56 @@ def test_the_window_keeps_the_list_at_its_end_and_lets_go_of_it(window, monkeypa
 
 
 from test_ui import env, window  # noqa: E402,F401 - the isolated home and window of the UI tests
+
+
+def test_a_note_about_tabs_not_reopened_goes_after_a_while_and_stays_in_the_history(terminal, stub_web, sai, tmp_path,
+                                                                                   wait, monkeypatch):
+    """User 2026-12-09 ("warum steht eine Statusmeldung irgendwo stunden lang? Gehoert eher ins Logfile"): the line
+    above the tabs that says what was not reopened is shown for NOTE_SECONDS, then it goes and the space is the
+    terminals'. It is in the log at once and in the page's history (Earlier notes), which keeps the last ones."""
+    from sandbox_ai_app import applog
+    page = terminal.TerminalsPage(stub_web, sai=sai)
+    logged = []
+    monkeypatch.setattr(applog, "log", lambda level, where, text, *a, **k: logged.append(text))
+    monkeypatch.setattr(terminal, "NOTE_SECONDS", 0.2)
+    page.say_for_a_while("Not reopened (ended meanwhile): old")
+    assert page.hint.isVisibleTo(page) and "old" in page.hint.text()
+    assert any("Not reopened (ended meanwhile): old" in text for text in logged), "in the log"
+    assert not page.earlier_button.isVisibleTo(page), "nothing earlier while it is the note shown"
+    assert wait(lambda: not page.hint.isVisibleTo(page) and page.hint.text() == "", 5), "gone by itself"
+    assert page.earlier_button.isVisibleTo(page)
+    assert [text for _when, text in page.earlier_notes] == ["Not reopened (ended meanwhile): old"]
+    page.deleteLater()
+
+
+def test_a_newer_note_is_not_cleared_by_the_timer_of_an_older_one(terminal, stub_web, sai, monkeypatch, wait):
+    page = terminal.TerminalsPage(stub_web, sai=sai)
+    monkeypatch.setattr(terminal, "NOTE_SECONDS", 0.3)
+    page.say_for_a_while("first")
+    wait(lambda: False, 0.2)
+    page.say_for_a_while("second")
+    wait(lambda: False, 0.2)
+    assert page.hint.text() == "second", "the first's timer ended meanwhile: it must not clear the second"
+    assert wait(lambda: page.hint.text() == "", 5)
+    assert [text for _when, text in page.earlier_notes] == ["first", "second"]
+    page.deleteLater()
+
+
+def test_a_problem_that_stays_is_no_transient_note(terminal, stub_web, sai, monkeypatch):
+    """Terminals not available (no xterm.js) is a state, not news: it stays as long as it is true."""
+    monkeypatch.setattr(terminal, "available", lambda web=None: (False, "no xterm.js"))
+    page = terminal.TerminalsPage(stub_web, sai=sai)
+    assert "no xterm.js" in page.hint.text()
+    page.deleteLater()
+
+
+def test_the_end_of_a_note_brings_back_the_state_it_covered_not_an_empty_line(terminal, stub_web, sai, monkeypatch, wait):
+    """A state (no xterm.js: Download failed) said while a note is up must not be wiped by the note's timer."""
+    monkeypatch.setattr(terminal, "available", lambda web=None: (False, "no xterm.js"))
+    monkeypatch.setattr(terminal, "NOTE_SECONDS", 0.2)
+    page = terminal.TerminalsPage(stub_web, sai=sai)
+    page.say_for_a_while("Not reopened (ended meanwhile): old")
+    page.show_state("Download failed: offline")  # (the state changes while the note is shown)
+    wait(lambda: False, 0.6)  # (the note's time is over)
+    assert "no xterm.js" in page.hint.text() and "offline" in page.hint.text() and page.hint.isVisibleTo(page)
+    page.deleteLater()

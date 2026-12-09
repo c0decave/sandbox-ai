@@ -47,6 +47,7 @@ show it as plain text). A file is named by its name in the listing, never by a f
 """
 import contextlib
 import errno
+import gzip
 import hashlib
 import importlib.util
 import io
@@ -54,6 +55,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import stat
 import sys
 import tarfile
@@ -73,6 +75,7 @@ EXPORT_FILE_LIMIT = 4 << 30  # one file of a HOME exported (larger ones are left
 EXPORT_TOTAL = 64 << 30      # bytes exported in all (more: the export is refused)
 EXPORT_FILES = 500_000       # files and folders exported in all (more: refused)
 EXPORT_DEPTH = 64            # folders below the HOME exported
+GZIP_LEVEL = 3               # the archive's gzip level (text shrinks to a quarter at about 100 MB/s; statedirs.LEVEL)
 SCAN_BYTES = 1 << 20         # bytes of each file looked at for a private key or a placeholder of a secret
 # The parts of a start's folder an export takes (sessions.py's layout); the rest (tmux sockets, the paused mark, a
 # browser profile, the HOME's review records) is the launcher's own and stays.
@@ -121,6 +124,7 @@ ROLES = ("user", "assistant", "system", "reasoning", "tool-call", "tool-result",
 
 _modules = {}
 _LOADING = threading.RLock()
+SHARED = ("transfer_guard", "transfer_progress", "state_classes")
 
 
 def module(name):
@@ -128,9 +132,17 @@ def module(name):
     path."""
     with _LOADING:
         if name not in _modules:
-            spec = importlib.util.spec_from_file_location(f"sandbox_ai_{name}_for_inspect", HERE / f"{name}.py")
-            loaded = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(loaded)
+            # (the transfer's own modules are one object for every module that loads them: their exceptions are
+            # caught by the class)
+            shared = name in SHARED
+            loaded = sys.modules.get(f"sandbox_ai_{name}") if shared else None
+            if loaded is None:
+                spec = importlib.util.spec_from_file_location(f"sandbox_ai_{name}" if shared else
+                                                              f"sandbox_ai_{name}_for_inspect", HERE / f"{name}.py")
+                loaded = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(loaded)
+                if shared:
+                    loaded = sys.modules.setdefault(f"sandbox_ai_{name}", loaded)
             _modules[name] = loaded
         return _modules[name]
 
@@ -1038,6 +1050,24 @@ def tar_info(name, info, kind=tarfile.REGTYPE):
     return member
 
 
+NAME_LIMIT = 4096  # characters of a member's whole name (session_state.NAME_LIMIT: what an import accepts)
+
+
+def odd_name(name, member_name):
+    """Why an import (session_state.member_parts) would refuse the file or folder NAME, member of the archive as
+    MEMBER_NAME - and with it the whole archive -: a name that is not UTF-8, holds a backslash or a control character,
+    or a path too long. None for a name it takes."""
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        return "a name that is not valid UTF-8: an import would refuse the whole archive"
+    if "\\" in name or not member_name.isprintable():
+        return "a backslash or a control character in its name: an import would refuse the whole archive"
+    if len(member_name) > NAME_LIMIT:
+        return f"a path longer than {NAME_LIMIT} characters: an import would refuse the whole archive"
+    return None
+
+
 CANARY = "a decoy (canary) of this machine: never exported, the sandbox there gets its own"
 
 
@@ -1045,18 +1075,46 @@ class Exporter:
     """One export: the members written into TAR, what was left out and why, the counts against the limits. A login,
     key or a file holding a placeholder of a secret is left out ("secret": true) unless INCLUDE_SECRETS."""
 
-    def __init__(self, tar, prefix, include_secrets=False, never=()):
+    def __init__(self, tar, prefix, include_secrets=False, never=(), caches=None, progress=None):
         self.tar, self.prefix, self.include_secrets = tar, prefix, include_secrets
         self.left_out, self.files, self.bytes, self.entries = [], 0, 0, 0
         self.members = {}  # {member name: [size, sha256]} of every file written: the archive's manifest.json
         self.never = set(never)  # HOME paths left out whatever is asked (the canaries planted there: decoys of here)
         self.where = ""  # what is exported now ("" the HOME, "workspace/", ...): the paths of left_out are named so
+        # CACHES (None: they go along): (the HOME's path, state_classes.regenerable) - what the tools fetch or build
+        # again (caches, downloads) is left out of the HOME, listed with its size, and not walked.
+        self.caches = caches
+        self.regenerable = {"folders": 0, "files": 0, "bytes": 0}
+        self.progress = progress  # transfer_progress.Progress: the bytes and files written so far (phase "packing")
 
-    def leave(self, relative, why, secret=False):
+    def leave(self, relative, why, secret=False, **more):
         if len(self.left_out) < 5000:
-            self.left_out.append({"path": self.where + relative, "why": why, **({"secret": True} if secret else {})})
+            self.left_out.append({"path": self.where + relative, "why": why, **({"secret": True} if secret else {}),
+                                  **more})
         elif len(self.left_out) == 5000:
             self.left_out.append({"path": "…", "why": "further entries left out without a note"})
+
+    def cache(self, relative, folder):
+        """Whether the HOME path RELATIVE (FOLDER: a folder, else a file) is left out as regenerable (state_classes: a
+        cache or a download a tool makes again), said in left_out with its size."""
+        if self.caches is None or self.where:
+            return False
+        home, regenerable = self.caches
+        why = regenerable(relative)
+        if why is None:
+            return False
+        files, size = tree_size(os.path.join(home, relative)) if folder else (1, file_size(
+            os.path.join(home, relative)))
+        self.regenerable["folders" if folder else "files"] += 1
+        self.regenerable["files"] += files if folder else 0
+        self.regenerable["bytes"] += size
+        self.leave(relative, f"regenerable: {why} (--include-caches takes it along)", regenerable=True, files=files,
+                   bytes=size)
+        return True
+
+    def advanced(self, extra=0):
+        if self.progress is not None:
+            self.progress.advance(self.bytes + extra, self.files)
 
     def secret(self, relative):
         """Why RELATIVE is left out as a login or key by its path (secret_path), unless secrets are taken in."""
@@ -1076,6 +1134,7 @@ class Exporter:
         member.size, member.mtime, member.mode = len(data), int(time.time()), mode
         self.tar.addfile(member, io.BytesIO(data))
         self.members[member_name] = [len(data), hashlib.sha256(data).hexdigest()]
+        self.advanced()
 
     def count(self, size=0):
         self.entries += 1
@@ -1115,10 +1174,12 @@ class Exporter:
             self.count(info.st_size)
             member = tar_info(member_name, info)
             with os.fdopen(os.dup(fd), "rb") as stream:
-                bounded = Bounded(stream, info.st_size)
+                bounded = Bounded(stream, info.st_size, (lambda sofar: self.advanced(sofar - info.st_size))
+                                  if self.progress is not None else None)
                 self.tar.addfile(member, bounded)
             self.members[member_name] = [info.st_size, bounded.digest.hexdigest()]
             self.files += 1
+            self.advanced()
         finally:
             os.close(fd)
 
@@ -1141,9 +1202,15 @@ class Exporter:
                 continue
             if self.canary(child):
                 continue
+            odd = odd_name(entry.name, member)
+            if odd:
+                self.leave(one_line(child), odd)
+                continue
             if stat.S_ISLNK(kind):
                 self.leave(child, "a link: not followed")
             elif stat.S_ISDIR(kind):
+                if self.cache(child, True):
+                    continue
                 if self.secret(child):
                     self.leave(child, self.secret(child), secret=True)
                 elif depth >= EXPORT_DEPTH:
@@ -1160,6 +1227,8 @@ class Exporter:
                     finally:
                         os.close(fd)
             elif stat.S_ISREG(kind):
+                if self.cache(child, False):
+                    continue
                 why = self.secret(child)
                 if why:
                     self.leave(child, why, secret=True)
@@ -1173,10 +1242,11 @@ class Bounded(io.RawIOBase):
     """At most SIZE bytes of STREAM, padded with zero bytes when it shrank meanwhile (tarfile wants exactly the size
     it was told)."""
 
-    def __init__(self, stream, size):
+    def __init__(self, stream, size, on_read=None):
         super().__init__()
         self.stream, self.left = stream, size
         self.digest = hashlib.sha256()  # of the bytes written into the archive (the manifest's checksum)
+        self.on_read, self.read_so_far = on_read, 0  # ON_READ(bytes of this file read so far): the progress
 
     def readable(self):
         return True
@@ -1189,6 +1259,9 @@ class Bounded(io.RawIOBase):
         buffer[:len(data)] = data
         self.digest.update(data)
         self.left -= len(data)
+        self.read_so_far += len(data)
+        if self.on_read is not None:
+            self.on_read(self.read_so_far)
         return len(data)
 
 
@@ -1210,73 +1283,220 @@ def canaries_of(home):
     return set()
 
 
-def export(name, out, include_secrets=False, extra=None):
+def tree_size(path, limit=2_000_000):
+    """(files, bytes) of the regular files below the folder PATH, links not followed (stat only: nothing is read); at
+    most LIMIT entries looked at (a count of what is there, to say how much a folder left out holds)."""
+    files = size = seen = 0
+    pending = [path]
+    while pending:
+        try:
+            with os.scandir(pending.pop()) as listed:
+                for entry in listed:
+                    seen += 1
+                    if seen > limit:
+                        return files, size
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if stat.S_ISDIR(info.st_mode):
+                        pending.append(entry.path)
+                    elif stat.S_ISREG(info.st_mode):
+                        files += 1
+                        size += info.st_size
+        except OSError:
+            continue
+    return files, size
+
+
+def file_size(path):
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return 0
+    return info.st_size if stat.S_ISREG(info.st_mode) else 0
+
+
+def regenerable_of():
+    """state_classes.regenerable (what a tool makes again), loaded by path: download caches and build output -
+    models and toolchains go along with a copy, as gc keeps them unless asked."""
+    classes = module("state_classes")
+    return lambda relative: classes.regenerable(relative, (classes.CACHE, classes.BUILD))
+
+
+def estimate(found, include_caches=False, workspace=None):
+    """What an export of the start FOUND (locate) would hold, counted without reading a file: {"files", "bytes" (the
+    HOME's files, less the regenerable ones unless INCLUDE_CACHES), "regenerable": {"folders", "files", "bytes"} (what is
+    left out), "largest" ([name, bytes] of the top-level folders of the HOME that hold most of it), "workspace_files",
+    "workspace_bytes" (WORKSPACE: a folder whose files go along)}. Upper bounds: the
+    logins and keys that are left out are counted."""
+    result = {"files": 0, "bytes": 0, "regenerable": {"folders": 0, "files": 0, "bytes": 0}, "workspace_files": 0,
+              "workspace_bytes": 0, "largest": []}
+    tops = {}
+    home = found.get("home")
+    if home and os.path.isdir(home) and not os.path.islink(home):
+        regenerable = regenerable_of()
+        pending = [""]
+        while pending:
+            relative = pending.pop()
+            try:
+                with os.scandir(os.path.join(home, relative) if relative else home) as listed:
+                    children = list(listed)
+            except OSError:
+                continue
+            for entry in children:
+                child = f"{relative}/{entry.name}" if relative else entry.name
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                folder, regular = stat.S_ISDIR(info.st_mode), stat.S_ISREG(info.st_mode)
+                if not (folder or regular):
+                    continue
+                if not include_caches and regenerable(child):
+                    if folder:
+                        files, size = tree_size(entry.path)
+                    else:
+                        files, size = 1, info.st_size
+                    result["regenerable"]["folders" if folder else "files"] += 1
+                    result["regenerable"]["files"] += files if folder else 0
+                    result["regenerable"]["bytes"] += size
+                elif folder:
+                    pending.append(child)
+                else:
+                    result["files"] += 1
+                    result["bytes"] += info.st_size
+                    tops[child.split("/", 1)[0]] = tops.get(child.split("/", 1)[0], 0) + info.st_size
+    result["largest"] = [[name, size] for name, size in sorted(tops.items(), key=lambda item: -item[1])[:5]
+                         if size >= max(1 << 20, result["bytes"] // 20)]
+    if workspace and os.path.isdir(workspace):
+        result["workspace_files"], result["workspace_bytes"] = tree_size(workspace)
+    return result
+
+
+@contextlib.contextmanager
+def archive_writer(raw):
+    """A tar writer (a gzip of RAW, a file or a pipe): written in one pass, never seeking. An error ends it at once,
+    without the gzip trailer (it would fail again on a full disk, with another traceback)."""
+    packed = gzip.GzipFile(fileobj=raw, mode="wb", compresslevel=GZIP_LEVEL, mtime=0)
+    tar = tarfile.open(fileobj=packed, mode="w", format=tarfile.PAX_FORMAT)
+    try:
+        yield tar
+        tar.close()
+        packed.close()
+    except BaseException:
+        packed.fileobj = None  # (its close() then does nothing)
+        raise
+
+
+def write_archive(found, raw, include_secrets=False, extra=None, include_caches=True, progress=None, light=False):
+    """The archive of the start FOUND (locate) written to the binary stream RAW (export): (the Exporter, what EXTRA
+    made of the further parts). LIGHT: only what a check needs (session.json, the manifest with its start plan and
+    approvals; no HOME)."""
+    prefix = re.sub(r"[^A-Za-z0-9_.-]", "_", str(found["id"]))[:48] or "start"
+    parts = {}
+    with archive_writer(raw) as tar:
+        caches = None if include_caches or not found["home"] else (found["home"], regenerable_of())
+        exporter = Exporter(tar, prefix, include_secrets, never=canaries_of(found["home"]) if found["home"] else (),
+                            caches=caches, progress=progress)
+        directory = os.open(found["directory"], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            exporter.count()
+            tar.addfile(tar_info(prefix, os.fstat(directory), tarfile.DIRTYPE))
+            for part in EXPORTED:
+                if os.path.lexists(os.path.join(found["directory"], part)):
+                    exporter.add_file(directory, part, f"{prefix}/{part}", part, checks=False)
+            if light:
+                exporter.leave("home", "not part of a check")
+            elif found["home"] is None:
+                exporter.leave("home", found["home_why"] or "no HOME")
+            else:
+                try:
+                    home = os.open(found["home"], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+                except OSError as exc:
+                    exporter.leave("home", f"not readable ({exc.strerror or exc})")
+                else:
+                    try:
+                        exporter.add_tree(home, f"{prefix}/home", "")
+                    finally:
+                        os.close(home)
+        finally:
+            os.close(directory)
+        if extra is not None:
+            parts = extra(exporter, prefix, found) or {}
+            exporter.where = ""
+        report = {**header(found), "exported": iso(time.time()), "files": exporter.files,
+                  "bytes": exporter.bytes, "left_out": exporter.left_out, "include_secrets": bool(include_secrets)}
+        exporter.add_bytes(f"{prefix}/export.json", json.dumps(report, indent=2).encode())
+        manifest = {"schema": ARCHIVE_SCHEMA, "version": ARCHIVE_VERSION, "sandbox_ai": launcher_version(),
+                    "created": iso(time.time()), "prefix": prefix, **header(found),
+                    "workspace": found.get("workspace"), "include_secrets": bool(include_secrets),
+                    "parts": parts, "members": exporter.members}
+        data = json.dumps(manifest, indent=1).encode()
+        member = tarfile.TarInfo(f"{prefix}/{MANIFEST}")
+        member.size, member.mtime, member.mode = len(data), int(time.time()), 0o600
+        tar.addfile(member, io.BytesIO(data))
+    return exporter, parts
+
+
+def export_result(found, exporter, parts, include_secrets, path=None):
+    result = {**header(found), "files": exporter.files, "bytes": exporter.bytes,
+              "left_out": exporter.left_out, "include_secrets": bool(include_secrets),
+              "secrets_left_out": [item["path"] for item in exporter.left_out if item.get("secret")], "parts": parts,
+              "regenerable": exporter.regenerable}
+    if path is not None:
+        result["path"] = str(path)
+    return result
+
+
+def export(name, out, include_secrets=False, extra=None, include_caches=True, progress=None, light=False):
     """Write session.json, exit.json, supervisor.log and the HOME of the kept start NAME into the new tar.gz OUT:
     {"name", "id", "agent", "state", "path", "files", "bytes", "left_out": [{"path", "why"(, "secret")}],
-    "secrets_left_out": [path], "include_secrets", "parts"}. Members are plain relative names below the start's id;
-    links, sockets and FIFOs are left out, and so are logins, keys and files holding a placeholder of a secret unless
-    INCLUDE_SECRETS (the human's choice, asked first by every caller), and the canaries planted in the HOME always.
-    EXTRA(exporter, prefix, found): adds the further parts of a session's state (session_state.py: its memory,
-    checkpoints, workspace, network approvals, start plan) and returns what the manifest says of them ("parts").
-    The last member is manifest.json: ARCHIVE_SCHEMA, ARCHIVE_VERSION and every file's size and SHA-256. Written
-    beside OUT first, then put in place without replacing anything."""
+    "secrets_left_out": [path], "include_secrets", "parts", "regenerable"}. Members are plain relative names below the
+    start's id; links, sockets and FIFOs are left out, and so are logins, keys and files holding a placeholder of a
+    secret unless INCLUDE_SECRETS (the human's choice, asked first by every caller), and the canaries planted in the
+    HOME always; INCLUDE_CACHES False also leaves out what a tool makes again (state_classes.regenerable: caches,
+    downloads), listed with its size. EXTRA(exporter, prefix, found): adds the further parts of a session's state
+    (session_state.py: its memory, checkpoints, workspace, network approvals, start plan) and returns what the
+    manifest says of them ("parts"). The last member is manifest.json: ARCHIVE_SCHEMA, ARCHIVE_VERSION and every
+    file's size and SHA-256. Written beside OUT first, then put in place without replacing anything; a full disk is a
+    transfer_guard.NoSpace (the partial file removed). PROGRESS: transfer_progress.Progress. LIGHT: see write_archive."""
     found = locate(name)
     shown = one_line(found["name"])
     if found["directory"] is None:
         raise ValueError(f"{shown} keeps no start folder to export: only a kept start (sandbox-ai AGENT --keep, a "
                          "session) has one")
     path = check_out(out, found)
-    prefix = re.sub(r"[^A-Za-z0-9_.-]", "_", str(found["id"]))[:48] or "start"
     temporary = path.with_name(f".{path.name}.partial-{os.getpid()}-{os.urandom(4).hex()}")
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-    exporter, parts = None, {}
     try:
-        with os.fdopen(fd, "wb") as raw, tarfile.open(fileobj=raw, mode="w:gz", format=tarfile.PAX_FORMAT) as tar:
-            exporter = Exporter(tar, prefix, include_secrets, never=canaries_of(found["home"]) if found["home"] else ())
-            directory = os.open(found["directory"], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-            try:
-                exporter.count()
-                tar.addfile(tar_info(prefix, os.fstat(directory), tarfile.DIRTYPE))
-                for part in EXPORTED:
-                    if os.path.lexists(os.path.join(found["directory"], part)):
-                        exporter.add_file(directory, part, f"{prefix}/{part}", part, checks=False)
-                if found["home"] is None:
-                    exporter.leave("home", found["home_why"] or "no HOME")
-                else:
-                    try:
-                        home = os.open(found["home"], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-                    except OSError as exc:
-                        exporter.leave("home", f"not readable ({exc.strerror or exc})")
-                    else:
-                        try:
-                            exporter.add_tree(home, f"{prefix}/home", "")
-                        finally:
-                            os.close(home)
-            finally:
-                os.close(directory)
-            if extra is not None:
-                parts = extra(exporter, prefix, found) or {}
-                exporter.where = ""
-            report = {**header(found), "exported": iso(time.time()), "files": exporter.files,
-                      "bytes": exporter.bytes, "left_out": exporter.left_out, "include_secrets": bool(include_secrets)}
-            exporter.add_bytes(f"{prefix}/export.json", json.dumps(report, indent=2).encode())
-            manifest = {"schema": ARCHIVE_SCHEMA, "version": ARCHIVE_VERSION, "sandbox_ai": launcher_version(),
-                        "created": iso(time.time()), "prefix": prefix, **header(found),
-                        "workspace": found.get("workspace"), "include_secrets": bool(include_secrets),
-                        "parts": parts, "members": exporter.members}
-            data = json.dumps(manifest, indent=1).encode()
-            member = tarfile.TarInfo(f"{prefix}/{MANIFEST}")
-            member.size, member.mtime, member.mode = len(data), int(time.time()), 0o600
-            tar.addfile(member, io.BytesIO(data))
+        try:
+            with os.fdopen(fd, "wb") as raw:
+                exporter, parts = write_archive(found, raw, include_secrets, extra, include_caches, progress, light)
+        except OSError as exc:
+            full = module("transfer_guard").no_space(exc, path.parent, getattr(progress, "bytes_done", None),
+                                                     "writing the archive")
+            if full is not None:
+                raise full from None
+            raise
         os.link(temporary, path)  # (never over a file that came meanwhile)
     except FileExistsError:
         raise ValueError(f"{one_line(path)} came meanwhile: nothing is overwritten") from None
     finally:
         with contextlib.suppress(OSError):
             os.unlink(temporary)
-    return {**header(found), "path": str(path), "files": exporter.files, "bytes": exporter.bytes,
-            "left_out": exporter.left_out, "include_secrets": bool(include_secrets),
-            "secrets_left_out": [item["path"] for item in exporter.left_out if item.get("secret")], "parts": parts}
+    return export_result(found, exporter, parts, include_secrets, path)
+
+
+def export_stream(name, stream, include_secrets=False, extra=None, include_caches=True, progress=None, light=False):
+    """As export, written to the binary STREAM (a pipe to another machine) instead of a file: no archive is kept here.
+    The result has no "path"."""
+    found = locate(name)
+    if found["directory"] is None:
+        raise ValueError(f"{one_line(found['name'])} keeps no start folder to export: only a kept start (sandbox-ai "
+                         "AGENT, a session) has one")
+    exporter, parts = write_archive(found, stream, include_secrets, extra, include_caches, progress, light)
+    return export_result(found, exporter, parts, include_secrets)
 
 
 def launcher_version():
@@ -1523,6 +1743,13 @@ def add_parsers(commands):
     exported.add_argument("--with-workspace", action="store_true",
                           help="take the workspace's files into the archive too (default: the import maps it)")
     exported.add_argument("--no-checkpoints", action="store_true", help="leave the workspace's checkpoints out")
+    exported.add_argument("--include-caches", action="store_true",
+                          help="take along what the tools fetch or build again (download caches of pip, uv, npm, "
+                               "cargo, Go ..., node_modules, __pycache__: the bulk of a big HOME; left out by "
+                               "default, listed with its size; models and toolchains go along anyway)")
+    exported.add_argument("--progress", choices=("none", "text", "json"), default=None, metavar="MODE",
+                          help="say the phase and the bytes and files done on standard error: none, text (the "
+                               "default on a terminal) or json (a line each, for scripts and the app)")
     exported.add_argument("--json", action="store_true", help="what was written and left out, as JSON")
     exported.add_argument("--host", metavar="HOST", help="a start of this host of sandbox-ai hosts; OUT is written "
                                                          "there")

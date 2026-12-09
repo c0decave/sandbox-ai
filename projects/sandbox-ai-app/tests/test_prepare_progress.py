@@ -119,7 +119,7 @@ def test_a_preparation_no_start_waits_for_says_that_nothing_starts(page):
     ended(0)
 
 
-def test_a_failed_step_stops_there_and_the_start_waits(page, monkeypatch):
+def test_a_failed_step_stops_nothing_else_and_the_start_waits(page, monkeypatch):
     started = []
     monkeypatch.setattr(page.sai, "command", lambda *args: [str(page.sai.script), "fail", *args])
     page.provide({"--mcp": ["fetch"]}, ["tor"], "local", ("local", "{}"), lambda: started.append(True), "start",
@@ -127,7 +127,9 @@ def test_a_failed_step_stops_there_and_the_start_waits(page, monkeypatch):
     argv, _, _, ended = page.tabs[0]
     done = subprocess.run(argv, capture_output=True, text=True, timeout=60)
     assert done.returncode == 1 and "building the image variant tor failed (exit status 1)" in done.stdout
-    assert "(2/2)" not in done.stdout, "nothing after the step that failed"
+    assert "(2/2)" in done.stdout and "1 of 2 failed" not in done.stdout or "2 of 2 failed" in done.stdout, \
+        "the step after the one that failed is made too (user 2026-12-09)"
+    assert "going on with the rest" in done.stdout
     ended(done.returncode)
     assert started == [] and ("notice-error", "Not everything could be made for the start.") in page.notes
 

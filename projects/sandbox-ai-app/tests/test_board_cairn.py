@@ -94,5 +94,5 @@ def test_the_presets_show_the_part_in_the_gallery(sai, ident):
         assert board.first("llm") is not None and board.first("cairn").props["--cairn-workers"] == "claude"
         assert preset.group == "llm"
     else:
-        assert preset.group == "security" and board.first("cairn").props["--cairn-goal"] == "<text:goal>"
+        assert preset.group == "security" and board.first("cairn").props["--cairn-goal"].startswith("Find the vulnerabilities")  # (0.2.73: the default goal)
     assert not hasattr(preset, "experimental"), "no badge (the user, 2026-11-22)"

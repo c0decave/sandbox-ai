@@ -97,6 +97,7 @@ def run(argv, entry):
         seen(data)
     process.stdout.close()
     return process.wait()
+failed = []
 for number, (title, argv) in enumerate(steps, 1):
     entry = state[number - 1]
     print(f"agent-sandbox: preparing the start ({number}/{len(steps)}): {title}…", flush=True)
@@ -110,13 +111,21 @@ for number, (title, argv) in enumerate(steps, 1):
         print(f"agent-sandbox: {exc}", flush=True)
     entry["took"], entry["status"] = round(time.monotonic() - since, 1), status
     if status != 0:
+        # (one that fails stops nothing else: each step is made on its own - user 2026-12-09 "warum wird der Rest
+        # nicht erledigt, wenn der stirbt?" -, and at the end it is said what failed)
         entry["state"] = "failed"
         write(True)
-        print(f"agent-sandbox: {title} failed (exit status {status}) after {took(since)}; the start waits", flush=True)
-        sys.exit(status)
+        failed.append((title, status))
+        print(f"agent-sandbox: {title} failed (exit status {status}) after {took(since)}; going on with the rest",
+              flush=True)
+        continue
     entry["state"] = "done"
     write(True)
     print(f"agent-sandbox: {title}: done in {took(since)}", flush=True)
+if failed:
+    print(f"agent-sandbox: {len(failed)} of {len(steps)} failed: " + "; ".join(f"{t} (exit status {s})"
+          for t, s in failed) + f" - the rest is made; the start waits", flush=True)
+    sys.exit(failed[0][1])
 print(f"agent-sandbox: prepared in {took(begun)}; {end}", flush=True)
 """
 # The same check of what a start needs, more often than this within LOOP_SECONDS, is a loop (a bug: in 0.1.95 the
@@ -2265,8 +2274,8 @@ class Prerequisites:
                            f"the start ended with exit status {status}: " + ", ".join(t for _, _, t, _ in slow))
                 text = "" if status == 0 else tr("see the terminal tab Preparing the start (exit status {status})",
                                                  status=status)
-                # The tab stops at its first failure: by its status file, a step done is made, one never begun is
-                # said as not tried - not each as failed.
+                # The tab goes on past a failure (each step on its own): by its status file, a step done is made, a
+                # failed one failed, one never begun (the tab closed early) said as not tried.
                 preparation.read()
                 items = {(item.kind, item.name): item for item in preparation.items if item.in_tab}
                 stopped = status != 0 and any(item.state == "failed" for item in items.values())

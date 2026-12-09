@@ -662,13 +662,14 @@ class MessageDialog(QDialog):
         self.text.setAccessibleName(tr("Message"))
         row.addWidget(self.text, 1)
         layout.addLayout(row, 1)
+        self.message_row = row
         self.details = None
         self.details_button = QPushButton(tr("Show details…"))
         self.details_button.setAutoDefault(False)  # (Qt made it, hidden, the default: Enter then pressed nothing)
         self.details_button.setVisible(False)
         self.details_button.clicked.connect(self._toggle_details)
         self.buttons = QDialogButtonBox()
-        bottom = QHBoxLayout()
+        bottom = self.bottom = QHBoxLayout()
         bottom.addWidget(self.details_button)
         bottom.addWidget(self.buttons, 1)
         layout.addLayout(bottom)
@@ -718,15 +719,32 @@ class MessageDialog(QDialog):
         return self._clicked
 
     def setDetailedText(self, details):  # noqa: N802
+        details = screen_text(details)
         if self.details is None:
-            self.details = wrapping_text("")
+            self.details = WrapText()
+            self.details.setReadOnly(True)
+            self.details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse |
+                                                 Qt.TextInteractionFlag.TextSelectableByKeyboard)
             self.details.setObjectName("message_details")
+            self.details.setAccessibleName(tr("Details"))
             self.details.setFont(MONO)
             # (room for ten lines at least; with the dialog's size it takes what is left)
             self.details.setMinimumHeight(max(120, 10 * self.details.fontMetrics().lineSpacing() + 12))
             self.details.setVisible(False)
             self.layout().insertWidget(1, self.details, 1)
-        self.details.setPlainText(str(details))
+            self.copy_button = QPushButton(tr("Copy all"))
+            self.copy_button.setAutoDefault(False)
+            self.copy_button.setToolTip(safe_tooltip(tr("Copy the whole output")))
+            self.copy_button.setVisible(False)
+            self.copy_button.clicked.connect(lambda _=False: QApplication.clipboard().setText(
+                self.details.toPlainText()))
+            self.bottom.insertWidget(1, self.copy_button)
+        # (several lines: output, a table - kept as it is, a scroll bar where it is wider than the window; one line,
+        # a command: wrapped, so that it is read whole)
+        self.details.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap if "\n" in details.strip("\n") else
+                                     QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self.details.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        self.details.setPlainText(details)
         self.details_button.setVisible(True)
 
     def show_details(self):
@@ -742,14 +760,29 @@ class MessageDialog(QDialog):
             self._closed_size = self.size()
         self.details.setVisible(shown)
         self.details_button.setText(tr("Hide details…") if shown else tr("Show details…"))
+        self.copy_button.setVisible(shown)
+        self.layout().setStretch(0, 0 if shown else 1)  # (the room goes to the details: the message keeps its own)
         self.layout().activate()
         if shown:
-            screen = self.screen() or QApplication.primaryScreen()
-            room = screen.availableGeometry().size() if screen is not None else QSize(*MESSAGE_SIZE) * 2
+            area = screen_area(self.parentWidget() or self)
+            room = area.size() if area is not None else QSize(*MESSAGE_SIZE) * 2
             wanted = self.sizeHint().expandedTo(self.minimumSizeHint())
-            extra = max(self.details.minimumHeight(), min(MESSAGE_SIZE[1], room.height() // 3))
-            self.resize(min(max(self.width(), wanted.width()), room.width() - 40),
-                        min(max(self.height() + extra, wanted.height()), room.height() - 40))
+            view = self.details
+            metrics = view.fontMetrics()
+            frame = 2 * view.frameWidth() + 12
+            lines = view.toPlainText().split("\n")
+            # (the output whole where the screen has room: all its lines and, unwrapped, its widest line; beyond
+            # that it scrolls)
+            need_height = len(lines) * metrics.lineSpacing() + frame + view.horizontalScrollBar().sizeHint().height()
+            more = max(view.minimumHeight(), need_height) - view.height()
+            width = max(self.width(), wanted.width())
+            if view.lineWrapMode() == QPlainTextEdit.LineWrapMode.NoWrap:
+                need_width = max((metrics.horizontalAdvance(line) for line in lines), default=0) + frame + \
+                    view.verticalScrollBar().sizeHint().width()
+                width = max(width, self.width() - view.width() + need_width)
+            self.resize(min(width, room.width()), min(max(self.height() + max(more, 0), wanted.height()),
+                                                       room.height()))
+            fit_on_screen(self)  # (grown where it stands: its lower edge or its right one may be past the screen's)
         else:
             self.resize(getattr(self, "_closed_size", self.sizeHint()))
 
@@ -1167,8 +1200,14 @@ def nonblocking_dialogs(platform=sys.platform):
         own = type(dialog) not in (QDialog, QMessageBox, MessageDialog, QInputDialog)
         key = (type(dialog).__name__, id(parent)) if own and parent is not None else None
         running = RUNNING_DIALOGS.get(key) if key is not None else None
+        hidden = None
+        if running is None and key is not None:  # (one minimized while its operation runs is open still)
+            from . import minimized
+            running = hidden = minimized.running_of(key[0], parent)
         if running is not None and running is not dialog:
             try:
+                if hidden is not None:
+                    minimized.windows().restore(hidden)
                 if running.isVisible():
                     running.raise_()
                     running.activateWindow()
@@ -2561,6 +2600,52 @@ def choose(parent, title_text, text, choices, cancel=None, destructive=()):
     return chosen[0] if chosen else None
 
 
+class DropdownChoice(QDialog):
+    """A question with one answer out of a list that grows (this computer and every host): the text, a drop-down of
+    the choices and one button to go on, beside Cancel (instead of one button per choice)."""
+
+    def __init__(self, parent, title_text, text, choices, accept, default=None):
+        super().__init__(parent)
+        self.setWindowTitle(str(title_text))
+        self.setObjectName("dropdown_choice_dialog")
+        layout = QVBoxLayout(self)
+        label = wrapping_text(text)
+        label.setObjectName("dropdown_choice_text")
+        layout.addWidget(label)
+        self.combo = QComboBox()
+        self.combo.setAccessibleName(tr("Where"))
+        for key, words in choices:
+            self.combo.addItem(str(words), key)
+        if default is not None and self.combo.findData(default) >= 0:
+            self.combo.setCurrentIndex(self.combo.findData(default))
+        layout.addWidget(self.combo)
+        self.buttons = QDialogButtonBox()
+        self.accept_button = self.buttons.addButton(str(accept), QDialogButtonBox.ButtonRole.AcceptRole)
+        self.buttons.addButton(tr("Cancel"), QDialogButtonBox.ButtonRole.RejectRole)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        layout.addWidget(self.buttons)
+        self.combo.setFocus()
+
+    def key(self):
+        return self.combo.currentData()
+
+
+def choose_in_list(parent, title_text, text, choices, accept, default=None):
+    """The key of CHOICES ([(key, text)]) picked in a drop-down and confirmed with ACCEPT, or None for Cancel. For a
+    list that grows with the hosts: choose() makes a button for each. With AUTO_ANSWER as choose()."""
+    if AUTO_ANSWER is not None:
+        SHOWN.append((title_text, text, None))
+        answer = None if not AUTO_ANSWER else AUTO_CHOICE if AUTO_CHOICE in [key for key, _ in choices] else \
+            (choices[0][0] if choices else None)
+        log_answer(parent, title_text, text, "Cancel" if answer is None else answer)
+        return answer
+    dialog = DropdownChoice(parent, title_text, text, choices, accept, default)
+    answer = dialog.key() if exec_dropped(dialog) == QDialog.DialogCode.Accepted else None
+    log_answer(parent, title_text, text, answer if answer is not None else tr("Cancel"))
+    return answer
+
+
 def ask_first(parent, action, title_text, text, accept, detail=None, details=None, reject=None, keep=None):
     """The app's one confirmation policy: True when ACTION (a key of backend.NEEDS_CONFIRM or APP_NEEDS_CONFIRM) may
     go ahead - at once when backend.needs_confirm(ACTION, DETAIL) says it needs no confirmation, else only when the
@@ -3911,7 +3996,7 @@ def activity():
     return _activity[0]
 
 
-ANSI = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])")
+ANSI = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b\n]*(?:\x07|\x1b\\)?|[@-Z\\-_])")
 
 
 def output_text(text):
@@ -3919,6 +4004,28 @@ def output_text(text):
     carriage return (a progress line drawn again) as a new line, other control characters dropped."""
     text = ANSI.sub("", str(text)).replace("\r\n", "\n").replace("\r", "\n")
     return "".join(c for c in text if c in "\n\t" or (ord(c) >= 32 and ord(c) != 127 and not 0x80 <= ord(c) < 0xa0))
+
+
+DETAILS_LIMIT = 300000  # characters of a details window: the end of a longer output (what a command said last)
+DETAILS_LINE = 4000  # characters of one line of it: a line of megabytes makes a text area crawl
+# What sandbox/hosts.py printable() made of the output a host's command wrote (`hosts install|uninstall --json`): the
+# escape character as the text \x1b, a carriage return as \x0d, the bell that ends a title as \x07.
+ESCAPED = re.compile(r"\\x(1b|0d|07)")
+
+
+def screen_text(text):
+    """What a command wrote, as a terminal would show it at the end: escapes left out (also those the core made
+    printable: the text \\x1b), a line drawn over itself (progress: "40%\\r80%") its last state, other control
+    characters dropped; bounded (DETAILS_LIMIT, DETAILS_LINE) - details windows, copied output."""
+    text = str(text)
+    if len(text) > 4 * DETAILS_LIMIT:  # (the end only: nothing before it is looked at)
+        text = text[-4 * DETAILS_LIMIT:]
+    text = ESCAPED.sub(lambda found: {"1b": "\x1b", "0d": "\r", "07": "\x07"}[found.group(1)], text)
+    lines = ANSI.sub("", text).replace("\r\n", "\n").split("\n")
+    kept = [([part for part in line.split("\r") if part] or [""])[-1] for line in lines]
+    kept = [line if len(line) <= DETAILS_LINE else line[:DETAILS_LINE] + "…" for line in kept]
+    shown = output_text("\n".join(kept))
+    return shown if len(shown) <= DETAILS_LIMIT else "…\n" + shown[-DETAILS_LIMIT:]
 
 
 def outcome(result, error):
@@ -5409,6 +5516,9 @@ class CloseCorner(QToolButton):
         if window is not None:
             self.move(window.width() - self.width() - CLOSE_MARGIN, CLOSE_MARGIN)
             self.raise_()
+            if window.findChild(QToolButton, "minimizeCorner", Qt.FindChildOption.FindDirectChildrenOnly) is not None:
+                from . import minimized
+                minimized.windows().place(window)  # (a long-running window's [-] beside the [x])
 
 
 def close_window(window):
@@ -5480,6 +5590,17 @@ def close_controls(window):
         pass
 
 
+def minimize_controls(dialog):
+    """A long-running DIALOG (minimized.takes_minimize) gets its [-] beside the [x]: it hides into the main window's
+    indicator, the operation runs on (minimized.py)."""
+    try:
+        from . import minimized
+        if dialog.property("closeControls") and minimized.takes_minimize(dialog):
+            minimized.windows().attach(dialog)
+    except RuntimeError:  # (deleted meanwhile)
+        pass
+
+
 def make_room_for_corner(window):
     """Room at the top of WINDOW for its [x], so that it covers none of the window's own controls: the window's top
     margin (a main-window-like one: its contents margins; else its layout's) grows to the [x]'s height."""
@@ -5512,6 +5633,7 @@ def window_close_controls(app=None, main=None):
         def show_event(dialog, event, original=original):
             if not event.spontaneous():
                 close_controls(dialog)
+                minimize_controls(dialog)
             return original(dialog, event)
         show_event.closeControls = True
         cls.showEvent = show_event

@@ -714,8 +714,8 @@ def fitted_options(options, cpus=None):
 
 def build(sai, preset, directory=None, agent=None, values=None, grid=20, backend=None):
     """The board of PRESET for the project DIRECTORY, laid out. VALUES ({placeholder: value}): what the user
-    filled in; given (even empty), optional placeholders left empty are left out. Without VALUES every
-    placeholder stays, to be filled in on the board. BACKEND: the default backend of the settings."""
+    filled in; a placeholder not given takes its default, an optional one left empty is left out; only one without
+    a default stays, to be filled in on the board. BACKEND: the default backend of the settings."""
     agent = preset.agent or agent or "claude"
     if preset.agents and agent not in preset.agents:
         agent = preset.agents[0]  # the preset is not for the agent of the settings: its first one
@@ -738,10 +738,14 @@ def build(sai, preset, directory=None, agent=None, values=None, grid=20, backend
         (board.first("approvals") or board.add("approvals")).props["rules"] = json.loads(json.dumps(preset.rules))
     if preset.bridge:
         board.add("bridge", **bridge_props(preset.bridge))
-    if values is not None:
-        B.fill(board, values, sai)
-        left = {marker for marker, _ in B.placeholders(board)}
-        B.drop(board, [p.marker for p in preset.placeholders if p.optional and p.marker in left])
+    # Out of the box (user 2026-12-09: "Presets müssen IMMER out of the box laufen"): a value with a default is filled
+    # in with it unless the human gave one (a folder of sandbox-ai's own, ~/sandbox-ai/PRESET/NAME: made by the start),
+    # and an optional one left empty is left out - only a value without a default stays to be filled in.
+    given = {k: v for k, v in (values or {}).items()}
+    defaults = {p.marker: p.default for p in preset.placeholders if getattr(p, "default", "") and p.marker not in given}
+    B.fill(board, {**defaults, **given}, sai)
+    left = {marker for marker, _ in B.placeholders(board)}
+    B.drop(board, [p.marker for p in preset.placeholders if p.optional and p.marker in left])
     board.labels = {p.marker: [preset.text(p.label), preset.text(p.hint)] for p in preset.placeholders}
     B.with_backend(board, backend)
     board.layout(grid)
@@ -953,7 +957,8 @@ def from_document(sai, document):
                   name=ident)
 
 
-def from_board(sai, board, title, description="", category="simple", ident=None, keep=False, notes=(), host=None):
+def from_board(sai, board, title, description="", category="simple", ident=None, keep=False, notes=(), host=None,
+               workspaces=None):
     """The current BOARD as a preset of the user's own: its options (the project file's own settings on the board too:
     mode, canaries ...), its MCP servers and ruleset, its services, MCP limits and folders, LLM parameters, the agent's
     arguments, the placeholders it still has (with the labels and hints of the preset it came from), NOTES and the
@@ -961,9 +966,11 @@ def from_board(sai, board, title, description="", category="simple", ident=None,
     next use: with KEEP the board's workspaces are kept too and each folder is offered with its current path as the
     default (a note says the preset holds paths of this computer - of HOST, the host the board starts on, when that is
     another); without, the workspaces are left out (a preset for any project) and the folders asked for anew. ValueError if it holds what looks like a secret or options a preset
-    may not carry."""
+    may not carry. WORKSPACES (default: KEEP): False leaves the workspaces out although the other folders are kept
+    (a preset made from a session without its workspaces)."""
     agent, _, agent_args = B.values(board)
-    options = [*B.document_argv(board), *B.to_argv(sai, board, workspaces=keep)]
+    workspaces = keep if workspaces is None else workspaces
+    options = [*B.document_argv(board), *B.to_argv(sai, board, workspaces=workspaces)]
     options, folders = folder_placeholders(options, keep)
     # The project's own servers are kept with their definitions; --mcp names them in the options.
     servers = {n.props["name"]: n.props["definition"] for n in board.included() if n.kind == "mcp"

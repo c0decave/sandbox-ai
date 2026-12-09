@@ -128,3 +128,36 @@ def test_a_host_too_old_is_refused_with_the_update_before_anything_is_chosen(boa
     assert "too old" in questions(CREATE)[0] and "Update the host" in questions(CREATE)[0]
     assert seen == [] and board.remote_project is None
     assert "No new project on lab" in board.notice.text()
+
+
+def test_new_project_asks_with_one_dropdown_not_one_button_per_host(board, lab, monkeypatch):
+    """User 2026-12-09: "wenn man mehrere Systeme hat, sollte man ein Dropdown haben und nicht einfach immer einen
+    neuen Button": the window offers this computer and every host in one list and has one button to go on."""
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", None)  # the real window
+    seen = []
+
+    def look(dialog):
+        combo = dialog.findChildren(QtWidgets.QComboBox)
+        seen.append(dialog)
+        assert len(combo) == 1
+        seen.append([combo[0].itemData(i) for i in range(combo[0].count())])
+        seen.append([combo[0].itemText(i) for i in range(combo[0].count())])
+        buttons = [b.text() for b in dialog.findChildren(QtWidgets.QPushButton)]
+        seen.append(buttons)
+        combo[0].setCurrentIndex(combo[0].findData("local"))
+        return QtWidgets.QDialog.DialogCode.Accepted
+    monkeypatch.setattr(widgets, "exec_dropped", look)
+    opened = []
+    monkeypatch.setattr(board, "open_wizard", lambda ask=True: opened.append((ask, board.host())) or "wizard")
+    assert board.new_project() == "wizard"
+    _dialog, keys, texts, buttons = seen
+    assert keys == ["local", "lab"] and texts[0] == "This machine" and texts[1] == "lab"
+    assert len(buttons) == 2 and "New project" in buttons[0], "one button to go on and Cancel: " + repr(buttons)
+    assert opened == [(True, "local")]
+
+
+def test_the_dropdown_cancelled_makes_nothing(board, lab, monkeypatch):
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", None)
+    monkeypatch.setattr(widgets, "exec_dropped", lambda dialog: QtWidgets.QDialog.DialogCode.Rejected)
+    monkeypatch.setattr(board, "open_wizard", lambda ask=True: pytest.fail("cancelled"))
+    assert board.new_project() is None

@@ -459,3 +459,22 @@ def test_create_is_only_for_a_folder_below_sandbox_ais_folder_in_your_home():
                  {"label": "d", "kind": "text", "default": "~/sandbox-ai/x", "create": True},
                  {"label": "d", "kind": "folder", "default": "~/sandbox-ai/x/data", "create": "yes"}):
         assert found(spec), spec
+
+
+# --- an MCP server's read-only folder (--mcp-mount NAME:TARGET=HOST:ro) that is not there --------------------------
+
+def test_an_mcp_servers_read_only_folder_that_is_not_there_is_a_fix_of_the_plan(host, tmp_path):
+    """User 2026-12-09 (android-debugging): `MCP server jadx: --mount /work=/home/USER/apks:ro: the folder
+    ... is not there; a read-only folder must be there` stopped the start, while the same folder as the sandbox's
+    --mount is a fix the start offers (made, empty). A preset must start out of the box: the server's read-only folder
+    is offered and made the same way."""
+    host.add_image(CLAUDE)
+    add(host, tmp_path, CFR)
+    missing = host.directory / "apk-analysis"
+    plan = plan_of(host, "claude", "--mcp", "cfr", "--mcp-mount", f"cfr:/work={missing}:ro")
+    item = plan[f"folder:{missing}"]
+    assert item["verdict"] == "offered" and item["commands"] == [["sandbox-ai", "folder", "create", "--", str(missing)]]
+    assert item["missing"] == f"the folder {missing} of --mcp-mount cfr:/work={missing}:ro is not there"
+    assert not missing.exists(), "a plan makes nothing"
+    done = host.run("claude", "--mcp", "cfr", "--mcp-mount", f"cfr:/work={missing}:ro", "--fix")
+    assert missing.is_dir() and list(missing.iterdir()) == [], done.stderr[-1500:]

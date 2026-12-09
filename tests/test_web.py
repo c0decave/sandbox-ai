@@ -3037,6 +3037,22 @@ def test_gc_removes_only_what_its_preview_showed(logged_in):
     assert status == 400 and "whole number of days" in out["error"]
 
 
+def test_gc_does_not_end_an_mcp_server_its_preview_did_not_show(logged_in):
+    """The MCP servers no start uses any more are in the preview (and in what the page sends back): one that is not
+    there when the clean-up is confirmed stops it (409), nothing is ended."""
+    leftover = {"instance": "fetch", "why": "the run claude-1 it was started for has ended and no start uses it",
+                "stopped": False}
+    dry = {"removed": [], "leftovers": [], "histories": [], "servers": [leftover]}
+    logged_in.runner.answers[("gc", "--dry-run")] = (0, json.dumps(dry), "")
+    status, out = logged_in("POST", "/api/hosts/ct1/gc", {"older_than": None, "confirm": True,
+                                                          "expected": {"servers": ["fetch"]}})
+    assert status == 200, out
+    logged_in.runner.calls.clear()
+    status, out = logged_in("POST", "/api/hosts/ct1/gc", {"older_than": None, "confirm": True, "expected": {}})
+    assert status == 409 and "servers fetch" in out["error"], out
+    assert [args for _, args in logged_in.runner.calls] == [["gc", "--dry-run", "--json"]]
+
+
 def test_typing_in_a_terminal_is_use_of_the_session_its_output_is_not():
     """bridge() calls USED when the browser sends input (at most once a second), never for a resize or the output;
     the service hands it the session's touch."""
@@ -5242,7 +5258,7 @@ def test_confirmations_are_bound_to_what_was_asked_and_the_page_reads_well(tmp_p
                                      ["POST", "/api/hosts/ct1/secrets/NEW_ONE", {"secret": "v2", "confirm": True}]]
     assert result["gcChanged"] == [0, True]
     assert result["gcPost"] == [["POST", "/api/hosts/ct1/gc", {"older_than": 7, "confirm": True, "expected": {
-        "removed": ["old-1"], "leftovers": ["gone"], "histories": []}}]]
+        "removed": ["old-1"], "leftovers": ["gone"], "histories": [], "servers": []}}]]
     assert result["gc409"]
     assert result["labels"][:4] == ["Attach web on ct1", "Shell web on ct1", "Pause web on ct1", "Stop web on ct1"]
     assert "History web on ct1" in result["labels"] and result["state"] == "running"

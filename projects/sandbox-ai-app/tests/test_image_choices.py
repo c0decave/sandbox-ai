@@ -337,7 +337,11 @@ def test_a_presets_image_values_are_offered_from_your_images(home, wait):
     assert form.values()[images[0].marker] == "pg17"
     form.deleteLater()
     # the Board's fill-in: the placeholders that stand as a service's image are known there too
-    board_ = PR.build(sai, preset, None, agent="claude")
+    # (0.2.73: out of the box a default is filled in: the board that still holds the markers is the one without defaults)
+    import dataclasses
+    bare = dataclasses.replace(preset, placeholders=tuple(dataclasses.replace(p, default="", optional=False)
+                                                          for p in preset.placeholders))
+    board_ = PR.build(sai, bare, None, agent="claude")
     assert B.board_image_markers(board_) == {p.marker for p in images}
 
 
