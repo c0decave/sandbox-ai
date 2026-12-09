@@ -174,7 +174,8 @@ def test_a_marker_from_another_pid_namespace_is_not_judged_by_its_pid_until_it_i
     folder.mkdir()
     g.claim(folder)
     marker = json.loads((folder / g.OWNER).read_text())
-    marker["ns"] = "pid:[4026531836]"
+    own = os.readlink("/proc/self/ns/pid")  # (another namespace than this one: on a CI runner 4026531836 is the host's own)
+    marker["ns"] = "pid:[4026531836]" if own != "pid:[4026531836]" else "pid:[4026531999]"
     marker["pid"] = dead_pid()  # (a pid of another namespace says nothing: the process may well run there)
     (folder / g.OWNER).write_text(json.dumps(marker))
     assert g.reap(tmp_path) == [] and folder.is_dir()

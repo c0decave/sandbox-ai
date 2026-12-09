@@ -127,7 +127,9 @@ def test_breakdown_adds_up_and_puts_every_byte_in_one_class(tmp_path):
     classes = found["classes"]
     assert classes["caches"] >= 740_000 and classes["models"] >= 150_000 and classes["toolchains"] >= 120_000
     assert classes["build"] >= 70_000 and classes["precious"] >= 50_000
-    assert 0 < classes["work"] < 30_000  # the tool in .cargo/bin, the sources and notes (and the folders' blocks)
+    # the tool in .cargo/bin, the sources and notes - and the folders' own blocks, which differ by file system (4 KiB
+    # each on ext4: 77824 on GitHub's runners)
+    assert 0 < classes["work"] < 200_000
     paths = {item["path"]: item for item in found["items"]}
     assert paths[".cache/pre-commit"]["class"] == "caches" and paths[".claude"]["class"] == "precious"
     assert paths["work/app/node_modules"]["class"] == "build" and paths["work"]["class"] == "work"
