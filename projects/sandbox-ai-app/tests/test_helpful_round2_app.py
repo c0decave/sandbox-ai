@@ -2,6 +2,7 @@
 agent's own image of a plain start (looked at without a launcher run) and a Tor profile for a VPN profile that is not
 there; what is chosen is made, and the start goes on. The Board on this machine, its host's sandbox-ai answered by a
 stand-in (sai.host_run); the question answered by widgets' test hooks."""
+import types
 import json
 import os
 
@@ -249,3 +250,26 @@ def test_the_expert_view_looks_at_its_agents_image_when_the_agent_changes(qapp, 
     assert page.agent_image_need(prerequisites.LOCAL) == ["codex"]
     page.close()
     page.deleteLater()
+
+
+def test_an_image_built_on_another_host_is_seen_after_its_build(view, monkeypatch):
+    """User 2026-12-10: the tab Preparing the start built claude's image on a host ("Successfully tagged
+    localhost/claude-sandbox:latest"), and the Board said "the image of claude is still not built after its build ran":
+    another host's images were taken from the Images page's list, read before the build. They are asked of the host
+    itself now; only when it cannot be asked does that list say it."""
+    class Page:
+        rows = [("claude", False)]
+
+        @staticmethod
+        def host():
+            return "dev-102"
+    monkeypatch.setattr(view, "window", lambda: types.SimpleNamespace(images=Page()), raising=False)
+    rows = [{"agent": "claude", "image": "localhost/claude-sandbox:latest", "present": True},
+            {"agent": "codex", "image": "localhost/codex-sandbox:latest", "present": False}]  # (images --json: every row)
+    monkeypatch.setattr(view.sai, "host_json", lambda host, *args, **kw: rows, raising=False)
+    assert view.agent_images_built("dev-102", ["claude", "codex"]) == {"claude": True, "codex": False}
+
+    def unreachable(host, *args, **kw):
+        raise ValueError("ssh: no answer")
+    monkeypatch.setattr(view.sai, "host_json", unreachable, raising=False)
+    assert view.agent_images_built("dev-102", ["claude"]) == {"claude": False}, "the Images page's list then"

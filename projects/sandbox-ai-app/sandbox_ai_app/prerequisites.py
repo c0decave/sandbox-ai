@@ -732,14 +732,27 @@ class Prerequisites:
     def agent_images_built(self, host, agents):
         """{agent: whether its own image is built on HOST} (IMAGE), in the background only (look_at_agent_image, the
         start's read of its needs): this machine asks its Podman (`podman image exists`, no launcher run, bounded by
-        5 s); another host's from the list the Images page read; an agent not known: True (the start asks itself, in
-        its terminal)."""
+        5 s); another host's by asking it (`sandbox-ai images --json` there), else from the list the Images page read;
+        an agent not known: True (the start asks itself, in its terminal)."""
         import subprocess
-        kept = None if host == LOCAL else self.kept_image_list(host)
+        kept, there = None, None
+        if host != LOCAL:
+            # Asked of the host itself (this runs in the background): the Images page's list was read before a build
+            # of this very preparation, and said "still not built after its build ran" of an image just tagged there
+            # (user 2026-12-10). That list only where the host cannot be asked.
+            try:
+                rows = self.sai.host_json(host, "images", "--json", timeout=90)  # (every agent's row: present or not)
+                if not isinstance(rows, list):
+                    raise ValueError("sandbox-ai images --json: not a list of images")
+                there = {str(row.get("image")) for row in rows if isinstance(row, dict) and row.get("present") is True}
+            except Exception as _exc:  # noqa: BLE001 - not answered: the Images page's list, else the start asks
+                applog.swallowed("prerequisites", "agent_images_built: the host's images not read", _exc)
+                kept = self.kept_image_list(host)
         found = {}
         for agent in agents:
             if host != LOCAL:
-                found[agent] = (kept or {}).get(agent, True)
+                found[agent] = f"localhost/{agent}-sandbox:latest" in there if there is not None else \
+                    (kept or {}).get(agent, True)
                 continue
             try:
                 done = subprocess.run(
