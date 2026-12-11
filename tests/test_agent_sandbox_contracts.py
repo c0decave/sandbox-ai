@@ -26753,8 +26753,41 @@ def test_attack_unblock(scenario):
     elif scenario == "sad":  # the policy forbids it: only the administrator can
         text = rt.attack_unblock([item], "app.example.org", forbid=["sqli"])
         assert "forbids loosening sqli" in text and "--decide" not in text
-    else:  # test-actions forbidden holds back every category
-        assert "forbids loosening" in rt.attack_unblock([item], "app.example.org", forbid=["test-actions"])
+    else:  # a forbidden test-actions set holds back the set, never the kind's own lift (review 3: never a dead end)
+        text = rt.attack_unblock([item], "app.example.org", forbid=["test-actions"])
+        assert "--decide sqli@app.example.org=allow" in text and "forbids loosening" not in text
+
+
+def test_secret_forms(scenario):
+    if scenario == "happy":  # itself, URL-encoded, hex and base64
+        forms = rt.secret_forms("s3cr3t/value")
+        assert forms["s3cr3t/value"] == "plain" and forms["s3cr3t%2Fvalue"] == "url"
+        assert any(encoding == "hex" for encoding in forms.values()) and "czNjcjN0L3ZhbHVl" in forms
+    elif scenario == "sad":  # a short value: only itself (no form under 8 characters)
+        assert rt.secret_forms("abc") == {"abc": "plain"}
+    else:  # the lower-case URL form is kept too
+        assert "s3cr3t%2fvalue" in rt.secret_forms("s3cr3t/value")
+
+
+def test_redaction_values(scenario):
+    if scenario == "happy":  # every form, longest first
+        found = rt.redaction_values(["s3cr3tvalue1"])
+        assert "s3cr3tvalue1" in found and [len(text) for text in found] == sorted(map(len, found), reverse=True)
+    elif scenario == "sad":  # shorter than 6 characters or no text: nothing
+        assert rt.redaction_values(["abc12", None, 123]) == []
+    else:  # one value given twice is listed once
+        assert rt.redaction_values(["s3cr3tvalue1", "s3cr3tvalue1"]) == rt.redaction_values(["s3cr3tvalue1"])
+
+
+def test_masked_values(scenario):
+    cfg = {"secret_names": ["TOKEN", "MISSING"], "masked_values": ["canary-tok-123"]}
+    if scenario == "happy":  # the named secrets' values and the canaries, in every form
+        found = rt.masked_values(cfg, {"TOKEN": "s3cr3tvalue1", "OTHER": "plainvalue99"})
+        assert {"s3cr3tvalue1", "canary-tok-123"} <= set(found) and "plainvalue99" not in found
+    elif scenario == "sad":  # nothing named, no canary: nothing masked
+        assert rt.masked_values({}, {"TOKEN": "s3cr3tvalue1"}) == []
+    else:  # a named variable the agent does not get is skipped; the canaries stay
+        assert set(rt.masked_values(cfg, {})) >= {"canary-tok-123"} and "s3cr3tvalue1" not in rt.masked_values(cfg, {})
 
 
 def test_attack_why(scenario):

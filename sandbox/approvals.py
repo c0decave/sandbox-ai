@@ -380,7 +380,7 @@ def question_host(question):
     host of the write or of the repository, where it is a name the runtime takes."""
     loaded = runtime()
     try:
-        return loaded.decide_host(loaded.question_host(question))
+        return loaded.decide_split(f"{DECIDE_SCOPED}@{loaded.question_host(question)}")[1]
     except ValueError:
         return None
 

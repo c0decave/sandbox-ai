@@ -3,6 +3,7 @@ loosening and never tightening; a policy that cannot be read fails closed for lo
 the human's), and what the app is told to grey out is exactly what the command refuses."""
 import json
 import os
+import stat
 
 import pytest
 
@@ -18,6 +19,21 @@ def policy(tmp_path, monkeypatch):
     path.parent.mkdir()
     path.parent.chmod(0o755)
     monkeypatch.setattr(ap, "POLICY_FILE", str(path))
+    # (the launcher trusts a policy root owns only: the file and its folder report root as their owner, whoever runs
+    # the tests - CI runs them as a normal user; the modes stay the real ones)
+    real_lstat, real_stat = os.lstat, os.stat
+
+    def as_root(function):
+        def call(target, *args, **kwargs):
+            info = function(target, *args, **kwargs)
+            if isinstance(target, (str, os.PathLike)) and os.fspath(target) in (str(path), str(path.parent)):
+                values = list(info)
+                values[stat.ST_UID] = 0
+                return os.stat_result(values)
+            return info
+        return call
+    monkeypatch.setattr(os, "lstat", as_root(real_lstat))
+    monkeypatch.setattr(os, "stat", as_root(real_stat))
 
     def write(**keys):
         path.write_text(json.dumps({"version": 1, **keys}))

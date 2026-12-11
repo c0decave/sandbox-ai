@@ -13879,7 +13879,12 @@ def decide_split(key):
         return category, None
     if category not in DECIDE_HOSTED:
         raise ValueError(f"{category} takes no host: only {', '.join(f'{kind}@HOST' for kind in DECIDE_HOSTED)} do")
-    return category, decide_host(host)
+    found = decide_host(host)
+    if category == "pushes" and ("_" in found or ":" in found):
+        # (a push goes to a Git server by its DNS name or IPv4 address: an underscore or an IPv6 address is no host
+        # there - lab targets with one are for the URL guard's and the test actions' kinds)
+        raise ValueError(f"pushes@HOST: a Git server's DNS name or IPv4 address, not {printable_text(found, 80)}")
+    return category, found
 
 
 def decide_known(key):
