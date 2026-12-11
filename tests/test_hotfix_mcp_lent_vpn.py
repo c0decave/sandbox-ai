@@ -664,6 +664,45 @@ def test_mcp_start_for_a_running_start_borrows_its_tunnel_and_for_a_stopped_one_
     assert started == [] and any("comes up with work's next start" in line for line in said)
 
 
+def test_a_run_that_did_not_record_its_servers_is_taken_to_run_with_those_its_options_name(home, monkeypatch):
+    """Regression (cfb940d66, 2026-11-07): `mcp attach NAME START` of a running start of an older sandbox-ai (its entry
+    has no "mcp_running" at all) took it for one that runs with no server and started the server, or asked for a
+    restart, for one its options name already. A recorded empty list still means that none runs."""
+    monkeypatch.setattr(m, "definitions", lambda project=None: {"fetch": FETCH})
+
+    class Starts:
+        def __init__(self, entry):
+            self.entry, self.added = entry, []
+
+        def find(self, start):
+            return {"name": "work", "kind": "agent", "state": "running", "directory": "/x", "id": "work-1",
+                    "run": "codex-77", **self.entry}
+
+        def module(self, name):
+            return argparse.Namespace(load=lambda key: {"options": ["--mcp", "fetch"]},
+                                      add_mcp=lambda key, names: self.added.append(names))
+
+        def mcp_names(self, options):
+            return ["fetch"]
+
+    def arguments(data, extra, run=None):
+        a = m.launcher().parse_args(["codex", *extra])
+        a.project_document = None
+        return a
+    monkeypatch.setattr(m, "start_arguments", arguments)
+    monkeypatch.setattr(m, "ensure_running", lambda *a, **k: pytest.fail("a server started that the run has"))
+    said = []
+    monkeypatch.setattr(m, "starts_module", lambda: Starts({}))  # no "mcp_running": an older run
+    result = m.attach("fetch", "work", start_server=True, out=said.append)
+    assert result["attached"] == "already" and "uses the MCP server fetch already" in result["message"]
+    monkeypatch.setattr(m, "starts_module", lambda: Starts({"mcp_running": ["fetch"]}))
+    assert m.attach("fetch", "work", out=said.append)["attached"] == "already"
+    none_runs = Starts({"mcp_running": []})  # recorded: none runs - the server is not in the run
+    monkeypatch.setattr(m, "starts_module", lambda: none_runs)
+    result = m.attach("fetch", "work", out=said.append)
+    assert result["attached"] != "already", result
+
+
 def test_on_macos_and_with_a_remote_engine_the_lent_tunnel_lies_in_a_podman_volume(home, monkeypatch):
     """macOS: the start's and its servers' VPN containers all run in podman machine's VM, where a socket of the Mac's
     folders cannot be reached - the lent tunnel's socket lies in a Podman volume there (so with --podman-url: on

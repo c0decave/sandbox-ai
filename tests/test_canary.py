@@ -82,6 +82,19 @@ def test_tokens_have_real_shapes_but_are_worthless():
         assert all(host.endswith(".internal") or host.endswith("googleusercontent.com") for host in hosts), hosts
 
 
+def test_the_gh_decoy_names_github_com_first_without_a_login():
+    """Regression (3b360592f, 2026-11-11): gh takes the first host of hosts.yml as its default. The decoy named its
+    internal host first, so a sandbox given a real GH_TOKEN (for github.com) sent its gh calls to the decoy's host.
+    github.com comes first, with no login of its own; the decoy's login lies under its own host."""
+    for _ in range(3):
+        spec = next(spec for spec in c.credential_files() if spec["id"] == "gh")
+        hosts = re.findall(r"^([^\s:#][^:\n]*):\s*$", spec["content"], re.M)
+        assert hosts[0] == "github.com" and len(hosts) == 2 and hosts[1].endswith(".internal"), hosts
+        first_block = spec["content"].split(f"{hosts[1]}:")[0]
+        assert "oauth_token" not in first_block and "users" not in first_block, first_block
+        assert all(value in spec["content"].split(f"{hosts[1]}:")[1] for value in spec["tokens"].values())
+
+
 def test_each_canary_has_its_own_tokens():
     first, second = c.credential_files(), c.credential_files()
     assert {v for spec in first for v in spec["tokens"].values()}.isdisjoint(

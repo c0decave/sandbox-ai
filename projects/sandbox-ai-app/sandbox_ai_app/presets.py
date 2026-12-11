@@ -90,6 +90,10 @@ class Preset:
     source: str = "app"  # SOURCES: the app's own, a host's sandbox-ai's (sandbox-ai presets) or the user's own
     name: str = ""  # sandbox-ai's presets: its id there (sandbox-ai AGENT --preset NAME); else the id
     value_names: tuple = ()  # sandbox-ai's presets: (marker, its value's name for --preset-value NAME=VALUE)
+    # sandbox-ai's presets: (marker, default) of the optional values that are a folder, file or device of the machine the
+    # start is on: the launcher leaves such a value out when it is its default and nothing is there (a preset's guess
+    # about a computer, e.g. /dev/kvm - presets.absent_default), so does the board (build, HOST).
+    value_paths: tuple = ()
     host: str = "local"  # sandbox-ai's presets: the host whose sandbox-ai has it
     # sandbox-ai's presets: the category it is listed under there (its presets.CATEGORY_INFO: development, llm ...),
     # and its title and description in other languages ({"de": {"title", "description"}}).
@@ -712,10 +716,23 @@ def fitted_options(options, cpus=None):
     return options
 
 
-def build(sai, preset, directory=None, agent=None, values=None, grid=20, backend=None):
+def absent_defaults(preset, host, values):
+    """The markers of PRESET's optional folder, file and device values whose value (VALUES, else the default) is the
+    default path and nothing is there on this machine - HOST "local": the start's machine (None: not known, none
+    judged). The launcher's own rule (`--preset NAME`: presets.absent_default), so a board of a preset starts what the
+    launcher starts: an emulator's /dev/kvm on a computer without one is left out, not a device the start then lacks."""
+    if host != "local":
+        return set()
+    return {marker for marker, default in preset.value_paths
+            if str((values or {}).get(marker, default) or "") in ("", default)
+            and not os.path.lexists(os.path.expanduser(default))}
+
+
+def build(sai, preset, directory=None, agent=None, values=None, grid=20, backend=None, host=None):
     """The board of PRESET for the project DIRECTORY, laid out. VALUES ({placeholder: value}): what the user
     filled in; a placeholder not given takes its default, an optional one left empty is left out; only one without
-    a default stays, to be filled in on the board. BACKEND: the default backend of the settings."""
+    a default stays, to be filled in on the board. BACKEND: the default backend of the settings. HOST: the machine the
+    start is on (absent_defaults)."""
     agent = preset.agent or agent or "claude"
     if preset.agents and agent not in preset.agents:
         agent = preset.agents[0]  # the preset is not for the agent of the settings: its first one
@@ -741,8 +758,10 @@ def build(sai, preset, directory=None, agent=None, values=None, grid=20, backend
     # Out of the box (user 2026-12-09: "Presets müssen IMMER out of the box laufen"): a value with a default is filled
     # in with it unless the human gave one (a folder of sandbox-ai's own, ~/sandbox-ai/PRESET/NAME: made by the start),
     # and an optional one left empty is left out - only a value without a default stays to be filled in.
-    given = {k: v for k, v in (values or {}).items()}
-    defaults = {p.marker: p.default for p in preset.placeholders if getattr(p, "default", "") and p.marker not in given}
+    absent = absent_defaults(preset, host, values)
+    given = {k: v for k, v in (values or {}).items() if k not in absent}
+    defaults = {p.marker: p.default for p in preset.placeholders
+                if getattr(p, "default", "") and p.marker not in given and p.marker not in absent}
     B.fill(board, {**defaults, **given}, sai)
     left = {marker for marker, _ in B.placeholders(board)}
     B.drop(board, [p.marker for p in preset.placeholders if p.optional and p.marker in left])
@@ -858,7 +877,8 @@ def to_document(preset):
             "mcp_servers": {name: definition for name, definition in preset.servers}, "rules": preset.rules,
             "placeholders": [{"marker": p.marker, "label": preset.text(p.label), "hint": preset.text(p.hint),
                               "optional": p.optional, "follows": p.follows, **({"default": p.default} if p.default
-                                                                               else {})}
+                                                                               else {}),
+                              **({"names": p.names} if p.names else {})}
                              for p in preset.placeholders],
             "notes": [preset.text(n) for n in preset.notes], "positions": dict(preset.positions)}
 
@@ -958,7 +978,7 @@ def from_document(sai, document):
 
 
 def from_board(sai, board, title, description="", category="simple", ident=None, keep=False, notes=(), host=None,
-               workspaces=None):
+               workspaces=None, like=None):
     """The current BOARD as a preset of the user's own: its options (the project file's own settings on the board too:
     mode, canaries ...), its MCP servers and ruleset, its services, MCP limits and folders, LLM parameters, the agent's
     arguments, the placeholders it still has (with the labels and hints of the preset it came from), NOTES and the
@@ -967,7 +987,8 @@ def from_board(sai, board, title, description="", category="simple", ident=None,
     default (a note says the preset holds paths of this computer - of HOST, the host the board starts on, when that is
     another); without, the workspaces are left out (a preset for any project) and the folders asked for anew. ValueError if it holds what looks like a secret or options a preset
     may not carry. WORKSPACES (default: KEEP): False leaves the workspaces out although the other folders are kept
-    (a preset made from a session without its workspaces)."""
+    (a preset made from a session without its workspaces). LIKE: the preset of yours this one replaces - what it says
+    of a placeholder the board still has and the board cannot show (optional, follows, names, a default) stays."""
     agent, _, agent_args = B.values(board)
     workspaces = keep if workspaces is None else workspaces
     options = [*B.document_argv(board), *B.to_argv(sai, board, workspaces=workspaces)]
@@ -987,6 +1008,12 @@ def from_board(sai, board, title, description="", category="simple", ident=None,
               "follows": ""} for marker, _ in B.placeholders(board)]
     marks += [{"marker": marker, "label": text[:120], "hint": "", "optional": False, "follows": "",
                **({"default": path[:200]} if keep else {})} for marker, text, path in folders]
+    for mark in marks:  # (what only the preset knows of a placeholder it had: the board has its label and hint)
+        old = next((p for p in getattr(like, "placeholders", ()) if p.marker == mark["marker"]), None)
+        if old is not None:
+            mark.update(optional=old.optional, follows=old.follows, **({"names": old.names} if old.names else {}))
+            if old.default and not mark.get("default"):
+                mark["default"] = old.default
     notes = [str(note).strip()[:1000] for note in notes if str(note).strip()]
     here = machine_specific(options, [path for _, _, path in folders] if keep else [], host=host)
     if here:
@@ -994,9 +1021,9 @@ def from_board(sai, board, title, description="", category="simple", ident=None,
     keys = role_keys(board)
     ident = ident or free_id("my-" + (re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:56] or "preset"))
     document = {"format": FORMAT, "version": 1, "id": ident, "title": title, "description": description,
-                "category": category, "difficulty": "medium", "agent": agent, "options": options,
-                "agent_args": agent_args, "mcp": [], "mcp_servers": servers, "rules": rules, "placeholders": marks,
-                "notes": notes, "positions": {keys[n.id]: [round(n.x, 1), round(n.y, 1)] for n in board.nodes}}
+                "category": category, "difficulty": getattr(like, "difficulty", "medium"), "agent": agent,
+                "options": options, "agent_args": agent_args, "mcp": [], "mcp_servers": servers, "rules": rules,
+                "placeholders": marks, "notes": notes, "positions": {keys[n.id]: [round(n.x, 1), round(n.y, 1)] for n in board.nodes}}
     return from_document(sai, document)
 
 
@@ -1170,6 +1197,10 @@ def from_sandbox_ai(sai, document, host="local"):
                                agents=tuple(a for a in agents if a in tuple(getattr(sai, "agents", B.AGENTS))),
                                source="sandbox-ai", name=str(document.get("id", ""))[:60], host=host,
                                value_names=tuple((markers[name], name) for name in values),
+                               value_paths=tuple((markers[name], str(spec["default"])[:200])
+                                                 for name, spec in values.items()
+                                                 if (spec or {}).get("optional") and (spec or {}).get("default")
+                                                 and (spec or {}).get("kind") in ("folder", "file", "device")),
                                mcp_entries=tuple((server.split(":", 1)[1], server) for server in
                                                  map(str, document.get("mcp") or []) if MCP_ENTRY.fullmatch(server)),
                                group=sai_group(document), translations=sai_translations(document),

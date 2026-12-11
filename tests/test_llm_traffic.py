@@ -31,6 +31,15 @@ def load(name, path):
 
 
 rt = load("sandbox_runtime_traffic", "sandbox/runtime.py")
+
+
+@pytest.fixture(autouse=True)
+def _records_redacted():
+    """These tests are of the records as redacted: the setting redact_activity on (it is off by default; the tests of
+    the default are in test_redact_activity.py)."""
+    rt.set_activity_redaction(True)
+    yield
+    rt.set_activity_redaction(False)
 llm = load("sandbox_llm_traffic_llm", "sandbox/llm.py")
 traffic = load("sandbox_llm_traffic", "sandbox/llm_traffic.py")
 sys.path.insert(0, str(ROOT / "tests/devtools"))

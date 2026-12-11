@@ -62,7 +62,7 @@ package-dir = { "sandbox_ai" = "sandbox", "sandbox_ai_app" = "projects/sandbox-a
 packages = ["sandbox_ai", "sandbox_ai_app", "sandbox_ai_app.lang"]
 
 [tool.setuptools.package-data]
-sandbox_ai = ["Containerfile.*", "build_image.sh", "release-signers", "mcp-signers", "torbrowser-signing-key.asc", "public_suffix_list.dat", "model_profiles.json", "model_usecases.json", "model_evidence.json", "live_evidence.json", "cairn_workers.json", "mcp_catalog_tools.json", "prices.json", "cloud_models.json", "dns_lists.json", "web/*", "web/fonts/*", "web/lang/*",
+sandbox_ai = ["Containerfile.*", "build_image.sh", "release-signers", "mcp-signers", "torbrowser-signing-key.asc", "public_suffix_list.dat", "model_profiles.json", "model_usecases.json", "model_evidence.json", "live_evidence.json", "cairn_workers.json", "mcp_catalog_tools.json", "prices.json", "cloud_models.json", "dns_lists.json", "relay_hosts.json", "exfil_hosts.json", "web/*", "web/fonts/*", "web/lang/*",
               "launcher/*.py",
               "presets/*.json", "rulesets/*.json",
               "templates/*/*.md", "templates/*/*.json",

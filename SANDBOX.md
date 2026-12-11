@@ -1,7 +1,7 @@
 # sandbox-ai documentation
 
-- [English README](README.md) and [quickstart tutorial](QUICKSTART.md)
-- [Deutsche Anleitung](README_DE.md) und [Schnellstart-Tutorial](QUICKSTART_DE.md)
+- [English README](README.md), [guide](docs/guide/README.md) and [quickstart tutorial](QUICKSTART.md)
+- [Deutsche README](README_DE.md), [Anleitung](docs/guide/de/README.md) und [Schnellstart-Tutorial](QUICKSTART_DE.md)
 - [Integrations](INTEGRATIONS.md), [Proxmox and LXC](PROXMOX_LXC.md)
 - [Releasing](RELEASING.md); validation reports: run the live tests, they write `evidence/` (not versioned)
 

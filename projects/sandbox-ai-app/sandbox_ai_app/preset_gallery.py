@@ -563,7 +563,7 @@ class PresetGallery(QDialog):
 
     def build(self, preset, values=None):
         return PR.build(self.sai, preset, self.directory, agent=self.agent, values=values,
-                        backend=self.backend_name)
+                        backend=self.backend_name, host=self.host)
 
     def visible_cards(self):
         return [c for c in self.cards if not c.isHidden()]
@@ -1197,7 +1197,8 @@ def save_board_preset(parent, sai, board, choices, replacing=None, host=None):
     try:
         preset = PR.from_board(sai, board, choices["title"], choices.get("description", ""),
                                choices.get("category") or "simple", ident=ident, keep=choices.get("keep", True),
-                               notes=choices.get("notes", ()), host=host, workspaces=choices.get("workspaces"))
+                               notes=choices.get("notes", ()), host=host, workspaces=choices.get("workspaces"),
+                               like=replacing if ident else None)
         PR.add_mine(sai, preset)
     except (OSError, ValueError) as exc:
         warn(parent, tr("Not saved"), printable_text(exc))

@@ -363,7 +363,7 @@ def test_vpn_key_is_kept_after_the_profile_on_the_host_and_socks_names_it(qapp, 
         def deleteLater(self): pass
         def request(self): return "ts", "tailscale", "tskey-x", {"secret": "TS", "socks": True}
     monkeypatch.setattr(vpn_page, "VpnDialog", Dialog)
-    monkeypatch.setattr(vpn_page, "add_args", lambda name, kind, fields: ["vpn", "add", name])
+    monkeypatch.setattr(vpn_page, "add_args", lambda name, kind, fields, host=None: ["vpn", "add", name])
     monkeypatch.setattr(vpn_page, "background", lambda function, *a, done, **k: done(function(), None))
     names = []
     vpn_page.add_profile(None, Sai(), names.append, host="ct1")

@@ -104,7 +104,7 @@ def test_the_tab_menu_offers_the_sessions_actions_with_their_reasons(page, sai):
                                 ("New from this sandbox", False),  # (no window whose Sessions page builds it, here alone)
                                 ("Notes…", False),  # (no window to open the notes from, in this page alone)
                                 ("Open shell", False),  # (no window to open a shell tab from, in this page alone)
-                                ("Shell on the host here", True),  # (the page's own: it needs no window, the session runs)
+                                ("Session HOST Shell", True),  # (the page's own: it needs no window, the session runs)
                                 ("Add folder…", False),  # (no window to add a folder from, in this page alone)
                                 ("Close tab", True),
                                 ("Stop session and close tab", True), ("Close other tabs", False)]

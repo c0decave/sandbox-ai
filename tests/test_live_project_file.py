@@ -455,6 +455,25 @@ def test_a_bridge_half_where_the_kept_start_is_not_reads_what_its_run_started_wi
         bridge.relay_config(side, "a", [], {**older, "directory": str(run)})
 
 
+def test_a_bridge_half_without_its_run_directory_finds_the_running_run_of_its_start(running, isolated):
+    """Regression (e07cf4e0e, finding 9): relay_config looked for the run only through the side's "directory"; without
+    it the start's arguments were read as a new start's (the file as it is now) and the side was refused for an agent's
+    file. The run of that start that runs now is taken, and its rules for tainted runs come from what it started
+    with; with no run running, the side is refused, never taken without the rules."""
+    rules = isolated / "taint.json"
+    rules.write_text(json.dumps(TAINT_RULES))
+    run = running.make(["--backend", "podman", "--rules", str(rules)])
+    (running.sessions.session_dir("web") / "session.json").unlink()
+    (running.folder / ".sandbox-ai.json").write_text(json.dumps(AGENTS_FILE))
+    bridge = load("bridge_lpf_nodir", "bridge.py")
+    side = {"id": "b1", "a": {"server": "bridge-peer", "start": "web", "name": "web"}}
+    names = [rule["name"] for rule in bridge.relay_config(side, "a", [])["rules"]]
+    assert any("taint" in name for name in names[:-1]), names
+    (run / "run.json").unlink()
+    with pytest.raises(ValueError):
+        bridge.relay_config(side, "a", [])
+
+
 # --- the record itself, and a new start of a kept start (resume, a restart) ------------------------------------------
 
 def test_a_start_keeps_the_project_file_it_read(running, isolated):

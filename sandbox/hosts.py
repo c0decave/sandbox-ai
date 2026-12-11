@@ -24,7 +24,9 @@
                                                        remove sandbox-ai there (its own sandbox-ai uninstall, after
                                                        its table of what goes and a question); the host stays in
                                                        the list unless --remove-from-list
-  sandbox-ai hosts run NAME -- ARGS...                 `sandbox-ai ARGS` on that host (e.g. -- list --json)
+  sandbox-ai hosts run NAME [--llm-tunnel yes|no|ask] -- ARGS...  `sandbox-ai ARGS` on that host (e.g. -- list --json);
+                                                       a start whose --llm server NAME cannot reach: asked about a
+                                                       tunnel from here (llm tunnel), closed with the start
 
 The desktop app and the web interface (sandbox-ai web) use the same list (~/.config/sandbox-ai/hosts.json) and
 reach each host the same way: SSH with your keys, never a password prompt (BatchMode), the host key learnt at the
@@ -2400,9 +2402,14 @@ def cli(argv_, out=print):
                             help="only say what would be done (user or system, as root or with sudo)")
     installing.add_argument("--json", action="store_true", help="print the result as JSON (for programs)")
     running = commands.add_parser("run", help="run sandbox-ai ARGS on a host")
+    running.add_argument("--llm-tunnel", choices=("yes", "no", "ask"), default=None,
+                         help="a start whose --llm server the host cannot reach but this machine can: a tunnel from "
+                              "here (yes), none (no), or asked on the terminal (ask, the default); also after NAME")
     running.add_argument("name")
     running.add_argument("args", nargs=argparse.REMAINDER)
     a = parser.parse_args(argv_)
+    if a.command == "run" and a.llm_tunnel:  # (given before NAME: as if it led the words after it)
+        a.args = ["--llm-tunnel", a.llm_tunnel, *a.args]
     if a.command in ("test", "set") or a.command == "list" and not a.cached:  # (--cached asks no host)
         shares_pending(getattr(a, "json", False), out)
     if a.command == "list":
@@ -2602,12 +2609,20 @@ def cli(argv_, out=print):
                     out(f"  {check_['status'].upper():<4}  {printable(check_.get('check'))}: "
                         f"{printable(check_.get('detail'))}")
         return 0 if result["ssh"] and not result["error"] else 1
-    args = a.args[1:] if a.args[:1] == ["--"] else a.args
+    tunnel_mode, words = tunnel_option(a.args)
+    args = words[1:] if words[:1] == ["--"] else words
     if not args:
-        raise ValueError("sandbox-ai hosts run NAME -- ARGS...")
+        raise ValueError("sandbox-ai hosts run NAME [--llm-tunnel yes|no|ask] -- ARGS...")
+    tunnel = None
+    if a.name != LOCAL and tunnel_mode != "no" and any(w in ("--llm", "-lm") or w.startswith("--llm=") for w in args):
+        args, tunnel = start_tunnel(a.name, args, tunnel_mode)  # (a shared server the host cannot reach: asked first)
     command = argv(a.name, args, tty=sys.stdin.isatty())
     begun = time.monotonic()
-    status = subprocess.run(command).returncode
+    try:
+        status = subprocess.run(command).returncode
+    finally:
+        if tunnel is not None:
+            tunnel.close("the start ended")
     # (its output went to this terminal, not here: only how it ended - 255: SSH did not reach the host. Asked for,
     # so said each time, not once per change as the polls' ran())
     text = f"{a.name}: sandbox-ai {LOG.command_line(args)} (hosts run, {time.monotonic() - begun:.1f} s): exit " \
@@ -2618,6 +2633,37 @@ def cli(argv_, out=print):
     else:
         LOG.log("DEBUG" if status == 0 else "INFO", "hosts", text)
     return status
+
+
+def tunnel_option(words):
+    """(mode, the rest) of the words after `hosts run NAME`: a leading --llm-tunnel yes|no|ask (or =VALUE) is the
+    question about a tunnel to the start's --llm server, answered; "ask" without it. The rest is the start (after --)."""
+    mode, words = "ask", list(words)
+    while words and (words[0] == "--llm-tunnel" or words[0].startswith("--llm-tunnel=")):
+        if words[0] == "--llm-tunnel":
+            if len(words) < 2:
+                raise ValueError("--llm-tunnel yes|no|ask")
+            mode, words = words[1], words[2:]
+        else:
+            mode, words = words[0].partition("=")[2], words[1:]
+        if mode not in ("yes", "no", "ask"):
+            raise ValueError(f"--llm-tunnel is yes, no or ask: {printable(mode)!r}")
+    return mode, words
+
+
+def start_tunnel(name, args, mode):
+    """(ARGS to start with, the tunnel or None) for a start of ARGS on host NAME (llm_tunnel.for_start): where its --llm
+    server is one NAME cannot reach and this machine can, a tunnel is made after the question (MODE), and the start
+    gets --llm-via PORT. Never fails the start: what cannot be done is said, and the start goes on as it was."""
+    try:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_llm_for_hosts_run", HERE / "llm.py")
+        llm_ = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(llm_)
+        return llm_.tunnel_module().for_start(name, args, mode)
+    except Exception as exc:  # noqa: BLE001 - the start goes on without a tunnel
+        print(f"note: no tunnel for the LLM server: {printable(exc)}", file=sys.stderr)
+        LOG.warning("hosts", f"{name}: no tunnel for the start's LLM server: {printable(exc)}")
+        return list(args), None
 
 
 def uninstall_cli(a, out):

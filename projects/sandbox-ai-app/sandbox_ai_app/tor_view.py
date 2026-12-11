@@ -40,6 +40,7 @@ from .widgets import (MONO, background, button, close_controls, explanation, pla
 
 LOCAL = "local"
 POLL_MS = 15_000          # how often a shown indicator reads tor again
+NOT_SHOWN = object()      # (what the window shows of tor's circuits: nothing yet)
 WINDOW_MS = 10_000        # how often an open window does
 KNOWN_FOR = 120.0         # seconds a read is shown again by another place without asking anew (the Sessions row)
 STATES = {"ready": N_("Tor works"), "bootstrapping": N_("Tor is starting"), "no-circuits": N_("Tor has no circuit"),
@@ -146,6 +147,7 @@ class TorIndicator(QToolButton):
         self.sai = self.host = self.start = self.instance = None
         self.name, self.status, self.error, self.reading = "", None, None, False
         self.window_ = None
+        self.painted = None  # (state, text) as painted
         self.timer = QTimer(self)
         self.timer.setInterval(POLL_MS)
         self.timer.timeout.connect(self.refresh)
@@ -170,6 +172,9 @@ class TorIndicator(QToolButton):
     def paint(self):
         state = state_of(self.status)
         text = summary(self.status, self.error)
+        if self.painted == (state, text):
+            return  # (the same again: a new icon asks the layout around the button for a layout, at every read)
+        self.painted = (state, text)
         self.setIcon(icon_of(state))
         self.setToolTip(safe_tooltip(text + "\n" + tr("Click: its circuits, warnings and log. Read from tor itself, "
                                                       "nothing is asked of a service on the internet.")))
@@ -255,7 +260,8 @@ class TorWindow(QDialog):
         super().__init__(parent)
         self.sai, self.host, self.start, self.name = sai, host or LOCAL, str(start), name or str(start)
         self.instance = instance or log_instance(self.host, self.start, self.name)
-        self.reading = self.renewing = False
+        self.reading = self.renewing = self.answered = False
+        self.shown_state, self.shown_circuits = None, NOT_SHOWN  # (what the tree and the icon show: not made again for the same)
         self.notice = ""  # what the last New circuits said: kept beside the status until Refresh
         self.setObjectName("torWindow")
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
@@ -319,7 +325,9 @@ class TorWindow(QDialog):
     # -- reading --
 
     def refresh(self):
+        """Read tor again (the button): the status line says "Reading…" meanwhile, as at the first read."""
         self.notice = ""
+        self.answered = False
         self.load()
 
     def load(self):
@@ -327,7 +335,8 @@ class TorWindow(QDialog):
         if self.reading or not alive(self):
             return
         self.reading = True
-        self.status_line.setText(tr("Reading…"))
+        if not self.answered:  # (what is shown stays until the answer: "Reading…" and back laid the window out
+            self.status_line.setText(tr("Reading…"))  # twice at every read, every ten seconds)
         sai, host, start = self.sai, self.host, self.start
         background(lambda: read(sai, host, start, True), owner=self, timeout=150, work=False,
                    what="sandbox-ai tor status --circuits", done=self.loaded)
@@ -336,6 +345,7 @@ class TorWindow(QDialog):
         if not alive(self):
             return
         self.reading = False
+        self.answered = True
         status, why = result if error is None and isinstance(result, tuple) else (None, printable_text(error))
         remember(self.host, self.start, status, why)
         self.show_status(status, why)
@@ -345,11 +355,18 @@ class TorWindow(QDialog):
         if not alive(self):
             return
         state = state_of(status)
-        self.dot.setIcon(icon_of(state, 18))
+        if self.shown_state != state:  # (a new icon asks its button for a new layout)
+            self.shown_state = state
+            self.dot.setIcon(icon_of(state, 18))
         self.head.setText(summary(status, error))
-        self.fill_circuits(status)
+        circuits = (status or {}).get("circuits")
+        if self.shown_circuits is NOT_SHOWN or circuits != self.shown_circuits:
+            self.shown_circuits = circuits  # (the same circuits: the tree, its folds, selection and scroll stay)
+            self.fill_circuits(status)
         lines = [printable_text(line) for line in (status or {}).get("warnings") or [] if isinstance(line, str)]
-        self.warnings.setPlainText("\n".join(lines) if lines else tr("none"))
+        text = "\n".join(lines) if lines else tr("none")
+        if text != self.warnings.toPlainText():  # (set again, the text marked in it and its scroll position are gone)
+            self.warnings.setPlainText(text)
         boot = (status or {}).get("bootstrap") or {}
         notes = []
         if boot.get("warning"):

@@ -51,7 +51,9 @@ def download(world, number):
 # --- the setting itself ----------------------------------------------------------------------------------------
 
 def test_decide_settings_take_the_known_categories_and_values_only():
-    assert rt.DECIDE_CATEGORIES == ("young-packages", "new-packages", "pushes")
+    assert rt.DECIDE_CATEGORIES == ("young-packages", "new-packages", "pushes", "proxy-requests", "embedded-urls",
+                                    "relays", "exfil", "xss", "sqli", "path-traversal", "command-injection",
+                                    "destructive-http", "destructive-sql", "test-actions")
     assert rt.DECIDE_VALUES == ("ask", "allow", "deny")
     assert rt.decide_settings({"pushes": "allow", "young-packages": "deny"}) == {"pushes": "allow",
                                                                                  "young-packages": "deny"}

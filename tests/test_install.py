@@ -205,7 +205,10 @@ def environment(tmp_path, **extra):
     home.mkdir(exist_ok=True)
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("XDG_", "SANDBOX_AI_"))}
-    return {**env, "HOME": str(home), "PATH": "/usr/bin:/bin", **extra}
+    # (the installation builds the copy of the known malicious packages: from a mirror that is not there, never from
+    # OSV's real dumps; the tests of that step serve their own)
+    return {**env, "HOME": str(home), "PATH": "/usr/bin:/bin", "SANDBOX_AI_OSV_DUMPS": "http://127.0.0.1:9",
+            "SANDBOX_AI_NO_TIMER": "1", **extra}
 
 
 def install(tmp_path, *args, **extra):
@@ -1593,6 +1596,12 @@ def test_update_mode_notify_download_apply_and_rollback_through_sandbox_ai(tmp_p
     nothing = sai("update", "--scheduled", when=at + 2 * 86400)
     assert "downloaded" not in nothing.stdout and not fetched(tmp_path).exists(), "the version left is not taken again"
 
+    # mode off: the timer stays while packages_sync is daily (the default: the copy of the known malicious packages is
+    # refreshed by it), and says so; with packages_sync off it is gone
+    off = sai("update", "mode", "off")
+    assert off.returncode == 0 and (units / "sandbox-ai-update.timer").exists(), off.stderr
+    assert "refreshes once a day" in off.stdout
+    sai("defaults", "set", "packages_sync", "off")
     off = sai("update", "mode", "off")
     assert off.returncode == 0 and not (units / "sandbox-ai-update.timer").exists(), off.stderr
     assert "systemctl --user disable --now sandbox-ai-update.timer" in (tmp_path / "fake.log").read_text()
@@ -1644,3 +1653,117 @@ def test_a_release_seen_at_one_source_is_no_reason_to_distrust_another(tmp_path,
     with pytest.raises(SystemExit) as ended:
         helper.check_version("0.1.188", "0.1.193", str(state), "0", False, github)
     assert ended.value.code == helper.NEWER_INSTALLED and "has seen 0.1.193 before" in capsys.readouterr().err
+
+
+# --- the package guard's copy of the known malicious packages, built at the installation ----------------------------------
+
+class FakeOsv(http.server.BaseHTTPRequestHandler):
+    """OSV's dumps (/ECOSYSTEM/all.zip) and nothing else: the release source has no signed copy (404)."""
+    asked = []
+
+    def do_GET(self):
+        type(self).asked.append(self.path)
+        theirs = self.path.strip("/").split("/")[0]
+        data = DUMPS.get(theirs)
+        if self.path.endswith("/all.zip") and data is not None:
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            for start in range(0, len(data), 300):
+                self.wfile.write(data[start:start + 300])
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+def osv_dumps():
+    import io
+    import zipfile
+    advisories = {"npm": [("MAL-2025-1", "evil-pkg", ["0.0.1"])], "PyPI": [("MAL-2025-3", "reqeusts", ["1.0"])],
+                  "crates.io": [("MAL-2025-5", "evil-crate", ["1.0.0"])],
+                  "Go": [("MAL-2025-7", "github.com/e/m", ["v1"])]}
+    result = {}
+    for theirs, entries in advisories.items():
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            for ident, name, versions in entries:
+                archive.writestr(f"{ident}.json", json.dumps({"id": ident, "affected": [
+                    {"package": {"ecosystem": theirs, "name": name}, "versions": versions}]}))
+        result[theirs] = buffer.getvalue()
+    return result
+
+
+DUMPS = osv_dumps()
+
+
+@pytest.fixture
+def osv_server():
+    FakeOsv.asked = []
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeOsv)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+
+
+def copy_of(tmp_path):
+    return tmp_path / "home/.local/share/sandbox-ai/osv-malicious"
+
+
+def test_the_installation_builds_the_copy_of_the_malicious_packages_from_osv(tmp_path, osv_server):
+    result = install(tmp_path, "--from", str(ROOT), SANDBOX_AI_OSV_DUMPS=osv_server,
+                     SANDBOX_AI_SOURCE=f"{osv_server}/o/r")
+    assert result.returncode == 0, result.stderr
+    assert (copy_of(tmp_path) / "osv-malicious.json").is_file() and (copy_of(tmp_path) / "npm.list").is_file()
+    assert "evil-pkg" in (copy_of(tmp_path) / "npm.list").read_text()
+    assert "fetching" in result.stderr and "npm:" in result.stderr, "the progress of the dumps is shown"
+    assert len([path for path in FakeOsv.asked if path.endswith("/all.zip")]) == 4
+    state = json.loads((copy_of(tmp_path) / "state.json").read_text())
+    assert state["signed"] is False and "OSV" in state["source"]
+    assert list((tmp_path / "home/.local/share/sandbox-ai").glob(".osv-dumps-*")) == []  # the dumps are gone
+    # a second installation (an update) with the copy there asks for nothing
+    del FakeOsv.asked[:]
+    again = install(tmp_path, "--from", str(ROOT), "--force", SANDBOX_AI_OSV_DUMPS=osv_server,
+                    SANDBOX_AI_SOURCE=f"{osv_server}/o/r")
+    assert again.returncode == 0 and not [path for path in FakeOsv.asked if path.endswith("/all.zip")]
+
+
+def test_an_installation_that_is_offline_goes_on_and_says_so_in_one_line(tmp_path):
+    result = install(tmp_path, "--from", str(ROOT), SANDBOX_AI_OSV_DUMPS="http://127.0.0.1:9",
+                     SANDBOX_AI_SOURCE="http://127.0.0.1:9/o/r")
+    assert result.returncode == 0, result.stderr
+    assert not copy_of(tmp_path).exists()
+    lines = [line for line in result.stderr.splitlines() if "no copy of the known malicious packages yet" in line]
+    assert len(lines) == 1 and "the daily update builds it" in lines[0]
+    assert (installed(tmp_path) / "current").is_symlink()
+
+
+def test_the_copy_is_left_alone_with_no_packages_or_packages_sync_off(tmp_path, osv_server):
+    for argument, extra in (("--no-packages", {}), ("--force", {"SANDBOX_AI_NO_PACKAGES": "1"})):
+        result = install(tmp_path, "--from", str(ROOT), argument, SANDBOX_AI_OSV_DUMPS=osv_server,
+                         SANDBOX_AI_SOURCE=f"{osv_server}/o/r", **extra)
+        assert result.returncode == 0, result.stderr
+        assert not copy_of(tmp_path).exists() and FakeOsv.asked == []
+    (tmp_path / "home/.config/sandbox-ai").mkdir(parents=True)
+    (tmp_path / "home/.config/sandbox-ai/defaults.json").write_text('{"packages_sync": "off"}')
+    result = install(tmp_path, "--from", str(ROOT), "--force", SANDBOX_AI_OSV_DUMPS=osv_server)
+    assert result.returncode == 0 and "packages_sync is off" in result.stderr
+    assert not copy_of(tmp_path).exists() and FakeOsv.asked == []
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="launchd: the plist is checked by tests/test_updates.py")
+def test_the_installation_makes_the_update_timer_for_the_daily_refresh(tmp_path, osv_server):
+    stub = tmp_path / "bin"
+    stub.mkdir()
+    log = tmp_path / "systemctl.log"
+    (stub / "systemctl").write_text(f'#!/bin/sh\necho "$@" >> {log}\nexit 0\n')
+    (stub / "systemctl").chmod(0o755)
+    result = install(tmp_path, "--from", str(ROOT), SANDBOX_AI_OSV_DUMPS=osv_server,
+                     SANDBOX_AI_SOURCE=f"{osv_server}/o/r", SANDBOX_AI_NO_TIMER="0",
+                     PATH=f"{stub}:/usr/bin:/bin")
+    assert result.returncode == 0, result.stderr
+    timer = tmp_path / "home/.config/systemd/user/sandbox-ai-update.timer"
+    assert timer.is_file() and "--user enable --now sandbox-ai-update.timer" in log.read_text()
+    assert '"update" "--scheduled"' in (timer.parent / "sandbox-ai-update.service").read_text()

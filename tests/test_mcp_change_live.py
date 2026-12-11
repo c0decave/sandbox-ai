@@ -515,3 +515,17 @@ def test_review64_a_value_given_back_to_the_default_stays_back_at_the_next_chang
     second = c.change("demo", "web", limits="pids=256", out=live.out)
     instance, _ = start_plan(live, "demo", "--mcp-limits", "demo:pids=256")
     assert second["instance"] == instance, "pids=256 alone, not with the start's memory=3g again"
+
+
+def test_review64_a_folder_given_back_to_the_default_stays_back_at_the_next_change(live, tmp_path):
+    """0.2.64 (580c945a5), the folder half of "--mount TARGET=default stays at the definition's value at the run's
+    next change": a start's own --mcp-mount brain:/data=FOLDER given back with /data=default - the next change (pids)
+    must not bring the start's FOLDER back (the run's record of the change names the default again)."""
+    mine = tmp_path / "brains" / "web"
+    run, relays = live.make(server="brain", options=("--mcp-mount", f"brain:/data={mine}"))
+    first = c.change("brain", "web", mounts=["/data=default"], out=live.out)
+    assert first["changed"]
+    second = c.change("brain", "web", limits="pids=256", out=live.out)
+    instance, definition = start_plan(live, "brain", "--mcp-limits", "brain:pids=256")
+    assert second["instance"] == instance, "pids=256 alone, not with the start's own /data folder again"
+    assert definition["mounts"][0]["host"] != str(mine)

@@ -45,7 +45,7 @@ LIVE = {
     "--browser": "browser start", "--browser-control": "browser start", "--browser-profile": "browser start",
     "--browser-tor-security": "browser start --tor-security",
     "--service": "service add",
-    "--mcp": "mcp attach --live", "--helper": "mcp attach --helper --live",
+    "--mcp": "mcp attach --live", "--helper": "mcp attach --helper --live", "--ssh-key": "ssh-keys attach",
     "--mcp-limits": "mcp change", "--mcp-mount": "mcp change",
     "--with": "agents add",
     "--workspace": "workspace add", "--workspace-ro": "workspace add --ro",
@@ -248,9 +248,11 @@ def parts(entry, record, removed=None):
     helper_servers = {str(item.get("name")) for item in record.get("mcp_added") or []
                       if isinstance(item, dict) and isinstance(item.get("helper"), str)}
     prefix = launcher().HELPER_PREFIX
+    # An SSH key's server is its --ssh-key (at the start, or attached since), never a part of its own as well.
+    ssh_servers = {f"ssh-{p['option'][1]}" for p in found if p["option"][0] == "--ssh-key" and len(p["option"]) == 2}
     for name in sorted(now.get("--mcp") or ()):
-        if name in helper_servers or any(re.fullmatch(rf"{re.escape(prefix + agent)}-[0-9a-f]{{8}}", name)
-                                         for agent in helpers):
+        if name in helper_servers or name in ssh_servers or any(
+                re.fullmatch(rf"{re.escape(prefix + agent)}-[0-9a-f]{{8}}", name) for agent in helpers):
             continue
         add(["--mcp", name], "added")
     with contextlib.suppress(Exception):  # the secrets given as variables while it runs (their names, never a value)
@@ -377,9 +379,11 @@ def components(entry, record, found, notes):
     for name in dict.fromkeys(n for n in record.get("mcp_servers") or [] if isinstance(n, str) and n):
         helper = name.startswith(HELPER_PREFIX)
         agent_name = name[len(HELPER_PREFIX):].rsplit("-", 1)[0] if helper else ""
+        ssh = option_of(found, "--ssh-key", name[len("ssh-"):]) if name.startswith("ssh-") else None
         add("helper" if helper else "mcp", agent_name or name, "another agent in a sandbox of its own, which it asks"
-            if helper else "an MCP server in a sandbox of its own", option_of(found, "--helper", agent_name)
-            if helper else option_of(found, "--mcp", name), detail={"server": name})
+            if helper else "an SSH key's MCP server: the agent has its tools, never the key" if ssh else
+            "an MCP server in a sandbox of its own", option_of(found, "--helper", agent_name)
+            if helper else ssh or option_of(found, "--mcp", name), detail={"server": name})
     shown = {"--toolchain": ("toolchain", "mounted into the sandbox"), "--kit": ("kit", "its files in the agent's HOME"),
              "--workspace": ("workspace", "a folder of the host, mounted"),
              "--workspace-ro": ("workspace", "a folder of the host, mounted read-only"),

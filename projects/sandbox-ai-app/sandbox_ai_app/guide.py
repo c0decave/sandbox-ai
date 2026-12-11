@@ -278,6 +278,11 @@ NODE_QUESTIONS = {
         Question("agent", N_("Agent"), N_("The agent in a sandbox of its own on the same /work: yours hands it "
                                           "tasks."), "choice", AGENT_CHOICES, needed=True),
     ),
+    "ssh": (
+        Question("name", N_("SSH key"), N_("The name of a key of sandbox-ai ssh-keys (sandbox-ai ssh-keys list): the agent "
+                                           "gets its tools for the key's servers, never the key."), "text",
+                 placeholder="deploy", needed=True),
+    ),
     "llm": (
         Question("--llm", N_("LLM server"), N_("A server of sandbox-ai llm, NAME or NAME:MODEL: only its address is "
                                                "opened."), "text", needed=True),

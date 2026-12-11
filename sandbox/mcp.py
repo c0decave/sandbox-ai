@@ -152,7 +152,7 @@ KEYS = {"command", "options", "agent", "workspace", "description", "tool_timeout
 IMAGE_KEYS = {"image", "network", "mounts", "env", "memory", "cpus", "pids", "tmp", "description", "source", "vpn",
               "signed_by", "rootfs", "catalog", "env_optional", "env_values", "env_secrets", "tool_timeout", "pid1",
               "hosts", "allow_private", "allow_tcp", "allow_hosts", "built", "tmp_exec", "endpoint", "burp",
-              "endpoint_token", "endpoint_entry", "own_rules", "service_link"}
+              "endpoint_token", "endpoint_entry", "own_rules", "service_link", "ssh_key"}
 # "service_link": a start's link of the server to one port of one service of that start (--mcp-service; mcp_link.py)
 # - {"service", "port", "variable", "run"}, set by the start alone (linked), never in a definition's file.
 # "endpoint": an MCP server over Streamable HTTP on this host's loopback (http://127.0.0.1:PORT/PATH) that the relay
@@ -431,6 +431,11 @@ def validated_image(definition, where):
         checked_own_rules(definition["own_rules"], where)
     if "service_link" in definition:
         checked_service_link(definition["service_link"], where)
+    if "ssh_key" in definition:
+        held = definition["ssh_key"]
+        if not isinstance(held, dict) or set(held) - {"name", "mode"} or not isinstance(held.get("name"), str) or \
+                not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,26}", held["name"]) or held.get("mode") not in ("mcp", "agent"):
+            raise ValueError(f"{where}: ssh_key is {{name, mode}} (sandbox-ai ssh-keys)")
     return definition
 
 
@@ -2087,6 +2092,22 @@ def mount_records(definition):
 
 
 TOR_USERS = {"950", "debian-tor", "tor", "_tor", "toranon"}
+
+
+_ssh_keys = None
+
+
+def ssh_keys_module():
+    """ssh_keys.py (sandbox-ai ssh-keys): the SSH keys' servers' image fix and the variables of their start."""
+    global _ssh_keys
+    if _ssh_keys is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_ssh_keys_for_mcp", HERE / "ssh_keys.py")
+        with LOADING:
+            if _ssh_keys is None:
+                loaded = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(loaded)
+                _ssh_keys = loaded
+    return _ssh_keys
 
 
 _services = None
@@ -5294,8 +5315,12 @@ def runnable_problems(name, definition, a, given=None, present=None):
             # wins over yours) is someone else's word, whatever "signed_by" it claims.
             project = getattr(a, "project_document", None)
             named = name in ((project.get("mcp_servers") or {}) if isinstance(project, dict) else {})
-            fixes.append(gone_image_fix(name, definition["image"], signed=origin(name, given)["signed"] is True,
+            fixes.append(ssh_keys_module().image_fix(name) if definition.get("ssh_key") else
+                         gone_image_fix(name, definition["image"], signed=origin(name, given)["signed"] is True,
                                         project=named, built="built" in given, mode=getattr(a, "mode", None)))
+            if definition.get("ssh_key"):
+                problems[-1] = (f"MCP server {name}: the image of the SSH key's server is not built yet: sandbox-ai build "
+                                "ssh (Debian's OpenSSH client and Python, nothing else)")
         else:
             try:  # (Podman's --init needs the host's catatonit: said here, before anything is started)
                 image_init(name, definition)
@@ -5711,6 +5736,9 @@ def ensure_running_locked(name, a, vpn=None, instance=None, wait=True):
         variables, problems = run_variables(name, definition)
         if problems:
             raise ValueError("; ".join(problems))
+        if definition.get("ssh_key"):
+            # What an upload is checked against beside keys - the secrets of this run, never kept with the definition
+            variables.update(ssh_keys_module().start_variables(definition, a, launcher()))
         definition = run_definition(definition, variables)
         plan = {**plan, "definition": definition}
     # The server sandbox can write its socket directory: start from a fresh one. Questions of an earlier
@@ -7081,12 +7109,17 @@ def live_target(start):
     return entry, record, starts.module("sessions").load(entry["id"])
 
 
-def live_arguments(data, record, name=None, helper=None, extra=()):
+def live_arguments(data, record, name=None, helper=None, extra=(), ssh_key=None):
     """(a, server name): the start's arguments with --mcp NAME (or --helper AGENT, with EXTRA: in a run with --llm
-    its --llm-for and --yes), checked as its start checks them (start_arguments: the administrator's policy, the
-    security mode, the project file), and against the security mode the run has (run.json) if that is another one
-    now."""
+    its --llm-for and --yes; or --ssh-key KEY: the server of that SSH key), checked as its start checks them
+    (start_arguments: the administrator's policy, the security mode, the project file), and against the security mode
+    the run has (run.json) if that is another one now."""
     l = launcher()
+    if ssh_key:
+        a = start_arguments(data, ["--ssh-key", ssh_key], run=record)
+        l.add_helpers(a)
+        name = a.ssh_key_servers.get(ssh_key) or ssh_keys_module().server_name(ssh_key)
+        return a, name
     a = start_arguments(data, ["--helper", helper, *extra] if helper else ["--mcp", name], run=record)
     if helper and record.get("vpn_profile") and not getattr(a, "vpn", None):
         a.vpn = record["vpn_profile"]  # (what the helper's question says: the run's VPN, its --llm server's too)
@@ -7117,7 +7150,7 @@ def run_lock(record):
         os.close(fd)
 
 
-def record_server(record, name, add=True, instance=None, helper=None, where=None):
+def record_server(record, name, add=True, instance=None, helper=None, where=None, ssh_key=None):
     """NAME in (or out of) run.json's mcp_servers: sandbox-ai list, mcp list and the front ends show whom it serves;
     INSTANCE, where it is not NAME (the start's own limits), in its mcp_instances (the kill switch finds its sandbox).
     A server attached while it runs is in its mcp_added too ({"name", "helper": AGENT or None}): what `sandbox-ai keep`
@@ -7131,7 +7164,9 @@ def record_server(record, name, add=True, instance=None, helper=None, where=None
     if add and name not in before:
         added.append({"name": name, "helper": helper if isinstance(helper, str) else None,
                       # where a helper's model runs (agents list): "local: NAME:MODEL" or "its provider: HOSTS"
-                      **({"where": where} if isinstance(where, str) else {})})
+                      **({"where": where} if isinstance(where, str) else {}),
+                      # the SSH key whose server it is (ssh-keys attach): `sandbox-ai keep` offers --ssh-key KEY
+                      **({"ssh_key": ssh_key} if isinstance(ssh_key, str) else {})})
     elif add:  # attached already (at its start, or live before): as it was recorded
         added = [e for e in current.get("mcp_added") or [] if isinstance(e, dict) and isinstance(e.get("name"), str)]
     instances_ = {key: value for key, value in (current.get("mcp_instances") or {}).items()
@@ -7296,14 +7331,14 @@ def forget_live_config(directory):
                 write_live_args(record["session_dir"], {})
 
 
-def keep_server(key, name=None, helper=None, add=True, choice=None):
-    """--mcp NAME (or --helper AGENT, with CHOICE: its --llm-for AGENT=MODEL|provider in a run with --llm) into (or
-    out of) the saved options of the start KEY; True if they changed."""
+def keep_server(key, name=None, helper=None, add=True, choice=None, ssh_key=None):
+    """--mcp NAME (or --helper AGENT, with CHOICE: its --llm-for AGENT=MODEL|provider in a run with --llm; or --ssh-key
+    KEY) into (or out of) the saved options of the start KEY; True if they changed."""
     sessions = starts_module().module("sessions")
     with sessions.session_lock(key):
         data = sessions.load(key)
         options = list(data["options"])
-        option, value = ("--helper", helper) if helper else ("--mcp", name)
+        option, value = ("--ssh-key", ssh_key) if ssh_key else ("--helper", helper) if helper else ("--mcp", name)
         short = launcher().SHORT_OPTIONS.get(option)
         given = [i for i, token in enumerate(options) if token in (option, short) and i + 1 < len(options)
                  and options[i + 1] == value]
@@ -7311,7 +7346,7 @@ def keep_server(key, name=None, helper=None, add=True, choice=None):
         if add and given:
             return False
         if add:
-            data["options"] = sessions.added_options(data, mcp=[name]) if not helper else [
+            data["options"] = sessions.added_options(data, mcp=[name]) if not (helper or ssh_key) else [
                 *options, option, value, *(["--llm-for", choice] if choice else [])]
         else:
             if not given:
@@ -7392,14 +7427,14 @@ def stop_unreached(instance, name, record):
     return True
 
 
-def attach_live(name, start, helper=None, out=print, extra=()):
+def attach_live(name, start, helper=None, out=print, extra=(), ssh_key=None):
     """`sandbox-ai mcp attach NAME START --live` (HELPER: --helper AGENT instead of NAME): the server into the
     running sandbox of START now, without a restart. {"server", "start", "run", "state", "attached": "live" |
     "already", "server_started", "kept", "agent", "agent_config", "agent_restart", "restart_in_place" (whether `kits
     restart-agent` gives the agent the server inside its running sandbox: restart_in_place), "relay", "message"}."""
     printable = shown_text
     entry, record, data = live_target(start)
-    a, name = live_arguments(data, record, name, helper, extra)
+    a, name = live_arguments(data, record, name, helper, extra, ssh_key)
     servers = {**definitions(a.project_document), **(getattr(a, "helper_definitions", None) or {})}
     if name not in servers:
         raise unknown_server(a, name, servers)
@@ -7449,7 +7484,7 @@ def attach_live(name, start, helper=None, out=print, extra=()):
                         os.close(tree)
                 result["attached"] = "live" if answer.get("opened") else "already"
             record_server(record, name, instance=instance_of(a, name), helper=helper,
-                          where=launcher().agents_live_where(a, helper) if helper else None)
+                          where=launcher().agents_live_where(a, helper) if helper else None, ssh_key=ssh_key)
             try:
                 # Relayed already: a server of the start is on the agent's command line, one attached live was written
                 # then; never twice.
@@ -7471,7 +7506,7 @@ def attach_live(name, start, helper=None, out=print, extra=()):
                                        if error else f"cut as {shown} is (sandbox-ai net cut)"))
     try:
         keep_server(entry["id"], name, helper, choice=next((value for value in extra if str(value).startswith(
-            f"{helper}=")), None) if helper else None)  # False: named there already
+            f"{helper}=")), None) if helper else None, ssh_key=ssh_key)  # False: named there already
         result["kept"] = True
     except (OSError, ValueError) as exc:
         result["kept"] = False

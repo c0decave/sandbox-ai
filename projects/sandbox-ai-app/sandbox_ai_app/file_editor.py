@@ -48,7 +48,7 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
-from . import applog, files, theme
+from . import applog, files, theme, widgets
 from .files import printable, printable_text
 from .i18n import tr
 from .markdown_view import LONG_RUN, LONG_WORD, ImageSource, MarkdownView, is_markdown
@@ -58,6 +58,7 @@ from .widgets import (
 )
 
 BYTES_PER_LINE = 16
+NOTE_ROOM = 44  # the height the editor keeps for its note (two lines) in its least size, so that it does not change
 MATCH_LIMIT = 1000  # matches the find bar counts ("1000+" beyond)
 ADDRESS_SHOWN = 1000  # characters of an address the link question shows (a longer one is cut, its length said)
 LINE_SHOWN = 80  # characters of each of its lines (a long one made the question wider than the screen)
@@ -774,13 +775,19 @@ def open_url(url):
     QDesktopServices.openUrl(url)
 
 
+BAR_LINE_MOST = 870  # px: the bar's size hint is its one line, but with its margins no wider than the window opens (900 px)
+
+
 class BarLayout(FlowLayout):
-    """The editor's bar: its groups on one line where there is room (its size hint), wrapped where there is not."""
+    """The editor's bar: its groups on one line where there is room, wrapped where there is not. Its size hint is the
+    one line, at most BAR_LINE_MOST: a dialog follows its content (widgets.fitting_dialogs), and the one line of every
+    button was 1186 px - the editor was made that wide when it was shown, the window manager gave it less, and it asked
+    again (4 resizes and 6 moves under spectrwm, flicker review 3); what is shown or hidden changed the hint too."""
 
     def sizeHint(self):  # noqa: N802
         shown = [item for item in self.items if item.widget() is None or not item.widget().isHidden()]
         width = sum(item.sizeHint().width() for item in shown) + self.gap * max(0, len(shown) - 1)
-        return QSize(width, max((item.sizeHint().height() for item in shown), default=0))
+        return QSize(min(width, BAR_LINE_MOST), max((item.sizeHint().height() for item in shown), default=0))
 
 
 class EditorWindow(QDialog):
@@ -872,6 +879,14 @@ class EditorWindow(QDialog):
         self.cancel_button = button(tr("Cancel"), "", self.cancel)
         # The views and the position, then the actions: on one line where the window has the room, else the actions on
         # a line of their own (German with a large font on a laptop: one line was wider than the screen).
+        # Each group wraps at its buttons (line=True: its hint is its one line, its least width the widest button), so
+        # that the bar's least width - and the window's, which the window manager is told - is the same whatever
+        # buttons the view shows (Edit, Preview, Wrap lines) and whatever the position says (it keeps the room of its
+        # longest text): the window opens once, not 4 resizes and 6 moves while the file loads (flicker review 3).
+        self.position.setMinimumWidth(max(
+            self.position.fontMetrics().horizontalAdvance(sample)
+            for sample in (tr("Line {line}, column {column}", line="99 999", column="9 999"),
+                           tr("Offset {offset} of {size} bytes", offset="0xffffff", size="99 999 999"))))
         self.bar = QWidget()
         bar = BarLayout(self.bar)
         for group in ((self.as_text, self.as_hex, self.as_markdown, self.edit_button, self.preview_check, self.wrap,
@@ -879,13 +894,16 @@ class EditorWindow(QDialog):
                       (self.find_button, self.save_button, self.save_as_button, self.reload_button,
                        self.cancel_button)):
             holder = QWidget()
-            row = QHBoxLayout(holder)
-            row.setContentsMargins(0, 0, 0, 0)
+            row = BarLayout(holder, line=True)
             for widget in group:
                 row.addWidget(widget)
             bar.addWidget(holder)
         layout.addWidget(self.bar)
         self.save_button.setVisible(not read_only)
+        # The least size is told once, here: the window manager keeps to it and is told again at each change of what
+        # the layout needs - the note below the path (NOTE_ROOM: a line or two, which appears after the file is read)
+        # added its height after the window was shown.
+        self.setMinimumSize(self.minimumSizeHint() + QSize(0, NOTE_ROOM))
         for widget in self.findChildren(QPushButton):  # Enter (in the find field, the hex view) presses no button
             widget.setAutoDefault(False)
             widget.setDefault(False)
@@ -978,7 +996,7 @@ class EditorWindow(QDialog):
 
     def say(self, text, warning=False):
         self.notice.setText(text)
-        self.notice.setStyleSheet(f"color: {theme.color('warn')};" if warning else "")
+        widgets.set_sheet(self.notice, f"color: {theme.color('warn')};" if warning else "")
         self.notice.setVisible(bool(text))
 
     def load(self):

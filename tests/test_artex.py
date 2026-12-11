@@ -60,7 +60,12 @@ REMOVE = [line for line in (BUILD / "REMOVE").read_text().splitlines() if line a
 TOOLS_LOCK = json.loads((BUILD / "tools/package-lock.json").read_text())
 PRESET = json.loads((ROOT / "sandbox/presets/artex-pentest.json").read_text())
 IMAGE_ID = "a" * 64
-PINNED_ON = datetime.date(2026, 11, 22)  # when these pins were chosen (each at least 14 days old then)
+PROMPT_PATCHES = ["0008-agent-prompts-english.patch", "0009-tool-texts-english.patch"]
+PATCH_NAMES = ["0001-main-no-self-update-loopback-password.patch", "0002-server-admin-password-same-origin.patch",
+               "0003-enrich-system-resolvers.patch", "0004-browser-mcp-pinned.patch", "0005-egress-no-public-probe.patch",
+               "0006-web-english-default.patch", "0007-web-no-update-ui.patch", *PROMPT_PATCHES,
+               "0010-skills-english.patch", "0011-connect-dial-first.patch"]
+PINNED_ON = datetime.date(2026, 12, 10)  # when these pins were last chosen (each at least 14 days old then)
 
 
 @pytest.fixture(autouse=True)
@@ -136,8 +141,8 @@ def test_9_1_the_source_is_the_reviewed_commit_its_tree_checked_never_a_prebuilt
     assert f"ARG ARTEX_COMMIT={artex.COMMIT}" in source and f"ARG ARTEX_TREE={artex.TREE}" in source
     assert 'https://codeload.github.com/RuoJi6/ARTEX/tar.gz/${ARTEX_COMMIT}' in source
     assert 'test "$(git -C /src write-tree)" = "${ARTEX_TREE}"' in source and "add --all --force" in source
-    assert artex.COMMIT == "a91b27feb7168c1486f827559bc48a589a920012"
-    assert artex.TREE == "22083e0bb9db66b76b94814f368d0d1dc5c3adbb"
+    assert artex.COMMIT == "253a8eeac3b278cd4ff383674a31a0edcc34e143"
+    assert artex.TREE == "025c3c32839ed2a54c07031d530b69ac395cafc9"
     for never in ("install.sh", "update.sh", "/releases/download", "ruoji6/artex", "tomicdd", "autumn27/artex",
                   "Dockerfile.safe", "COPY --from=source /src/Dockerfile", "docker.io/ruoji6"):
         assert never not in CODE, never
@@ -177,7 +182,7 @@ PIN_DATES = {
     "golang:1.26.10-bookworm": "2026-11-05", "DEBIAN_SNAPSHOT=20261104T000000Z": "2026-11-04",
     "@playwright/mcp-0.0.84": "2026-10-31", "@playwright/cli-0.1.23": "2026-10-31",
     "playwright-1.65.0-alpha-2026-10-30": "2026-10-30", "playwright-core-1.65.0-alpha-2026-10-30": "2026-10-30",
-    "ARTEX a91b27feb7": "2026-10-09",
+    "ARTEX 253a8eeac3": "2026-11-23",
 }
 
 
@@ -193,12 +198,12 @@ def test_9_1_every_pin_was_at_least_14_days_old():
              "@playwright/cli-0.1.23": "@playwright/cli/-/cli-0.1.23.tgz",
              "playwright-1.65.0-alpha-2026-10-30": "playwright/-/playwright-1.65.0-alpha-2026-10-30.tgz",
              "playwright-core-1.65.0-alpha-2026-10-30": "playwright-core-1.65.0-alpha-2026-10-30.tgz",
-             "ARTEX a91b27feb7": "ARG ARTEX_COMMIT=a91b27feb7"}
+             "ARTEX 253a8eeac3": "ARG ARTEX_COMMIT=253a8eeac3"}
     assert set(found) == set(PIN_DATES)
     for pin, day in PIN_DATES.items():
         assert found[pin] in text, pin
         assert (PINNED_ON - datetime.date.fromisoformat(day)).days >= 14, pin
-    assert artex.COMMIT_DATE == "2026-10-09"
+    assert artex.COMMIT_DATE == "2026-11-23" and artex.VERSION == "0.3.31"
 
 
 def test_9_1_the_console_and_the_server_are_built_checked_and_without_telemetry():
@@ -239,21 +244,31 @@ def test_the_patches_bring_sandbox_ai_s_go_tests_which_the_build_runs():
 def test_9_2_the_self_update_is_removed_and_checked_at_the_build():
     """9.2: the selfupdate package, server/update.go (the four /api/update/* routes' handlers) and their test removed;
     selfupdate.Bootstrap() and its restart gone from main; the routes gone; checked in the source and in the binary."""
-    assert REMOVE == ["selfupdate", "server/update.go", "server/update_test.go"]
+    assert REMOVE == ["selfupdate", "server/update.go", "server/update_test.go", "server/update_settings.go",
+                      "server/update_settings_test.go"]
     main = PATCHES["0001-main-no-self-update-loopback-password.patch"]
     gone = "\n".join(removed(main))
     assert '"github.com/Autumn-27/artex/selfupdate"' in gone and "selfupdate.Bootstrap()" in gone
     assert "server.SetBootUpdateState(upState)" in gone and "selfupdate.Settle" in gone
-    assert "case <-server.RestartRequested():" in gone
+    assert "code = selfupdate.ExitRestart" in gone
     assert not any("selfupdate." in line for line in added(main))
+    # What stays of the update's restart: only the console's restore of a backup ends the process (status 75), and
+    # sandbox-ai's runtime starts ARTEX again then (the update hub and the release check are gone).
+    assert "const exitRestart = 75" in "\n".join(added(main)) and "code = exitRestart" in "\n".join(added(main))
+    assert "case <-server.RestartRequested():" in "\n".join(line[1:] for line in diff(main) if line[:1] in (" ", "+"))
     server = PATCHES["0002-server-admin-password-same-origin.patch"]
     routes = [line.strip() for line in removed(server) if "/api/update/" in line]
-    assert routes == ['mux.HandleFunc("GET /api/update/check", s.updateCheck)',
+    assert routes == ['mux.HandleFunc("GET /api/update/settings", s.getUpdateSettings)',
+                      'mux.HandleFunc("PUT /api/update/settings", s.putUpdateSettings)',
+                      'mux.HandleFunc("GET /api/update/check", s.updateCheck)',
                       'mux.HandleFunc("POST /api/update/apply", s.updateApply)',
                       'mux.HandleFunc("POST /api/update/rollback", s.updateRollback)',
                       'mux.HandleFunc("GET /api/update/stream", s.updateStream)']
+    assert "if _, running := updHub.snapshot(); running {" in "\n".join(removed(server))
+    assert "func RestartRequested() <-chan struct{}" in "\n".join(added(server))
     source = stage("source")
-    assert "grep -v '^#' /sandbox-ai/REMOVE" in source and "test ! -e selfupdate && test ! -e server/update.go" in source
+    assert "grep -v '^#' /sandbox-ai/REMOVE" in source
+    assert "test ! -e selfupdate && test ! -e server/update.go && test ! -e server/update_settings.go" in source
     assert """-e 'artex/selfupdate' -e 'HandleFunc("[A-Z]* /api/update/'""" in source
     build = stage("build")
     assert "test -z \"$(go list -deps ./cmd/artex | grep -e '/selfupdate$')\"" in build
@@ -317,8 +332,8 @@ def test_9_4_the_password_is_set_before_the_server_listens_and_nobody_else_sets_
 
     def first(text):
         return next(i for i, line in enumerate(patched) if text in line)
-    assert first("server.SetAdminPassword(") < first("srv := server.New(") < first("srv.Handler()"), \
-        "the password is set before the server and its handler (which then listens) exist"
+    assert first("server.SetAdminPassword(") < first("srv := server.New("), \
+        "the password is set before the server (and so its handler, which then listens) exists"
     server = PATCHES["0002-server-admin-password-same-origin.patch"]
     assert 'mux.HandleFunc("POST /api/auth/init", s.authInit)' in "\n".join(removed(server))
     assert 'writeErr(w, 403, "the admin password is set by sandbox-ai")' in "\n".join(added(server))
@@ -332,7 +347,10 @@ def test_9_4_no_cross_origin_access_and_no_token_in_a_url_but_an_event_stream_s(
     server = PATCHES["0002-server-admin-password-same-origin.patch"]
     gone, new = "\n".join(removed(server)), "\n".join(added(server))
     assert 'w.Header().Set("Access-Control-Allow-Origin", "*")' in gone
-    assert "return sandboxOrigin(root)" in new and "!loopbackHost(r.Host)" in new and "!sameOrigin(origin, r.Host)" in new
+    assert "Access-Control-Allow-Credentials" in gone, "0.3.31 echoes a loopback Origin with credentials: gone too"
+    assert "return sandboxOrigin(top)" in new, "the console, its API and /mcp alike"
+    assert "\treturn next" in new, "cors is a pass-through"
+    assert "!loopbackHost(r.Host)" in new and "!sameOrigin(origin, r.Host)" in new
     assert 'r.Method == http.MethodGet && strings.Contains(r.Header.Get("Accept"), "text/event-stream")' in new
     assert "\treturn r.URL.Query().Get(\"token\")\n" not in "\n".join(
         line for line in new.splitlines() if not line.startswith("\t\t")), "only inside the event-stream branch"
@@ -514,11 +532,12 @@ def test_9_7_enrichment_asks_the_sandbox_s_resolver_never_public_ones():
 
 def test_the_patches_are_sandbox_ai_s_own_described_and_add_no_host():
     """Each patch says what it changes; nothing added names a host, runs a program or reads a secret."""
-    assert sorted(PATCHES) == ["0001-main-no-self-update-loopback-password.patch",
-                               "0002-server-admin-password-same-origin.patch", "0003-enrich-system-resolvers.patch",
-                               "0004-browser-mcp-pinned.patch"]
+    assert sorted(PATCHES) == PATCH_NAMES
     for name, text in PATCHES.items():
         assert text.startswith("sandbox-ai's patch "), name
+        assert f" of {len(PATCH_NAMES)} to ARTEX v{artex.VERSION}" in text.splitlines()[0], name
+        if name in PROMPT_PATCHES or name == "0010-skills-english.patch":
+            continue  # the prompts' and the skills' text is prose (it names hosts as examples); own tests below
         new = "\n".join(added_code(text))
         assert not re.search(r"https?://|exec\.Command|os/exec|Getenv|http\.Get|net\.Dial", new), name
 
@@ -546,6 +565,218 @@ def test_the_patches_apply_to_the_pinned_source_and_pass_the_build_s_checks(tmp_
                    "dnsx.DefaultResolvers"):
         assert absent not in go, absent
     assert not re.search(r'HandleFunc\("[A-Z]* /api/update/', go)
+    # v0.3.31: no update settings, no public exit-IP service, English by default, no demand to answer in Chinese
+    code = "\n".join(path.read_text() for path in tree.rglob("*.go") if not path.name.endswith("_test.go"))
+    assert not (tree / "server/update_settings.go").exists()
+    assert not re.search(r'"https://(api\.ipify\.org|ifconfig\.me)', code)
+    assert 'DEFAULT_LOCALE = "en"' in (tree / "web/src/i18n/config.ts").read_text()
+    assert 'lang="en"' in (tree / "web/src/app/layout.tsx").read_text()
+    assert "return sandboxOrigin(top)" in (tree / "server/server.go").read_text()
+    assert not any(demand in code for demand in CHINESE_DEMANDS)
+    assert "{{.Goal}}" in (tree / "agent/promptcatalog.go").read_text() + (tree / "agent/planner.go").read_text()
+
+
+# -- v0.3.31: the pins, the patches as diffs, English by default --
+
+CJK = re.compile("[\u4e00-\u9fff]")
+PLACEHOLDER = re.compile(r"{{\s*(?:\.\w|\$|if\b|else\b|end\b|range\b|with\b|template\b)[^}]*}}")
+# What a prompt said to make its agent answer in Chinese (the removed lines hold them, the added ones none).
+CHINESE_DEMANDS = ("简洁中文", "准确的中文", "全程**中文**", "中文优先")
+# Chinese that stays in the translated text because code matches it: the three labels of the judge's comment
+# (intercept.ParseVerdict) and the token of the script-reference limit (scripts.go).
+KEPT_CHINESE = ("实际操作", "成功后的后果", "命中规则", "超过")
+
+
+def hunks(patch):
+    """(file, [(removed lines, added lines), ...]) per file of a patch: each run of - and + lines of a hunk is a change."""
+    files, current, run = [], None, None
+    for line in diff(patch):
+        if line.startswith("diff --git "):
+            current = (line.split(" b/", 1)[1], [])
+            files.append(current)
+            run = None
+        elif line.startswith(("--- ", "+++ ", "new file mode", "index ")):
+            continue
+        elif line.startswith("@@"):
+            run = None
+        elif line.startswith("-"):
+            if run is None or run[1]:
+                run = ([], [])
+                current[1].append(run)
+            run[0].append(line[1:])
+        elif line.startswith("+"):
+            if run is None:
+                run = ([], [])
+                current[1].append(run)
+            run[1].append(line[1:])
+        else:
+            run = None
+    return files
+
+
+def test_the_pinned_release_is_v0_3_31_at_least_14_days_old_and_both_stages_name_the_same_pins():
+    """The commit and its git tree are in the Containerfile's source stage (checked there) and in its last stage (the
+    image's SOURCE file and label), the same as artex.py's; 0.3.32 (2026-11-27) was too new on 2026-12-10."""
+    assert (artex.VERSION, artex.COMMIT_DATE) == ("0.3.31", "2026-11-23")
+    assert re.fullmatch(r"[0-9a-f]{40}", artex.COMMIT) and re.fullmatch(r"[0-9a-f]{40}", artex.TREE)
+    for name in ("source", ""):
+        text = stage(name)
+        assert f"ARG ARTEX_COMMIT={artex.COMMIT}" in text and f"ARG ARTEX_TREE={artex.TREE}" in text, name
+    assert CONTAINERFILE.count("ARG ARTEX_COMMIT=") == 2 and CONTAINERFILE.count("ARG ARTEX_TREE=") == 2
+    assert f"-X main.version=v{artex.VERSION}+sandbox-ai" in CONTAINERFILE
+    assert f'"v{artex.VERSION}" "${{ARTEX_COMMIT}}" "${{ARTEX_TREE}}" > /opt/artex/SOURCE' in CONTAINERFILE
+    assert "0.3.32" not in CODE and "v0.3.15" not in CONTAINERFILE and "a91b27fe" not in CONTAINERFILE
+    assert (PINNED_ON - datetime.date.fromisoformat(artex.COMMIT_DATE)).days >= 14
+    assert "go 1.26.10" in CONTAINERFILE and "golang:1.26.10-bookworm" in CONTAINERFILE, "go.mod's go line"
+
+
+def test_every_patch_is_a_well_formed_diff_whose_hunks_count_right():
+    """Offline stand-in for 'the patches apply' (the real check needs ARTEX_SOURCE, above): every hunk header's line
+    counts match its body, every file has its ---/+++ pair, and nothing is left of a rejected hunk."""
+    for name, text in PATCHES.items():
+        body = diff(text)
+        assert not any(line.startswith(("<<<<", ">>>>")) for line in body), name
+        i, files = 0, 0
+        while i < len(body):
+            if body[i].startswith("diff --git "):
+                files += 1
+                j = i + 1
+                while not body[j].startswith("--- "):
+                    j += 1
+                assert body[j + 1].startswith("+++ "), (name, body[i])
+                i = j + 2
+                continue
+            m = re.fullmatch(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@.*", body[i])
+            assert m, (name, body[i])
+            old, new = int(m.group(2) or 1), int(m.group(4) or 1)
+            i += 1
+            while old or new:
+                tag = body[i][:1]
+                assert tag in (" ", "-", "+", "\\", ""), (name, body[i])
+                if tag != "\\":
+                    old -= tag in (" ", "-", "")
+                    new -= tag in (" ", "+", "")
+                i += 1
+            while i < len(body) and body[i].startswith("\\"):
+                i += 1
+        assert files, name
+
+
+def test_english_is_the_console_s_default_and_the_language_switch_stays():
+    """The console's default language is English (first render, the fallback of an unknown saved value, the page's
+    lang, title and description); a saved zh-CN stays Chinese; the switch, its storage key and the Chinese messages
+    are not touched."""
+    patch = PATCHES["0006-web-english-default.patch"]
+    gone, new = "\n".join(removed(patch)), "\n".join(added(patch))
+    assert 'export const DEFAULT_LOCALE = "zh-CN";' in gone and 'export const DEFAULT_LOCALE = "en";' in new
+    assert 'SUPPORTED_LOCALES = [DEFAULT_LOCALE, "zh-CN"] as const;' in new
+    assert '/^zh(?:-|$)/i.test(value ?? "") ? "zh-CN" : DEFAULT_LOCALE' in new
+    assert 'lang="zh-CN"' in gone and 'lang="en"' in new
+    assert "Autonomous Penetration Testing Console" in new
+    touched = [name for name, _ in hunks(patch)]
+    assert touched == ["web/src/i18n/config.ts", "web/src/app/layout.tsx", "web/src/config/app-config.ts"]
+    assert "LOCALE_STORAGE_KEY" not in gone + new and "artex_locale" not in gone + new
+    source = stage("source")
+    assert "grep -q 'DEFAULT_LOCALE = \"en\"' web/src/i18n/config.ts" in source and "lang=\"en\"" in source
+
+
+def test_no_public_service_is_asked_for_the_exit_ip_and_no_update_ui_is_left():
+    egress = PATCHES["0005-egress-no-public-probe.patch"]
+    assert "https://api.ipify.org" in "\n".join(removed(egress)) and "https://ifconfig.me" in "\n".join(removed(egress))
+    assert "var defaultEgressProbes = []string{}" in "\n".join(added(egress))
+    assert "https://" not in "\n".join(added(egress)), "nothing added names a host"
+    assert "-e '\"https://api.ipify.org' -e '\"https://ifconfig.me'" in stage("source")
+    assert "! grep -aq -e 'api.ipify.org' -e 'ifconfig.me' /out/artex" in stage("build")
+    ui = PATCHES["0007-web-no-update-ui.patch"]
+    assert "<UpdateBadge />" in "\n".join(removed(ui)) and "<UpdateCard />" in "\n".join(removed(ui))
+
+
+def test_the_prompt_patches_translate_text_only_and_demand_no_answer_in_chinese():
+    """0008 and 0009 change the inside of string literals only: per changed run as many lines come as went, with the
+    same backticks, template placeholders ({{.Goal}}), format verbs and escapes on each line; the added lines hold no
+    Chinese (but what code matches), none of the demands to answer in Chinese remain, and the removed lines of the
+    prompts hold them."""
+    for name in PROMPT_PATCHES:
+        text = PATCHES[name]
+        assert text.startswith("sandbox-ai's patch "), name
+        for path, runs in hunks(text):
+            assert path.endswith(".go") and not path.endswith("_test.go"), (name, path)
+            for before, after in runs:
+                assert len(before) == len(after) and before, (name, path, "a translation keeps its lines")
+                for old, new in zip(before, after):
+                    for token in ("`", "{{", "}}", "\\n", "%s", "%d", "%q", "%v", "%w", "%x", "%.0f"):
+                        assert old.count(token) == new.count(token) or (token == "\\n" and "\\n" in new), \
+                            (name, path, token, new[:100])
+                    assert sorted(PLACEHOLDER.findall(old)) == sorted(PLACEHOLDER.findall(new)), (name, path)
+                    assert not CJK.search(re.sub("|".join(KEPT_CHINESE), "", new)), (name, path, new[:120])
+        added_text = "\n".join(added(text))
+        assert "中文" not in added_text and not any(demand in added_text for demand in CHINESE_DEMANDS), name
+    gone = "\n".join(line for name in PROMPT_PATCHES for line in removed(PATCHES[name]))
+    for demand in CHINESE_DEMANDS:
+        assert demand in gone, demand
+    source = stage("source")
+    assert all(f"-e '{demand.replace('*', chr(92) + '*')}'" in source for demand in CHINESE_DEMANDS), \
+        "the build refuses a source that still demands Chinese"
+
+
+def test_the_skills_patch_translates_the_skill_documents_and_keeps_their_layout():
+    """0010: the three skill documents the agents read, line for line (the same number of lines go as come), no
+    Chinese left but the keyword list of a grep that must match Chinese messages of a target, the skills' scripts not
+    touched; the image copies the patched skills."""
+    text = PATCHES["0010-skills-english.patch"]
+    files = hunks(text)
+    assert [path for path, _ in files] == ["skills/api-recon/SKILL.md", "skills/api-recon/reference.md",
+                                           "skills/scopesentry/SKILL.md"]
+    for path, runs in files:
+        assert all(len(before) == len(after) for before, after in runs), path
+    added_text = "\n".join(added(text))
+    assert "name: api-recon" in text and "description: " in added_text
+    assert not CJK.search(added_text), "no Chinese is added (the grep's keyword list stays as it was: it is not in the diff)"
+    assert "COPY --from=source /src/skills /opt/artex/skills" in stage("")
+
+
+def hunk_counts_hold(patch):
+    """Every hunk of a patch has as many lines as its @@ header says (a well-formed diff)."""
+    lines, i = diff(patch), 0
+    while i < len(lines):
+        header = re.match(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@", lines[i])
+        i += 1
+        if not header:
+            continue
+        old, new = (int(n) if n is not None else 1 for n in header.groups())
+        while old or new:
+            kind = lines[i][:1]
+            old -= kind in (" ", "-")
+            new -= kind in (" ", "+")
+            i += 1
+        if i < len(lines) and lines[i].startswith("\\"):
+            i += 1
+    return old == new == 0
+
+
+def test_the_connect_patch_makes_the_recording_proxy_dial_before_it_answers_200():
+    """0011: a CONNECT is answered 200 only once the connection to the target exists, 502 when it does not (RFC 9110
+    9.3.6). go-mitmproxy v1.9.5 does so by default; the patch pins it (UpstreamCert true on every client connection)
+    and brings the tests (a closed port: 502 and never 200; a listening server: 200 and a tunnel that carries bytes,
+    plain and intercepted). go-mitmproxy is neither patched nor vendored: go.mod and go.sum stay upstream's."""
+    text = PATCHES["0011-connect-dial-first.patch"]
+    assert [path for path, _ in hunks(text)] == ["traffic/traffic.go", "traffic/connect_dial_test.go"]
+    assert hunk_counts_hold(text) and "+++ b/traffic/connect_dial_test.go" in text
+    code = "\n".join(added_code(text))
+    assert "func (s *sink) ClientConnected(c *mproxy.ClientConn) {" in code and "c.UpstreamCert = true" in code
+    assert not removed(text), "the patch only adds"
+    go_tests = "\n".join(added(text))
+    for test in ("TestConnectDialFirstRefused", "TestConnectDialFirstPlainTunnel", "TestConnectDialFirstIntercepted",
+                 "TestConnectDialFirstIsPinned"):
+        assert f"func {test}(" in go_tests, test
+    assert "http.StatusBadGateway" in go_tests and "resp.StatusCode == http.StatusOK" in go_tests
+    assert not [line for line in diff(text) if line.startswith("diff --git") and re.search(r"go\.(mod|sum)", line)]
+    # the build runs them, vets the package and checks the pin in the source stage
+    assert re.search(r"go vet [^\n]*\./traffic", CODE)
+    assert "go test -count=1 -run 'TestConnectDialFirst' ./traffic" in CODE
+    source = stage("source")
+    assert "grep -q 'func (s \\*sink) ClientConnected' traffic/traffic.go" in source
+    assert "grep -q 'c.UpstreamCert = true' traffic/traffic.go" in source
 
 
 # -- the launcher --
@@ -757,6 +988,58 @@ def test_the_runtime_starts_postgres_on_a_socket_only_then_artex(tmp_path, monke
                          sleep=lambda _: None) == 0
     assert not any(argv[0].endswith("initdb") for argv in ran)
     assert not (data / "skills" / "recon" / "SKILL.md").exists()
+
+
+def test_the_runtime_starts_artex_again_when_it_ends_for_a_restored_backup_and_only_then(tmp_path, monkeypatch):
+    """ARTEX ends with status 75 after the console's restore of a backup (the next start applies it): the runtime
+    starts it again with the password through a new pipe, at most five times; any other status ends the run."""
+    monkeypatch.setattr(runtime, "SOCKET_DIR", tmp_path / "sock")
+    monkeypatch.setattr(runtime, "SKILLS", tmp_path / "skills-image")
+    (tmp_path / "skills-image").mkdir()
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"port": 8787, "proxy_port": 8788, "data": str(tmp_path / "data"), "llm": {}}))
+
+    def run(argv, **kwargs):
+        if argv[0].endswith("initdb"):
+            Path(argv[argv.index("-D") + 1], "PG_VERSION").write_text("15")
+        return subprocess.CompletedProcess(argv, 0, "1\n", "")
+
+    def serve(statuses):
+        started = []
+
+        class Process:
+            def __init__(self, argv, **kwargs):
+                self.argv, self.returncode = argv, None
+                started.append(self)
+                if argv[0].endswith("postgres"):
+                    (tmp_path / "sock").mkdir(exist_ok=True)
+                    (tmp_path / "sock" / ".s.PGSQL.5432").write_text("")
+                else:
+                    self.password = os.read(kwargs["pass_fds"][0], 100)
+                    self.returncode = statuses[min(len([p for p in started if p.argv[0] == argv[0]]) - 1,
+                                                   len(statuses) - 1)]
+
+            def poll(self):
+                return self.returncode
+
+            def send_signal(self, _):
+                self.returncode = 0
+
+            def wait(self, timeout=None):
+                return self.returncode
+        code = runtime.serve(cfg, environ={runtime.PASSWORD_ENV: "secret-password-1"}, popen=Process, run=run,
+                             sleep=lambda _: None)
+        return code, [p for p in started if not p.argv[0].endswith("postgres")]
+    assert runtime.RESTART_STATUS == 75
+    code, artexes = serve([75, 0])
+    assert code == 0 and len(artexes) == 2
+    assert [p.password for p in artexes] == [b"secret-password-1"] * 2, "the password again, through a new pipe"
+    code, artexes = serve([75] * 20)
+    assert len(artexes) == 1 + runtime.RESTARTS and code == 75, "bounded"
+    code, artexes = serve([1])
+    assert code == 1 and len(artexes) == 1, "any other status ends the run"
+    code, artexes = serve([0])
+    assert code == 0 and len(artexes) == 1
 
 
 def test_the_runtime_refuses_without_a_password(tmp_path):

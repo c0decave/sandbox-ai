@@ -10,6 +10,11 @@ the MCP tool calls of the servers and the connections their network rules refuse
                                  one of the start NAME's own logs: its newest lines (of its last VIEW_BYTES),
                                  secrets masked, control characters escaped; --follow: what is written, as it comes
   sandbox-ai logs NAME --list    which logs the start NAME has, where, and why not
+  sandbox-ai logs [DIR] --connections [--as-sent | --upstream] [-n N]
+                                 the newest N records of the proxy's newest log (default 20), one JSON object per line:
+                                 as recorded, as the agent sent them (--as-sent: its own request, none of sandbox-ai's
+                                 own fields, none of the proxy's additions), or as forwarded upstream (--upstream:
+                                 with the proxy's changes named); what is always masked stays masked in every view
 
 Suggestions are options to review, not to apply blindly: every one widens the sandbox.
 """
@@ -881,6 +886,27 @@ def list_logs(target, as_json, out=print):
     return 0
 
 
+def request_view():
+    spec = importlib.util.spec_from_file_location("sandbox_request_view", HERE / "request_view.py")
+    loaded = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(loaded)
+    return loaded
+
+
+def show_connections(directory, count, mode):
+    """The newest COUNT records of the newest connection log of DIRECTORY as MODE shows them (request_view), one JSON
+    object per line, oldest first."""
+    views = request_view()
+    logs = connection_logs(directory)
+    if not logs:
+        print(f"sandbox-ai logs: no connection log in {safe(str(directory))}", file=sys.stderr)
+        return 1
+    records = deque(iter_records(logs[0]), maxlen=max(1, count))
+    for record in records:
+        print(json.dumps(views.view(record, mode), ensure_ascii=True))
+    return 0
+
+
 def cli(argv):
     parser = argparse.ArgumentParser(prog="sandbox-ai logs", description="Summarize a sandbox log directory, or show "
                                      "one of a start's own logs (--supervisor, --launcher, --mcp-calls).")
@@ -902,6 +928,16 @@ def cli(argv):
                             "directory (shared by the runs of its project)")
     shown.add_argument("--list", action="store_const", const="list", dest="which",
                        help="which logs the start has, where, and why not")
+    parser.add_argument("--connections", action="store_true",
+                        help="the newest records of the proxy's newest connection log, one JSON object per line "
+                             "(-n N: how many, default 20)")
+    views = parser.add_mutually_exclusive_group()
+    views.add_argument("--as-sent", action="store_const", const="sent", dest="view",
+                       help="with --connections: the request as the agent sent it - its own headers and body, none of "
+                            "sandbox-ai's own fields and none of the proxy's additions (the logins stay masked)")
+    views.add_argument("--upstream", action="store_const", const="upstream", dest="view",
+                       help="with --connections: the request as the proxy forwarded it, with its changes named "
+                            "(proxy_changes, proxy_headers; a login's value never)")
     parser.add_argument("-f", "--follow", action="store_true",
                         help="with --supervisor, --launcher or --mcp-calls: go on printing what is written (Ctrl+C "
                              "ends)")
@@ -916,7 +952,11 @@ def cli(argv):
         parser.error(f"--lines is 0 to {LINES_MOST}")
     if a.since is not None and a.since < 0:
         parser.error("--since is a byte offset, 0 or more")
-    if a.which is None and (a.follow or a.since is not None or a.lines is not None):
+    if a.view and not a.connections:
+        parser.error("--as-sent and --upstream go with --connections")
+    if a.connections and (a.which is not None or a.follow or a.since is not None or a.json):
+        parser.error("--connections takes only --as-sent, --upstream and --lines")
+    if a.which is None and not a.connections and (a.follow or a.since is not None or a.lines is not None):
         parser.error("--follow, --lines and --since go with --supervisor, --launcher or --mcp-calls")
     if a.which is not None and a.user is None:
         target = str(a.directory) if a.directory is not None else None
@@ -950,6 +990,8 @@ def cli(argv):
                   f"log in {directory}); "
                   "a log kept elsewhere (--log-dir): sandbox-ai logs DIR", file=sys.stderr)
         return 1
+    if a.connections:
+        return show_connections(directory, 20 if a.lines is None else a.lines, a.view)
     summary = summarize(directory)
     summary["telemetry"] = telemetry(directory)
     summary["tool_calls"] = tool_calls()

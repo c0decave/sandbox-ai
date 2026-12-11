@@ -15,7 +15,7 @@ import json
 import re
 import types
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QMenu,
     QPushButton, QRadioButton, QTabWidget, QVBoxLayout, QWidget,
@@ -95,7 +95,7 @@ class LoginsBox(CredentialTab):
     def edit(self):
         """Edit…: the selected login's dialog with its fields filled in (never its token)."""
 
-    def edit_with(self, args, values, entry, seen, then=None):
+    def edit_with(self, args, values, entry, seen, then=None, retry=None):
         """`sandbox-ai COMMAND edit ARGS` for the login ENTRY on the host of SEEN, asked first (login-edit); a token
         typed under Replace value… is kept first as the secret named (`secrets set`, on standard input). THEN: what
         follows a change that worked."""
@@ -109,7 +109,7 @@ class LoginsBox(CredentialTab):
         if not ask_first(self, "login-edit", tr(self.title), on_host(host, "\n\n".join(lines)), tr("Change")):
             self.message.setText(tr("Not changed: the login for {name} stays as it is.", name=printable(name)))
             return False
-        return self.add_with_token(args, values, what="edit", seen=seen, replacing=False, then=then)
+        return self.add_with_token(args, values, what="edit", seen=seen, replacing=False, then=then, retry=retry)
 
     # what Remove… says and runs, for one login (KEY: its first column) and for several
     def remove_text(self, key):
@@ -209,11 +209,13 @@ class LoginsBox(CredentialTab):
     def check(self):
         self.run("check", what="check")
 
-    def add_with_token(self, add_args, values, what="add", seen=None, replacing=True, then=None):
+    def add_with_token(self, add_args, values, what="add", seen=None, replacing=True, then=None, retry=None):
         """ADD_ARGS (after the command; they name --secret) on the host chosen (SEEN: what seen() said before the
         dialog - its host); a token typed in the dialog is kept first as that secret (`secrets set NAME`, the value on
         standard input), asked first when a secret of that name is there or may be (the host's names not read).
-        REPLACING False: an edit of the login itself (it replaces no other one). THEN: what follows when it worked."""
+        REPLACING False: an edit of the login itself (it replaces no other one). THEN: what follows when it worked.
+        RETRY(): the dialog again with everything typed, the token too, when no primary password was set and nothing
+        chosen (Cancel of the question): the login is not added then, nothing was done."""
         seen = seen or self.seen()
         host, command = seen["host"], self.command
         secret, value = values["secret"], values.get("value")
@@ -246,9 +248,15 @@ class LoginsBox(CredentialTab):
                     applog.swallowed("credentials_page", "add_with_token.work: not answered: kept as it is what…", _exc)
                     existed = None
             return self.sai.add_login(host, command, add_args, secret, value, existed=existed)
-        background(work, owner=self, work=True, timeout=150, source=self.buttons(),
-                   done=lambda result, error: self.ran(what, result, error, draft=(command, host), host=host,
-                                                       then=then))
+        def finished(result, error):
+            if retry is not None and error is None and isinstance(result, tuple) and \
+                    result[0] == SandboxAI.NO_PASSWORD:
+                self.message.setText(tr("Not added: no primary password is set and nothing was chosen. The token is "
+                                        "still in the dialog."))
+                QTimer.singleShot(0, retry)
+                return
+            self.ran(what, result, error, draft=(command, host), host=host, then=then)
+        background(work, owner=self, work=True, timeout=150, source=self.buttons(), done=finished)
         return True
 
 
@@ -306,7 +314,8 @@ class GitLoginsBox(LoginsBox):
                                           timeout=90, done=lambda found, error: self.give_to(entry, found, error,
                                                                                              host)))
 
-    def edit(self):
+    def edit(self, again=None):
+        """AGAIN: the values of a dialog whose token could not be kept (typed in again, the token too)."""
         seen, entry = self.seen(), self.chosen()
         if entry is None:
             self.message.setText(tr("Choose a login in the list first."))
@@ -314,6 +323,8 @@ class GitLoginsBox(LoginsBox):
         dialog = LoginDialog(self, tr("Edit Git login"), seen["secret_names"],
                              ((tr("Git server"), "url", "https://git.example.org"),
                               (tr("User"), "user", "x-access-token")), host=seen["host"], edit=entry)
+        if again:
+            dialog.restore(again)
         if widgets.exec_dropped(dialog) != QDialog.DialogCode.Accepted:
             return None
         values = dialog.values()
@@ -334,7 +345,8 @@ class GitLoginsBox(LoginsBox):
         args += ["--", str(entry.get("url", ""))]  # the URL after "--": never read as an option
         new = {"url": values["url"], "user": user, "secret": values["secret"]}
         host = seen["host"]
-        self.edit_with(args, values, entry, seen, then=lambda: self.offer_give(new, host))
+        self.edit_with(args, values, entry, seen, then=lambda: self.offer_give(new, host),
+                       retry=lambda: self.edit(values))
         return new
 
     def offer_give(self, entry, host):
@@ -393,12 +405,15 @@ class GitLoginsBox(LoginsBox):
         give_login(self, self.sai, host, run, entry, keep, called, self.message, self.give_button,
                    then=self.given_changed)
 
-    def add(self):
+    def add(self, again=None):
+        """AGAIN: the values of a dialog whose token could not be kept (typed in again, the token too)."""
         seen = self.seen()
         dialog = LoginDialog(self, tr("New Git login"), seen["secret_names"],
                              ((tr("Git server"), "url", "https://git.example.org"),
                               (tr("User"), "user", "x-access-token")), host=seen["host"],
                              draft=(self.command, seen["host"]))
+        if again:
+            dialog.restore(again)
         if widgets.exec_dropped(dialog) != QDialog.DialogCode.Accepted:
             return None
         values = dialog.values()
@@ -409,7 +424,7 @@ class GitLoginsBox(LoginsBox):
             return None
         args = ["add", "--secret", values["secret"], *(["--user", values["user"]] if values["user"] else []),
                 "--", values["url"]]  # the URL after "--": never read as an option
-        self.add_with_token(args, values, seen=seen)
+        self.add_with_token(args, values, seen=seen, retry=lambda: self.add(values))
         return {k: v for k, v in values.items() if k != "value"}
 
     def remove_text(self, key):
@@ -440,7 +455,7 @@ class PublishLoginsBox(LoginsBox):
             self.give_button.setToolTip(safe_tooltip(tr(NOT_WHILE_RUNNING["publish"])))
         return [self.kinds_button, self.give_button]
 
-    def edit(self):
+    def edit(self, again=None):
         seen, entry = self.seen(), self.chosen()
         if entry is None:
             self.message.setText(tr("Choose a login in the list first."))
@@ -451,6 +466,8 @@ class PublishLoginsBox(LoginsBox):
                              ((tr("Own server (optional)"), "url", "https://gitlab.example.org"),),
                              kinds=(kind,), host=seen["host"],
                              edit={"url": f"https://{host}" if own else "", "secret": entry.get("secret", "")})
+        if again:
+            dialog.restore(again)
         if widgets.exec_dropped(dialog) != QDialog.DialogCode.Accepted:
             return None
         values = dialog.values()
@@ -465,7 +482,7 @@ class PublishLoginsBox(LoginsBox):
             return None
         if len(args) == 2:  # a new token alone: the login itself stays (the command says so)
             args.append(f"--secret={values['secret']}")
-        self.edit_with(args, values, entry, seen)
+        self.edit_with(args, values, entry, seen, retry=lambda: self.edit(values))
         return {k: v for k, v in values.items() if k != "value"}
 
     def row(self, entry):
@@ -474,17 +491,20 @@ class PublishLoginsBox(LoginsBox):
     def replaces(self, values, entries=()):
         return values.get("kind") if any(e.get("kind") == values.get("kind") for e in entries) else None
 
-    def add(self):
+    def add(self, again=None):
         seen = self.seen()
         dialog = LoginDialog(self, tr("New publish login"), seen["secret_names"],
                              ((tr("Own server (optional)"), "url", "https://gitlab.example.org"),),
                              kinds=tuple(SandboxAI.PUBLISH_HOSTS), host=seen["host"], draft=(self.command, seen["host"]))
+        if again:
+            dialog.restore(again)
         if widgets.exec_dropped(dialog) != QDialog.DialogCode.Accepted:
             return None
         values = dialog.values()
         dialog.forget_value()
         self.add_with_token(["add", values["kind"], "--secret", values["secret"],
-                             *(["--url", values["url"]] if values["url"] else [])], values, seen=seen)
+                             *(["--url", values["url"]] if values["url"] else [])], values, seen=seen,
+                            retry=lambda: self.add(values))
         return {k: v for k, v in values.items() if k != "value"}
 
     def remove_text(self, key):
@@ -616,6 +636,23 @@ class LoginDialog(QDialog):
     def forget_value(self):
         """The typed token is passed on and kept nowhere else (not in a dialog that lives on)."""
         self.value.clear()
+
+    def restore(self, values):
+        """VALUES (what values() gave) typed in again, the token too: a login whose token could not be kept (no primary
+        password, nothing chosen) comes back with everything as it was typed."""
+        for key, field in self.edits.items():
+            field.setText(values.get(key) or "")
+        if self.kind is not None and values.get("kind"):
+            self.kind.setCurrentText(values["kind"])
+        if values.get("value"):
+            self.typed.setChecked(True)
+            self.name_typed = True
+            self.secret.setText(values.get("secret") or "")
+            self.value.setText(values["value"])
+        elif values.get("secret"):
+            self.stored.setChecked(True)
+            self.secret_choice.setText(values["secret"])
+        self.show_choice()
 
     def check_and_accept(self):
         values = self.values()
@@ -1542,9 +1579,8 @@ class CredentialsPage(QWidget):
             return
         # (Handed over as its own arguments, not referred to by a closure: the line below would empty it first.)
         def keep(name=name, value=value, host=host):
-            # Cleared when it is sent, not before the primary password was asked for: a password declined, wrong or too
-            # short left the human to type the secret again.
-            self.value.clear()  # the value goes on standard input of the command, and nowhere else
+            # Cleared once it is kept (secret_kept), not before: a primary password declined, wrong or too short, or
+            # nothing chosen for it (Cancel of the question), left the human to type the secret again.
             if host == "local":
                 background(self.sai.set_secret, name, value, owner=self, work=True, source=self.secret_buttons,
                            timeout=90, done=self.secret_kept)
@@ -1562,6 +1598,8 @@ class CredentialsPage(QWidget):
 
     def secret_kept(self, result, error):
         status, out, err = outcome(result, error)
+        if status == 0:
+            self.value.clear()  # the value went on standard input of the command, and nowhere else
         self.message.setText(printable_text((out + err).strip()) if status == 0 else
                              tr("Not kept: {error}", error=printable_text(err.strip() or out.strip())))
         self.secrets_changed()

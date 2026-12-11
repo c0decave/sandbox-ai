@@ -1,7 +1,7 @@
 """Every user's starts, for root: `sandbox-ai list --all-users` (or `--user USER`), and `stop`, `logs`, `report` and
 `list --history` of another user's start as USER:NAME (or with --user USER).
 
-How a start is identified (README: "How sessions are identified"): each user has a state directory of their own,
+How a start is identified (docs/guide/sessions.md: "How sessions are identified"): each user has a state directory of their own,
 ~/.local/state/sandbox-ai (sessions/ID/session.json: a kept start, by its start id and name; mcp/NAME/mcp.json: an MCP
 server sandbox), a run directory in their runtime directory, /run/user/UID/sandbox-ai/runs/RUN/run.json (a running
 launcher, by its run id), and their own rootless Podman, whose pods are named agent-RUN (agent-mcp-NAME) and labelled

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ARTEX (RuoJi6/ARTEX v0.3.15, AGPL-3.0) in sandbox-ai: an AI penetration-testing platform as a part of its own
+"""ARTEX (RuoJi6/ARTEX v0.3.31, AGPL-3.0) in sandbox-ai: an AI penetration-testing platform as a part of its own
 beside the agent (--artex), built by sandbox-ai from the reviewed source with sandbox-ai's security patches
 (docs/ARTEX.md: the review, the patches, what each closes).
 
@@ -45,12 +45,13 @@ import threading
 import time
 
 REPOSITORY = "https://github.com/RuoJi6/ARTEX"
-# Tag v0.3.15 (2026-10-09; "fix(release): retain upstream version 0.3.15"): the tree reviewed line by line and by
-# whole-tree scans (docs/ARTEX.md), the tree failsafe-security/artex imported. Its git tree is checked at the build.
-COMMIT = "a91b27feb7168c1486f827559bc48a589a920012"
-TREE = "22083e0bb9db66b76b94814f368d0d1dc5c3adbb"
-COMMIT_DATE = "2026-10-09"
-VERSION = "0.3.15"
+# Tag v0.3.31 (2026-11-23, the newest tag at least 14 days old on 2026-12-10): v0.3.15 was reviewed line by line and by
+# whole-tree scans (docs/ARTEX.md), what changed up to v0.3.31 in docs/design/artex-0.3.31-review.md. Its git tree is
+# checked at the build.
+COMMIT = "253a8eeac3b278cd4ff383674a31a0edcc34e143"
+TREE = "025c3c32839ed2a54c07031d530b69ac395cafc9"
+COMMIT_DATE = "2026-11-23"
+VERSION = "0.3.31"
 NORMA = "github.com/Autumn-27/norma v0.4.3 (320ae32989da, its h1 hash in ARTEX's go.sum)"
 LICENSE = "AGPL-3.0"
 IMAGE = "localhost/sandbox-ai-artex:latest"

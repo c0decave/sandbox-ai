@@ -131,6 +131,44 @@ def test_podman_s_error_line_is_chosen_and_secrets_are_redacted():
     assert secret not in message and len(message) < 500
 
 
+def test_a_server_that_ended_before_the_agents_line_was_written_is_said_with_why_not_a_broken_pipe():
+    """Regression (dcbec731f, GitHub CI 0.2.58; refined by 3e4f21db7, 0.2.60): a server that crashed at its start had
+    its input closed when the agent's initialize was written, and the write's BrokenPipeError ended the connection
+    before the pump could say why - the agent got a closed connection and no reason. A server that ended is answered
+    with its exit status and last line, as for a write that came a moment before."""
+    process = subprocess.Popen([sys.executable, "-c", "import sys; sys.stderr.write('OSError: no space left\\n'); "
+                                "sys.exit(3)"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    process.wait(20)  # (ended: the pipe to it has no reader, the write is an EPIPE - not a race of the test)
+    ours, theirs = socket.socketpair()
+    tail = rt.StderrTail()
+    thread = threading.Thread(target=rt.relay_server_stderr, args=(process.stderr, io.StringIO(), tail), daemon=True)
+    thread.start()
+    session = rt.McpConnection(rt.McpGateway(None, io.StringIO()), ours, process,
+                               ended=lambda: tail.why(process, thread), name="gowitness")
+    session.client_line(b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}\n')
+    session.pump()
+    message = read_answer(theirs)["error"]["message"]
+    assert "exit status 3: OSError: no space left" in message, message
+
+
+def test_a_server_that_still_runs_but_reads_nothing_any_more_is_an_error_of_the_write():
+    """The other half of 3e4f21db7: a broken pipe is taken quietly only once the server has ended; a running server
+    whose input is closed is an error of that write (the agent's line was not delivered), as before."""
+    process = subprocess.Popen([sys.executable, "-c", "import os, sys, time; os.close(0); print('closed', flush=True); "
+                                "time.sleep(60)"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL)
+    try:
+        assert process.stdout.readline().strip() == b"closed"
+        ours, theirs = socket.socketpair()
+        session = rt.McpConnection(rt.McpGateway(None, io.StringIO()), ours, process, name="gowitness")
+        with pytest.raises(OSError):
+            session.client_line(b'{"jsonrpc":"2.0","id":1,"method":"ping"}\n')
+        theirs.close()
+    finally:
+        process.kill()
+        process.wait()
+
+
 def test_an_instance_name_is_shown_as_its_server_s():
     assert rt.mcp_show_hint("gowitness.0a1b2c3d") == "the human sees more: sandbox-ai mcp show gowitness"
     assert rt.mcp_show_hint(None) == "the human sees more: sandbox-ai mcp list"

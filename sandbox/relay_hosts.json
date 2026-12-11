@@ -1,0 +1,202 @@
+{
+ "format": 1,
+ "note": "Services that fetch any URL on behalf of their caller (a relay): a request to one reaches hosts the allow-list never named. Refused even where the host is allowed, unless --decide relays@HOST=allow (or relays=allow, test-actions=relays). Each entry has its source and the reason it is here. Kept short on purpose: only services known to take any URL.",
+ "entries": [
+  {
+   "host": "r.jina.ai",
+   "kind": "reader",
+   "reason": "Jina Reader: r.jina.ai/URL fetches URL and returns it as text",
+   "source": "https://jina.ai/reader/"
+  },
+  {
+   "host": "web.archive.org",
+   "path": "/save",
+   "kind": "archiver",
+   "reason": "Save Page Now: web.archive.org/save/URL makes the Internet Archive fetch URL",
+   "source": "https://web.archive.org/save"
+  },
+  {
+   "host": "archive.ph",
+   "path": "/submit",
+   "kind": "archiver",
+   "reason": "archive.today: /submit/?url=URL makes it fetch and store URL",
+   "source": "https://archive.ph/"
+  },
+  {
+   "domain": "translate.goog",
+   "kind": "translation proxy",
+   "reason": "Google Translate's site proxy: HOST-DOMAIN.translate.goog shows the site fetched by Google",
+   "source": "https://support.google.com/translate/answer/2534559"
+  },
+  {
+   "host": "translate.google.com",
+   "path": "/translate",
+   "kind": "translation proxy",
+   "reason": "translate.google.com/translate?u=URL fetches URL for the caller",
+   "source": "https://support.google.com/translate/answer/2534559"
+  },
+  {
+   "host": "api.allorigins.win",
+   "kind": "CORS proxy",
+   "reason": "api.allorigins.win/raw?url=URL fetches URL and returns it",
+   "source": "https://allorigins.win/"
+  },
+  {
+   "host": "corsproxy.io",
+   "kind": "CORS proxy",
+   "reason": "corsproxy.io/?URL fetches URL for the caller",
+   "source": "https://corsproxy.io/"
+  },
+  {
+   "host": "cors-anywhere.herokuapp.com",
+   "kind": "CORS proxy",
+   "reason": "the public demo of CORS Anywhere: /URL fetches URL",
+   "source": "https://github.com/Rob--W/cors-anywhere"
+  },
+  {
+   "host": "api.codetabs.com",
+   "path": "/v1/proxy",
+   "kind": "CORS proxy",
+   "reason": "api.codetabs.com/v1/proxy?quest=URL fetches URL",
+   "source": "https://codetabs.com/cors-proxy/cors-proxy.html"
+  },
+  {
+   "host": "images.weserv.nl",
+   "kind": "image proxy",
+   "reason": "images.weserv.nl/?url=URL fetches an image from any URL",
+   "source": "https://images.weserv.nl/docs/"
+  },
+  {
+   "host": "wsrv.nl",
+   "kind": "image proxy",
+   "reason": "wsrv.nl/?url=URL: the same service as images.weserv.nl",
+   "source": "https://wsrv.nl/"
+  },
+  {
+   "host": "i0.wp.com",
+   "kind": "image proxy",
+   "reason": "WordPress.com's Photon: i0.wp.com/HOST/PATH fetches an image from any host",
+   "source": "https://developer.wordpress.com/docs/photon/"
+  },
+  {
+   "host": "i1.wp.com",
+   "kind": "image proxy",
+   "reason": "Photon: i1.wp.com/HOST/PATH",
+   "source": "https://developer.wordpress.com/docs/photon/"
+  },
+  {
+   "host": "i2.wp.com",
+   "kind": "image proxy",
+   "reason": "Photon: i2.wp.com/HOST/PATH",
+   "source": "https://developer.wordpress.com/docs/photon/"
+  },
+  {
+   "host": "s0.wp.com",
+   "path": "/mshots",
+   "kind": "screenshot",
+   "reason": "s0.wp.com/mshots/v1/URL renders a screenshot of any URL",
+   "source": "https://developer.wordpress.com/"
+  },
+  {
+   "host": "external-content.duckduckgo.com",
+   "path": "/iu",
+   "kind": "image proxy",
+   "reason": "DuckDuckGo's image proxy: /iu/?u=URL fetches an image from any URL",
+   "source": "https://duckduckgo.com/"
+  },
+  {
+   "host": "proxy.duckduckgo.com",
+   "path": "/iu",
+   "kind": "image proxy",
+   "reason": "DuckDuckGo's image proxy: /iu/?u=URL",
+   "source": "https://duckduckgo.com/"
+  },
+  {
+   "host": "images1-focus-opensocial.googleusercontent.com",
+   "path": "/gadgets/proxy",
+   "kind": "image proxy",
+   "reason": "Google's gadget proxy: /gadgets/proxy?url=URL fetches any URL",
+   "source": "https://developers.google.com/"
+  },
+  {
+   "host": "image.thum.io",
+   "kind": "screenshot",
+   "reason": "image.thum.io/get/URL renders a screenshot of any URL",
+   "source": "https://image.thum.io/"
+  },
+  {
+   "host": "api.microlink.io",
+   "kind": "screenshot",
+   "reason": "api.microlink.io/?url=URL fetches URL and returns metadata or a screenshot",
+   "source": "https://microlink.io/docs/api/getting-started/overview"
+  },
+  {
+   "host": "api.screenshotone.com",
+   "kind": "screenshot",
+   "reason": "api.screenshotone.com/take?url=URL screenshots or PDFs any URL",
+   "source": "https://screenshotone.com/docs/getting-started/"
+  },
+  {
+   "host": "api.apiflash.com",
+   "kind": "screenshot",
+   "reason": "api.apiflash.com/v1/urltoimage?url=URL screenshots any URL",
+   "source": "https://apiflash.com/documentation"
+  },
+  {
+   "host": "api.urlbox.io",
+   "kind": "screenshot",
+   "reason": "api.urlbox.io/v1/.../png?url=URL screenshots or PDFs any URL",
+   "source": "https://urlbox.com/docs"
+  },
+  {
+   "host": "app.scrapingbee.com",
+   "kind": "scraping API",
+   "reason": "app.scrapingbee.com/api/v1/?url=URL fetches any URL",
+   "source": "https://www.scrapingbee.com/documentation/"
+  },
+  {
+   "host": "api.scraperapi.com",
+   "kind": "scraping API",
+   "reason": "api.scraperapi.com/?url=URL fetches any URL",
+   "source": "https://www.scraperapi.com/documentation/"
+  },
+  {
+   "host": "api.zenrows.com",
+   "kind": "scraping API",
+   "reason": "api.zenrows.com/v1/?url=URL fetches any URL",
+   "source": "https://docs.zenrows.com/"
+  },
+  {
+   "host": "api.scrapfly.io",
+   "kind": "scraping API",
+   "reason": "api.scrapfly.io/scrape?url=URL fetches any URL",
+   "source": "https://scrapfly.io/docs"
+  },
+  {
+   "host": "api.firecrawl.dev",
+   "kind": "scraping API",
+   "reason": "api.firecrawl.dev/v1/scrape takes any URL and fetches it",
+   "source": "https://docs.firecrawl.dev/"
+  },
+  {
+   "host": "api.diffbot.com",
+   "kind": "scraping API",
+   "reason": "api.diffbot.com/v3/...?url=URL fetches any URL",
+   "source": "https://docs.diffbot.com/"
+  },
+  {
+   "host": "urlscan.io",
+   "path": "/api/v1/scan",
+   "kind": "URL scanner",
+   "reason": "urlscan.io/api/v1/scan/ makes urlscan fetch and scan any URL",
+   "source": "https://urlscan.io/docs/api/"
+  },
+  {
+   "host": "validator.w3.org",
+   "path": "/nu",
+   "kind": "validator",
+   "reason": "validator.w3.org/nu/?doc=URL fetches and validates any URL",
+   "source": "https://validator.github.io/validator/"
+  }
+ ]
+}

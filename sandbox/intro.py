@@ -58,6 +58,11 @@ def server_folders_text(item):
             said.append(f"its `{target}` is a folder of the host that you do not see (not your `{target}`): put "
                         "a file there through the human, or ask for the server's folder to be your workspace "
                         f"(sandbox-ai mcp set {plain(item.get('name'))} --mount {target}=default)")
+    if item.get("ssh"):  # an SSH key's server (sandbox-ai ssh-keys): what it is, said before anything else of it
+        said.insert(0, "an SSH key you never see: its tools ssh_targets, ssh_exec, ssh_list, ssh_upload and ssh_download "
+                       "work on the key's targets only (start with ssh_targets), what only reads runs at once and "
+                       "the rest is asked of the human; a refused call is recorded, and three of them within ten "
+                       "minutes pause the tools - do not try variants")
     return (" - " + "; ".join(said)) if said else ""
 
 
@@ -152,7 +157,8 @@ def resources(a, launcher):
             # time to read a server's definition - about 40 ms of a start with an MCP server)
             loaded = loaded or (getattr(launcher, "load_mcp_module", None) or (lambda: module("mcp")))()
             mounted = server_folders(a, name, launcher, loaded)
-        items.append({"name": name, **({"folders": mounted} if mounted else {})})
+        items.append({"name": name, **({"folders": mounted} if mounted else {}),
+                      **({"ssh": True} if name in (getattr(a, "ssh_key_servers", None) or {}).values() else {})})
     services = [{"name": service["name"], "reachable_at": [f"localhost:{port}" for port in service.get("ports") or []]}
                 for service in getattr(a, "services", None) or []]
     try:
@@ -285,7 +291,10 @@ def text(state):
               "No network at all (offline)." if state.get("offline") else
               "Only what sandbox-ai allows is reachable; anything else is asked about or refused. A refused "
               "connection is the sandbox's rule, not an error of yours: say what you need instead of working around "
-              "it. More: the sandbox-ai skill.", ""]
+              "it. A lookup of a name that is not allowed fails at once, as if the name did not exist, and the human "
+              "is asked in the background: once they allow it, the same lookup works - retry it every few seconds "
+              "for a minute or two before you report that it failed. Allowing a name opens HTTPS (port 443) only; "
+              "another port is asked about on its own. More: the sandbox-ai skill.", ""]
     if state.get("dns_lists") and not state.get("offline"):
         lines[-1:] = ["A refusal \"on the DNS blocklist NAME\" means a list the human ticked holds that name: ask the "
                       "human; do not work around it.", ""]
@@ -357,8 +366,11 @@ def current(record, state, loaders=None):
         if isinstance(run.get("mcp_servers"), list):
             # (a server of the start keeps its folders: only a server attached while it runs has none to say)
             known = {item.get("name"): item for item in state.get("mcp") or [] if isinstance(item, dict)}
+            ssh = {item.get("name") for item in run.get("mcp_added") or []
+                   if isinstance(item, dict) and isinstance(item.get("ssh_key"), str)}
             now["mcp"] = [{"name": name, **({"folders": known[name]["folders"]} if known.get(name, {}).get("folders")
-                                            else {})} for name in run["mcp_servers"] if isinstance(name, str)]
+                                            else {}), **({"ssh": True} if known.get(name, {}).get("ssh") or name in ssh
+                                                         else {})} for name in run["mcp_servers"] if isinstance(name, str)]
         if "browser" in run:  # the browser it has now (a start's, or one added or stopped while it runs)
             now["browser"] = browser_item(run.get("browser"))
         if any(isinstance(item, dict) and item.get("live") for item in run.get("services") or []):

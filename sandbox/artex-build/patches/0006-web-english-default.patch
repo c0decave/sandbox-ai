@@ -1,0 +1,47 @@
+sandbox-ai's patch 6 of 11 to ARTEX v0.3.31: web/src (i18n/config.ts, app/layout.tsx, config/app-config.ts)
+- English is the console's default language (upstream: zh-CN): the first render, the saved-preference fallback
+  (an unknown or missing value), the page's lang, title and description
+- the language switch stays: "zh-CN" and "en", kept in localStorage (artex_locale) as before; a saved zh-CN
+  (or any zh-*) stays Chinese
+
+diff --git a/web/src/i18n/config.ts b/web/src/i18n/config.ts
+--- a/web/src/i18n/config.ts
++++ b/web/src/i18n/config.ts
+@@ -1,8 +1,9 @@
+-export const DEFAULT_LOCALE = "zh-CN";
+-export const SUPPORTED_LOCALES = [DEFAULT_LOCALE, "en"] as const;
++// sandbox-ai: English is the default (upstream: "zh-CN"); the language switch keeps both.
++export const DEFAULT_LOCALE = "en";
++export const SUPPORTED_LOCALES = [DEFAULT_LOCALE, "zh-CN"] as const;
+ export type AppLocale = (typeof SUPPORTED_LOCALES)[number];
+ export const LOCALE_STORAGE_KEY = "artex_locale";
+ 
+ export function resolveLocale(value: string | null | undefined): AppLocale {
+-  return /^en(?:-|$)/i.test(value ?? "") ? "en" : DEFAULT_LOCALE;
++  return /^zh(?:-|$)/i.test(value ?? "") ? "zh-CN" : DEFAULT_LOCALE;
+ }
+diff --git a/web/src/app/layout.tsx b/web/src/app/layout.tsx
+--- a/web/src/app/layout.tsx
++++ b/web/src/app/layout.tsx
+@@ -23,7 +23,7 @@
+     PREFERENCE_DEFAULTS;
+   return (
+     <html
+-      lang="zh-CN"
++      lang="en"
+       data-theme-mode={theme_mode}
+       data-theme-preset={theme_preset}
+       data-content-layout={content_layout}
+diff --git a/web/src/config/app-config.ts b/web/src/config/app-config.ts
+--- a/web/src/config/app-config.ts
++++ b/web/src/config/app-config.ts
+@@ -7,7 +7,7 @@
+   version: packageJson.version,
+   copyright: `© ${currentYear}, ARTEX.`,
+   meta: {
+-    title: "ARTEX — 自主渗透测试控制台",
+-    description: "LLM 驱动的自主渗透测试系统控制台",
++    title: "ARTEX — Autonomous Penetration Testing Console",
++    description: "Console of the LLM-driven autonomous penetration testing system",
+   },
+ };

@@ -2083,6 +2083,27 @@ def without_host(argv):
     return found
 
 
+def without_watch(argv):
+    """ARGV (resolved_options: spelled out) without --watch and the seconds it may take (--watch S, --watch=S)."""
+    found, index = [], 0
+    while index < len(argv):
+        word = argv[index]
+        if word == "--":
+            return found + list(argv[index:])
+        if word.startswith("--watch="):
+            index += 1
+        elif word == "--watch":
+            index += 1
+            if index < len(argv):
+                with contextlib.suppress(ValueError):
+                    float(argv[index])
+                    index += 1
+        else:
+            found.append(word)
+            index += 1
+    return found
+
+
 def top_main(argv, out=print, sleep=time.sleep, clear=None):
     parser = argparse.ArgumentParser(prog="sandbox-ai top", description="What the running sandboxes use now: CPU, "
                                      "memory (of the limit), disk IO, network, processes and their warnings, the "
@@ -2099,9 +2120,26 @@ def top_main(argv, out=print, sleep=time.sleep, clear=None):
     args = parser.parse_args(argv)
     if args.watch is not None and not 1 <= args.watch <= 3600:
         parser.error("--watch expects 1 to 3600 seconds")
-    if args.host and args.host != "local":
-        return on_host(args.host, ["top", *without_host(resolved_options(parser, argv))], out)
     clear = clear if clear is not None else (lambda: out("\033[H\033[2J") if sys.stdout.isatty() else None)
+    if args.host and args.host != "local":
+        words = ["top", *without_host(resolved_options(parser, argv))]
+        if args.watch is None:
+            return on_host(args.host, words, out)
+        # (--watch there would never end, and what a command printed is read when it ends, at most 120 s: one short
+        # look there, again every S seconds here)
+        looks = ["top", *without_watch(words[1:])]
+        try:
+            while True:
+                if not args.json:
+                    clear()
+                status = on_host(args.host, looks, out)
+                if status != 0:
+                    return status
+                with contextlib.suppress(OSError, ValueError):
+                    sys.stdout.flush()
+                sleep(args.watch)
+        except KeyboardInterrupt:
+            return 0
     try:
         while True:
             data = top_data(args.project, args.sort, not args.no_measure, sleep)

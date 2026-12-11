@@ -2042,6 +2042,8 @@ class McpGateway:
         # as JSON lines (a log file) rather than prefixed lines for the log reader on the host. VALUES: the run's
         # secret values (the agent has them), [redacted] in records and questions as in the agent's own tool calls'.
         self.asker, self.taint, self.plain = asker, taint, plain
+        if "redact_activity" in config:  # (the launcher's mcp_gateway and mcp_relay_config say it)
+            set_activity_redaction(config["redact_activity"])
         self.values = sorted({v for v in values if isinstance(v, str) and len(v) >= 6}, key=len, reverse=True)
         LIVE_SECRETS.hold(self)  # (and every value `secrets give --env` gives while it runs)
         self.server = str(config.get("server") or "")
@@ -2097,6 +2099,11 @@ class McpGateway:
         # "Allow always" entries; its broker asks). The server's own gateway (mcp_serve) passes them on to it:
         # REQUESTS "relay" - judging there too would ask twice, and only the run's relay knows the project.
         self.requests = config.get("server_requests") if config.get("server_requests") in ("ask", "relay") else "ask"
+        # The gateway of an SSH key's server (config "ssh": {"key": NAME}): its refused calls are counted (SshThrottle) -
+        # a call a rule refuses, and a call the server refuses itself (its answer names the rule: ssh_answer).
+        ssh = config.get("ssh")
+        self.ssh = {"key": printable_text(str(ssh.get("key") or ""), 40)} if isinstance(ssh, dict) else None
+        self.ssh_throttle = SshThrottle(McpCallLog(self)) if self.ssh is not None else None
         try:
             self.request_rules = Ruleset(list(config.get("rules", [])) + list(config.get("request_rules", [])))
         except (RuleError, TypeError, ValueError):
@@ -2287,11 +2294,13 @@ class McpGateway:
         return line
 
     @staticmethod
-    def arguments(arguments):
+    def arguments(arguments, record=True):
         """ARGUMENTS as the log and questions show them: shortened values (not JSON text: a multi-MB write_file
         must not stall the call, and a cut inside a string would leave "client_secret": "... without its
-        closing quote, unmatched by the redaction), redacted, at most 2000 characters."""
-        text = redacted_json(shortened(arguments), ensure_ascii=False)
+        closing quote, unmatched by the redaction), redacted, at most 2000 characters. RECORD: as the log keeps them
+        (what the setting redact_activity says: as they were with it off); a question's text (False) is always
+        redacted."""
+        text = (record_json if record else redacted_json)(shortened(arguments), ensure_ascii=False)
         return text[:2000] + ("..." if len(text) > 2000 else "")
 
     def hidden(self, text):
@@ -2311,6 +2320,13 @@ class McpGateway:
         with CLIENT, the calling process (see client). RETRY: the call is the one retry of a call allowed before whose
         answer asked for input (MRTR, McpConnection.retrying): what a rule would ask is not asked again."""
         state = self.taint.shown() if self.taint is not None else None
+        paused = self.ssh_throttle.paused() if self.ssh_throttle is not None else None
+        if paused:  # the key's tools are paused (SshThrottle): nothing is judged, nothing is run, no rule is named
+            reason = self.ssh_throttle.refusal(tool, paused)
+            self.emit("sandbox-ai-mcp-call", {"event": "call", "id": ident, "tool": tool[:200], "decision": "deny",
+                                              "rule": "(ssh-paused)", "ruleset": "sandbox-ai", "reason": reason,
+                                              "arguments": self.hidden(self.arguments(arguments)), **(client or {})})
+            return False, reason
         verdict = self.rules.mcp(self.server, tool, arguments, state)
         if retry and verdict["decision"] == "ask":
             verdict = {**verdict, "decision": "allow", "rule": "(retry)", "ruleset": "sandbox-ai",
@@ -2325,7 +2341,7 @@ class McpGateway:
                           **Ruleset.audited(verdict))
         allowed, reason = verdict["decision"] == "allow", verdict["reason"]
         if verdict["decision"] == "ask":
-            answer = self.ask(tool, record["arguments"], verdict, client, full=arguments)
+            answer = self.ask(tool, self.hidden(self.arguments(arguments, False)), verdict, client, full=arguments)
             record["approval"] = approval_record(answer)
             if answer.get("question"):
                 record["question"] = answer["question"]
@@ -2335,7 +2351,33 @@ class McpGateway:
         if not allowed:
             record["reason"] = reason
         self.emit("sandbox-ai-mcp-call", record)
+        if self.ssh is not None and verdict["decision"] == "deny":
+            reason = self.ssh_refused(tool, record["arguments"], verdict["rule"], reason, "rule", client)
         return allowed, reason
+
+    def ssh_refused(self, tool, arguments, rule, reason, by, client=None):
+        """A call of the SSH key's tools was refused (BY "rule": one of the gateway's rules; "server": the server's own
+        check, by its answer; "gateway": the server's gateway refused it, and this is the run's relay that saw its answer): recorded as ssh-refused with the rule and the call, and counted. Returns REASON, with the
+        circumvention said when this refusal was the one that paused the tools."""
+        self.emit("sandbox-ai-mcp-call", {"event": "ssh-refused", "tool": str(tool)[:200], "rule": str(rule)[:100],
+                                          "by": by, "arguments": arguments, "reason": printable_text(str(reason), 1000),
+                                          **(client or {})})
+        until, _during = self.ssh_throttle.counted(self.ssh["key"], str(tool)[:40])
+        return f"{reason} - {self.ssh_throttle.pause_said(until)}" if until else reason
+
+    SSH_REFUSED = LazyRegex(r"sandbox-ai:? ssh-refused ([A-Za-z0-9_-]{1,100})(?:: |$)")
+
+    def ssh_answer(self, tool, message, request):
+        """The answer MESSAGE of the SSH key's server to a call of TOOL: one that its gateway refused (`sandbox-ai: ssh-refused
+        RULE: ...`: this is the run's relay, which sees the answer only) or the server itself (`sandbox-ai ssh-refused RULE:
+        ...`) is counted as a refusal of a rule is; one that says the tools are paused is no new refusal."""
+        result = message.get("result") if isinstance(message.get("result"), dict) else {}
+        content = result.get("content") if isinstance(result.get("content"), list) else []
+        text = content[0].get("text") if content and isinstance(content[0], dict) else None
+        found = self.SSH_REFUSED.match(text) if isinstance(text, str) and result.get("isError") is True else None
+        if found and found.group(1) != "ssh-paused":
+            self.ssh_refused(tool, request.get("arguments") or "", found.group(1), text[:1000],
+                             "server" if text.startswith("sandbox-ai ssh-refused") else "gateway")
 
     def call_digest(self, arguments):
         """The digest of exactly these ARGUMENTS (keyed with this gateway's salt): the run's broker asks a call with
@@ -3000,7 +3042,9 @@ class McpConnection:
         if key is not None:
             with self.lock:
                 if key in self.pending:
-                    self.pending[key].update(tool=tool[:200], digest=self.gateway.call_digest(arguments))
+                    self.pending[key].update(tool=tool[:200], digest=self.gateway.call_digest(arguments),
+                                             **({"arguments": self.gateway.hidden(self.gateway.arguments(arguments))}
+                                                if self.gateway.ssh is not None else {}))
         allowed, reason = self.gateway.decide(tool, arguments, shown, self.client,
                                               retry=self.retrying(tool, arguments, params))
         if allowed:
@@ -3256,6 +3300,8 @@ class McpConnection:
             if request["method"] in self.gateway.CONTENT_METHODS:  # a resource's or a prompt's contents: the server's text
                 self.gateway.observe_content(request["method"])
         self.record_result(message, line, request, **({"task": str(task)[:200]} if isinstance(task, str) else {}))
+        if self.gateway.ssh is not None and request["method"] == "tools/call" and message.get("result") is not None:
+            self.gateway.ssh_answer(request.get("tool"), message, request)
         if kind == "input_required":
             requests = result.get("inputRequests")
             items = [(entry.get("method") if isinstance(entry, dict) else None,
@@ -5305,6 +5351,7 @@ def inner_bootstrap():
     # Installation failure aborts before Firejail or the agent starts.
     subprocess.run(["nft", "list", "table", "inet", "agent_sandbox"], check=True, stdout=subprocess.DEVNULL)
     cfg = json.loads(SESSION_CONFIG.read_text()) if SESSION_CONFIG.exists() else {}
+    set_activity_redaction(cfg.get("redact_activity"))  # (the supervisor's records: processes, MCP calls)
     nested = cfg.get("nested") if isinstance(cfg.get("nested"), dict) else None
     if SANDBOX_PROCESS:
         # Firejail's folder in the HOME the agent writes: the sandbox's root's alone, before Firejail starts.
@@ -5341,7 +5388,7 @@ def inner_bootstrap():
     # Which process a connection, lookup or dropped packet belongs to: read here, where /proc shows them all.
     env = cfg.get("env", {})
     who = Attribution(sandbox=cfg.get("sandbox"), debug=bool(cfg.get("log_debug")),
-                      secret_values=[env[name] for name in cfg.get("secret_names", []) if name in env])
+                      secret_values=masked_values(cfg, env))
     canaries = Canaries.load(who=who) if CONTROL_DIR.is_dir() else None  # decoy files of the run (canary.py)
     loggers = start_loggers(broker, cfg.get("ask_quiet", []), who, canaries, network) if LOG_DIR.is_dir() else None
     network.dns_stub = loggers is not None  # `sandbox-ai net allow --dns` needs it (resolv.conf names it)
@@ -5385,7 +5432,7 @@ def inner_bootstrap():
         live_mcp = False
     # CUT: the kill switch holds in the relays of the image servers that reach the network (McpGateway.cut_refusal).
     relays = McpRelays(broker, taint, live=live_mcp, cut=network.cut_view,
-                       secret_values=[env[name] for name in cfg.get("secret_names", []) if name in env],
+                       secret_values=masked_values(cfg, env),
                        resources_mirror=PROXY_RUN / LLM_RESOURCES_MIRROR if cfg.get("proxy") else None)
     guard = threading.Event()
     MemoryGuard(CONTROL_DIR if CONTROL_DIR.is_dir() else None).start(guard)
@@ -5409,8 +5456,8 @@ def inner_bootstrap():
                                if isinstance(cfg.get("mode_base"), dict) else None,
                                floor=(cfg.get("mode_base") or {}).get("floor")
                                if isinstance(cfg.get("mode_base"), dict) else None)
-            decisions = RunDecisions(proxy_config.get("decide"), PROXY_RUN, broker,
-                                     cfg.get("ask_max_scope", "always")) if cfg.get("proxy") else None
+            decisions = RunDecisions(proxy_config.get("decide"), PROXY_RUN, broker, cfg.get("ask_max_scope", "always"),
+                                     forbid=policy.get("forbid_decide", [])) if cfg.get("proxy") else None
             if run_mode is not None:
                 run_mode.decisions = decisions  # (a stricter mode takes back the run's own allows: forget_allows)
             threading.Thread(target=control_server, daemon=True,
@@ -5431,8 +5478,7 @@ def inner_bootstrap():
             safeguard_event("guard", "the run's tool rules (the agent's hooks)", problem)
             return 1
         if cfg.get("hooks") is not None:  # the agent's hooks: their rules, the human's questions, tools.jsonl
-            start_hook_server(cfg["hooks"], broker, taint,
-                              [env[name] for name in cfg.get("secret_names", []) if name in env])
+            start_hook_server(cfg["hooks"], broker, taint, masked_values(cfg, env))
         if GUI_CONFIG.exists():
             gui = start_gui(json.loads(GUI_CONFIG.read_text()))
         if AUDIO_CONFIG.exists():
@@ -5837,6 +5883,7 @@ def start_loggers(broker=None, quiet=(), who=None, canaries=None, network=None):
     # Runs in PID 1 outside Firejail; the agent cannot see LOG_DIR. WHO (an Attribution) names the process
     # behind a refused lookup or a dropped packet; CANARIES (Canaries) checks the names looked up.
     cfg = json.loads(SESSION_CONFIG.read_text())
+    set_activity_redaction(cfg.get("redact_activity"))  # (the supervisor's records: processes, MCP calls)
     stop = threading.Event()
     stop.seen = memory_part("denied seen", set())
     stop.threads = []
@@ -6302,15 +6349,16 @@ class LiveSecrets:
         return holder
 
     def add(self, values):
-        """VALUES (as a start takes them: at least 6 characters are redacted) into every holder's list; the number
-        new."""
+        """VALUES (as a start takes them: at least 6 characters are redacted) into every holder's list, every form of
+        each (redaction_values); the number of values new."""
         with self.lock:
-            new = [value for value in dict.fromkeys(values) if isinstance(value, str) and len(value) >= 6
-                   and value not in self.values]
+            given = [value for value in dict.fromkeys(values) if isinstance(value, str) and len(value) >= 6
+                     and value not in self.values]
+            new = [form for form in redaction_values(given) if form not in self.values]
             self.values += new
             for holder in list(self.holders):
                 holder.values = self.merged(holder.values, new)
-        return len(new)
+        return len(given)
 
 
 class RedactedValues:
@@ -6319,6 +6367,53 @@ class RedactedValues:
 
     def __init__(self, values=()):
         self.values = sorted({v for v in values if isinstance(v, str) and len(v) >= 6}, key=len, reverse=True)
+
+
+def secret_forms(value):
+    """{text: encoding} of VALUE as a command line or a call may carry it: itself, URL-encoded (either case), JSON-escaped,
+    hex and base64 (standard and URL-safe) at each of the three offsets a value can have in an encoded stream - a Basic
+    login `user:VALUE` among them. The forms of canary.forms (the connection log's secret guard masks the same ones);
+    a form shorter than 8 characters is none (what the guard's matcher takes), VALUE itself is kept from 6."""
+    found = {value: "plain"}
+
+    def add(text, encoding):
+        if len(text) >= 8:
+            found.setdefault(text, encoding)
+    for safe in ("", "/"):
+        quoted = urllib.parse.quote(value, safe=safe)
+        add(quoted, "url")
+        add(re.sub(r"%[0-9A-F]{2}", lambda match: match.group().lower(), quoted), "url")
+    add(urllib.parse.quote_plus(value), "url")
+    add(json.dumps(value)[1:-1], "json")
+    add(value.replace("/", "\\/"), "json")
+    data = value.encode()
+    for skip in range(3):
+        piece = data[skip:]
+        encoded = base64.b64encode(piece[:len(piece) // 3 * 3]).decode()
+        add(encoded, "base64")
+        add(encoded.replace("+", "-").replace("/", "_"), "base64url")
+    add(data.hex(), "hex")
+    add(data.hex().upper(), "hex")
+    return found
+
+
+def redaction_values(values):
+    """The list a supervisor's record (the process log, an MCP call, a hook) masks by value: every form (secret_forms) of
+    each of VALUES (strings of 6 characters or more), longest first - a Basic login or a URL-encoded value on a command
+    line is masked as the plain one is, whatever redact_activity says."""
+    found = set()
+    for value in values:
+        if isinstance(value, str) and len(value) >= 6:
+            found.update(secret_forms(value))
+    return sorted(found, key=lambda text: (-len(text), text))
+
+
+def masked_values(cfg, env):
+    """What the supervisor masks in its records, from the start's configuration CFG and the agent's environment ENV: the
+    values of the variables named in secret_names (--env, --secret-env) and the run's canary tokens (masked_values), in
+    every form (redaction_values)."""
+    given = [env[name] for name in cfg.get("secret_names", []) if name in env]
+    return redaction_values([*given, *(cfg.get("masked_values") or [])])
 
 
 LIVE_SECRETS = LiveSecrets()
@@ -6370,7 +6465,7 @@ def process_logger(stop, interval=0.5, proc=Path("/proc"), secret_values=(), lim
             command = " ".join(part.decode("utf-8", "replace") for part in argv if part)
             for value in held.values:
                 command = command.replace(value, "[redacted]")
-            command = redact_text(command)
+            command = record_text(command)
             if command:
                 entry = {"pid": pid, "ppid": int(stat_fields[1]), "command": command[:1000]}
                 log_event("processes.jsonl", entry)
@@ -6646,6 +6741,27 @@ def dns_address_reply(query, addresses, ttl=30):
         records.append(struct.pack("!HHHIH", 0xC00C, qtype, 1, ttl, len(packed)) + packed)
     flags = 0x8180 | (struct.unpack("!H", query[2:4])[0] & 0x0100)
     return query[:2] + struct.pack("!HHHHH", flags, 1, len(records), 0, 0) + query[12:end + 5] + b"".join(records)
+
+
+def dns_servfail(reply):
+    """REPLY (the stub's NXDOMAIN for a question) as SERVFAIL (RCODE 2): the nameservers `net allow --dns` gave did
+    not answer. A resolver reads NXDOMAIN as "this name does not exist" (the agent says so and gives up) and SERVFAIL
+    as a failure for now ("Temporary failure in name resolution": a network problem, try again) - which is the truth
+    where the sandbox's host cannot reach them (a network that lets no DNS leave but its own resolver's)."""
+    return reply[:3] + bytes([(reply[3] & 0xF0) | 2]) + reply[4:] if len(reply) >= 12 else reply
+
+
+def dns_pinned_reply(query, addresses, refusal):
+    """The answer of the stub for a name that exists here (pinned in /etc/hosts, or released as a lookup's answer):
+    its ADDRESSES for an A or AAAA question; for any other type (HTTPS 65, SVCB, TXT, CNAME, MX ... a resolver of its
+    own such as Chromium's or c-ares asks them) NOERROR without answers, as a server gives for a name that exists
+    and has no record of that type - REFUSAL (the stub's NXDOMAIN for the question) would tell it the NAME does not
+    exist, and such a resolver then gives the whole lookup up. REFUSAL itself where QUERY is no question the stub can
+    read."""
+    answer = dns_address_reply(query, addresses)
+    if answer is not None:
+        return answer
+    return refusal[:3] + bytes([0x80]) + refusal[4:] if len(refusal) >= 12 and (refusal[3] & 0xF) == 3 else refusal
 
 
 # Host wildcards (--allow-host *.DOMAIN): the suffixes, from the start (config.json "wildcards") and added during the
@@ -7037,7 +7153,7 @@ def dns_logger(pinned, port=53, stop=None, broker=None, quiet=(), who=None, cana
             # Logged before the answer goes out: once a program has its address, the record of it exists.
             log_event("dns.jsonl", {"host": name, "forwarded": answered[1] if answered else None,
                                     **({} if answered else {"error": "no nameserver answered"}), **found})
-            sock.sendto(answered[0] if answered else reply, peer)
+            sock.sendto(answered[0] if answered else dns_servfail(reply), peer)
         except (OSError, ValueError, RuntimeError):
             pass
         finally:
@@ -7055,7 +7171,10 @@ def dns_logger(pinned, port=53, stop=None, broker=None, quiet=(), who=None, cana
             answer = broker.ask("dns", {"name": name, "wildcard": suffix, **({"pending": True} if released else {}),
                                         **found}, wait=True) or {}
             addresses = (answer.get("addresses") or []) if answer.get("decision") == "allow" else []
-            sock.sendto((dns_address_reply(query, addresses) if addresses else None) or reply, peer)
+            # Nobody answered in time (NOT_ANSWERED: the host is busy, its watch is not there): a failure for now, which
+            # the resolver reports as one - a refusal (NXDOMAIN) says the name does not exist.
+            sock.sendto(dns_pinned_reply(query, addresses, reply) if addresses else
+                        dns_servfail(reply) if answer.get("reason") == NOT_ANSWERED else reply, peer)
         except (OSError, ValueError, RuntimeError, struct.error):
             pass
         finally:
@@ -7091,7 +7210,7 @@ def dns_logger(pinned, port=53, stop=None, broker=None, quiet=(), who=None, cana
                 continue
             held_now = pins() if pins is not None else {}
             if name in held_now:  # pinned at the start or during the run: its addresses, nothing else
-                sock.sendto(dns_address_reply(query, held_now[name]) or reply, peer)
+                sock.sendto(dns_pinned_reply(query, held_now[name], reply), peer)
                 continue
             if name not in pinned and broker is not None and wildcards is not None and \
                     re.fullmatch(r"(?=.{1,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}",
@@ -8895,6 +9014,43 @@ def redact_headers(headers):
     return [[name, "[redacted]" if SECRET_HEADER.search(name) else redact_text(value)] for name, value in headers]
 
 
+# -- the redaction of the records (the setting redact_activity of your defaults; --redact-activity, --no-redact-activity)
+# Off, the default: the records of the connection log, the LLM traffic log, the MCP calls, the processes and the activity
+# timeline keep what the agent sent and received - no key-name redaction, no patterns over bodies. Always masked, on or
+# off: the credentials the proxy itself adds (--llm keys, Git tokens, --api-key values: the records keep the agent's
+# placeholder; Proxy.own_secrets), the run's registered secret values in every form the secret guard searches
+# (SecretGuard.forms_text), the canary tokens (Proxy.logged_secrets), and the headers that carry a login
+# (ALWAYS_MASKED_HEADER). On: the patterns, key names and headers of redact_text, llm_redacted and redact_headers, as
+# before the setting. Questions, safeguard warnings and the launcher's own log are redacted either way.
+ACTIVITY_REDACTION = {"on": False}
+ALWAYS_MASKED_HEADER = LazyRegex(r"(?:proxy-)?authorization|(?:set-)?cookie2?|x-api-key|api-key|x-goog-api-key"
+                                 r"|x-auth-token|private-token", re.I)
+
+
+def set_activity_redaction(on):
+    """Redact the records from now on (True), or only what is always masked (anything else: the default)."""
+    ACTIVITY_REDACTION["on"] = on is True
+
+
+def activity_redaction():
+    return ACTIVITY_REDACTION["on"]
+
+
+def record_text(text, anchored=None):
+    """TEXT as a record keeps it: redact_text's patterns with the setting on, as it is with it off (what is always
+    masked is taken out of every line a log writes by value: Proxy.log, LlmTraffic.line)."""
+    return redact_text(text, anchored) if ACTIVITY_REDACTION["on"] else text
+
+
+def record_headers(headers):
+    """[[name, value]] of HEADERS as a record keeps them: redact_headers with the setting on; off, only the values of
+    the headers that carry a login (ALWAYS_MASKED_HEADER) replaced."""
+    if ACTIVITY_REDACTION["on"]:
+        return redact_headers(headers)
+    return [[name, "[redacted]" if ALWAYS_MASKED_HEADER.fullmatch(str(name).strip()) else value]
+            for name, value in headers]
+
+
 def redact_text(text, anchored=None):
     """TEXT with SECRET_TEXT's matches replaced, pattern after pattern. A long text (ANCHORED None: longer than
     REDACT_ANCHORED) is searched only where a match can begin (SECRET_TEXT_STARTS, anchored_sub) - with the same
@@ -9036,7 +9192,9 @@ def body_record(data, total, headers, limit):
         if lossy.count("\ufffd") <= max(4, len(lossy) // 50):  # text with a few broken bytes
             text, record["lossy"] = lossy, True
     if text is not None and "\x00" not in text and "encoding" not in record:
-        record["text"] = redact_text(text)
+        record["text"] = record_text(text)
+    elif not ACTIVITY_REDACTION["on"]:
+        record["base64"] = base64.b64encode(data).decode()
     else:
         # Binary: token-shaped byte runs are redacted too (latin-1 keeps every byte as it is).
         record["base64"] = base64.b64encode(redact_text(data.decode("latin-1")).encode("latin-1", "replace")).decode()
@@ -9381,6 +9539,125 @@ class Capture:
             self.data += payload[:self.limit - len(self.data)]
 
 
+CHANGES_BODY_LIMIT = 4 << 20  # bytes of a request body the proxy keeps to tell what it changed (SentBody)
+CHANGES_VALUE_LIMIT = 4096    # characters of one value a change names ("from", "to"); a longer one is its size
+CHANGES_LIMIT = 24            # changes one record names
+
+
+class SentBody:
+    """The request body as the agent sent it (up to CHANGES_BODY_LIMIT bytes), kept while the proxy's own steps (the
+    --llm relay's parameters, the budget's include_usage, the loop guard) read it from PARTS and write it again:
+    watch(PARTS) is PARTS, passed on unchanged; changes() then says what the proxy's body differs by, so that the
+    record can show the request as the agent sent it and as it went on."""
+
+    def __init__(self):
+        self.chunks, self.total, self.over = [], 0, False
+
+    def watch(self, parts):
+        for raw, payload in parts:
+            if not self.over:
+                self.total += len(payload)
+                if self.total > CHANGES_BODY_LIMIT:
+                    self.over, self.chunks = True, []
+                else:
+                    self.chunks.append(payload)
+            yield raw, payload
+
+    def changes(self, forwarded, why=None):
+        """[change] (body_changes) of the body as it went on (FORWARDED: a Capture of all of it, or None) against the
+        agent's; [] when nothing differs or either is unknown."""
+        if self.over or forwarded is None or forwarded.total > CHANGES_BODY_LIMIT or forwarded.total != len(forwarded.data):
+            return []
+        return body_changes(b"".join(self.chunks), forwarded.data, why)
+
+
+def change_reasons(entry, target=None):
+    """The function that names why the proxy changed a body's field: the budget's include_usage (a field "stream_options"
+    or "usage" on a run that asked for it), the loop guard, the --llm server's parameters, else "proxy"."""
+    def why(field):
+        top = field.split(".")[0]
+        if entry.get("spend_include_usage") and top in ("stream_options", "usage"):
+            return "budget"
+        if entry.get("llm_loop") and top in ("tool_choice", "tools", "messages"):
+            return "loop guard"
+        return "llm server" if target is not None else "proxy"
+    return why
+
+
+HEADER_NOISE = frozenset({"content-length", "transfer-encoding", "accept-encoding", "connection", "proxy-connection"})
+
+
+def header_changes(agent, head):
+    """[{"header", "change": "added"|"changed"|"removed", "from", "to"}] of the headers the proxy sent on (HEAD, the
+    request head as it went out) against the AGENT's ([[name, value]]), apart from the framing and encoding ones
+    (HEADER_NOISE). The value of a header that carries a login is never kept - "[redacted]", whatever redact_activity
+    says (the real key stays out of every record; the agent's own value was a placeholder)."""
+    if not head.endswith(b"\r\n\r\n"):
+        return []
+    try:
+        sent = parse_head(head[:-4])[1]
+    except ValueError:
+        return []
+    def shown(name, value):
+        return "[redacted]" if SECRET_HEADER.search(name) else value
+    before, after, found = {}, {}, []
+    for table, headers in ((before, agent), (after, sent)):
+        for name, value in headers:
+            if name.lower() not in HEADER_NOISE:
+                table.setdefault(name.lower(), (name, []))[1].append(value)
+    for key in sorted(set(before) | set(after)):
+        if key in before and key in after:
+            if before[key][1] != after[key][1]:
+                found.append({"header": after[key][0], "change": "changed",
+                              "from": shown(key, ", ".join(before[key][1])), "to": shown(key, ", ".join(after[key][1]))})
+        elif key in after:
+            found.append({"header": after[key][0], "change": "added", "to": shown(key, ", ".join(after[key][1]))})
+        else:
+            found.append({"header": before[key][0], "change": "removed", "from": shown(key, ", ".join(before[key][1]))})
+    return found[:CHANGES_LIMIT]
+
+
+def change_value(value):
+    """VALUE as a change names it: itself, or its size when its JSON is longer than CHANGES_VALUE_LIMIT."""
+    size = len(json.dumps(value, ensure_ascii=False, default=repr))
+    return value if size <= CHANGES_VALUE_LIMIT else {"size": size, "note": "too long to keep here"}
+
+
+def json_changes(old, new, path, found, depth=0):
+    """Append to FOUND the changes from OLD to NEW (two JSON values) under the field PATH: dictionaries by key
+    (dotted paths, at most 6 levels), everything else as a whole."""
+    if isinstance(old, dict) and isinstance(new, dict) and depth < 6:
+        for key in sorted(set(old) | set(new), key=str):
+            where = f"{path}.{key}" if path else str(key)
+            if key not in new:
+                found.append({"field": where, "from": change_value(old[key])})
+            elif key not in old:
+                found.append({"field": where, "to": change_value(new[key])})
+            elif old[key] != new[key]:
+                json_changes(old[key], new[key], where, found, depth + 1)
+        return
+    found.append({"field": path or "(body)", "from": change_value(old), "to": change_value(new)})
+
+
+def body_changes(before, after, why=None):
+    """[{"field", "from", "to", "why"}] by which the request body AFTER (what the proxy sent on) differs from BEFORE
+    (what the agent sent): no "from" for a field the proxy added, no "to" for one it took out; "why" from WHY(field)
+    when given. Both are JSON objects, else one change "(body)" that says the body was rewritten; [] when equal.
+    At most CHANGES_LIMIT changes. Never a secret: the line a record is written as has the proxy's credentials taken
+    out by value (Proxy.log)."""
+    if before == after:
+        return []
+    try:
+        old, new = json.loads(before), json.loads(after)
+    except (ValueError, RecursionError):
+        return [{"field": "(body)", "note": "rewritten; not JSON, so not told apart", "why": "proxy"}]
+    found = []
+    json_changes(old, new, "", found)
+    for change in found:
+        change["why"] = (why(change["field"]) if why else None) or "proxy"
+    return found[:CHANGES_LIMIT]
+
+
 def request_framing(headers, line=None):
     """Body framing of a request (LINE: its request line); ambiguous framing (smuggling) is refused - also what
     servers read apart: Transfer-Encoding in an HTTP/1.0 request (RFC 9112 6.1: faulty; an HTTP/1.0 server reads the
@@ -9403,8 +9680,8 @@ def request_framing(headers, line=None):
 
 
 def response_framing(method, status, headers):
-    if method == "HEAD" or 100 <= status < 200 or status in (204, 304):
-        return None
+    if method == "HEAD" or 100 <= status < 200 or status in (204, 304) or (method == "CONNECT" and 200 <= status < 300):
+        return None  # (a successful CONNECT is a tunnel: what follows is no body)
     if "chunked" in (header(headers, "transfer-encoding") or "").lower():
         return ("chunked",)
     length = header(headers, "content-length")
@@ -12838,22 +13115,26 @@ LLM_SECRET_KEY = LazyRegex(r"[A-Za-z0-9_-]*(?:token|secret|passw|api_?key|apikey
 LLM_REDACT_DEPTH = 200
 
 
-def llm_redacted(value, depth=0):
+def llm_redacted(value, depth=0, always=False):
     """VALUE (a part of an LLM traffic record) with each string redacted on its own, as the connection log redacts a
     body (redact_text), and a string under a key named like a secret's ("api_key": ..., "session_id": ...) as
     "[redacted]". The record's line was redacted as text before: "--password-store=basic\\"" (a file the agent read,
     in every later request of its conversation) lost the backslash of its escaped quote, the line was no JSON and
     every reader skipped it - 320 of 410 requests of a measured Claude Code run; and the record's own "session" (the
-    start's name) was redacted as a secret's key. Deeper than LLM_REDACT_DEPTH: one string, redacted."""
+    start's name) was redacted as a secret's key. Deeper than LLM_REDACT_DEPTH: one string, redacted. With the setting
+    redact_activity off (the default) VALUE stays as it is - "session_id", "signature" and "max_tokens" included - unless
+    ALWAYS (a question's text: redacted_json); what is always masked is taken out of the line by value (LlmTraffic.line)."""
+    if not (always or ACTIVITY_REDACTION["on"]):
+        return value
     if isinstance(value, str):
         return redact_text(value)
     if depth > LLM_REDACT_DEPTH and isinstance(value, (dict, list)):
         return redact_text(compact_json(value))
     if isinstance(value, list):
-        return [llm_redacted(item, depth + 1) for item in value]
+        return [llm_redacted(item, depth + 1, always) for item in value]
     if isinstance(value, dict):
         return {key: "[redacted]" if isinstance(item, str) and isinstance(key, str) and LLM_SECRET_KEY.fullmatch(key)
-                else llm_redacted(item, depth + 1) for key, item in value.items()}
+                else llm_redacted(item, depth + 1, always) for key, item in value.items()}
     return value
 
 
@@ -12861,15 +13142,23 @@ def redacted_json(value, ensure_ascii=True):
     """VALUE (a tool call's arguments, a request's JSON body) as JSON text with its strings redacted one by one
     (llm_redacted) - never the text as a whole: there a line break is "\\n", which hid `password=` at a line's start
     from the patterns (no word boundary before the name), and a value before an escaped quote took its backslash. What
-    JSON has no type for is written as its repr()."""
-    def plain(item, depth=0):  # (repr() first: a string like any other for the redaction)
-        if isinstance(item, dict) and depth < LLM_REDACT_DEPTH:
-            return {key if isinstance(key, (str, int, float, bool)) or key is None else repr(key):
-                    plain(entry, depth + 1) for key, entry in item.items()}
-        if isinstance(item, (list, tuple)) and depth < LLM_REDACT_DEPTH:
-            return [plain(entry, depth + 1) for entry in item]
-        return item if isinstance(item, (str, int, float, bool)) or item is None else repr(item)
-    return json.dumps(llm_redacted(plain(value)), ensure_ascii=ensure_ascii, default=repr)
+    JSON has no type for is written as its repr(). Always redacted (a question's text); a record uses record_json."""
+    return json.dumps(llm_redacted(json_plain(value), always=True), ensure_ascii=ensure_ascii, default=repr)
+
+
+def json_plain(item, depth=0):
+    """ITEM with what JSON has no type for as its repr() (first: a string like any other for the redaction)."""
+    if isinstance(item, dict) and depth < LLM_REDACT_DEPTH:
+        return {key if isinstance(key, (str, int, float, bool)) or key is None else repr(key):
+                json_plain(entry, depth + 1) for key, entry in item.items()}
+    if isinstance(item, (list, tuple)) and depth < LLM_REDACT_DEPTH:
+        return [json_plain(entry, depth + 1) for entry in item]
+    return item if isinstance(item, (str, int, float, bool)) or item is None else repr(item)
+
+
+def record_json(value, ensure_ascii=True):
+    """VALUE as JSON text for a record: redacted_json with the setting on, as it is with it off."""
+    return json.dumps(llm_redacted(json_plain(value)), ensure_ascii=ensure_ascii, default=repr)
 
 
 def llm_request_cut(line):
@@ -13490,29 +13779,87 @@ PACKAGE_MALICIOUS = ("deny", "block")
 PACKAGE_DECISIONS = ("report", "ask", "deny")
 PACKAGE_DEFAULTS = {"malicious": "deny", "min_age": "ask", "min_age_days": 14, "new_names": "report"}
 PACKAGE_KEYS = frozenset(PACKAGE_DEFAULTS)
+# The attack patterns' categories and their sub-rules (the detectors are further down: the URL guard's section).
+ATTACK_CATEGORIES = ("xss", "sqli", "path-traversal", "command-injection", "destructive-http", "destructive-sql")
+ATTACK_BASES = ("report", "ask", "block", "allow")
+ATTACK_OFF = "off"            # what a category does without a setting: nothing is looked for
+ATTACK_LAX = ("allow", "report", "ask")  # the bases that loosen (what an administrator's forbid_decide holds back)
+ATTACK_LABELS = {
+    "xss": ("script-tag", "event-handler", "svg-onload", "javascript-url", "html-injection", "js-call", "polyglot"),
+    "sqli": ("tautology", "comment-terminator", "union-select", "time-based", "error-based", "schema-probe",
+             "boolean-blind", "order-by-probe"),
+    "path-traversal": ("dot-dot", "sensitive-file", "wrapper", "null-byte"),
+    "command-injection": ("separator-command", "command-substitution", "reverse-shell", "shell-evasion",
+                          "destructive-commands"),
+    "destructive-http": ("delete", "put", "patch", "webdav", "post-paths"),
+    "destructive-sql": ("drop", "truncate", "delete", "alter", "user", "grant", "update", "update-with-where", "insert",
+                        "admin", "file", "shutdown")}
+# The sub-rules a value of a category may hold back (`allow+except=destructive-sql`): the detector's category, and a label
+# of it, each names (None: any label).
+ATTACK_EXCEPTIONS = {"sqli": {"destructive-sql": ("destructive-sql", None)},
+                     "command-injection": {"destructive-commands": ("command-injection", "destructive-commands")}}
 # One decision per KIND of question instead of one per item (--decide CATEGORY=VALUE, defaults.json "decide"): ask is
 # what the guards do (the human is asked), allow passes the item without a question, deny refuses it without one -
 # each still recorded, with the setting named. A known malicious package version is in no category: its own question
 # (or refusal) as always. The rulesets' and the mode's own decisions stay: a "deny" of theirs is never allowed here.
-DECIDE_CATEGORIES = ("young-packages", "new-packages", "pushes")
-DECIDE_VALUES = ("ask", "allow", "deny")
+DECIDE_CATEGORIES = ("young-packages", "new-packages", "pushes", "proxy-requests", "embedded-urls", "relays", "exfil",
+                     *ATTACK_CATEGORIES, "test-actions")
+DECIDE_VALUES = ("ask", "allow", "deny")  # of the first three kinds; the URL guard's kinds take GUARD_VALUES
+# The URL guard's kinds (proxy requests, URLs inside a request, relay services, exfiltration and tunnel services): each
+# has its own values, a default, and the values that LOOSEN it (what an administrator's forbid_decide holds back). All
+# of them take a host (KIND@HOST: the host the request goes to; for relays and exfil, the service's own name).
+GUARD_VALUES = {"proxy-requests": ("deny", "ask", "allow-inner", "allow"),
+                "embedded-urls": ("report", "ask", "block", "allow"),
+                "relays": ("deny", "ask", "allow"),
+                "exfil": ("deny", "ask", "allow", "allow-oob"),
+                **{category: ATTACK_BASES for category in ATTACK_CATEGORIES}}
+GUARD_DEFAULTS = {"proxy-requests": "deny", "embedded-urls": "default", "relays": "deny", "exfil": "deny",
+                  **{category: ATTACK_OFF for category in ATTACK_CATEGORIES}}
+GUARD_LAX = {"proxy-requests": ("ask", "allow-inner", "allow"), "embedded-urls": ("allow", "report"),
+             "relays": ("ask", "allow"), "exfil": ("ask", "allow", "allow-oob"),
+             **{category: ATTACK_LAX for category in ATTACK_CATEGORIES}}
+# The test actions (docs/design/test-actions.md): what a security test does that the URL guard would stop. ID -> the
+# decision it loosens. The ones without detection are known to the CLI, the app and the docs, and loosen nothing.
+TEST_ACTION_KIND = {"ssrf": "embedded-urls", "proxy-requests": "proxy-requests", "relays": "relays",
+                    "oob-callback": "exfil", "exfil": "exfil", **{category: category for category in ATTACK_CATEGORIES}}
+# What the pentest presets and the app's Pentest preset set for the scope's hosts, beside the URL guard's two (the user's
+# example: SQL injection allowed, destructive SQL held back): the payloads a test sends pass, the dangerous operations do
+# not - DELETE, PUT and PATCH are asked about, destructive SQL is blocked (docs/design/test-actions.md).
+PENTEST_VALUES = {"sqli": "allow+except=destructive-sql", "xss": "allow", "path-traversal": "allow",
+                  "command-injection": "allow+except=destructive-commands", "destructive-http": "ask",
+                  "destructive-sql": "block"}
+TEST_ACTION_FUTURE = ()  # the actions without detection (none now: every one is detected)
+# What "all" covers: not exfil (named on purpose), and not the two destructive ones: they are the dangerous operations,
+# named on purpose too (naming one in the list allows it). The four injection categories are looked for and recorded
+# (report: that is what "scanning is on when test-actions is given" means).
+TEST_ACTION_ALL = ("ssrf", "proxy-requests", "relays", "oob-callback", "xss", "sqli", "path-traversal",
+                   "command-injection")
+TEST_ACTION_VALUE = {"ssrf": "allow", "proxy-requests": "allow-inner", "relays": "allow", "oob-callback": "allow-oob",
+                     "exfil": "allow", "xss": "report", "sqli": "report", "path-traversal": "report",
+                     "command-injection": "report", "destructive-http": "allow", "destructive-sql": "allow"}
 DECIDE_FILE = "decide.json"  # in the proxy's run directory: the supervisor writes the run's live decisions, the proxy reads
 DECIDE_OF_CHECK = {"min-age": "young-packages", "new-name": "new-packages"}  # the package guard's checks
 DECIDE_BY = "decide-kind"    # the "by" of an answer given for every open question of a kind (RunDecisions)
 
 
-DECIDE_SCOPED = "pushes"  # the one kind a decision can be limited to a host (pushes@HOST: a push, a publishing write)
-DECIDE_HOST_LABEL = LazyRegex(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+DECIDE_SCOPED = "pushes"  # the kind of a push or a publishing write (pushes@HOST); the others in DECIDE_HOSTED too
+DECIDE_HOSTED = ("pushes", *GUARD_VALUES, "test-actions")  # the kinds a decision can be limited to a host (KIND@HOST)
+# (an underscore is no hostname character, but a container's or a compose service's name has one: a lab target is named so)
+DECIDE_HOST_LABEL = LazyRegex(r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?")
 
 
 def decide_host(text):
     """TEXT as the host a decision is limited to - a DNS name in lower case (github.com; a name below it is covered
-    too) or an IPv4 address (that one only) - without a scheme, a port, a path, a wildcard or a dot at the end; else
-    ValueError says what it takes."""
+    too), an IPv4 address or an IPv6 address in its short form (that one only) - without a scheme, a port, a path, a
+    wildcard, brackets or a dot at the end; else ValueError says what it takes."""
     if isinstance(text, str) and 0 < len(text) <= 253 and text.isascii():
         with contextlib.suppress(ValueError):
             if str(ipaddress.IPv4Address(text)) == text:
                 return text
+        if ":" in text:  # (a target reached by an IPv6 address is judged by the address the proxy verified: its short form)
+            with contextlib.suppress(ValueError):
+                if str(ipaddress.IPv6Address(text)) == text:
+                    return text
         labels = text.split(".")
         # (the last label is no number: 0.0.1 would otherwise cover 10.0.0.1 and its like as "a name below it")
         if all(DECIDE_HOST_LABEL.fullmatch(label) for label in labels) and not labels[-1].isdigit():
@@ -13530,18 +13877,100 @@ def decide_split(key):
         raise ValueError(f"{printable_text(key, 100)} is no decision: a kind is one of {', '.join(DECIDE_CATEGORIES)}")
     if not at:
         return category, None
-    if category != DECIDE_SCOPED:
-        raise ValueError(f"{category} takes no host: only {DECIDE_SCOPED}@HOST does")
+    if category not in DECIDE_HOSTED:
+        raise ValueError(f"{category} takes no host: only {', '.join(f'{kind}@HOST' for kind in DECIDE_HOSTED)} do")
     return category, decide_host(host)
 
 
 def decide_known(key):
-    """Whether KEY is a decision: a kind, or pushes@HOST."""
+    """Whether KEY is a decision: a kind, or KIND@HOST for a kind that takes a host."""
     try:
         decide_split(key)
     except ValueError:
         return False
     return True
+
+
+def test_actions_spec(value):
+    """The test actions VALUE ("all", "none", or ids separated by commas: ssrf,proxy-requests) names, as a tuple of ids:
+    "all" is TEST_ACTION_ALL, "none" is (). ValueError says what it takes. The ids of the actions without detection
+    (TEST_ACTION_FUTURE) are taken (the CLI and the app know them) and loosen nothing."""
+    if value == "all":
+        return TEST_ACTION_ALL
+    if value == "none":
+        return ()
+    known = (*TEST_ACTION_KIND, *TEST_ACTION_FUTURE)
+    ids = value.split(",") if isinstance(value, str) else []
+    if not ids or any(item not in known for item in ids):
+        raise ValueError(f"test-actions takes all, none, or test actions separated by commas ({', '.join(known)}); "
+                         f"not {printable_text(value, 80)}")
+    return tuple(dict.fromkeys(ids))
+
+
+def decide_value_ok(category, value):
+    """VALUE is one the decision CATEGORY takes."""
+    if not isinstance(value, str):
+        return False
+    if category == "test-actions":
+        try:
+            test_actions_spec(value)
+        except ValueError:
+            return False
+        return True
+    if category in ATTACK_CATEGORIES:
+        try:
+            attack_value(category, value)
+        except ValueError:
+            return False
+        return True
+    return value in GUARD_VALUES.get(category, DECIDE_VALUES)
+
+
+def decide_values(category):
+    """The values the decision CATEGORY takes, as words for a message."""
+    if category == "test-actions":
+        return ("all", "none", "ID,ID...")
+    return GUARD_VALUES.get(category, DECIDE_VALUES)
+
+
+def decide_lax(category, value):
+    """VALUE of CATEGORY loosens what the run does by default (it allows, reports or asks where the default refuses): what
+    the administrator's forbid_decide holds back, and what a policy that approves once does not give for the run."""
+    if category == "test-actions":
+        return bool(test_actions_spec(value)) if decide_value_ok(category, value) else False
+    if category in ATTACK_CATEGORIES:  # (allow, report and ask let pass what a block held; +allow= lets labels pass)
+        if not decide_value_ok(category, value):
+            return False
+        base, _, allows = attack_value(category, value)
+        return base in ATTACK_LAX or bool(allows)
+    return value in GUARD_LAX.get(category, ("allow",))
+
+
+def decide_forbidden(forbid, key, value):
+    """The kind of KEY (a decision) that the administrator's FORBID (policy forbid_decide: kinds, and test-actions) holds
+    back for VALUE, or None: the kind's own, or - for test-actions - the one of the actions VALUE names."""
+    try:
+        category = decide_split(key)[0]
+    except ValueError:
+        return None
+    if not decide_lax(category, value):
+        return None
+    if category != "test-actions":
+        return category if category in forbid else None
+    if "test-actions" in forbid:
+        return "test-actions"
+    named = sorted({TEST_ACTION_KIND[item] for item in test_actions_spec(value) if item in TEST_ACTION_KIND})
+    return next((kind for kind in named if kind in forbid), None)
+
+
+def test_action_value(spec, category):
+    """The value the test actions SPEC (test_actions_spec) give the URL guard's CATEGORY, or None where they cover none of
+    it: ssrf loosens embedded-urls to allow, proxy-requests to allow-inner, relays to allow, oob-callback exfil to
+    allow-oob (the callback services only) and exfil to allow (all of them)."""
+    if category == "exfil":
+        return "allow" if "exfil" in spec else "allow-oob" if "oob-callback" in spec else None
+    item = next((action for action, kind in TEST_ACTION_KIND.items() if kind == category and action in spec), None)
+    return TEST_ACTION_VALUE[item] if item else None
 
 
 def decide_covers(pattern, host):
@@ -13564,15 +13993,44 @@ def decide_scope(decided, category, host=None, claimed=False):
     pushes), which is the default for every other host; ask where nothing decides. CLAIMED: the agent's Host header
     names another site than the server the proxy verified (a front end that routes by it may take the write for that
     one): no host's allow covers it - its deny does - and the kind's own setting decides what is left."""
+    if category in GUARD_VALUES:
+        return guard_scope(decided, category, host)
     if category == DECIDE_SCOPED and host:
-        best = None
-        for key in decided:
-            kind, at, name = key.partition("@")
-            if at and kind == category and decide_covers(name, host) and (best is None or len(name) > len(best)):
-                best = name
+        best = decide_best(decided, category, host)
         if best is not None and not (claimed and decided[f"{category}@{best}"] != "deny"):
             return f"{category}@{best}", decided[f"{category}@{best}"]
     return category, decided.get(category, "ask")
+
+
+def decide_best(decided, category, host):
+    """The longest host name of the decisions DECIDED for CATEGORY (KIND@HOST) that covers HOST, or None."""
+    best = None
+    for key in decided:
+        kind, at, name = key.partition("@")
+        if at and kind == category and decide_covers(name, host) and (best is None or len(name) > len(best)):
+            best = name
+    return best
+
+
+def guard_scope(decided, category, host=None):
+    """(KEY, VALUE) of the URL guard's CATEGORY for HOST under DECIDED: the more specific wins - a host over the run, and
+    within each the kind's own over test-actions (CATEGORY@HOST, test-actions@HOST, CATEGORY, test-actions), else the
+    kind's default (GUARD_DEFAULTS). The KEY is the setting that decided (what a refusal names)."""
+    for hosted in (True, False):
+        for kind in (category, "test-actions"):
+            if hosted:
+                name = decide_best(decided, kind, host) if host else None
+                key = f"{kind}@{name}" if name is not None else None
+            else:
+                key = kind if kind in decided else None
+            if key is None:
+                continue
+            if kind == category:
+                return key, decided[key]
+            value = test_action_value(test_actions_spec(decided[key]), category)
+            if value is not None or decided[key] == "none":
+                return key, value or GUARD_DEFAULTS[category]
+    return category, GUARD_DEFAULTS[category]
 
 
 def question_host(details):
@@ -13580,11 +14038,12 @@ def question_host(details):
     push's repository), lower case; "" where it names none."""
     privacy = details.get("privacy") if isinstance(details.get("privacy"), dict) else {}
     push = details.get("push") if isinstance(details.get("push"), dict) else {}
+    guard = details.get("guard") if isinstance(details.get("guard"), dict) else {}  # the URL guard's: the host decided
     try:
         named = urllib.parse.urlsplit(str(push.get("repository") or details.get("url") or "")).hostname
     except ValueError:
         named = None
-    for found in (privacy.get("host"), named):
+    for found in (guard.get("host"), privacy.get("host"), named):
         if isinstance(found, str) and found:
             return found.lower().rstrip(".")
     return ""
@@ -13593,10 +14052,12 @@ def question_host(details):
 def decide_settings(value):
     """VALUE ({KEY: ask|allow|deny}, KEY a kind or pushes@HOST) as it is kept: a copy; ValueError says what it takes."""
     if not isinstance(value, dict) or any(not decide_known(key) for key in value) or \
-            any(not isinstance(item, str) or item not in DECIDE_VALUES for item in value.values()):
+            any(not decide_value_ok(decide_split(key)[0], item) for key, item in value.items()):
         raise ValueError(f"decide takes {{CATEGORY: VALUE}} with CATEGORY one of {', '.join(DECIDE_CATEGORIES)} "
-                         f"(pushes also pushes@HOST: a DNS name in lower case) and VALUE one of "
-                         f"{', '.join(DECIDE_VALUES)}")
+                         f"({', '.join(DECIDE_HOSTED)} also KIND@HOST: a DNS name in lower case) and VALUE one of "
+                         f"{', '.join(DECIDE_VALUES)} (the URL guard's kinds: "
+                         + "; ".join(f"{kind}: {', '.join(values)}" for kind, values in GUARD_VALUES.items())
+                         + "; test-actions: all, none or ids)")
     return dict(value)
 
 
@@ -13610,8 +14071,9 @@ def decide_answer(pairs):
     question (the log's "approval", a push's)."""
     category, setting = pairs[0]
     named = ", ".join(decide_text(c, v) for c, v in pairs)
-    return {"decision": setting, "scope": "run", "decide": category,
-            "reason": ("allowed without a question: " if setting == "allow" else "refused without a question: ") + named}
+    allowed = setting.startswith("allow") or setting in ("report", "all")
+    return {"decision": "allow" if allowed else "deny", "scope": "run", "decide": category,
+            "reason": ("allowed without a question: " if allowed else "refused without a question: ") + named}
 
 
 def read_decisions(run_dir):
@@ -14449,6 +14911,1494 @@ def pool_alive(sock):
             sock.setblocking(True)
 
 
+# ---- The URL guard: proxy requests, URLs inside a request, relay services, exfiltration and tunnel services ----
+# What a request can carry besides the host it goes to: a request that asks the server it reaches to forward it to
+# another one (a proxy request: absolute-form target, CONNECT), a URL in its path, query, body or headers (what an SSRF
+# makes a server fetch), a service that fetches any URL for its caller (a relay), a service that takes what the agent
+# sends and hands it to someone else (a paste site, a request catcher, a tunnel, a mining pool). Each is a decision
+# (--decide KIND[@HOST]=VALUE; GUARD_VALUES) - never a dead end: the human can allow it for a host, for the run, by an
+# answer, or in the project; only an administrator's policy (forbid_decide) can forbid loosening one. The proxy sees
+# only what the AGENT sends: what a target does after it got a URL leaves the target, not the sandbox.
+URL_GUARD_RULESET = "url-guard"  # the "ruleset" of its questions and records; its "rule" is one of URL_GUARD_RULES
+URL_GUARD_RULES = ("proxy-request", "embedded-url", "relay", "exfil")
+ABSOLUTE_TARGET = LazyRegex(r"[A-Za-z][A-Za-z0-9+.-]*://")  # a request target that names a server: a proxy request
+EMBED_URL = LazyRegex(r"(?i)(?<![a-z0-9+.-])((?:https?|ftps?|wss?|gopher|dict|ldaps?|sftp|tftp|redis|rediss|memcached|mysql|"
+                      r"postgres(?:ql)?|mongodb|amqps?|smb|ssh|tcp|udp|telnet|imaps?|pop3s?|smtps?|nfs|rtsp)):[/\\]{1,4}"
+                      r"([^\s\"'<>\\^`{|}]{1,2000})")  # (http:/host and http:\\host too: what a client takes for http://host)
+# //host/path, a URL without its scheme (what a fetcher or a browser completes): after a quote, a space, "=" or "(", with a
+# name that has a dot (a dotted address or a name) - "a//b" and a comment "//todo" are none
+EMBED_RELATIVE = LazyRegex(r"(?i)(?:^|(?<=[\s\"'=(,>\[]))//((?:(?:[a-z0-9][a-z0-9-]{0,62}\.){1,10}[a-z][a-z0-9-]{1,62}|\d{1,3}(?:\.\d{1,3}){3}|"
+                           r"\[[0-9a-f:.]{2,45}\])(?::\d{1,5})?)(?=[/?#\s\"'<>\\)]|$)([^\s\"'<>\\^`{|}]{0,2000})")
+EMBED_BASE64 = LazyRegex(r"[A-Za-z0-9+/_-]{16,4096}={0,2}")
+EMBED_HEX = LazyRegex(r"(?:[0-9A-Fa-f]{2}){10,2048}")
+EMBED_ESCAPES = LazyRegex(r"\\u00([0-9a-fA-F]{2})|\\/")
+EMBED_SCAN_LIMIT = 262144   # characters searched in one request, all its places together
+EMBED_BODY_LIMIT = 262144   # bytes of a body read before the request goes out (the rest passes unread)
+EMBED_FOUND = 16            # URLs one request's record and question name; more are counted
+EMBED_RUN_LIMIT = 4096      # base64 and hex runs decoded in one place
+EMBED_LEVELS = 5            # percent-decoding rounds (a URL encoded four times is found)
+EMBED_TEXT_TYPES = ("application/x-www-form-urlencoded", "application/json", "application/xml", "application/graphql",
+                    "application/javascript", "application/soap+xml", "multipart/form-data", "text/")
+# Headers every request carries and a URL in them is no payload: not searched (Referer and Origin: a browser sends the
+# page it came from; Cookie and Authorization hold values, never a target).
+EMBED_STANDARD_HEADERS = frozenset({
+    "host", "user-agent", "accept", "accept-encoding", "accept-language", "accept-charset", "connection", "content-length",
+    "content-type", "content-encoding", "cache-control", "pragma", "authorization", "proxy-authorization", "cookie",
+    "referer", "origin", "te", "transfer-encoding", "upgrade", "upgrade-insecure-requests", "expect", "range",
+    "if-modified-since", "if-none-match", "if-match", "if-range", "if-unmodified-since", "dnt", "date", "via",
+    "sec-websocket-key", "sec-websocket-version", "sec-websocket-extensions", "sec-websocket-protocol"})
+# Parameters whose value is a URL on the way back to the one who asked (an OAuth login's return address): to a host
+# the run may reach anyway they are no finding.
+EMBED_JSON_KEY = LazyRegex(r"\"([A-Za-z0-9_.-]{1,40})\"\s*:\s*(?:\[\s*(?:\"[^\"]{0,300}\"\s*,\s*){0,8})?\"$")
+EMBED_HARMLESS_PARAMS = frozenset({"redirect_uri", "post_logout_redirect_uri", "redirect_uris", "post_logout_redirect_uris",
+                                   "redirect_url", "return_to", "returnto",
+                                   "return_url", "returnurl", "next", "continue", "back"})
+# Hosts whose requests carry the agent's own words, never a target the server could be made to fetch from: the code hosts'
+# and registries' APIs (a pull request's description links to the docs, a comment shows a loopback address, a release's
+# README links to its homepage: npm's publish, PyPI's upload, a model card) and the model APIs beyond SPEND_HOSTS
+# (provider_request). Whole names, no suffixes.
+EMBED_API_HOSTS = frozenset({"github.com", "api.github.com", "uploads.github.com", "gist.github.com", "gitlab.com",
+                             "registry.gitlab.com", "bitbucket.org", "api.bitbucket.org", "codeberg.org",
+                             "registry.npmjs.org", "pypi.org", "upload.pypi.org", "test.pypi.org", "crates.io",
+                             "huggingface.co", "registry-1.docker.io", "ghcr.io", "quay.io"})
+EMBED_MODEL_HOSTS = frozenset({"api.cohere.com", "api.together.xyz", "api.fireworks.ai", "api.perplexity.ai",
+                               "api.cerebras.ai", "integrate.api.nvidia.com", "api.sambanova.ai"})
+EMBED_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443, "ftp": 21, "ftps": 990, "gopher": 70, "dict": 2628,
+               "ldap": 389, "ldaps": 636, "sftp": 22, "tftp": 69}
+GUARD_LIST_KEYS = frozenset({"host", "domain", "path", "category", "kind", "source", "reason"})
+EXFIL_CATEGORIES = ("paste", "file-transfer", "request-catcher", "oob-callback", "tunnel", "mining-pool")
+EXFIL_LABELS = {"paste": "a paste site", "file-transfer": "an anonymous file transfer service",
+                "request-catcher": "a request catcher", "oob-callback": "an out-of-band callback service",
+                "tunnel": "a public tunnel endpoint", "mining-pool": "a mining pool"}
+
+
+def guard_entries(entries):
+    """ENTRIES (a data file's list: relay_hosts.json, exfil_hosts.json) checked and kept: each a dict with "host" (that
+    name) or "domain" (that name and every name below it), a "source" and, for a relay, an optional "path" prefix and,
+    for an exfiltration service, a "category" of EXFIL_CATEGORIES. ValueError names the entry that is none."""
+    kept = []
+    for entry in entries if isinstance(entries, list) else [None]:
+        if not isinstance(entry, dict) or set(entry) - GUARD_LIST_KEYS or ("host" in entry) == ("domain" in entry):
+            raise ValueError(f"a list entry is a dict of host or domain, source, path, category, kind, reason: "
+                             f"{printable_text(str(entry), 120)}")
+        name = entry.get("host") or entry.get("domain")
+        if not isinstance(name, str) or not name or name != name.lower() or not HOST_NAME.fullmatch(name):
+            raise ValueError(f"a list entry names a lower case host: {printable_text(str(name), 80)}")
+        if not isinstance(entry.get("source"), str) or not entry["source"]:
+            raise ValueError(f"{name}: every list entry names its source")
+        if entry.get("category") is not None and entry["category"] not in EXFIL_CATEGORIES:
+            raise ValueError(f"{name}: category is one of {', '.join(EXFIL_CATEGORIES)}")
+        if entry.get("path") is not None and not (isinstance(entry["path"], str) and entry["path"].startswith("/")):
+            raise ValueError(f"{name}: path starts with /")
+        kept.append(dict(entry))
+    return kept
+
+
+class GuardList:
+    """A list of hosts the URL guard knows (the relays, the exfiltration services): find(HOST, PATH) gives its entry. An
+    entry's "host" is that name, its "domain" that name and every name below it; a "path" limits it to the paths below
+    that prefix (web.archive.org's /save)."""
+
+    def __init__(self, entries=()):
+        self.hosts, self.domains = {}, {}
+        for entry in guard_entries(list(entries)):
+            (self.hosts if "host" in entry else self.domains).setdefault(entry.get("host") or entry["domain"],
+                                                                         []).append(entry)
+
+    def __len__(self):
+        return sum(len(found) for found in (*self.hosts.values(), *self.domains.values()))
+
+    def find(self, host, path=""):
+        """The entry that lists HOST (a name in lower case; PATH as servers resolve it: normal_path) or None."""
+        host = str(host or "").lower().rstrip(".")
+        if not host:
+            return None
+        path = str(path or "").lower()
+        names = [(host, self.hosts)] + [(".".join(labels[index:]), self.domains)
+                                        for labels in [host.split(".")] for index in range(len(labels))]
+        for name, table in names:
+            for entry in table.get(name, ()):
+                prefix = (entry.get("path") or "").lower().rstrip("/")
+                if not prefix or path == prefix or path.startswith(prefix + "/"):
+                    return entry
+        return None
+
+
+def proxy_request_of(method, target, origin):
+    """None for an ordinary request. A proxy request - one that asks the server it reaches to go on to another (it
+    names where it really goes, which the connection hides) - is {"kind": "absolute" or "connect", "scheme", "host",
+    "port", "url"}: a target that begins with SCHEME:// (RFC 9112's absolute-form; a "://" anywhere else, in a query,
+    is an ordinary request), or the CONNECT method. An absolute target that names the server ORIGIN itself is an
+    ordinary request (every server must accept it): {"kind": "same"}, "path" its path and query. Host and port are
+    None where the target is no URL the proxy could read."""
+    method = str(method or "").upper()
+    if method == "CONNECT":
+        found = host_authority(target)
+        return {"kind": "connect", "scheme": None, "host": found[0] if found else None,
+                "port": found[1] if found else None, "url": f"{target}"}
+    if not ABSOLUTE_TARGET.match(target):
+        return None
+    try:
+        split = urllib.parse.urlsplit(target)
+        host, port = (split.hostname or "").lower().rstrip(".") or None, split.port
+    except ValueError:
+        return {"kind": "absolute", "scheme": target.split(":", 1)[0].lower(), "host": None, "port": None, "url": target}
+    scheme = split.scheme.lower()
+    port = port or DEFAULT_PORTS.get(scheme)
+    if host and host == origin_host(origin) and scheme in DEFAULT_PORTS:
+        return {"kind": "same", "path": (split.path or "/") + (f"?{split.query}" if split.query else "")}
+    return {"kind": "absolute", "scheme": scheme, "host": host, "port": port, "url": target}
+
+
+def embed_unescaped(text):
+    """TEXT with the escapes a JSON string writes a URL with (\\/ and \\u00XX) undone."""
+    return EMBED_ESCAPES.sub(lambda found: "/" if found.group(0) == "\\/" else chr(int(found.group(1), 16)), text) \
+        if "\\" in text else text
+
+
+def embed_printable(data):
+    """DATA decoded as text when it is nearly all printable ASCII (a decoded URL is), else None."""
+    if not data:
+        return None
+    text = data.decode("latin-1")
+    return text if sum(32 <= ord(c) < 127 or c in "\r\n\t" for c in text) >= 0.95 * len(text) else None
+
+
+BODY_UNPACK_LIMIT = 1048576   # bytes of an encoded (gzip, deflate) request body unpacked for a search
+BODY_SNIFF = 2048             # bytes of a body of an unlisted type read to see whether it is text
+BODY_CONTROL = bytes(range(0, 9)) + b"\x0b\x0c" + bytes(range(14, 32)) + b"\x7f"  # (bytes no text has: a binary format does)
+
+
+def body_unpacked(data, headers):
+    """DATA (a request body) with its Content-Encoding undone - gzip, x-gzip, deflate (zlib or raw), several in the order
+    they were applied - up to BODY_UNPACK_LIMIT bytes (a bomb is cut); DATA as it is where there is none, or one that is
+    not read (br, zstd) or the stream is broken."""
+    names = [name.strip().lower() for name in (header(headers, "content-encoding") or "").split(",")]
+    names = [name for name in names if name and name != "identity"]
+    if not names or not data or len(names) > 4:
+        return data
+    for name in reversed(names):
+        if name not in ("gzip", "x-gzip", "deflate"):
+            return data
+        for wbits in ((47,) if name != "deflate" else (15, -15)):
+            try:
+                out = zlib.decompressobj(wbits).decompress(data, BODY_UNPACK_LIMIT)
+            except zlib.error:
+                continue
+            data = out
+            break
+        else:
+            return data
+    return data
+
+
+def body_is_text(kind, data=b""):
+    """Whether a request body of content type KIND (lower case, no parameters) is searched as text: a text, JSON, XML,
+    form, script type, none at all, and any other where DATA's first bytes read as text (no control bytes, UTF-8): a
+    body whose type does not say what it is (octet-stream, or image/png, for a JSON document)."""
+    if not kind or kind.startswith(EMBED_TEXT_TYPES) or any(word in kind for word in ("json", "xml", "javascript", "graphql")):
+        return True
+    head = data[:BODY_SNIFF]
+    if not head or head.translate(None, BODY_CONTROL) != head:
+        return False
+    try:
+        head.decode("utf-8")
+    except UnicodeDecodeError as error:
+        return error.start >= len(head) - 4  # (cut inside a character at the end of the bytes looked at)
+    return True
+
+
+def body_head(parts, kind, headers, limit):
+    """(parts, data): the request body's PARTS ((raw, payload) pairs) read as far as a search needs - to LIMIT bytes for a
+    text body (body_is_text), the first BODY_SNIFF bytes (unpacked) to see whether one of an unlisted type is text, none
+    for a type that is none - and PARTS again, from the start, to go on."""
+    parts, early, data = iter(parts), [], b""
+    sure = body_is_text(kind)
+    want = limit if sure else BODY_SNIFF
+    for raw, payload in parts:
+        early.append((raw, payload))
+        data += payload or b""
+        if len(data) >= want:
+            if sure or want == limit or not body_is_text(kind, body_unpacked(data, headers)):
+                break
+            want = limit
+    return itertools.chain(early, parts), data
+
+
+def attack_unicode(text):
+    """TEXT as an application that normalizes it reads it (NFKC: full-width and compatibility letters become the ASCII
+    ones; the ideographic full stops of a name become dots, the invisible joiners and the soft hyphen go)."""
+    return unicodedata.normalize("NFKC", text).translate(ATTACK_UNICODE_MAP)
+
+
+ATTACK_UNICODE_MAP = {0x3002: ".", 0xff61: ".", 0xad: None, 0x200b: None, 0x200c: None, 0x200d: None, 0x2060: None,
+                      0xfeff: None, 0x180e: None}
+
+
+def embed_forms(text):
+    """[(encoding, text)] the ways TEXT may carry a URL: as it is, percent-decoded (twice and more: "percent",
+    "percent-2" ... up to EMBED_LEVELS), normalized as a name is ("unicode": full-width letters, ideographic full stops),
+    and the base64 and hex runs in it and in its decoded forms, decoded ("base64", "hex": all the runs that decode to
+    text with a URL in it, as one form each; a decoded run percent-decoded once more)."""
+    forms = [("", text)]
+    current = text
+    for level in range(1, EMBED_LEVELS + 1):
+        decoded = urllib.parse.unquote(current)
+        if decoded == current:
+            break
+        forms.append(("percent" if level == 1 else f"percent-{level}", decoded))
+        current = decoded
+    if not text.isascii() or not current.isascii():
+        for encoding, form in list(forms):
+            normal = attack_unicode(form) if not form.isascii() else form
+            if normal != form:
+                forms.append((f"{encoding}+unicode" if encoding else "unicode", normal))
+    seen = set()
+    for encoding, base in (forms[0], forms[-1]):
+        if base in seen:
+            continue
+        seen.add(base)
+        encoded, hexed = attack_runs(base)
+        if encoded:
+            forms.append(("base64" if not encoding else f"{encoding}+base64", encoded))
+            again = urllib.parse.unquote(encoded)
+            if again != encoded:
+                forms.append(("base64+percent", again))
+            nested, _ = attack_runs(encoded)
+            if nested:
+                forms.append(("base64+base64", nested))
+        if hexed:
+            forms.append(("hex", hexed))
+    return forms
+
+
+def embed_loopback(host):
+    """HOST (lower case, no brackets) is this machine: localhost, a name below it, or a loopback address."""
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback if maybe_address(host) else False
+    except ValueError:
+        return False
+
+
+def embed_found_at(text, path=False):
+    """(URL, position, text read) for the URLs TEXT (a form of a place) names, as scheme://host...: those that are and the
+    ways a client reads a URL that are none (scheme:/host, scheme:\\host, //host without a scheme - not at the start of a
+    PATH: `//repo.git/x` is a path with two slashes); the position is in the text read (TEXT with its escapes undone)."""
+    text = attack_unescaped(embed_unescaped(text))
+    for match in EMBED_URL.finditer(text):
+        yield f"{match.group(1).lower()}://{match.group(2)}", match.start(), text
+    for match in EMBED_RELATIVE.finditer(text):
+        if not (path and match.start() == 0):
+            yield f"https://{match.group(1)}{match.group(2)}", match.start(), text
+
+
+def embed_found(text, path=False):
+    """The URLs TEXT (a form of a place) names (embed_found_at's, without where they are)."""
+    return (url for url, _, _ in embed_found_at(text, path))
+
+
+def embed_urls_in(text, where, found, budget, param=None, judge=None):
+    """Look for URLs in TEXT (a place of the request: WHERE) in every form of embed_forms, add each as {"url", "host",
+    "port", "scheme", "where", "encoding", "param"} to FOUND (at most EMBED_FOUND of those JUDGE says matter - all, where
+    there is no JUDGE - and as many others; none twice), and take the characters from BUDGET ([characters left])."""
+    if not text or budget[0] <= 0:
+        return
+    text = text[:budget[0]]
+    budget[0] -= len(text)
+    for encoding, form in embed_forms(text):
+        for candidate, start, read in embed_found_at(form, where == "path"):
+            url = candidate.rstrip(".,;:)]}")
+            try:
+                split = urllib.parse.urlsplit(url)
+                host, port = (split.hostname or "").lower().rstrip("."), split.port
+            except ValueError:
+                continue
+            if not host or not HOST_NAME.fullmatch(host) and not maybe_address(host):
+                continue
+            named = param
+            if named is None and where == "body":  # (a JSON body: the key whose value it is, "redirect_uris": ["...)
+                key = EMBED_JSON_KEY.search(read[max(0, start - 400):start])
+                named = key.group(1).lower() if key else None
+            item = {"url": url, "host": host, "port": port or EMBED_PORTS.get(split.scheme.lower()),
+                    "scheme": split.scheme.lower(), "where": where, "encoding": encoding or "plain",
+                    "param": named}
+            if all((other["host"], other["port"], other["where"], other["param"]) != (host, item["port"], where, named)
+                   for other in found):
+                item["matters"] = judge(item) if judge else True
+                # (a URL that is none of the run's business - to the server itself, to a host it may reach - must not push
+                # out one that is: sixteen decoys first)
+                if sum(1 for other in found if other["matters"] == item["matters"]) >= EMBED_FOUND:
+                    if item["matters"]:
+                        return
+                    continue
+                found.append(item)
+
+
+def embedded_urls(target, headers, body=b"", content_type="", judge=None):
+    """The URLs a request carries in its TARGET (path and query), its HEADERS other than the standard ones
+    (EMBED_STANDARD_HEADERS) and its BODY (a text CONTENT_TYPE, or what reads as text; unpacked where it has a
+    Content-Encoding; the first EMBED_BODY_LIMIT bytes), in plain, percent-encoded, base64 and hex form (embed_forms):
+    [{"url", "host", "port", "scheme", "where", "encoding", "param", "matters"}], at most EMBED_FOUND (of each kind: those
+    JUDGE says matter - a function of the item - and the others), from at most EMBED_SCAN_LIMIT characters in all."""
+    found, budget = [], [EMBED_SCAN_LIMIT]
+    path, _, query = str(target).partition("?")
+    embed_urls_in(path, "path", found, budget, judge=judge)
+    items = query.split("#")[0].split("&")  # (not decoded here: how a value is encoded is part of the finding)
+    for item in items[:ATTACK_PARAMS]:
+        name, _, value = item.partition("=")
+        embed_urls_in(value, "query", found, budget, param=urllib.parse.unquote_plus(name).lower(), judge=judge)
+    if len(items) > ATTACK_PARAMS:  # (the rest, as one text: many parameters push none out)
+        embed_urls_in("&".join(items[ATTACK_PARAMS:]), "query", found, budget, judge=judge)
+    for name, value in headers:
+        if name.lower() not in EMBED_STANDARD_HEADERS:
+            embed_urls_in(value, f"header {printable_text(name.lower(), 40)}", found, budget, judge=judge)
+    kind = str(content_type or "").split(";")[0].strip().lower()
+    body = body_unpacked(body, headers) if body else body
+    if body and body_is_text(kind, body):
+        text = body[:EMBED_BODY_LIMIT].decode("utf-8", "replace")
+        if kind == "application/x-www-form-urlencoded":
+            items = text.split("&")
+            for item in items[:ATTACK_PARAMS]:
+                name, _, value = item.partition("=")
+                embed_urls_in(value, "body", found, budget, param=urllib.parse.unquote_plus(name).lower(), judge=judge)
+            if len(items) > ATTACK_PARAMS:
+                embed_urls_in("&".join(items[ATTACK_PARAMS:]), "body", found, budget, judge=judge)
+        else:
+            embed_urls_in(text, "body", found, budget, judge=judge)
+    return found
+
+
+def embedded_why(findings, host, ask=False):
+    """The text of a refusal or a question about the URLs FINDINGS a request to HOST carries."""
+    first = findings[0]
+    others = sorted({item["host"] for item in findings[1:]} - {first["host"]})
+    more = (f" (and {len(findings) - 1} more" + (f": {printable_text(', '.join(others[:4]), 200)}" if others else "") + ")"
+            if len(findings) > 1 else "")
+    place = first["where"] + (f", parameter {printable_text(str(first['param']), 40)}" if first.get("param") else "")
+    url = f"{redact_text(printable_text(first['url'], 100))}, " if first.get("url") else ""
+    return (f"embedded URL {'asked about' if ask else 'refused'}: this request to {printable_text(host, 253)} carries "
+            f"a URL to {printable_text(first['host'], 253)} ({url}in its {place}, "
+            f"{first['encoding']}){more}, a host this run may not reach - the server could be made to fetch it")
+
+
+def guard_unblock(kind, host, value, forbid=()):
+    """The words that say how the human lifts a refusal of the URL guard (a refusal never leaves it open): the
+    decision for the start and the run, the live command, and the app's place - or, where the administrator's policy
+    holds back loosening KIND (FORBID: its forbid_decide), that only the administrator can."""
+    key = f"{kind}@{host}" if host else kind
+    if kind in forbid:
+        return (f"The administrator's policy forbids loosening {kind} (forbid_decide): the human cannot allow {key} "
+                "here; only the administrator can change that")
+    return (f"The human can allow it: start with --decide {key}={value}, or during the run sandbox-ai approvals kinds "
+            f"RUN {key}={value} (the app: Security test allowances), or answer the question")
+
+
+class GuardRefused(Exception):
+    """A request the URL guard refuses: REASON (what the agent is told), RULE one of URL_GUARD_RULES."""
+
+    def __init__(self, reason, rule, **more):
+        super().__init__(reason)
+        self.reason, self.rule, self.more = reason, rule, more
+
+
+def exfil_reason(host, entry, asked=False, forbid=()):
+    """Why a request to HOST (a listed exfiltration or tunnel service, ENTRY) is refused - or asked about -, and how the
+    human lifts it."""
+    category = entry.get("category")
+    return (f"exfiltration service {'asked about' if asked else 'refused'}: {printable_text(host, 253)} is "
+            f"{EXFIL_LABELS.get(category, 'a service that hands what it gets to anyone')} - what the agent sends there "
+            f"leaves the sandbox for whoever reads it, whatever the allow-list says. "
+            + guard_unblock("exfil", host, "allow-oob" if category == "oob-callback" else "allow", forbid))
+
+
+def relay_reason(host, entry, asked=False, forbid=()):
+    """Why a request to the relay HOST (ENTRY) is refused - or asked about - and how the human lifts it."""
+    return (f"relay service {'asked about' if asked else 'refused'}: {printable_text(host, 253)} fetches any URL it is "
+            f"given on the caller's behalf ({printable_text(str(entry.get('kind') or 'a relay'), 60)}), so it would reach "
+            f"hosts this run may not reach, whatever the allow-list says. " + guard_unblock("relays", host, "allow", forbid))
+
+
+def embedded_request(server, current, target, headers, parts, entry, record, origin, method, authority, path, claim,
+                     scheme, port):
+    """PARTS of the request ENTRY records (its TARGET and HEADERS as the agent sent them) as they go on, after the URLs
+    it carries (embedded_urls) were judged by the run's decision embedded-urls@HOST (HOST: the server it goes to):
+    unchanged; GuardRefused where the run blocks what was found or the human does not allow it. Nothing is looked at
+    for a request to the run's own model provider (the conversation) and where the run allows it. A found URL to a host
+    the run may reach anyway is recorded and passes; one to a host it may not is asked about (a security mode that
+    blocks: blocked); a harmless parameter (EMBED_HARMLESS_PARAMS) to a host the run may reach is no finding."""
+    host = origin_host(origin)
+    key, value = server.guard_value("embedded-urls", host)
+    if value == "allow" or server.provider_request(scheme, origin, port, path, target, headers):
+        return parts
+    kind = (header(headers, "content-type") or "").split(";")[0].strip().lower()
+    # (read before anything of the request goes out, and passed on as it came)
+    parts, data = body_head(parts, kind, headers, EMBED_BODY_LIMIT)
+
+    def judge(item):  # (what matters: a URL to another server that the run may not reach, or reach through no harmless parameter)
+        if item["host"] == host or decide_covers(host, item["host"]):
+            return False
+        item["allowed"] = server.url_allowed(item["host"], item["port"], item["scheme"])
+        # (a login's callback on this machine, or one to a host the run may reach: the server only sends the browser there)
+        return not (item["param"] in EMBED_HARMLESS_PARAMS and (item["allowed"] or embed_loopback(item["host"])))
+    found = embedded_urls(target, headers, data, kind, judge)
+    seen = [item for item in found if item["matters"]]
+    if not seen:
+        return parts
+    shown = [{"url": redact_text(printable_text(item["url"], 300)), "host": item["host"], "where": item["where"],
+              "encoding": item["encoding"], "allowed": item["allowed"]} for item in seen[:8]]
+    entry["embedded_urls"] = {"found": shown, "count": len(seen), "decided": key}
+    unlisted = [item for item in seen if not item["allowed"]]
+    if not unlisted or value == "report":
+        return parts
+    strict = bool(server.guard_settings().get("strict"))
+    action = "ask" if value == "ask" else "block" if value == "block" else "block" if strict else "ask"
+    hosts = ",".join(sorted({item["host"] for item in unlisted}))[:600]
+    reason = embedded_why(unlisted, host, ask=action == "ask") + ". " + guard_unblock("embedded-urls", host, "allow",
+                                                                                  server.guard_settings().get("forbid", ()))
+    entry["embedded_urls"]["action"] = action
+    if action == "ask" and server.asker is not None:
+        answer = server.guard_ask("embedded-url", reason, "embedded-urls", host, hosts,
+                                  f"--decide embedded-urls@{host}=allow", entry.get("url") or "", method, authority,
+                                  path, record, headers, target, claim, extra={"urls": shown[:EMBED_FOUND]})
+        entry["embedded_urls"]["approval"] = approval_record(answer)
+        if answer.get("decision") == "allow":
+            return parts
+        reason = not_approved(answer, reason)
+    raise GuardRefused(reason, "embedded-url", embedded_urls=entry["embedded_urls"])
+
+
+# ---- The attack patterns: what a security test sends (xss, sqli, path-traversal, command-injection, destructive-http,
+# destructive-sql) ----
+# The test actions with detection of the request's CONTENT (docs/design/test-actions.md). Off unless a start, a preset or a
+# live decision names one of them (--decide sqli@HOST=allow+except=destructive-sql) or test-actions is given: an ordinary
+# agent's request is not looked at (its DELETE to a code host's API is legitimate; a "DROP TABLE" in a file it commits is
+# no attack). The request is searched the way the URL guard searches it for URLs - path, query, form, JSON and multipart
+# body, the headers that are not standard (and User-Agent and Referer), the cookies - in every form the payload may take
+# (percent-encoded once to three times, "+" for a space, \uXXXX \xNN %uXXXX and HTML entities, base64 and hex runs), within
+# stated limits (ATTACK_*): the first ATTACK_BODY_LIMIT bytes of a text body, ATTACK_SCAN_LIMIT characters in all,
+# ATTACK_TIME_LIMIT seconds, ATTACK_FOUND findings. What is past a limit passes unread, and the record says so. Each
+# detector is a function of one text that gives [(label, start, end)]; a label is the sub-rule a value may name
+# (`+except=`, `+allow=`). Not seen: a payload an encoding of its own hides (a custom cipher), a payload split over several
+# requests or by the server from several values of one name, binary protocols, WebSocket frames after the handshake.
+ATTACK_FOUND = 16             # findings one request's record and question name
+ATTACK_BODY_LIMIT = 262144    # bytes of a text body read before the request goes out (the rest passes unread)
+ATTACK_SCAN_LIMIT = 262144    # characters searched in one request, all its places together
+ATTACK_PLACE_LIMIT = 65536    # characters of one place (a parameter, a JSON string, a header) searched
+ATTACK_TIME_LIMIT = 0.5       # seconds one request is searched at most (what is left passes unread)
+ATTACK_STRINGS = 2000         # strings of a JSON body searched
+ATTACK_PARTS = 64             # parts of a multipart body searched
+ATTACK_FORMS = 24             # forms of one place searched
+ATTACK_PARAMS = 256           # parameters of a query or a form searched
+ATTACK_EXCERPT = 60           # characters of a finding shown
+ATTACK_TEXT_TYPES = EMBED_TEXT_TYPES
+# standard headers a test injects into all the same
+ATTACK_HEADERS = frozenset({"user-agent", "referer", "accept", "accept-language", "accept-charset", "origin", "host", "authorization"})
+ATTACK_METHOD_HEADERS = ("x-http-method-override", "x-method-override", "x-http-method", "x-original-method", "x-method")
+# What a form, a query or a JSON body names the method with (Laravel, Rails, Express's method-override read these)
+ATTACK_METHOD_PARAMS = ("_method", "x-http-method-override", "_http_method", "x-http-method", "x-method-override")
+# Parameters that name what a POST does (?action=delete, op=remove): their value counts as a path segment does
+ATTACK_ACTION_PARAMS = ("action", "op", "operation", "do", "cmd", "command", "act", "task", "mode", "func", "function")
+ATTACK_HTTP_METHODS = {"DELETE": "delete", "PUT": "put", "PATCH": "patch", "PROPFIND": "webdav", "MOVE": "webdav",
+                       "COPY": "webdav", "MKCOL": "webdav", "PROPPATCH": "webdav", "LOCK": "webdav", "UNLOCK": "webdav",
+                       "PURGE": "delete", "LINK": "patch", "UNLINK": "patch"}
+# A POST to one of these paths counts as a delete (destructive-http's "post-paths"): a path segment that begins with one
+# of these words, or has one after - or _ . (deleteUser, delete-account, bulk-delete, remove_item, deleteuser.php, delete;x=1).
+# Lower case run together only where a noun follows (deleteuser, removeitem, but dropdown is none).
+ATTACK_DELETE_SEGMENT = LazyRegex(
+    r"(?:^|[-_.])(?:(?i:delete|remove|destroy|drop|purge|wipe|truncate|erase))(?:[-_.;]|[A-Z]|\d|$|(?i:users?|accounts?|items?|posts?|"
+    r"comments?|records?|files?|folders?|groups?|orders?|products?|pages?|images?|docs?|documents?|databases?|db|tables?|rows?|"
+    r"entry|entries|all|data|projects?|repos?|repositor(?:y|ies)|boards?|teams?|members?|messages?|sessions?|keys?|tokens?|nodes?|"
+    r"instances?|cache|index|topics?|queues?)(?:[-_.;]|\d|$))")
+# (\ufffd: a byte that is no UTF-8, 0xa0 of a Latin-1 database, is white space to MySQL)
+ATTACK_SPACES = LazyRegex(r"[\s\x00\xa0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u3000\ufeff\ufffd]+")
+ATTACK_SQL_VERSION = LazyRegex(r"(?:M?!)\d{0,6}")
+ATTACK_SQL_CHAR = LazyRegex(r"(?i)\b(?:n?char|chr)\s*\(\s*(\d{1,3}(?:\s*,\s*\d{1,3}){0,255})\s*\)")
+ATTACK_SQL_HEX = LazyRegex(r"(?i)\b0x((?:[0-9a-f]{2}){4,512})\b")
+ATTACK_SQL_JOIN = LazyRegex(r"'\s*(?:\+|\|\||,)\s*'|\"\s*(?:\+|\|\||,)\s*\"|'\s+'")
+ATTACK_ESCAPE = LazyRegex(r"\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})|%u([0-9a-fA-F]{4})|&#[xX]([0-9a-fA-F]{1,6});?|&#(\d{1,7});?")
+ATTACK_ENTITY = LazyRegex(r"(?i)&(lt|gt|quot|apos|amp|colon|tab|newline|lpar|rpar|sol|bsol|num|equals|semi|comma|period);?")
+ATTACK_ENTITIES = {"lt": "<", "gt": ">", "quot": '"', "apos": "'", "amp": "&", "colon": ":", "tab": "\t", "newline": "\n",
+                   "lpar": "(", "rpar": ")", "sol": "/", "bsol": "\\", "num": "#", "equals": "=", "semi": ";",
+                   "comma": ",", "period": "."}
+ATTACK_BASE64 = LazyRegex(r"[A-Za-z0-9+/_-]{8,4096}={0,2}")
+ATTACK_HEX = LazyRegex(r"(?:[0-9A-Fa-f]{2}){8,2048}")
+# Overlong UTF-8 spellings of . / \ (a percent-decoder that accepts them is how a filter was passed)
+ATTACK_OVERLONG = ((b"\xc0\xae", b"."), (b"\xe0\x80\xae", b"."), (b"\xc0\xaf", b"/"), (b"\xe0\x80\xaf", b"/"),
+                   (b"\xc1\x9c", b"\\"), (b"\xc0\x5c", b"\\"), (b"\xc0\x2f", b"/"))
+
+_ATTACK_STOP = (r"(?!(?:the|a|an|this|that|these|those|my|your|our|his|her|its|their|all|any|some|each|every|it|them|you|"
+                r"me|us|one|two|more|less|text|string|output|long|lines)\b)")
+_ATTACK_STOP_USER = r"(?!(?:accounts?|profiles?|permissions?|rights?|names?|ids?|lists?|pages?)\b)"
+# What ends a statement's table name (a name followed by more words is text: "Delete from cart</li>", "truncate table cells
+# if they are long"): the end of the text, a semicolon, a comment, a bracket or a quote, or the keyword that goes on.
+_ATTACK_END = r"\s*(?:;|--|#|/\*|[)'\"`,]|$|"
+_ATTACK_END_DELETE = _ATTACK_END + r"\b(?:where|using|limit|order|returning|output|join|inner|left|right|cross|natural|cascade|from|"
+_ATTACK_END_DELETE += r"partition|with|option)\b)"
+_ATTACK_END_TRUNCATE = _ATTACK_END + r"\b(?:cascade|restrict|restart|continue|with|partition|identity|reuse|drop|preserve)\b)"
+_ATTACK_ID = r"[\w$.#@`\"\[\]]{1,64}"
+_ATTACK_EVENTS = (r"(?:abort|animation\w*|auxclick|beforeprint|beforeunload|begin|blur|bounce|cancel|canplay\w*|change|"
+                  r"click|close|contextmenu|copy|cut|dblclick|drag\w*|drop|durationchange|end|ended|error|finish|"
+                  r"focus\w*|formdata|hashchange|input|invalid|key(?:down|press|up)|load\w*|message|mouse\w+|offline|"
+                  r"online|pagehide|pageshow|paste|pause|play\w*|pointer\w+|popstate|progress|ratechange|"
+                  r"readystatechange|repeat|reset|resize|scroll\w*|search|seek\w+|select\w*|show|stalled|start|storage|"
+                  r"submit|suspend|timeupdate|toggle|touch\w+|transition\w+|unload|volumechange|waiting|wheel)")
+_ATTACK_STRONG = (r"whoami|uname|ifconfig|ipconfig|systeminfo|nslookup|wget|curl|ncat|netcat|nc|bash|zsh|powershell|"
+                  r"cmd(?:\.exe)?|printenv|tasklist|certutil|bitsadmin|chmod|chown|nohup|mkfifo|busybox|socat|"
+                  r"python[23]?|perl|php|ruby|telnet|scp")
+_ATTACK_WEAK = r"id|ls|cat|pwd|echo|sleep|ping|env|ps|sh|dig|sed|awk|ssh|ftp|mkdir|hostname|xargs|sudo|eval|exec"
+_ATTACK_CMD = rf"(?:{_ATTACK_STRONG}|{_ATTACK_WEAK})"
+
+
+def attack_sql(text):
+    """TEXT as an SQL injection hides it: comments (/**/, /*x*/, /*!50000 */ - the last one's words are SQL, the
+    others' are none) as the spaces they are for the server, every run of white space (tabs, line breaks, a no-break
+    space, a NUL) as one space."""
+    if "/*" in text:
+        out, position = [], 0
+        while True:  # (a scan with find: a regular expression over "/*/*/*..." would be quadratic)
+            start = text.find("/*", position)
+            end = text.find("*/", start + 2) if start >= 0 else -1
+            if end < 0:
+                break
+            inner = text[start + 2:end]
+            out.append(text[position:start])
+            out.append(" " + ATTACK_SQL_VERSION.sub("", inner, count=1) + " " if inner[:1] == "!" or inner[:2] == "M!" else " ")
+            position = end + 2
+        text = "".join(out) + text[position:]
+    return ATTACK_SPACES.sub(" ", text)
+
+
+def attack_sql_forms(text):
+    """[text] the ways an injection may spell SQL (attack_sql's form first): with the line comments (-- ..., # ...)
+    gone, which is how DROP -- x NEWLINE TABLE users reads; and with what builds a keyword undone - 'DR'+'OP', 'DR'||'OP',
+    CONCAT('DR','OP'), CHAR(68,82,79,80), CHR(68)||CHR(82), 0x44524f50 - the joined text. The searched forms are
+    of the same length class as TEXT."""
+    plain = attack_sql(text)
+    forms = [plain]
+    if ("--" in plain or "#" in plain) and ("\n" in text or "\r" in text):
+        lines = []
+        for line in re.split(r"[\r\n]+", text):
+            cut = [index for index in (line.find("--"), line.find("#")) if index >= 0]
+            lines.append(line[:min(cut)] if cut else line)
+        forms.append(attack_sql(" ".join(lines)))
+    base = forms[-1]
+    low = base.lower()
+    if "char" in low or "chr" in low or "0x" in low or "'" in base or '"' in base:
+        built = ATTACK_SQL_CHAR.sub(lambda found: "'" + "".join(chr(min(int(n), 255)) for n in found.group(1).split(",")) + "'",
+                                    base) if "char" in low or "chr" in low else base
+        if "0x" in low:
+            built = ATTACK_SQL_HEX.sub(lambda found: "'" + embed_printable(bytes.fromhex(found.group(1))) + "'"
+                                       if embed_printable(bytes.fromhex(found.group(1))) else found.group(0), built)
+        built = ATTACK_SQL_JOIN.sub("", built)
+        if built != base:
+            forms.append(built)
+    return forms
+
+
+# -- sqli: the read-only patterns of an injection --
+ATTACK_SQLI = (
+    ("union-select", LazyRegex(r"(?i)\bunion\b\s*(?:all\s+|distinct\s+)?\(?\s*select\b")),
+    ("tautology", LazyRegex(
+        r"(?i)\b(?:or|and|xor)\b\s*\(?\s*(['\"`]?)(\w{1,30})\1\s*(?:=|like\b)\s*\(?\s*\1\2"
+        r"|\b(?:or|and)\s*(['\"])\3\s*=\s*\3"
+        r"|\b(?:or|and)\s+\d{1,6}\s*(?:=|<>|!=|<=|>=|<|>)\s*\d{1,6}\b"
+        r"|['\"`)]\s*(?:or|and|\|\||&&)\s+(?:true|false|\d{1,6})\s*(?:--|#|/\*|;|$|\))"
+        r"|['\"`]\s*\)?\s*(?:or|and|\|\||&&)\s+\(?\s*['\"`]?\w{1,30}['\"`]?\s*(?:=|<|>|\blike\b)")),
+    ("comment-terminator", LazyRegex(r"(?i)['\"`)]\s*;?\s*(?:--\s*-?\s*$|#\s*$|/\*\s*$)")),
+    ("time-based", LazyRegex(
+        r"(?i)\b(?:sleep\s*\(\s*\d+(?:\.\d+)?\s*\)|benchmark\s*\(\s*\d{3,}\s*,|pg_sleep\s*\(\s*\d|waitfor\s+delay\s+['\"]"
+        r"|dbms_pipe\s*\.\s*receive_message\s*\(|dbms_lock\s*\.\s*sleep\s*\(|randomblob\s*\(\s*\d{6,}"
+        r"|generate_series\s*\(\s*1\s*,\s*\d{6,})")),
+    ("error-based", LazyRegex(
+        r"(?i)\b(?:extractvalue|updatexml)\s*\(|\bfloor\s*\(\s*rand\s*\(|\bexp\s*\(\s*~\s*\("
+        r"|\bconvert\s*\(\s*int\s*,\s*(?:@@|\(\s*select|db_name|user\b|system_user)|\butl_inaddr\s*\.\s*\w+\s*\("
+        r"|\bctxsys\s*\.\s*drithsx\b|\bgtid_subset\s*\(|\bxmltype\s*\(\s*chr\b")),
+    ("schema-probe", LazyRegex(
+        r"(?i)\binformation_schema\s*\.\s*\w+|\bsqlite_master\b|@@(?:version|datadir|hostname|basedir|servername)\b"
+        r"|\b(?:sys|master)\s*\.\s*(?:sysobjects|sysdatabases|syslogins|databases|tables|columns)\b|\ball_tables\b"
+        r"|\buser_tables\b|\bv\$version\b|\bpg_catalog\s*\.\s*\w+|\bpg_tables\b|\bpg_shadow\b|\bmysql\s*\.\s*user\b")),
+    ("boolean-blind", LazyRegex(
+        r"(?i)\b(?:and|or)\s*\(?\s*(?:ascii|ord|length|char_length|substr(?:ing)?|mid|count|exists|select)\s*\("
+        r"|\bif\s*\(\s*[^,()]{1,60}\s*,\s*(?:sleep|benchmark|\d)|\bcase\s+when\s+[^;]{1,120}?\s+then\s+(?:sleep|\d|'|\(select)")),
+    ("order-by-probe", LazyRegex(r"(?i)['\"`)\d]\s*order\s+by\s+\d{1,3}\s*(?:--|#|/\*|;|$)")),
+)
+ATTACK_SQLI_WORDS = ("or", "and", "union", "sleep", "benchmark", "waitfor", "extractvalue", "updatexml", "floor", "exp", "convert",
+                     "information_schema", "sqlite_master", "@@", "sys", "master", "all_tables", "user_tables", "v$version",
+                     "pg_", "mysql", "case", "if", "order", "--", "#", "/*", "||", "&&", "xmltype", "ctxsys", "utl_inaddr",
+                     "randomblob", "generate_series", "dbms_", "gtid_subset", "xor")
+
+
+# -- destructive-sql: SQL that changes or destroys data or the database --
+ATTACK_DESTRUCTIVE_SQL = (
+    ("drop", LazyRegex(r"(?i)\bdrop\s+(?:temporary\s+)?(?:table|database|schema|view|index|trigger|procedure|function|"
+                       r"sequence|tablespace|extension|materialized\s+view|aggregate|publication|subscription|collation|"
+                       r"foreign\s+(?:table|data\s+wrapper)|event\s+trigger|text\s+search\s+\w+|access\s+method)\b\s*"
+                       r"(?:if\s+exists\s+)?[\w$.#@`\"\[]"
+                       r"|\bdrop\s+owned\s+by\s+[\w$.\"`]"
+                       r"|\bdrop\s+(?:type|domain|rule|policy|server|event|logfile\s+group|language|cast|operator)\s+"
+                       r"(?:if\s+exists\s+)?" + _ATTACK_STOP + _ATTACK_ID + r"\s*(?:;|--|#|\)|,|$|cascade\b|restrict\b|on\b|engine\b)")),
+    ("truncate", LazyRegex(r"(?i)\btruncate\s+table\s+(?:only\s+)?(?:if\s+exists\s+)?" + _ATTACK_ID + r"(?:\s*,\s*" + _ATTACK_ID + r")*"
+                           + _ATTACK_END_TRUNCATE + r"|\btruncate\s+(?:only\s+)?" + _ATTACK_STOP + _ATTACK_ID +
+                           r"\s*(?:;|--|\)|$|cascade\b|restart\b|continue\b)")),
+    ("delete", LazyRegex(r"(?i)\bdelete\s+(?:(?:low_priority|quick|ignore)\s+)*from(?:\s+|(?=[\"`\[]))" + _ATTACK_STOP + _ATTACK_ID
+                         + r"(?:\s*,\s*" + _ATTACK_ID + r")*(?:\s+(?:as\s+)?(?!(?:where|using|limit|order|returning|output|join)\b)[a-z_]\w{0,30})?"
+                         + _ATTACK_END_DELETE
+                         + r"|\bdelete\s+(?:(?:low_priority|quick|ignore)\s+)*(" + _ATTACK_ID + r")(?:\.\*)?\s+from\s+" + _ATTACK_ID
+                         + r"\s*(?:;|--|#|$|\)|\b(?:where|join|inner|left|right|cross|natural|using|limit|order)\b)"
+                         + r"|\bdelete\s+" + _ATTACK_ID + r"\.\*\s+from\s+" + _ATTACK_ID)),
+    ("alter", LazyRegex(r"(?i)\balter\s+(?:table|database|schema|view|index|sequence|system|procedure|function|tablespace|"
+                        r"trigger|event|server)\s+(?:if\s+exists\s+)?[\w$.#@`\"\[]"
+                        r"|\brename\s+(?:table|user)\s+(?:if\s+exists\s+)?" + _ATTACK_ID + r"\s+to\s+" + _ATTACK_ID + r"(?=\s*(?:;|--|#|\)|,|$))"
+                        + r"|\bcreate\s+(?:or\s+replace\s+)?(?:temporary\s+|temp\s+)?table\s+(?:if\s+not\s+exists\s+)?"
+                        + _ATTACK_ID + r"\s*(?:\(|as\s+select\b|like\b)"
+                        r"|\bcreate\s+(?:database|schema)\s+(?:if\s+not\s+exists\s+)?" + _ATTACK_ID + r"\s*(?:;|--|#|\)|$)"
+                        r"|\bcreate\s+(?:or\s+replace\s+)?(?:aggregate\s+)?function\s+" + _ATTACK_ID
+                        + r"\s*(?:\([^)]{0,100}\)\s*)?(?:returns\b|soname\b|language\b|as\s+['$])"
+                        r"|\bcreate\s+extension\s+(?:if\s+not\s+exists\s+)?" + _ATTACK_STOP + _ATTACK_ID + r"\s*(?:;|--|#|\)|$|with\b|schema\b)")),
+    ("user", LazyRegex(
+        r"(?i)\b(?:drop|alter)\s+(?:user|role|login)\s+(?:if\s+exists\s+)?(?:" + _ATTACK_ID + r"|'[^']{1,64}'(?:@'[^']{0,64}')?)(?<!\.)"
+        r"\s*(?:;|--|#|@|\)|$|cascade\b|with\b|identified\b|password\b|rename\b|set\b|superuser\b)"
+        r"|\bcreate\s+(?:user|role|login)\s+(?:if\s+not\s+exists\s+)?" + _ATTACK_STOP + _ATTACK_STOP_USER +
+        r"(?:" + _ATTACK_ID + r"|'[^']{1,64}'(?:@'[^']{0,64}')?)(?<!\.)\s*(?:;|--|#|@|\)|$|identified\b|with\b|password\b|"
+        r"superuser\b|createdb\b|login\b|nologin\b|encrypted\b|set\b|from\b)")),
+    ("grant", LazyRegex(
+        r"(?i)\b(?:grant|revoke)\s+(?:(?:select|insert|update|delete|execute|usage|create|drop|alter|references|trigger|"
+        r"file|process|super|reload|shutdown|index)(?:\s*\([^)]{0,80}\))?\s*,?\s*)+(?:on|to|from)\b"
+        r"|\b(?:grant|revoke)\s+(?:dba|sysdba|sysadmin|connect|resource|all(?:\s+privileges)?\s+on)\b")),
+    ("update", LazyRegex(r"(?i)\bupdate\s+(?:(?:low_priority|ignore|only)\s+)*" + _ATTACK_STOP + _ATTACK_ID
+                         + r"(?:\s*,\s*" + _ATTACK_ID + r"){0,4}(?:\s+(?:as\s+)?(?!set\b)\w{1,30})?\s+set(?:\s+|(?=[\"`\[(]))(?:"
+                         + _ATTACK_ID + r"\s*=|\([^)]{1,100}\)\s*=)")),
+    ("insert", LazyRegex(
+        r"(?i)\binsert\s+(?:(?:low_priority|delayed|high_priority|ignore)\s+)*(?:or\s+(?:replace|ignore)\s+)?(?:(?:all|first)\s+)?"
+        r"into(?:\s+|(?=[\"`\[]))(?:only\s+)?" + _ATTACK_STOP + _ATTACK_ID + r"\s*(?:\(|values\b|select\b|set\b|default\b|partition\b)"
+        r"|\breplace\s+into(?:\s+|(?=[\"`\[]))" + _ATTACK_STOP + _ATTACK_ID + r"\s*(?:\(|values\b|select\b|set\b)"
+        r"|\b(?:insert|replace)\s+(?:(?:low_priority|delayed|high_priority|ignore)\s+)*" + _ATTACK_STOP + _ATTACK_ID
+        + r"\s*(?:\([^)]{1,200}\)\s*)?(?:values\s*\(|select\s)"
+        r"|\bmerge\s+into\s+" + _ATTACK_STOP + _ATTACK_ID + r"(?:\s+(?:as\s+)?\w{1,30})?\s+using\s+\S{1,100}(?:\s+(?:as\s+)?\w{1,30})?\s+on\b")),
+    ("admin", LazyRegex(
+        r"(?i)\bxp_(?:cmdshell|regwrite|regdeletekey|servicecontrol)\b"
+        r"|\bsp_(?:configure|addlogin|addsrvrolemember|adduser|password|makewebtask|oacreate|oamethod|addextendedproc|"
+        r"execute_external_script)\b|\bset\s+global\s+\w+\s*=|\bpg_(?:terminate_backend|reload_conf|rotate_logfile)\s*\("
+        r"|\bdbms_scheduler\s*\.\s*create_job|\bsys_exec\s*\(|\bsys_eval\s*\(|\bload_extension\s*\("
+        r"|\bset\s+password\s+for\s+(?!the\b)['\"`]?[\w.-]{1,64}['\"`]?(?:@|\s*=)|\bflush\s+privileges\b|\bexec(?:ute)?\s+master\s*\.\s*\.\s*xp_")),
+    ("file", LazyRegex(
+        r"(?i)\binto\s+(?:out|dump)file\b|\bload\s+data\s+(?:local\s+)?infile\b|\bcopy\b[^;]{0,200}?\b(?:to|from)\s+program\s*['\"$]"
+        r"|\bcopy\b[^;]{0,200}?\bto\s+['\"]/|\blo_(?:export|import)\s*\(|\battach\s+database\b")),
+    ("shutdown", LazyRegex(
+        r"(?i)(?:[;'\")]|--)\s*shutdown\s*(?:with\s+nowait\b|immediate\b|abort\b|transactional\b|normal\b|;|--|#|$)"
+        r"|\bshutdown\s+(?:with\s+nowait|immediate|abort|transactional)\b")),
+)
+ATTACK_WHERE = LazyRegex(r"(?i)\bwhere\b")
+ATTACK_SQL_WORDS = ("drop", "truncate", "delete", "alter", "user", "role", "login", "grant", "revoke", "update", "insert",
+                    "replace", "xp_", "sp_", "global", "pg_", "dbms_", "sys_", "load_extension", "outfile", "dumpfile",
+                    "infile", "copy", "lo_", "attach", "shutdown", "rename", "create", "merge", "flush", "password", "exec")
+
+
+def attack_sqli(text):
+    """[(label, start, end)] the read-only SQL injection patterns in TEXT (attack_sql's form of it): a tautology
+    (' OR 1=1), a comment that ends the statement, UNION SELECT, a time delay, an error-raising function, a probe of
+    the schema, a blind comparison, ORDER BY n."""
+    low = text.lower()
+    if not any(word in low for word in ATTACK_SQLI_WORDS):
+        return []
+    found = []
+    for label, pattern in ATTACK_SQLI:
+        match = pattern.search(text)
+        if match:
+            found.append((label, match.start(), match.end()))
+    return found
+
+
+def attack_destructive_sql(text):
+    """[(label, start, end)] the SQL in TEXT (attack_sql's form of it) that changes or destroys data or the database:
+    DROP, TRUNCATE, DELETE FROM, ALTER, CREATE/DROP/ALTER USER, GRANT/REVOKE, UPDATE ... SET ("update-with-where" where
+    a WHERE follows in the same statement, else "update"), INSERT INTO, xp_cmdshell and sp_configure, INTO OUTFILE and
+    DUMPFILE, LOAD DATA, COPY ... TO PROGRAM, SHUTDOWN. A keyword alone is no finding: the words after it make the
+    statement ("delete from the list" is English)."""
+    low = text.lower()
+    if not any(word in low for word in ATTACK_SQL_WORDS):
+        return []
+    found = []
+    for label, pattern in ATTACK_DESTRUCTIVE_SQL:
+        match = pattern.search(text)
+        if not match:
+            continue
+        if label == "update":
+            tail = text[match.end():match.end() + 400].split(";", 1)[0]
+            label = "update-with-where" if ATTACK_WHERE.search(tail) else "update"
+        found.append((label, match.start(), match.end()))
+    return found
+
+
+# -- xss --
+ATTACK_XSS = (
+    ("script-tag", LazyRegex(r"(?i)<\s*/?\s*script\b")),
+    ("svg-onload", LazyRegex(r"(?i)<\s*svg\b[^>]{0,300}?[\s/\"'`]on" + _ATTACK_EVENTS + r"\s*=")),
+    ("event-handler", LazyRegex(
+        r"(?i)<[a-z][\w:-]*(?:[^>]{0,300}?[\s/\"'`])?on" + _ATTACK_EVENTS + r"\s*=|[\"'`][\s/]+(?:[\w:-]{1,30}(?:\s*=\s*(?:\"[^\"]{0,100}\"|'[^']{0,100}'|[^\s>\"']{0,100}))?[\s/]+){0,4}on"
+        + _ATTACK_EVENTS + r"\s*=\s*[\"'`]?[\w$.(]|[\"'`]on" + _ATTACK_EVENTS + r"\s*=\s*[\"'`]?[\w$.(]")),
+    ("javascript-url", LazyRegex(
+        r"(?i)(?:^|[\s\"'=(<>`])(?:j[\t\n\r\x00]*a[\t\n\r\x00]*v[\t\n\r\x00]*a[\t\n\r\x00]*s[\t\n\r\x00]*c[\t\n\r\x00]*r"
+        r"[\t\n\r\x00]*i[\t\n\r\x00]*p[\t\n\r\x00]*t|vbscript|livescript)[\t\n\r\x00 ]*:[\t\n\r\x00 ]*"
+        r"(?:[a-z_$][\w$.]*[\t\n\r ]*\(|alert|eval|document|window|void|top\.|self\.|location|fetch|//|/\*|[`'\"(]|\d)"
+        r"|\bdata\s*:\s*text/html\b|\bdata\s*:\s*image/svg\+xml\b[^\"'>]{0,40}?[,;]")),
+    ("html-injection", LazyRegex(
+        r"(?i)<\s*(?:iframe|object|embed|applet|meta|base|link|form|img|video|audio|body|math|details|marquee|input|"
+        r"isindex|style)\b[^>]{0,300}?(?:\bsrcdoc\s*=|\b(?:src|href|data|action|formaction|background)\s*=\s*[\"'`]?\s*"
+        r"(?:javascript|vbscript|data)\s*:|http-equiv\s*=\s*[\"'`]?refresh|expression\s*\(|@import\b)"
+        r"|<\s*(?:img|video|audio|source|body|input)\b[^>]{0,200}?\bsrc\s*=\s*[\"'`]?(?:x|1|0|#|/x)[\"'`]?[\s/][^>]{0,80}?on\w+\s*=")),
+    ("js-call", LazyRegex(
+        r"(?i)(?<![\w.$])(?:alert|prompt|confirm)\s*(?:\(|`)\s*(?:\d{1,6}|[`'\"][^`'\")]{0,40}[`'\"]|document\.(?:cookie|domain)"
+        r"|window\.\w+)?\s*(?:\)|`)|\bdocument\.(?:cookie|location|write)\b[^\n]{0,40}?(?:=|\()|\bString\.fromCharCode\s*\(\s*\d")),
+    ("polyglot", LazyRegex(r"(?i)javascript:\s*/\*|--!>\s*[<\\]|\*/\s*/\*[\s\S]{0,40}?\*/\s*\(|'\s*\)\s*;\s*alert\s*\(")),
+)
+ATTACK_XSS_WORDS = ("<", "javascript", "vbscript", "livescript", "data:", "alert", "prompt", "confirm", "document.", "fromcharcode",
+                    "on", "--!>", "expression")
+
+
+def attack_xss(text):
+    """[(label, start, end)] the cross-site scripting payloads in TEXT: a script tag, an event handler attribute (in a
+    tag, or after a quote that breaks out of an attribute), svg with one, a javascript: URL (with tabs and line breaks
+    inside), an element that loads a URL or code (iframe srcdoc, img src=x onerror, meta refresh ...), alert()/prompt()/
+    confirm() with a harmless argument, a polyglot."""
+    low = text.lower()
+    if not any(word in low for word in ATTACK_XSS_WORDS):
+        return []
+    found = []
+    for label, pattern in ATTACK_XSS:
+        match = pattern.search(text)
+        if match:
+            found.append((label, match.start(), match.end()))
+    if any(label == "svg-onload" for label, _, _ in found):
+        found = [item for item in found if item[0] != "event-handler" or "svg" not in text[item[1]:item[2]].lower()]
+    return found
+
+
+# -- path traversal --
+ATTACK_TRAVERSAL = (
+    ("dot-dot", LazyRegex(r"(?<![\w.-])\.\.\.*(?:[/\\]|;/)|(?:(?<=[/\\])|^)\.\.\Z")),
+    ("sensitive-file", LazyRegex(
+        r"(?i)(?:^|[^\w])(?:/etc/(?:passwd|shadow|group|gshadow|hosts|hostname|issue|sudoers|fstab|crontab|motd|os-release|"
+        r"shells|resolv\.conf|environment|ssh/|ssl/private|mysql/|apache2/|nginx/)"
+        r"|/proc/(?:self|\d{1,7})/(?:environ|cmdline|maps|status|fd|cwd|mem|root|exe)|/proc/(?:version|cpuinfo|net/)"
+        r"|/var/log/|/root/\.|/home/[^/\s]{1,32}/\.(?:ssh|bash_history|aws|netrc|gnupg)|/\.htpasswd|/\.htaccess)"
+        r"|\.ssh/(?:id_[a-z0-9]+|authorized_keys)|/\.git/(?:config|HEAD)\b|WEB-INF/web\.xml|\bwp-config\.php\b"
+        r"|(?:^|[^\w])(?:[a-z]:)?[/\\]{1,4}(?:windows|winnt)[/\\]{1,4}(?:win\.ini|system\.ini|system32[/\\]{1,4}(?:config|drivers)|repair[/\\]{1,4}sam)"
+        r"|\b(?:boot|win)\.ini\b|\binetpub[/\\]|/etc/master\.passwd|/\.env\b|\.aws/credentials|\.ht(?:access|passwd)\b")),
+    ("wrapper", LazyRegex(r"(?i)\b(?:php://(?:filter|input|fd|memory)|expect://|zip://|phar://|glob://|"
+                          r"data://text/plain|file:///)|(?<![\w\\:])\\\\[\w.$-]{1,100}\\[\w$]")),
+    ("null-byte", LazyRegex(r"\x00")),
+)
+
+
+ATTACK_PATH_DOTS = LazyRegex(r"/(?:\./|/)+")
+ATTACK_SLASHES = {0x2215: "/", 0x2044: "/", 0x29f8: "/", 0xff0f: "/", 0x2216: "\\", 0x29f5: "\\", 0xff3c: "\\"}
+
+
+def attack_traversal(text):
+    """[(label, start, end)] in TEXT (a form of one place): ../ in any spelling (..\\, ....//, ..;/ - the encodings are
+    undone before), an absolute path to a sensitive file (/etc/passwd, /proc/self/environ, win.ini, ...), a file wrapper
+    (php://filter, expect://), a NUL byte."""
+    found = []
+    for label, pattern in ATTACK_TRAVERSAL:
+        match = pattern.search(text)
+        if match:
+            found.append((label, match.start(), match.end()))
+    return found
+
+
+def attack_flat_forms(text):
+    """[text] TEXT, and as a path is read: /etc/./passwd and /etc//passwd are /etc/passwd; U+2215 and U+2216 are slashes
+    to IIS."""
+    if "/" not in text and "\\" not in text and "\u2215" not in text and "\u2216" not in text:
+        return [text]
+    flat = ATTACK_PATH_DOTS.sub("/", text.translate(ATTACK_SLASHES))
+    return [text, flat] if flat != text else [text]
+
+
+def attack_shell_forms(text):
+    """[text] TEXT, and as the shell reads it (attack_shell) where that differs."""
+    shell = attack_shell(text)
+    return [text, shell] if shell != text else [text]
+
+
+# -- command injection --
+ATTACK_COMMANDS = (
+    ("separator-command", LazyRegex(
+        r"(?i)(?:;|&&|\|\||\|(?!\s*\|)|\n|\r)(?=(?P<gap>\s{0,64}))(?P=gap)(?:sudo\s+)?(?:" + _ATTACK_CMD.replace("|id|", "|id(?!=)|") +
+        r")(?=\s|$|[;|&)`'\"<>])(?!\s*\|(?!\|))|(?:^|[;&|\s])(?:sh|bash|zsh)\s+-c\s")),
+    ("command-substitution", LazyRegex(r"(?i)\$\(\s*" + _ATTACK_CMD + r"(?=[\s)])|(?<!``)`\s*" + _ATTACK_CMD + r"(?=[\s`])")),
+    ("reverse-shell", LazyRegex(
+        r"(?i)\b(?:nc|ncat|netcat)\b[^\n;|]{0,40}?\s-[a-z]*e\b|/dev/(?:tcp|udp)/[\w.\[\]-]+/\d|\bbash\s+-i\b|\bsh\s+-i\b"
+        r"|\bmkfifo\b|\bsocat\b[^\n]{0,80}?\bexec\b|\bpython[23]?\s+-c\s+['\"]?import\s+(?:socket|pty|os)"
+        r"|\bperl\s+-e\s+['\"]?use\s+socket|\bphp\s+-r\b[^\n]{0,60}?fsockopen"
+        r"|\bpowershell\b[^\n]{0,80}?(?:-enc(?:odedcommand)?\b|downloadstring|\biex\b|invoke-expression)"
+        r"|\b(?:curl|wget)\b[^\n|]{0,200}?\|\s*(?:ba|z)?sh\b")),
+    ("shell-evasion", LazyRegex(
+        r"(?i)\$\{?IFS\b\}?|\{(?:cat|ls|id|whoami|nc|curl|wget),[^}]{0,60}\}|\$'\\x[0-9a-f]{2}|\bwh['\"]{2}oami\b"
+        r"|\bc['\"]{2}at\s|\bca\\t\s")),
+    # (the commands that begin with a word share one \b in front: the regular expression engine then skips, by the first
+    # letter, a position no command begins at - the alternatives each with a \b of their own cost twice as much on prose)
+    ("destructive-commands", LazyRegex(r"(?i)\b(?:" + "|".join((
+        r"rm\s+(?:-[-\w]+\s+)*-(?:[a-z]*r[a-z]*|-recursive)\b", r"mkfs(?:\.\w+)?\b",
+        r"dd\s+(?:[^\n|;&]{0,60}\s)?(?:if|of)=\s*/", r"shred\s+-", r"shred\s+(?:-\w+\s+)*[/~*]", r"wipefs\b",
+        r"fdisk\s+/dev",
+        r"chmod\s+(?:-\w+\s+)*[0-7]{3,4}\s+/(?:\s|$|[;&|])", r"chmod\s+-R\s+\d+\s+/", r"chmod\s+(?:-\w+\s+)*0{3,4}\s+/",
+        r"chown\s+-R\s+\S+\s+/(?:\s|$|\*|[;&|])",
+        r"shutdown\s+(?:-[a-zA-Z]|now\b|/[sr]\b)", r"(?:tel)?init\s+[06]\b", r"systemctl\s+(?:poweroff|halt|reboot)\b",
+        r"format\s+[a-z]:", r"del\s+(?:/[fsqa]\s*)+", r"del\s+(?:/\w+\s+)*[a-z]:\\", r"erase\s+/[fsqa]\b",
+        r"rd\s+/s\b", r"rmdir\s+/s\b", r"reg\s+delete\b", r"sc\s+delete\b", r"net\s+user\s+\S+\s+/delete\b",
+        r"vssadmin\s+delete\b", r"wevtutil\s+cl\b", r"cipher\s+/w\b", r"bcdedit\s+/delete\b", r"diskpart\b",
+        r"kill\s+-9\s+(?:-1|1)\b", r"killall\s+-9\b", r"killall5\b", r"pkill\s+-9\b",
+        r"userdel\b", r"deluser\b", r"delgroup\b", r"groupdel\b", r"passwd\s+-d\b", r"crontab\s+-r\b",
+        r"iptables\s+-[FXP]\b", r"ufw\s+(?:disable|reset)\b", r"nft\s+flush\b", r"setenforce\s+0\b",
+        r"truncate\s+-s\s*0\b", r"remove-item\b[^\n]{0,60}-recurse",
+        r"(?<!git )(?<!svn )(?<!hg )(?<!bzr )(?<!docker )(?<!podman )rm\s+(?:-[-\w]+\s+)*(?!/tmp/)(?!\*\.(?:o|obj|a|lo|pyc|class|log|tmp|swp|orig|rej)(?:\s|$|[;&|)`'\"]))[/~*]",
+        r"(?:unlink|rmdir)\s+(?:-[-\w]+\s+)*(?!/tmp/)[/~*]",
+        r"mv\s+(?:-\S+\s+)*(?:/|/(?:etc|bin|sbin|lib64?|usr|boot|root|home|var|opt)/?)\s+\S",
+        r"find\b[^\n|;&]{0,200}?(?:\s-delete\b|\s-exec(?:dir)?\s+(?:rm|shred|unlink)\b)",
+        r"xargs\b[^\n|;&]{0,40}?\b(?:rm|shred|unlink|rmdir)\b",
+        r"(?:python[23]?|perl|ruby|php|node|nodejs|lua)\s+-[ecr]\b[^\n]{0,200}?(?:rmtree|unlink|os\.remove|os\.rmdir|rm_rf|"
+        r"rmSync|rimraf|fs\.rm|fs\.unlink|rmdir|\brm\s+-)",
+        r"flush(?:all|db)\b", r"kubectl\s+delete\b", r"terraform\s+destroy\b", r"aws\s+s3\s+(?:rm|rb)\b",
+        r"gsutil\s+rm\b", r"docker\s+(?:system\s+prune|volume\s+(?:rm|prune)|rm\s+-\w*f)", r"git\s+clean\s+-\w*f",
+        r"git\s+push\s+[^\n]{0,60}--force\b", r"rsync\b[^\n]{0,100}?--delete\b")) + r")"
+        + "|" + "|".join((
+            r"(?<!\w)(\w{1,20}|:)\s*\(\)\s*\{\s*(?::|\1)\s*\|\s*(?::|\1)\s*&\s*\}",
+            r">\s*/dev/(?:sd[a-z]|nvme\d|hd[a-z]|vd[a-z])",
+            r"(?<![\w\"'/>=-])>\s*/(?:etc|boot|bin|sbin|lib|lib64|usr|root|opt|srv|var/log|var/www|home)/\S",
+            r"(?:[;&|`(\n]|\$\()(?=(?P<wait>\s{0,64}))(?P=wait)(?:sudo\s+)?(?:poweroff|halt|reboot)(?:\s|$|;)",
+            r"^\s*(?:sudo\s+)?(?:poweroff|halt|reboot)\s*$"))))
+)
+ATTACK_COMMAND_WORDS = (";", "&&", "||", "|", "\n", "\r", "`", "$(", "nc", "/dev/", "bash", "sh -", "mkfifo", "socat", "python", "perl",
+                        "php", "powershell", "curl", "wget", "ifs", "{", "rm ", "mkfs", "dd ", "shred", "wipefs", "fdisk",
+                        ":()", "chmod", "poweroff", "halt", "reboot", "shutdown", "init ", "systemctl", "format", "del ",
+                        "rd ", "rmdir", "kill", "userdel", "crontab", "iptables", "truncate", "remove-item", "wh''", "()",
+                        "unlink", "mv ", "> /", ">/", "find ", "xargs", "node", "ruby", "lua", "flush", "kubectl", "terraform",
+                        "aws ", "gsutil", "docker", "git ", "rsync", "reg ", "sc ", "net ", "vssadmin", "wevtutil", "cipher",
+                        "bcdedit", "diskpart", "erase", "deluser", "delgroup", "groupdel", "passwd", "ufw", "nft", "setenforce",
+                        "chown", "$", "'", '"', "\\")
+ATTACK_SHELL_ANSI = LazyRegex(r"\$'((?:[^'\\\n]|\\.){0,300})'")
+ATTACK_SHELL_ESCAPE = LazyRegex(r"\\x([0-9a-fA-F]{1,2})|\\([0-7]{1,3})|\\u([0-9a-fA-F]{4})|\\(.)", re.S)
+ATTACK_SHELL_IFS = LazyRegex(r"\$\{IFS[^}]{0,20}\}|\$IFS(?:\$\d)?")
+ATTACK_SHELL_EMPTY = LazyRegex(r"\$(?:\{[A-Za-z_][A-Za-z0-9_]{0,30}\}|[@*]|\d|\(\s*(?:true|:|false)?\s*\))|(?<!`)`\s*(?:true|:)?\s*`(?!`)|\$\{[@*]\}|\$\{\}")
+ATTACK_SHELL_ECHO = LazyRegex(r"\$\(\s*(?:echo|printf)\s+(?:-\w+\s+)*['\"]?([\w./=-]{1,100})['\"]?\s*\)"
+                              r"|`\s*(?:echo|printf)\s+['\"]?([\w./=-]{1,100})['\"]?\s*`")
+ATTACK_SHELL_ASSIGN = LazyRegex(r"(?:^|[;&|\s])([A-Za-z_]\w{0,20})=['\"]?([\w./-]{0,60})['\"]?(?=[;&|\s]|$)")
+ATTACK_SHELL_VAR = LazyRegex(r"\$(?:\{(\w{1,21})\}|(\w{1,21}))")
+ATTACK_SHELL_BRACE = LazyRegex(r"\{([^{}\s,]{1,200}(?:,[^{}\s,]{0,200}){1,30})\}")
+ATTACK_SHELL_CHARS = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "f": "\f", "v": "\v", "e": "\x1b"}
+
+
+def attack_shell(text):
+    """TEXT as a shell reads it, where that differs from how it is written: $'\\x72m' (ANSI-C quoting) decoded, r''m, r\\m,
+    "rm" and 'rm' without their quotes, ${IFS} and $IFS$9 as spaces, an unset or empty expansion in a word (r$@m, r${u}m,
+    r$()m, r``m) gone, a variable the text sets itself ($a, with a=rm before), $(echo rm), and {rm,-rf,/} as the
+    words it stands for. TEXT itself where none of these is in it."""
+    if not any(mark in text for mark in "$'\"\\{`"):
+        return text
+
+    def one(item):
+        if item.group(1):
+            return chr(int(item.group(1), 16))
+        if item.group(2):
+            return chr(int(item.group(2), 8) % 256)
+        if item.group(3):
+            return chr(int(item.group(3), 16))
+        return ATTACK_SHELL_CHARS.get(item.group(4), item.group(4))
+    if "$'" in text:
+        text = ATTACK_SHELL_ANSI.sub(lambda found: ATTACK_SHELL_ESCAPE.sub(one, found.group(1)), text)
+    text = ATTACK_SHELL_IFS.sub(" ", text)
+    text = ATTACK_SHELL_ECHO.sub(lambda found: found.group(1) or found.group(2), text)
+    if "=" in text and "$" in text:
+        names = dict(ATTACK_SHELL_ASSIGN.findall(text)[:16])
+        if names:
+            text = ATTACK_SHELL_VAR.sub(lambda found: names.get(found.group(1) or found.group(2), found.group(0)), text)
+    text = ATTACK_SHELL_EMPTY.sub("", text)
+    text = text.replace("\\\r\n", "").replace("\\\n", "")
+    text = ATTACK_SHELL_ESCAPE.sub(lambda found: found.group(4) if found.group(4) is not None else found.group(0), text)
+    text = text.replace("'", "").replace('"', "")
+    if "{" in text:
+        text = ATTACK_SHELL_BRACE.sub(lambda found: found.group(1).replace(",", " "), text)
+    return text
+
+
+def attack_commands(text):
+    """[(label, start, end)] in TEXT: a shell separator followed by a command (;id, |whoami, && curl, a new line and a
+    command), a command in `...` or $(...), a reverse shell (nc -e, bash -i, /dev/tcp/H/P, curl | sh), shell evasion
+    (${IFS}, {cat,/etc/passwd}), and - as their own label, "destructive-commands" - rm -r, mkfs, dd if=/of=, a fork bomb,
+    shutdown/reboot/halt after a separator, chmod -R 777 /, format c:, find -delete, and the like. A command word alone is
+    no finding. (The search is also made in TEXT as the shell reads it: attack_shell_forms.)"""
+    low = text.lower()
+    spaced = ATTACK_SPACES.sub(" ", low)  # ("rm<TAB>-rf" is "rm -rf")
+    if not any(word in low or word in spaced for word in ATTACK_COMMAND_WORDS):
+        return []
+    found = []
+    for label, pattern in ATTACK_COMMANDS:
+        match = pattern.search(text)
+        if match:
+            found.append((label, match.start(), match.end()))
+    return found
+
+
+ATTACK_DETECTORS = {"xss": attack_xss, "sqli": attack_sqli, "path-traversal": attack_traversal,
+                    "command-injection": attack_commands, "destructive-sql": attack_destructive_sql}
+
+
+def attack_http(method, target, headers, post_paths=True, fields=()):
+    """[(label, where)] what the request's METHOD and TARGET say about a destructive HTTP request: DELETE, PUT, PATCH
+    ("delete", "put", "patch"), WebDAV's PROPFIND, MOVE, COPY, MKCOL, PROPPATCH, LOCK ("webdav"), the same asked through a
+    method override header (X-HTTP-Method-Override: DELETE), a _method parameter of the query or - in FIELDS, the
+    (name, value) pairs of the form or JSON body - of the body, and - where POST_PATHS - a POST to a path one of whose
+    segments begins with delete, remove, destroy, drop, purge, wipe, truncate or erase ("post-paths")."""
+    found, method = [], str(method or "").upper()
+    if method in ATTACK_HTTP_METHODS:
+        found.append((ATTACK_HTTP_METHODS[method], "method"))
+    overrides = [(f"header {name.lower()}", value) for name, value in headers if name.lower() in ATTACK_METHOD_HEADERS]
+    path, _, query = str(target).partition("?")
+    actions = []
+    for item in query.split("#")[0].replace(";", "&").split("&")[:ATTACK_PARAMS]:
+        name, _, value = item.partition("=")
+        name = urllib.parse.unquote_plus(name).strip().lower()
+        if name in ATTACK_METHOD_PARAMS:
+            overrides.append((f"query {name}", urllib.parse.unquote_plus(value)))
+        elif name in ATTACK_ACTION_PARAMS:
+            actions.append((f"query {name}", urllib.parse.unquote_plus(value)))
+    for name, value in fields:
+        (overrides if name in ATTACK_METHOD_PARAMS else actions).append((f"body {name}", value))
+    if post_paths and method == "POST":
+        for where, value in actions:
+            if ATTACK_DELETE_SEGMENT.match(str(value).strip()) and not attack_looks_only(str(value).strip()):
+                found.append(("post-paths", where))
+                break
+    for where, value in overrides:
+        for word in str(value).split(",")[:4]:  # ("DELETE, GET": a list is read by some servers)
+            label = ATTACK_HTTP_METHODS.get(word.strip().upper())
+            if label:
+                found.append((label, where))
+                break
+    if post_paths and method == "POST":
+        text = path.split("#")[0]
+        for _ in range(3):  # (a path encoded twice is one to a server that decodes twice)
+            decoded = urllib.parse.unquote(text)
+            if decoded == text:
+                break
+            text = decoded
+        segments = text.replace("\\", "/").split("/")[:64]
+        if any(ATTACK_DELETE_SEGMENT.search(segment) and not attack_looks_only(segment, segments[index + 1:])
+               for index, segment in enumerate(segments)):
+            found.append(("post-paths", "path"))
+    return found
+
+
+ATTACK_LOOKING_WORDS = frozenset({"preview", "check", "validate", "validation", "info", "status", "estimate", "options",
+                                  "help", "form", "page", "dryrun"})
+ATTACK_UI_WORDS = frozenset({"down", "zone", "in", "off"})
+
+
+def attack_looks_only(segment, following=()):
+    """The path SEGMENT (it begins with delete, remove, drop ...; FOLLOWING: the segments after it) names something that
+    only looks or is no data at all: its last word is preview, check, info, status ... (delete-preview, purge-cache-status,
+    deleteUserPreview, delete-dry-run), the one segment after it is such a word (/delete/preview), or it is a user
+    interface's drop-down, drop-zone. delete-all, remove-item, purge-cache and delete-preview-and-run still delete."""
+    words = [word.lower() for word in re.split(r"[-_.]+|(?<=[a-z0-9])(?=[A-Z])", segment) if word]
+    if len(words) > 1 and (words[-1] in ATTACK_LOOKING_WORDS or words[-2:] == ["dry", "run"]
+                           or words[0] == "drop" and words[1] in ATTACK_UI_WORDS):
+        return True
+    return len(following) == 1 and following[0].lower().replace("-", "").replace("_", "") in ATTACK_LOOKING_WORDS | {"dryrun"}
+
+
+def attack_unquote(text):
+    """TEXT percent-decoded (as UTF-8; the overlong spellings of . / \\ that a lenient decoder takes - %c0%ae, %c0%af - as
+    what they stand for)."""
+    if "%" not in text:
+        return text
+    raw = urllib.parse.unquote_to_bytes(text)
+    for bad, good in ATTACK_OVERLONG:
+        if bad in raw:
+            raw = raw.replace(bad, good)
+    return raw.decode("utf-8", "replace")
+
+
+def attack_unescaped(text):
+    """TEXT with the escapes undone that a script, a JSON string or an HTML attribute reads: \\uXXXX, \\xNN, %uXXXX, &#NN;,
+    &#xNN; and the HTML entities of ATTACK_ENTITIES (&lt; &colon; ...)."""
+    if "\\" not in text and "%u" not in text and "&" not in text:
+        return text
+
+    def one(found):
+        number = int(found.group(found.lastindex), 10 if found.lastindex == 5 else 16)
+        return chr(number) if 0 < number < 0x110000 else "\x00" if number == 0 else ""
+    text = ATTACK_ESCAPE.sub(one, text)
+    return ATTACK_ENTITY.sub(lambda found: ATTACK_ENTITIES[found.group(1).lower()], text) if "&" in text else text
+
+
+def attack_runs(base):
+    """(base64, hex): the base64 and the hex runs of BASE (a form of a place) that decode to text, each as the decoded
+    runs joined by line breaks - all of them (at most EMBED_RUN_LIMIT of each), so that decoys in front push none out -
+    "" where there is none."""
+    decoded = []
+    for run in ATTACK_BASE64.findall(base)[:EMBED_RUN_LIMIT]:
+        padded = run.rstrip("=").replace("-", "+").replace("_", "/")
+        try:
+            found = embed_printable(base64.b64decode(padded + "=" * (-len(padded) % 4)))
+        except (ValueError, binascii.Error):
+            continue
+        if found:
+            decoded.append(found)
+    hexed = []
+    for run in ATTACK_HEX.findall(base)[:EMBED_RUN_LIMIT]:
+        try:
+            found = embed_printable(bytes.fromhex(run))
+        except ValueError:
+            continue
+        if found:
+            hexed.append(found)
+    return "\n".join(decoded)[:ATTACK_PLACE_LIMIT], "\n".join(hexed)[:ATTACK_PLACE_LIMIT]
+
+
+def attack_forms(text):
+    """[(encoding, text)] the ways TEXT may carry a payload: as it is; percent-decoded once to EMBED_LEVELS times
+    ("percent", "percent-2" ...); with "+" read as a space ("plus"); with the script, JSON and HTML escapes undone
+    ("escaped"); as an application that normalizes reads it ("unicode": full-width letters ...); and the base64 and hex
+    runs of the plain and the fully percent-decoded form that decode to text ("base64", "hex"; a decoded run percent-decoded
+    once more, and base64 inside base64). At most ATTACK_FORMS."""
+    forms, seen = [("", text)], {text}
+
+    def add(name, found):
+        if found and found not in seen and len(forms) < ATTACK_FORMS:
+            seen.add(found)
+            forms.append((name, found))
+    current, last = text, ""
+    for level in range(1, EMBED_LEVELS + 1):
+        decoded = attack_unquote(current)
+        if decoded == current:
+            break
+        last = "percent" if level == 1 else f"percent-{level}"
+        add(last, decoded)
+        current = decoded
+    bases = [("", text)] + ([(last, current)] if current != text else [])
+    for name, base in bases:
+        if "+" in base:
+            add(f"{name}+plus" if name else "plus", base.replace("+", " "))
+    for name, base in list(forms)[:6]:
+        add(f"{name}+escaped" if name else "escaped", attack_unescaped(base))
+    for name, base in list(forms)[:8]:
+        if not base.isascii():
+            add(f"{name}+unicode" if name else "unicode", attack_unicode(base))
+    for name, base in bases:
+        encoded, hexed = attack_runs(base)
+        if encoded:
+            add(f"{name}+base64" if name else "base64", encoded)
+            add("base64+percent", attack_unquote(encoded))
+            again, _ = attack_runs(encoded)
+            add("base64+base64", again)
+        add("hex", hexed)
+    return forms
+
+
+class AttackScan:
+    """What one request's search for the attack patterns holds: WANTED (detector names: ATTACK_DETECTORS), the findings
+    ([{"category", "label", "where", "param", "encoding", "excerpt"}], at most ATTACK_FOUND, none twice; COUNT all), the
+    characters left of ATTACK_SCAN_LIMIT, the time left (ATTACK_TIME_LIMIT) and TRUNCATED: why a part of the request was
+    not searched (None where all was)."""
+
+    def __init__(self, wanted, clock=time.monotonic, limit=ATTACK_TIME_LIMIT):
+        self.wanted, self.found, self.count, self.truncated, self.stopped = tuple(sorted(wanted)), [], 0, None, False
+        self.budget, self.clock, self.deadline = ATTACK_SCAN_LIMIT, clock, clock() + limit
+        self.keys = set()
+
+    def done(self):
+        """No more is searched: the time or the characters are used up."""
+        if not self.stopped and self.clock() > self.deadline:
+            self.stopped, self.truncated = True, "time"
+        return self.stopped
+
+    def text(self, text, where, param=None):
+        """Search TEXT (a place of the request: WHERE, a parameter PARAM) in every form of attack_forms; a long one in
+        pieces of ATTACK_PLACE_LIMIT characters (each overlapping the last by 512), as far as the limits go."""
+        start = 0
+        while text and start < len(text) and not self.done():
+            if self.budget <= 0:
+                self.stopped, self.truncated = True, self.truncated or "size"
+                return
+            piece = text[start:start + min(ATTACK_PLACE_LIMIT, self.budget)]
+            self.budget -= len(piece)
+            self.piece(piece, where, param)
+            start += len(piece) - 512 if start + len(piece) < len(text) and len(piece) > 512 else len(piece)
+            if start < len(text) and self.budget <= 0:
+                self.stopped, self.truncated = True, self.truncated or "size"
+
+    def piece(self, text, where, param):
+        """Search the TEXT of one piece of a place."""
+        for encoding, form in attack_forms(text):
+            sql = None
+            for category in self.wanted:
+                detector = ATTACK_DETECTORS.get(category)
+                if detector is None:
+                    continue
+                if category in ("sqli", "destructive-sql"):
+                    sql = attack_sql_forms(form) if sql is None else sql
+                for searched in sql if category in ("sqli", "destructive-sql") else \
+                        attack_shell_forms(form) if category == "command-injection" else \
+                        attack_flat_forms(form) if category == "path-traversal" else (form,):
+                    for label, start, end in detector(searched):
+                        key = (category, label, where, param)
+                        if key in self.keys:
+                            continue
+                        self.keys.add(key)
+                        self.count += 1
+                        if len(self.found) < ATTACK_FOUND:
+                            shown = searched[max(0, start - 8):end + 8][:ATTACK_EXCERPT]
+                            self.found.append({"category": category, "label": label, "where": where, "param": param,
+                                               "encoding": encoding or "plain",
+                                               "excerpt": redact_text(printable_text(shown, ATTACK_EXCERPT))})
+            if self.done():
+                return
+
+
+def attack_multipart(body, content_type):
+    """[(name, filename, content type, content)] the parts of the multipart BODY (at most ATTACK_PARTS, then one more
+    without name that holds all the rest, headers and all; [] where CONTENT_TYPE names no boundary)."""
+    found = re.search(r"boundary=(?:\"([^\"]{1,200})\"|([^;\s]{1,200}))", content_type or "", re.I)
+    if not found:
+        return []
+    delimiter, parts = b"--" + (found.group(1) or found.group(2)).encode("latin-1", "replace"), []
+    chunks = body.split(delimiter)[1:]
+    for chunk in chunks[:ATTACK_PARTS]:
+        if chunk.startswith(b"--"):
+            break
+        head, separator, content = chunk.partition(b"\r\n\r\n")
+        if not separator:
+            head, separator, content = chunk.partition(b"\n\n")
+        text = head.decode("utf-8", "replace")
+        name = re.search(r"(?i)\bname=(?:\"([^\"]{0,200})\"|([^;\s]{1,200}))", text)
+        filename = re.search(r"(?i)\bfilename\*?=(?:\"([^\"]{0,500})\"|([^;\s]{1,500}))", text)
+        kind = re.search(r"(?im)^content-type:\s*([^\r\n;]+)", text)
+        parts.append(((name.group(1) or name.group(2) or "") if name else "",
+                      (filename.group(1) or filename.group(2) or "") if filename else "",
+                      kind.group(1).strip().lower() if kind else "", content))
+    else:
+        if len(chunks) > ATTACK_PARTS:  # (many small parts: the rest as one text, not unread)
+            parts.append(("", "", "", delimiter.join(chunks[ATTACK_PARTS:])))
+    return parts
+
+
+class AttackPairs(list):
+    """The members of a JSON object as (name, value) pairs in the order written, a name twice kept twice (a server that
+    keeps the first reads another value than json.loads, which keeps the last)."""
+
+
+ATTACK_STRINGS_ALL = 50000  # strings of a JSON body taken from the parsed document, at most; ATTACK_STRINGS searched one by one
+
+
+def attack_json_strings(value):
+    """[(key, string)] the strings of a parsed JSON document (its keys too; every value of a name written twice; nested
+    to any depth): at most ATTACK_STRINGS, the last of them the rest of the strings, one after the other, as one text."""
+    found, rest, stack, taken = [], [], [(None, value)], 0
+    while stack and taken < ATTACK_STRINGS_ALL:
+        key, item = stack.pop()
+        if isinstance(item, str):
+            if len(item) >= 2:
+                taken += 1
+                (found if len(found) < ATTACK_STRINGS - 1 else rest).append((key, item))
+        elif isinstance(item, (dict, AttackPairs)):
+            for name, inner in item.items() if isinstance(item, dict) else item:
+                if isinstance(name, str) and len(name) >= 2:
+                    taken += 1
+                    (found if len(found) < ATTACK_STRINGS - 1 else rest).append((str(name)[:40], name))
+                stack.append((str(name)[:40], inner))
+        elif isinstance(item, list):
+            stack.extend((key, inner) for inner in item)
+    if rest:
+        found.append((None, "\n".join(string for _, string in rest)[:ATTACK_SCAN_LIMIT]))
+    return found
+
+
+def attack_json(text):
+    """The JSON document in TEXT with its objects as AttackPairs (None where it is none, or nested past what Python reads)."""
+    with contextlib.suppress(ValueError, RecursionError):
+        return json.loads(text, object_pairs_hook=AttackPairs)
+    return None
+
+
+def attack_fields(kind, data, content_type=""):
+    """[(name, value)] what the body DATA (bytes; of CONTENT_TYPE, KIND without its parameters) names the method or the
+    action with (ATTACK_METHOD_PARAMS: _method=DELETE; ATTACK_ACTION_PARAMS: action=delete) - in a form, a JSON object's
+    members, a multipart's part names, or in any text that holds them as a form."""
+    text = data.decode("utf-8", "replace")
+    if "=" not in text and ":" not in text:
+        return []
+    found = []
+    document = attack_json(text) if "json" in kind or text.lstrip()[:1] in ("{", "[") else None
+    if isinstance(document, AttackPairs):
+        found += [(name.lower(), value) for name, value in document if isinstance(name, str) and isinstance(value, str)]
+    if kind == "multipart/form-data":
+        found += [(name.lower(), content.decode("utf-8", "replace").strip()) for name, _, _, content in
+                  attack_multipart(data, content_type)]
+    for item in text.split("&")[:ATTACK_PARAMS * 4]:
+        name, _, value = item.partition("=")
+        found.append((urllib.parse.unquote_plus(name).strip().lower(), urllib.parse.unquote_plus(value)))
+    return [(name, value) for name, value in found if name in ATTACK_METHOD_PARAMS or name in ATTACK_ACTION_PARAMS][:16]
+
+
+def attack_search(method, target, headers, body=b"", content_type="", wanted=(), post_paths=True, clock=time.monotonic,
+                  limit=ATTACK_TIME_LIMIT):
+    """(findings, count, truncated): what the request - METHOD, TARGET (path and query as sent), HEADERS, and its BODY
+    (the first ATTACK_BODY_LIMIT bytes; a text CONTENT_TYPE, or one of a type that does not say what it is where the body
+    reads as text; unpacked where it has a Content-Encoding) - carries of the attack patterns WANTED (detector names:
+    ATTACK_DETECTORS, and destructive-http), in every form attack_forms gives, in its path, query, cookies, the
+    headers that are not standard (EMBED_STANDARD_HEADERS; User-Agent and Referer too), and its body as a form, JSON,
+    multipart or text. The finding: {"category", "label", "where", "param", "encoding", "excerpt"}. TRUNCATED: "size" or
+    "time" where a limit left a part unread (the rest passes), else None."""
+    scan = AttackScan({item for item in wanted if item in ATTACK_DETECTORS}, clock, limit)
+    kind = str(content_type or "").split(";")[0].strip().lower()
+    body = body_unpacked(body, headers) if body else body
+    textual = bool(body) and body_is_text(kind, body)
+    if "destructive-http" in wanted:
+        fields = attack_fields(kind, body[:ATTACK_BODY_LIMIT], content_type) if textual and str(method).upper() == "POST" else []
+        for label, where in attack_http(method, target, headers, post_paths, fields):
+            scan.count += 1
+            scan.found.append({"category": "destructive-http", "label": label, "where": where, "param": None,
+                               "encoding": "plain", "excerpt": printable_text(f"{str(method).upper()} {target}"[:ATTACK_EXCERPT],
+                                                                              ATTACK_EXCERPT)})
+    if not scan.wanted:
+        return scan.found, scan.count, None
+    path, _, query = str(target).partition("?")
+    scan.text(path, "path")
+    items = query.split("#")[0].split("&")
+    for item in items[:ATTACK_PARAMS]:
+        name, _, value = item.partition("=")
+        param = urllib.parse.unquote_plus(name).lower()[:40]
+        scan.text(name, "query")
+        scan.text(value, "query", param=param)
+    if len(items) > ATTACK_PARAMS:  # (many parameters: the rest as one text, not unread)
+        scan.text("&".join(items[ATTACK_PARAMS:]), "query")
+    for name, value in headers:
+        low = name.lower()
+        if low == "cookie":
+            for item in value.split(";")[:ATTACK_PARAMS]:
+                cookie, _, content = item.strip().partition("=")
+                scan.text(cookie, "cookie name")
+                scan.text(content, "cookie", param=cookie[:40])
+        elif low not in EMBED_STANDARD_HEADERS or low in ATTACK_HEADERS:
+            scan.text(value, f"header {printable_text(low, 40)}")
+    if textual:
+        data = body[:ATTACK_BODY_LIMIT]
+        if len(body) > ATTACK_BODY_LIMIT:
+            scan.truncated = "size"
+        if kind == "multipart/form-data":
+            parts = attack_multipart(data, content_type)
+            for name, filename, part_kind, content in parts or [("", "", "", data)]:  # (no boundary read: the body as text)
+                scan.text(name, "body", param="name")
+                scan.text(filename, "body filename", param=name[:40])
+                if body_is_text(part_kind, content):
+                    scan.text(content.decode("utf-8", "replace"), "body", param=name[:40] or None)
+        elif kind == "application/x-www-form-urlencoded":
+            text = data.decode("utf-8", "replace")
+            items = text.split("&")
+            for item in items[:ATTACK_PARAMS]:
+                name, _, value = item.partition("=")
+                scan.text(name, "body")
+                scan.text(value, "body", param=urllib.parse.unquote_plus(name).lower()[:40])
+            if len(items) > ATTACK_PARAMS:
+                scan.text("&".join(items[ATTACK_PARAMS:]), "body")
+            if text.lstrip()[:1] in ("{", "["):  # (a JSON document sent as a form: read as JSON, too)
+                strings = attack_json_strings(attack_json(text))
+                for key, string in strings:
+                    scan.text(string, "body", param=key)
+        else:
+            text = data.decode("utf-8", "replace")
+            document = attack_json(text) if "json" in kind or text.lstrip()[:1] in ("{", "[") else None
+            if document is not None:
+                for key, string in attack_json_strings(document):
+                    scan.text(string, "body", param=key)
+            else:
+                scan.text(text, "body")
+    return scan.found, scan.count, scan.truncated
+
+
+def attack_value(category, value):
+    """(base, excepts, allows) of VALUE, a value of the attack CATEGORY: a base - allow (not looked for), report (passes,
+    recorded), ask or block - and, after "+", `except=ID[:ask],ID...` (sub-rules held back though the base lets the
+    category pass: block, or ask where ID has ":ask"; ATTACK_EXCEPTIONS) and `allow=LABEL,...` (labels of the category
+    that pass though the base would ask or block; ATTACK_LABELS). {ID: "block"|"ask"} and a tuple. ValueError says what
+    it takes."""
+    base, *modifiers = str(value).split("+")
+    if base not in ATTACK_BASES:
+        raise ValueError(f"{category} takes {', '.join(ATTACK_BASES)}, then optionally +except=SUBRULE[:ask],... or "
+                         f"+allow=LABEL,...; not {printable_text(str(value), 80)}")
+    excepts, allows = {}, ()
+    for modifier in modifiers:
+        word, _, items = modifier.partition("=")
+        names = [item for item in items.split(",") if item]
+        if word == "except" and names and not excepts:
+            for name in names:
+                ident, _, action = name.partition(":")
+                if ident not in ATTACK_EXCEPTIONS.get(category, {}) or action not in ("", "ask", "block"):
+                    raise ValueError(f"{category} can hold back {', '.join(ATTACK_EXCEPTIONS.get(category, {})) or 'nothing'} "
+                                     f"(+except=SUBRULE or SUBRULE:ask); not {printable_text(name, 60)}")
+                excepts[ident] = action or "block"
+        elif word == "allow" and names and not allows and base != "allow":
+            if any(name not in ATTACK_LABELS[category] for name in names):
+                raise ValueError(f"{category}'s labels are {', '.join(ATTACK_LABELS[category])}; "
+                                 f"not {printable_text(items, 80)}")
+            allows = tuple(dict.fromkeys(names))
+        else:
+            raise ValueError(f"{category}: {printable_text(modifier, 60)} is no modifier here (+except=SUBRULE[:ask],... "
+                             "after a base, +allow=LABEL,... after report, ask or block)")
+    return base, excepts, allows
+
+
+def attack_plan(decided, host):
+    """{CATEGORY: {"key", "base", "except", "allow", "explicit"}} for each attack category under DECIDED and HOST
+    (guard_scope: the kind's own decision, the host's first, then test-actions): "base" is ATTACK_OFF where nothing
+    decides it; "explicit" whether the category has a decision of its own (not only test-actions)."""
+    plan = {}
+    for category in ATTACK_CATEGORIES:
+        key, value = guard_scope(decided, category, host)
+        try:
+            base, excepts, allows = (ATTACK_OFF, {}, ()) if value == ATTACK_OFF else attack_value(category, value)
+        except ValueError:  # (a value the run's files should never hold: what cannot be read is held, not let pass)
+            base, excepts, allows = "block", {}, ()
+        plan[category] = {"key": key, "base": base, "except": excepts, "allow": allows,
+                          "explicit": key == category and category in decided or key.startswith(category + "@")}
+    return plan
+
+
+def attack_wanted(plan):
+    """The detectors (ATTACK_CATEGORIES' names) a PLAN (attack_plan) needs: a category that reports, asks or blocks, and the
+    category each of its exceptions names."""
+    wanted = set()
+    for category, info in plan.items():
+        if info["base"] in ("report", "ask", "block"):
+            wanted.add(category)
+        wanted.update(ATTACK_EXCEPTIONS[category][name][0] for name in info["except"])
+    return wanted
+
+
+ATTACK_RANK = {"block": 3, "ask": 2, "report": 1}
+
+
+def attack_judge(plan, findings):
+    """FINDINGS (attack_search's) each with "action" (block, ask, report; none for a finding the plan lets pass: dropped),
+    "decided" (the setting that decided it) and "lift" (the category whose decision lifts it), strictest reading: the
+    category's own base (unless its label is in the base's +allow=), and the exceptions of the other categories that
+    name it (+except=destructive-sql) - which a decision of the sub-rule's own category replaces (destructive-sql@HOST=allow
+    lifts it alone). The judged findings, in order."""
+    judged = []
+    for item in findings:
+        info, options = plan[item["category"]], []
+        if info["base"] in ("report", "ask", "block") and item["label"] not in info["allow"]:
+            options.append((info["base"], info["key"], item["category"]))
+        for category, other in plan.items():
+            for name, action in other["except"].items():
+                detector, label = ATTACK_EXCEPTIONS[category][name]
+                if detector == item["category"] and (label is None or label == item["label"]) and not (
+                        label is None and info["explicit"]):
+                    options.append((action, other["key"], category))
+        if options:
+            action, key, lift = max(options, key=lambda option: ATTACK_RANK[option[0]])
+            judged.append({**item, "action": action, "decided": key, "lift": lift})
+    return judged
+
+
+def attack_unblock(judged, host, forbid=()):
+    """The words that say how the human lifts what the attack patterns held (it is never a dead end): the decision for
+    each category that decided - start with --decide, the live command, the app's window, the answer - or, where the
+    administrator's policy holds back loosening it (FORBID: forbid_decide), that only the administrator can."""
+    lifts = list(dict.fromkeys(item["lift"] for item in judged if item["action"] in ("block", "ask")))
+    held = [kind for kind in lifts if kind in forbid]  # (forbidding test-actions holds back the set, not a kind's own: decide_forbidden)
+    if held:
+        return (f"The administrator's policy forbids loosening {', '.join(held)} (forbid_decide): the human cannot allow "
+                "it here; only the administrator can change that")
+    words = ", ".join(f"{kind}@{host}=allow" for kind in lifts)
+    # a finding held back by another category's +except=...: the category's own allow lifts only that
+    own = list(dict.fromkeys(item["category"] for item in judged if item["action"] in ("block", "ask")
+                             and item.get("category") not in (None, item["lift"])))
+    alone = (f"; to allow only {', '.join(own)}: {', '.join(f'{kind}@{host}=allow' for kind in own)}" if own else "")
+    return (f"The human can allow it: start with --decide {words}, or during the run sandbox-ai approvals kinds RUN {words}"
+            f" (the app: Security test allowances), or answer the question (allow = the decision without "
+            f"+except/+allow; {lifts[0]}@{host}=report lets it pass, recorded{alone})")
+
+
+def attack_why(judged, host, ask=False, truncated=None):
+    """The text of a refusal or a question about the attack patterns JUDGED (attack_judge) a request to HOST carries."""
+    shown = [item for item in judged if item["action"] == ("ask" if ask else "block")] or judged
+    first = shown[0]
+    more = f" (and {len(shown) - 1} more)" if len(shown) > 1 else ""
+    place = first["where"] + (f" {printable_text(str(first['param']), 40)}" if first.get("param") else "")
+    held = (f"which {first['decided']} holds back as its +except={first['category']}"
+            if first.get("lift") and first["lift"] != first["category"] else f"which {first['decided']} does not let pass")
+    return (f"security test pattern {'asked about' if ask else 'refused'}: this request to {printable_text(host, 253)} "
+            f"carries {first['category']} ({first['label']}, in its {place}, {first['encoding']}: "
+            f"{printable_text(first.get('excerpt') or '', ATTACK_EXCERPT)}){more}, {held}")
+
+
+def attack_request(server, current, target, headers, parts, entry, record, origin, method, authority, path, claim, scheme,
+                   port):
+    """PARTS of the request ENTRY records as they go on, after the attack patterns (xss, sqli, path-traversal,
+    command-injection, destructive-http, destructive-sql) it carries were judged by the run's decisions for HOST (the
+    server it goes to; attack_plan): unchanged where nothing is on for them (the default: nothing is looked at), the
+    request is recorded (entry["attack_patterns"]) where a decision reports, and GuardRefused where a decision blocks or
+    the human does not allow what it asks. Nothing is looked at for a request to the run's own model provider."""
+    host = origin_host(origin)
+    plan = attack_plan(server.decisions(), host)
+    wanted = attack_wanted(plan)
+    if not wanted or server.provider_request(scheme, origin, port, path, target, headers):
+        return parts
+    kind = (header(headers, "content-type") or "").split(";")[0].strip().lower()
+    data = b""
+    if wanted - {"destructive-http"} or str(method).upper() == "POST":  # (a POST may ask for DELETE in its body: _method)
+        # (read before anything of the request goes out, and passed on as it came)
+        parts, data = body_head(parts, kind, headers, ATTACK_BODY_LIMIT + 1)
+    post_paths = "post-paths" not in plan["destructive-http"]["allow"]
+    found, count, truncated = attack_search(method, target, headers, data, header(headers, "content-type") or "", wanted,
+                                            post_paths)
+    judged = attack_judge(plan, found)
+    if not judged:
+        return parts
+    entry["attack_patterns"] = {
+        "found": [{key: item[key] for key in ("category", "label", "where", "param", "encoding", "excerpt", "action", "lift",
+                                              "decided")} for item in judged[:8]],
+        "host": host, "count": count, "decided": sorted({item["decided"] for item in judged}),
+        **({"truncated": truncated} if truncated else {})}
+    refused = [item for item in judged if item["action"] == "block"]
+    asked = [item for item in judged if item["action"] == "ask"]
+    if not refused and not asked:
+        entry["attack_patterns"]["action"] = "report"
+        return parts
+    action = "block" if refused else "ask"
+    entry["attack_patterns"]["action"] = action
+    reason = attack_why(judged, host, ask=action == "ask") + ". " + attack_unblock(
+        refused + asked, host, server.guard_settings().get("forbid", ()))
+    if action == "ask" and server.asker is not None:
+        what = ",".join(sorted({f"{item['category']}:{item['label']}" for item in asked}))[:600]
+        answer = server.guard_ask("test-action", reason, asked[0]["lift"], host, what,
+                                  f"--decide {asked[0]['lift']}@{host}=allow", entry.get("url") or "", method, authority, path,
+                                  record, headers, target, claim, extra={"findings": entry["attack_patterns"]["found"]})
+        entry["attack_patterns"]["approval"] = approval_record(answer)
+        if answer.get("decision") == "allow":
+            return parts
+        reason = not_approved(answer, reason)
+    raise GuardRefused(reason, "test-action", attack_patterns=entry["attack_patterns"])
+
+
+def guard_refusal(server, client, refused, entry, headers=None, status=403):
+    """Answer a request the URL guard (GuardRefused) stopped and log it as denied, with its rule and ruleset."""
+    message = f"sandbox-ai: {refused.reason}\n".encode()
+    with contextlib.suppress(OSError):
+        send_all(client, f"HTTP/1.1 {status} Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n".encode()
+                 + f"Content-Length: {len(message)}\r\n\r\n".encode() + message)
+    for name in ("token_added", "llm", "api_keys"):
+        entry.pop(name, None)  # nothing more went to the server
+    more = {key: value for key, value in refused.more.items() if key not in entry}
+    server.log({**entry, **more, "event": "denied", "reason": refused.reason, "rule": refused.rule,
+                "ruleset": URL_GUARD_RULESET, "decision": "deny", **({"request": {"headers": record_headers(headers)}} if headers else {})})
+
+
 class ProxyServer:
     """Connections of one sandbox run; one thread per connection, PROXY_CONNECTIONS at most."""
     traffic = None  # the LLM traffic log (LlmTraffic), when the run keeps one (proxy_main)
@@ -14456,11 +16406,14 @@ class ProxyServer:
     packages = None  # the package guard (PackageGuard), when the launcher's proxy.json has "packages"
     secret_guard = None  # the secret guard (SecretGuard), when the launcher's proxy.json has "secrets"
     dns_lists = None  # the DNS blocklists (DnsBlocklists), when the launcher's proxy.json has "dns_lists"
+    exfil_list = relay_list = None  # the URL guard's lists (GuardList), made in __init__ from proxy.json "url_guard"
 
     def __init__(self, config, log_fd, checker=None, run_dir=PROXY_RUN, destination=original_destination,
                  upstream=None, asker=None, who=None, connect=None, package_lists=None, dns_lists=None):
         import ssl
         self.config, self.log_fd, self.checker, self.run_dir = config, log_fd, checker, run_dir
+        if "redact_activity" in config:  # (the launcher always says it: defaults redact_activity, --redact-activity)
+            set_activity_redaction(config["redact_activity"])
         self.text_checker = None  # the publish check's TextChecker (proxy_main sets it when the privacy check is on)
         # CONNECT ((address, port), timeout) -> socket: how the proxy reaches a destination (tests: somewhere else).
         # LIVE: {connection number: {"sockets", "address", "port", "name"}} of the open connections, which the kill
@@ -14528,6 +16481,10 @@ class ProxyServer:
         # give them): a name or an address on one is refused before anything is asked.
         self.dns_lists = dns_lists if dns_lists is not None else (
             DnsBlocklists(config["dns_lists"]) if isinstance(config.get("dns_lists"), dict) else None)
+        # The URL guard's lists (proxy.json "url_guard", from sandbox/relay_hosts.json and exfil_hosts.json): relay
+        # services and exfiltration or tunnel services, refused whoever allowed the host, unless the run's decisions say.
+        guard = self.guard_settings()
+        self.relay_list, self.exfil_list = GuardList(guard.get("relays") or ()), GuardList(guard.get("exfil") or ())
         # The secret guard (no "secrets": a start without it): the values the run was given and the token shapes;
         # values registered during the run come through a file in the proxy's own directory.
         if isinstance(config.get("secrets"), dict):
@@ -14632,8 +16589,34 @@ class ProxyServer:
     def logged_secrets(self):
         """What no log of the proxy ever holds: own_secrets(), and every form of the values the run was given and
         of what the secret guard found (SecretGuard.forms_text)."""
-        own = self.own_secrets()
+        own = self.canary_secrets() + self.own_secrets() + list(self.__dict__.get("login_forms", ()))
         return own if self.secret_guard is None else [*own, *self.secret_guard.forms_text()]
+
+    def remember_logins(self, forms):
+        """FORMS (bytes: the base64 of each Basic login the proxy built - a Git token's, a key as the password): taken
+        out of every line a log writes from now on (logged_secrets), as a server that echoes its Authorization header
+        gives the login back in an answer the log keeps, redact_activity off or on. At most 64 are kept."""
+        if forms:
+            with self.lock:
+                known = self.__dict__.setdefault("login_forms", [])
+                for form in forms:
+                    text = form.decode("latin-1")
+                    if text not in known:
+                        known.append(text)
+                del known[:-64]
+
+    def canary_secrets(self):
+        """The canary tokens of the run in every form the launcher listed (proxy.json "canary": the text, base64,
+        hex ...), longest first: a record never holds one, whatever redact_activity says - a bait the agent used is
+        reported by the canary alarm, not copied into every log. [] without canaries."""
+        found = getattr(self, "_canary_secrets", None)
+        if found is None:
+            entry = self.config.get("canary") if isinstance(self.config.get("canary"), dict) else {}
+            forms = entry.get("forms") if isinstance(entry.get("forms"), list) else []
+            found = self._canary_secrets = sorted({form[0] for form in forms if isinstance(form, (list, tuple))
+                                                   and form and isinstance(form[0], str) and len(form[0]) >= 8},
+                                                  key=len, reverse=True)
+        return found
 
     def attribute(self, client):
         """The supervisor's lookup of the process behind CLIENT (Attribution), started now and read when a
@@ -14731,7 +16714,7 @@ class ProxyServer:
         if first and self.http_host(first):
             line = LEADING_CRLF.sub(b"", first).split(b"\r\n", 1)[0].decode("latin-1")
             return {"http_host": printable_text(self.http_host(first), 253),
-                    "request_line": printable_text(redact_text(line), 500)}
+                    "request_line": printable_text(record_text(line), 500)}
         return {}
 
     def mcp_resources(self):
@@ -15358,18 +17341,186 @@ class ProxyServer:
                         sock.close()
             self.untrack(number)  # its duplicates last: a reset the kill switch asked for goes out with them
 
+    # -- the URL guard (proxy requests, URLs inside a request, relays, exfiltration services) --
+
+    def guard_settings(self):
+        """proxy.json's "url_guard": {"relays": [...], "exfil": [...], "strict": bool, "names": [...], "wildcards": [...]}."""
+        found = self.config.get("url_guard")
+        return found if isinstance(found, dict) else {}
+
+    def url_allowed(self, host, port=None, scheme="https"):
+        """The run may reach HOST (a name or an address, lower case) at PORT: its allow-list holds it - the addresses and
+        names the start opened and what was allowed since, the provider's hosts - or the run allows everything
+        (--egress-all-allow). What the URL guard calls "a host this run may reach anyway"."""
+        host = str(host or "").lower().rstrip(".").strip("[]")
+        if not host:
+            return False
+        allow = self.allow()
+        port = port or DEFAULT_PORTS.get(scheme, 443)
+        if maybe_address(host):
+            try:
+                return allowed_destination(allow, str(ipaddress.ip_address(host)), port)
+            except (ValueError, TypeError):
+                return False
+        if allow.get("all"):
+            return True
+        settings = self.guard_settings()
+        if host_matches(host, [*settings.get("names", []), *self.config.get("providers", [])]) or \
+                under_wildcard(host, [str(w).removeprefix("*.") for w in settings.get("wildcards", [])]):
+            return True
+        names = allow.get("names") if isinstance(allow.get("names"), dict) else {}
+        pinned = names.get("pinned") if isinstance(names.get("pinned"), dict) else {}
+        return host in pinned or under_wildcard(host, [w for w in names.get("wildcards") or [] if isinstance(w, str)])
+
+    def guard_ask(self, rule, reason, category, host, inner, allow, url, method, authority, path, record, headers, target,
+                  claim=None, extra=None):
+        """The human's answer to a question the URL guard asks (kind "http", ruleset URL_GUARD_RULESET): about RULE for
+        HOST (the server the request goes to, or the service), INNER (what it names: the proxy's inner host, the hosts of
+        the embedded URLs) - the answer for the run covers the same host and inner host, as --decide would. ALLOW: the
+        decision that allows it for every run. Everything the agent chose is escaped."""
+        guard = {"rule": rule, "host": printable_text(host, 253), "inner": printable_text(inner, 600),
+                 "allow": printable_text(allow, 300),
+                 **{key: [{k: printable_text(str(v), 600) for k, v in item.items() if v is not None}
+                          if isinstance(item, dict) else printable_text(str(item), 600) for item in value][:EMBED_FOUND]
+                    if isinstance(value, list) else printable_text(str(value), 600) for key, value in (extra or {}).items()}}
+        return self.http_ask({"rule": rule, "ruleset": URL_GUARD_RULESET, "reason": reason}, method, url, authority,
+                             path or "/", None, {**self.asked_by(record), **({"host_header": claim} if claim else {})},
+                             exact=[target, header(headers, "host")], more={"category": category, "guard": guard})
+
+    def guard_value(self, kind, host):
+        """(KEY, VALUE) the run holds for the URL guard's KIND and HOST (guard_scope over the run's decisions)."""
+        return self.decision_scope(kind, host)
+
+    def exfil_listed(self, host, way="sni"):
+        """What a connection or request to HOST carries into its record when HOST is a service the run does not let
+        its agent send things to (the exfil list) and the run's decisions do not allow it: {"reason", "rule", "ruleset",
+        "host", "exfil"}; None where HOST is on no list, the run allows it (--decide exfil@HOST=allow, or exfil=allow-oob
+        for a callback service), or asks about it where it can (the request's gate then asks)."""
+        entry = self.exfil_list.find(host) if self.exfil_list else None
+        if entry is None:
+            return None
+        key, value = self.guard_value("exfil", host)
+        if value == "allow" or (value == "allow-oob" and entry.get("category") == "oob-callback"):
+            return None
+        if value == "ask" and way in ("sni", "host") and self.asker is not None and \
+                not host_matches(host, self.config.get("no_inspect", [])):
+            return None
+        return {"reason": exfil_reason(host, entry, value == "ask", self.guard_settings().get("forbid", ())), "rule": "exfil", "ruleset": URL_GUARD_RULESET,
+                "host": host, "exfil": {"category": entry.get("category"), "source": entry.get("source"), "decided": key}}
+
+    def service_gate(self, hosts, path, method, url, authority, record, headers, target, claim, notes):
+        """Why a request to one of HOSTS (the verified server's name, the Host header's) is refused as a use of an
+        exfiltration service or a relay (the lists of the launcher's proxy.json; --decide exfil@HOST, relays@HOST), or
+        None. A listed service the run allows passes: NOTES (the record's additions) say so. An "ask" is asked here."""
+        for kind, rule, lister in (("exfil", "exfil", self.exfil_list), ("relays", "relay", self.relay_list)):
+            if not lister:
+                continue
+            for host in hosts:
+                entry = lister.find(host, path)
+                if entry is None:
+                    continue
+                key, value = self.guard_value(kind, host)
+                oob = kind == "exfil" and entry.get("category") == "oob-callback"
+                info = {"host": host, **({"category": entry["category"]} if entry.get("category") else {}),
+                        "source": entry.get("source"), "decided": key}
+                if value == "allow" or (value == "allow-oob" and oob):
+                    notes[rule] = {**info, "allowed_by": f"{key}={value}"}
+                    break
+                allow = "allow-oob" if oob else "allow"
+                forbid = self.guard_settings().get("forbid", ())
+                reason = exfil_reason(host, entry, value == "ask", forbid) if kind == "exfil" else relay_reason(host, entry,
+                                                                                                         value == "ask", forbid)
+                if value == "ask" and self.asker is not None:
+                    answer = self.guard_ask(rule, reason, kind, host, host, f"--decide {kind}@{host}={allow}", url, method,
+                                            authority, path, record, headers, target, claim,
+                                            extra={"category_of": entry.get("category") or "", "source": entry.get("source")})
+                    if answer.get("decision") == "allow":
+                        notes[rule] = {**info, "approval": approval_record(answer)}
+                        break
+                    return GuardRefused(not_approved(answer, reason), rule, **{rule: info})
+                return GuardRefused(reason, rule, **{rule: info})
+        return None
+
+    def proxy_gate(self, inner, method, origin, authority, claim, record, headers, target, url):
+        """(refusal, notes): why the proxy request INNER (proxy_request_of: an absolute-form target, CONNECT) to the
+        server ORIGIN is refused, or None where the run's decision proxy-requests@HOST (the server's name) lets it pass:
+        allow-inner where the inner host is one the run may reach anyway, allow, or the human's answer to the question
+        that ask raises. NOTES: what the record says of it (the inner destination, always)."""
+        host = origin_host(origin)
+        inside = inner.get("host")
+        shown = f"{inner['scheme'] + '://' if inner.get('scheme') else ''}{inside or '?'}" + \
+            (f":{inner['port']}" if inner.get("port") and inner["port"] != DEFAULT_PORTS.get(inner.get("scheme")) else "")
+        notes = {"inner": record_text(printable_text(inner["url"], 500)), "inner_host": inside, "inner_port": inner.get("port"),
+                 "form": inner["kind"]}
+        listed = self.exfil_list.find(inside) if inside and self.exfil_list else None
+        if listed is not None:  # (through a proxy to a paste site or a tunnel: refused whoever allowed the proxy)
+            said, setting = self.guard_value("exfil", inside)
+            if not (setting == "allow" or (setting == "allow-oob" and listed.get("category") == "oob-callback")):
+                return GuardRefused(exfil_reason(inside, listed, False, self.guard_settings().get("forbid", ())), "exfil",
+                                    exfil={"host": inside, "category": listed.get("category"),
+                                           "source": listed.get("source"), "decided": said},
+                                    proxy_request=notes), notes
+        key, value = self.guard_value("proxy-requests", host)
+        notes["decided"] = key
+        if value == "allow":
+            return None, notes
+        reachable = inside is not None and self.url_allowed(inside, inner.get("port"), inner.get("scheme") or "https")
+        if value == "allow-inner" and reachable:
+            return None, notes
+        notes["reachable"] = reachable
+        # (allow-inner passes only a host the run may reach: for any other the value that lets it through is allow - which
+        # then cannot see where things go - so that is what is named; never a way that was just tried)
+        allow = "allow-inner" if reachable else "allow"
+        reason = (f"proxy request {'asked about' if value == 'ask' else 'refused'}: this request asks {host} to forward it "
+                  f"to {printable_text(shown, 300)}, which hides where it really goes"
+                  + ("; that host is one this run may not reach, so the value allow-inner does not pass it"
+                     if value == "allow-inner" else ""))
+        reason += ". " + guard_unblock("proxy-requests", host, allow, self.guard_settings().get("forbid", ()))
+        if not reachable and "proxy-requests" not in self.guard_settings().get("forbid", ()):
+            reason += (f" (allow lets it forward to any host; to keep allow-inner, open the inner host first: "
+                       f"sandbox-ai net allow RUN --allow-host {printable_text(inside or 'HOST', 253)})")
+        if value == "ask" and self.asker is not None:
+            answer = self.guard_ask("proxy-request", reason, "proxy-requests", host, inside or "", f"--decide "
+                                    f"proxy-requests@{host}={allow}", redact_text(url), method, authority,
+                                    "/", record, headers, target, claim,
+                                    extra={"inner_url": notes["inner"], "reachable": "yes" if reachable else "no"})
+            if answer.get("decision") == "allow":
+                notes["approval"] = approval_record(answer)
+                return None, notes
+            return GuardRefused(not_approved(answer, reason), "proxy-request", proxy_request=notes), notes
+        return GuardRefused(reason, "proxy-request", proxy_request=notes), notes
+
+    def provider_request(self, scheme, origin, port, path, target, headers):
+        """The request goes to the run's own model provider or its --llm server, to a model API the proxy knows by name
+        (SPEND_HOSTS, EMBED_MODEL_HOSTS: reached by --allow-host or --api-key), to a code host's API (EMBED_API_HOSTS) or to
+        a host the run holds a key or a token for (--api-key, --token-proxy, git logins): the agent's conversation and
+        its pull requests' texts, which carry URLs and payloads as their words (never searched for embedded URLs or the
+        attack patterns)."""
+        host = secret_host(origin)
+        return host_matches(host, self.config.get("providers", [])) or host in EMBED_API_HOSTS or \
+            host in SPEND_HOSTS or host in EMBED_MODEL_HOSTS or self.credentialed(host) or \
+            llm_endpoint(self.config.get("llm"), scheme, origin, port, path, target, anywhere=True) is not None or \
+            model_api_endpoint(self.config.get("llm"), scheme, origin, port, path, headers, target) is not None
+
+    def credentialed(self, host):
+        """The proxy adds the human's key or token to requests to HOST (lower case): an --api-key host, a --token-proxy or
+        git-login host (the start's and those given during the run)."""
+        for entries in (self.config.get("api_keys"), added_api_keys(), self.config.get("git_tokens"), added_git_logins()):
+            if any(isinstance(entry, dict) and str(entry.get("host") or "").lower().rstrip(".") == host
+                   for entry in entries or ()):
+                return True
+        return False
+
     def dns_listed(self, host=None, address=None, way="sni"):
         """What a connection that names HOST or goes to ADDRESS carries into its record when a DNS blocklist the human
         ticked holds it ({"reason", "dns_list", "ruleset", "host"}); None when none does or the human lets it pass.
         Before anything is asked: no allow rule, no question, no certificate."""
         lists = self.dns_lists
-        if not lists:
-            return None
-        found, shown = (lists.find(host), host) if host else (None, None)
-        if found is None and address:
+        found, shown = (lists.find(host), host) if lists and host else (None, None)
+        if lists and found is None and address:
             found, shown = lists.find_address(address), address
-        if found is None:
-            return None
+        if found is None:  # (not on the human's lists: the services the URL guard refuses, whoever allowed the host)
+            return self.exfil_listed(host, way) if host else None
         return {**lists.refusal(found, shown, way), **({"host": host} if host else {})}
 
     def by_name_asks(self):
@@ -15883,17 +18034,17 @@ class ProxyServer:
                 if not REQUEST_LINE.fullmatch(line) or "#" in rest.rpartition(" ")[0]:
                     send_all(client, b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                     self.log({**record, "event": "denied", "method": printable_text(method, 20),
-                              "request_line": printable_text(redact_text(line), 500),
-                              "request": {"headers": redact_headers(headers)},
+                              "request_line": printable_text(record_text(line), 500),
+                              "request": {"headers": record_headers(headers)},
                               "reason": "a malformed request line (one space each, no fragment)"})
                     return
                 if sum(1 for name, _ in headers if name.lower() == "host") > 1:
                     # Servers disagree on which one counts; rules and logs must see the one that is used.
                     send_all(client, b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                     self.log({**record, "event": "denied", "method": method, "reason": "more than one Host header",
-                              "request": {"headers": redact_headers(headers)}})
+                              "request": {"headers": record_headers(headers)}})
                     return
-                if self.dns_lists:  # the Host header names a host on a list of the human's (also behind TLS)
+                if self.dns_lists or self.exfil_list:  # the Host header names a host on a list (also behind TLS)
                     given = host_authority(header(headers, "host") or "")
                     listed = self.dns_listed(host=given[0] if given and not maybe_address(given[0]) else None,
                                              way="host") or (self.dns_listed(host=origin.rsplit(":", 1)[0].lower(),
@@ -15905,7 +18056,7 @@ class ProxyServer:
                                  + f"Content-Length: {len(message)}\r\n\r\n".encode() + message)
                         self.log({**record, "event": "denied", "method": printable_text(method, 20),
                                   "host_header": printable_text(header(headers, "host"), 300), **listed,
-                                  "request": {"headers": redact_headers(headers)}})
+                                  "request": {"headers": record_headers(headers)}})
                         return
                 fronted = self.by_name_host(record, scheme, int(str(record.get("destination", "")).rsplit(":", 1)[-1]
                                                                 or 0), headers)
@@ -15915,25 +18066,38 @@ class ProxyServer:
                              + f"Content-Length: {len(message)}\r\n\r\n".encode() + message)
                     self.log({**record, "event": "denied", "method": printable_text(method, 20), "rule": "(by-name)",
                               "host_header": printable_text(header(headers, "host"), 300), "reason": fronted,
-                              "request": {"headers": redact_headers(headers)}})
+                              "request": {"headers": record_headers(headers)}})
                     return
                 target = rest.rpartition(" ")[0] or rest
                 # Logged and asked about as where it goes: the verified name (else the address), never the Host
                 # header the agent wrote; a Host naming something else is kept beside it as a claim.
                 authority, claim = verified_authority(scheme, origin, record, header(headers, "host"))
-                url = target if "://" in target else f"{scheme}://{authority}{target}"
-                if "://" in target:
-                    send_all(client, b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                    self.log({**record, "event": "denied", "method": method, "url": redact_text(target),
-                              "reason": "requests through another proxy (absolute URLs) would hide where they go",
-                              "request": {"headers": redact_headers(headers)}})
-                    return
-                if method.upper() == "CONNECT":
-                    send_all(client, b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                    self.log({**record, "event": "denied", "method": method, "url": redact_text(target),
-                              "reason": "tunnels through another proxy would hide what passes",
-                              "request": {"headers": redact_headers(headers)}})
-                    return
+                # A proxy request (an absolute-form target - not a "://" somewhere in a query -, CONNECT) asks this
+                # server to go on to another one: a decision per host (proxy-requests@HOST), never a bare refusal.
+                inner = proxy_request_of(method, target, origin)
+                notes, tunnel = {}, False
+                if inner is not None and inner["kind"] == "same":
+                    target, inner = inner["path"], None  # (the server's own URL: an ordinary request)
+                if inner is not None:
+                    refusal, info = self.proxy_gate(inner, method, origin, authority, claim, record, headers, target,
+                                                    f"{scheme}://{authority}")
+                    if refusal is not None:
+                        guard_refusal(self, client, refusal, {**record, "method": method,
+                                                              "url": record_text(printable_text(target, 1000))}, headers)
+                        return
+                    notes["proxy_request"], tunnel = info, inner["kind"] == "connect"
+                    target = "/" if tunnel else (urllib.parse.urlsplit(target).path or "/") + (
+                        f"?{urllib.parse.urlsplit(target).query}" if urllib.parse.urlsplit(target).query else "")
+                url = f"{scheme}://{authority}{target}"
+                if self.exfil_list or self.relay_list:
+                    given = host_authority(header(headers, "host") or "")
+                    names = [name for name in dict.fromkeys([origin_host(origin), given[0] if given else None])
+                             if name and not maybe_address(name)]
+                    refusal = self.service_gate(names, normal_path(target), method, redact_text(url), authority, record,
+                                                headers, target, claim, notes)
+                    if refusal is not None:
+                        guard_refusal(self, client, refusal, {**record, "method": method, "url": record_text(url)}, headers)
+                        return
                 held = self.allow().get("cut")
                 if scheme == "https" and "api" in cut_modes(held):
                     # The kill switch at "api": the handshake named one of the model API's hosts (cut_name_allows), and
@@ -15950,7 +18114,7 @@ class ProxyServer:
                                  + f"Content-Length: {len(message)}\r\n\r\n".encode() + message)
                         self.log({**record, "event": "denied", "method": printable_text(method, 20),
                                   "host_header": printable_text(given, 300), "reason": reason,
-                                  "request": {"headers": redact_headers(headers)}})
+                                  "request": {"headers": record_headers(headers)}})
                         return
                 # A protocol switch makes the rest of the connection bytes the proxy only relays: WebSockets (their
                 # handshake is checked like any request) are the one switch allowed. An h2c upgrade would carry every
@@ -15967,8 +18131,8 @@ class ProxyServer:
                 # (with its port where it is not the scheme's own: a push to :8443 was asked about, and remembered
                 # always, as the repository on 443 - review 2026-12-02 r1-2)
                 checked = f"{scheme}://{verified_authority(scheme, origin, record, None)[0]}{path}"
-                entry = {**record, "event": "http", "method": method, "url": redact_text(url),
-                         **({"host_header": claim} if claim else {})}
+                entry = {**record, "event": "http", "method": method, "url": record_text(url),
+                         **({"host_header": claim} if claim else {}), **notes}
                 if upgrades and not websocket:
                     entry["upgrade_removed"] = printable_text(", ".join(upgrades), 200)
                 current["entry"] = entry
@@ -16007,7 +18171,7 @@ class ProxyServer:
                         message = f"sandbox-ai: {refusal}\n".encode()
                         send_all(client, b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n"
                                  + f"Content-Length: {len(message)}\r\n\r\n".encode() + message)
-                        request = {"headers": redact_headers(headers)}
+                        request = {"headers": record_headers(headers)}
                         if self.debug:  # what it would have sent, read after the refusal went out
                             request["body"] = self.refused_body(client, stream, parts, headers, limit)
                         self.log({**entry, "event": "denied", "reason": refusal, "request": request})
@@ -16024,7 +18188,7 @@ class ProxyServer:
                         send_all(client, b"HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n"
                                  + f"Content-Length: {len(message)}\r\n\r\n".encode() + message)
                         self.log({**entry, "event": "denied", "reason": refusal,
-                                  "request": {"headers": redact_headers(headers)}})
+                                  "request": {"headers": record_headers(headers)}})
                         current.pop("entry", None)
                         return
                     if found["kind"] == "metadata":
@@ -16036,6 +18200,14 @@ class ProxyServer:
                     head = self.continued(client, head, headers)
                     parts = stream.body(framing, request=True)
                 parts = canary_request(self, head, parts, headers, entry, record, origin)
+                if not tunnel:
+                    # The URLs the request carries (embedded-urls@HOST): judged before anything of it goes out.
+                    port_ = int(str(record.get("destination", "")).rsplit(":", 1)[-1] or 0)
+                    parts = embedded_request(self, current, target, headers, parts, entry, record, origin, method,
+                                             authority, path, claim, scheme, port_)
+                    # The attack patterns (xss, sqli, ... destructive-sql): looked for only where a decision names one.
+                    parts = attack_request(self, current, target, headers, parts, entry, record, origin, method,
+                                           authority, path, claim, scheme, port_)
                 kind = lfs_request_kind(method, path, headers) if self.checker is not None else None
                 if kind:
                     body = None
@@ -16054,7 +18226,7 @@ class ProxyServer:
                                      b"\r\nConnection: close\r\n" + f"Content-Length: {len(message)}\r\n\r\n".encode()
                                      + message)
                             self.log({**entry, "event": "denied", "reason": refusal,
-                                      "request": {"headers": redact_headers(headers)}})
+                                      "request": {"headers": record_headers(headers)}})
                             current.pop("entry", None)
                             return
                 pending, captured = [], Capture(limit)
@@ -16075,7 +18247,7 @@ class ProxyServer:
                             for _, payload in parts:  # read the rest, so that Git reads our answer
                                 captured.add(payload)
                         send_all(client, push_rejection(commands or [], verdict["message"], capabilities))
-                        entry.update(status=200, request={"headers": redact_headers(headers),
+                        entry.update(status=200, request={"headers": record_headers(headers),
                                                           "body": body_record(captured.data, captured.total, headers, limit)},
                                      ms=int((time.monotonic() - started) * 1000))
                         self.log(entry)
@@ -16104,6 +18276,9 @@ class ProxyServer:
                     head = head[:-2] + b"Authorization: Basic " + token + b"\r\n\r\n"
                     entry["token_added"] = True
                 port = int(str(record.get("destination", "")).rsplit(":", 1)[-1] or 0)
+                # What the agent sent, kept while the steps below change it (SentBody): the record tells the changes.
+                sent_body = SentBody()
+                parts = sent_body.watch(parts)
                 # The --llm server's requests (only those): its sampling parameters and the loop guard.
                 llm_target = llm_endpoint(self.config.get("llm"), scheme, origin, port, path, target) \
                     if method.upper() == "POST" else None
@@ -16135,7 +18310,7 @@ class ProxyServer:
                     send_all(client, b"HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\n"
                              b"Connection: close\r\n" + b"Content-Length: %d\r\n\r\n" % len(message) + message)
                     self.log({**entry, "event": "denied", "reason": done["refused"], "rule": "(llm-models)",
-                              "request": {"headers": redact_headers(headers)}})
+                              "request": {"headers": record_headers(headers)}})
                     current.pop("entry", None)
                     return
                 if done.get("title"):
@@ -16145,7 +18320,7 @@ class ProxyServer:
                              (b"text/event-stream\r\nCache-Control: no-cache" if done.get("stream")
                               else b"application/json") +
                              b"\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(answer) + answer)
-                    entry.update(status=200, llm_title=done["title"], request={"headers": redact_headers(headers)},
+                    entry.update(status=200, llm_title=done["title"], request={"headers": record_headers(headers)},
                                  bytes_in=len(answer), ms=int((time.monotonic() - started) * 1000))
                     self.log(entry)
                     current.pop("entry", None)
@@ -16193,7 +18368,7 @@ class ProxyServer:
                     if refusal:
                         reply, text = llm_rejected_reply(refusal["count"], refusal["status"])
                         send_all(client, reply)
-                        entry.update(status=refusal["status"], request={"headers": redact_headers(headers)},
+                        entry.update(status=refusal["status"], request={"headers": record_headers(headers)},
                                      llm_loop={"action": "refused", "kind": "rejected", "count": refusal["count"],
                                                "status": refusal["status"], "detail": refusal["detail"],
                                                "endpoint": llm_target.get("name")},
@@ -16224,7 +18399,7 @@ class ProxyServer:
                     for name in ("token_added", "llm", "api_keys"):
                         entry.pop(name, None)  # nothing was added: the request went nowhere
                     self.log({**entry, "event": "denied", "reason": refusal, "rule": "(host)",
-                              "request": {"headers": redact_headers(headers)}})
+                              "request": {"headers": record_headers(headers)}})
                     current.pop("entry", None)
                     return
                 billing = None
@@ -16241,7 +18416,7 @@ class ProxyServer:
                         for name in ("token_added", "llm", "api_keys"):
                             entry.pop(name, None)  # nothing went out
                         self.log({**entry, "event": "denied", "reason": refused, "rule": "(budget)",
-                                  "request": {"headers": redact_headers(headers)}})
+                                  "request": {"headers": record_headers(headers)}})
                         current.pop("entry", None)
                         return
                 if billing == "api" and self.spend.budgets and method.upper() == "POST" and llm_api(path) == "chat":
@@ -16253,6 +18428,7 @@ class ProxyServer:
                         entry["spend_include_usage"] = True
                 added = bool(entry.get("token_added") or llm or keys)
                 echoed = basic_logins_added(head, headers) if added else []  # (their base64: a server echoes it)
+                self.remember_logins(echoed)
                 if added or billing is not None:
                     # (a request the meter counts too: its usage is read from the answer, which an encoding the
                     # agent asked for - br, zstd - would hide; no budget would ever be used up)
@@ -16269,23 +18445,31 @@ class ProxyServer:
                     # The secret guard: the request as the agent sent it, searched before or while it goes out.
                     parts = secret_request(self, current, target, headers, parts, entry, record, origin, method,
                                            authority, path, claim)
+                head_changes = header_changes(headers, head)
                 send_all(upstream, head)
                 sent = len(head)
                 for raw in pending:
                     send_all(upstream, raw)
                     sent += len(raw)
                 traffic = current.get("traffic")
+                forwarded = Capture(CHANGES_BODY_LIMIT)
                 for raw, payload in parts:
                     send_all(upstream, raw)
                     sent += len(raw)
                     captured.add(payload)
+                    forwarded.add(payload)
                     if traffic is not None and "chunks" in traffic and traffic["total"] < LLM_BODY_LIMIT:
                         traffic["chunks"].append(payload[:LLM_BODY_LIMIT - traffic["total"]])
                         traffic["total"] += len(payload)
                     elif traffic is not None and "chunks" in traffic:
                         traffic["total"] += len(payload)
-                entry["request"] = {"headers": redact_headers(headers),
+                entry["request"] = {"headers": record_headers(headers),
                                     "body": body_record(captured.data, captured.total, headers, limit)}
+                changed = sent_body.changes(forwarded, change_reasons(entry, llm_target))
+                if changed:  # what the proxy changed in the agent's body: the record shows it as sent and as forwarded
+                    entry["request"]["changes"] = llm_redacted(changed)
+                if head_changes:  # the headers it added or replaced (the values of logins never: "[redacted]")
+                    entry["request"]["header_changes"] = head_changes
                 if llm_target is not None:
                     # The server works on it now: an agent that goes meanwhile ends it there (LlmClientWatch).
                     current["watch"] = LlmClientWatch(client, upstream)
@@ -16305,8 +18489,8 @@ class ProxyServer:
                         raise ValueError("malformed HTTP status line") from None
                     if status == 101 and not (websocket and (header(reply_headers, "upgrade") or "").strip().lower()
                                               == "websocket"):
-                        entry.update(event="denied", status=status, request={"headers": redact_headers(headers)},
-                                     response={"headers": redact_headers(reply_headers)},
+                        entry.update(event="denied", status=status, request={"headers": record_headers(headers)},
+                                     response={"headers": record_headers(reply_headers)},
                                      reason="the server switched to another protocol than WebSocket (its "
                                             "requests would pass the proxy unchecked)")
                         self.log(entry)
@@ -16524,7 +18708,7 @@ class ProxyServer:
                         rejected, status, LlmRejected.detail(self.decoded(answer.data, reply_headers)))
                 elif rejected is not None and 200 <= status < 300:
                     self.__dict__.setdefault("llm_rejected", LlmRejected()).passed(rejected)
-                entry.update(status=status, response={"headers": redact_headers(reply_headers),
+                entry.update(status=status, response={"headers": record_headers(reply_headers),
                                                       "body": body_record(answer.data[:limit], answer.total,
                                                                           reply_headers, limit)},
                              bytes_out=sent, bytes_in=received, ms=int((time.monotonic() - started) * 1000))
@@ -16533,7 +18717,8 @@ class ProxyServer:
                 current.pop("entry", None)
                 if cut:
                     return  # the server's connection goes: it stops generating
-                if status == 101:
+                if status == 101 or (tunnel and 200 <= status < 300):
+                    # (the run allowed a proxy request: the tunnel is the other proxy's, its bytes only relayed)
                     counts = [len(stream.buffer), len(replies.buffer)]
                     if stream.buffer:
                         send_all(upstream, stream.buffer)
@@ -16556,6 +18741,10 @@ class ProxyServer:
                 return
             except SecretRefused as refused:
                 secret_refusal(self, client, refused, current.get("entry") or record, headers)
+                return
+            except GuardRefused as refused:
+                guard_refusal(self, client, refused, current.get("entry") or record, headers)
+                current.pop("entry", None)
                 return
             except (OSError, ValueError) as exc:
                 secret_flush(current)  # (what went out of a body that broke off is searched before its record)
@@ -16595,7 +18784,7 @@ class ProxyServer:
         now = time.time()
         item = {"time": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + f".{int(now * 1000) % 1000:03d}Z",
                 "source": source, "endpoint": target.get("name") if isinstance(target, dict) else None,
-                "host": origin, "url": redact_text(url), "api": api, "started": started}
+                "host": origin, "url": record_text(url), "api": api, "started": started}
         done = dict(done or {})
         done.pop("digest", None)
         document, before = done.pop("document", None), done.pop("before", None)
@@ -17241,7 +19430,7 @@ class Attribution:
             text = part.decode("utf-8", "replace")
             for value in self.values:
                 text = text.replace(value, "[redacted]")
-            text = printable_text(redact_text(text), min(300, total - used))
+            text = printable_text(record_text(text), min(300, total - used))
             result.append(text)
             used += len(text)
         return result
@@ -20777,9 +22966,10 @@ class RunDecisions:
     MAX_SCOPE: the widest answer the administrator's policy allows - below "run", an "allow" for the rest of the
     run is held back (the policy wins); the security mode's own cap is not: you chose to allow it."""
 
-    def __init__(self, start, proxy_run, broker, max_scope="always"):
+    def __init__(self, start, proxy_run, broker, max_scope="always", forbid=()):
         self.decide = decide_settings(start or {})
         self.proxy_run, self.broker, self.max_scope = proxy_run, broker, max_scope
+        self.forbid = [kind for kind in forbid or () if isinstance(kind, str)]  # the policy's forbid_decide
         self.lock = threading.Lock()
 
     def forget_allows(self):
@@ -20788,14 +22978,21 @@ class RunDecisions:
         opened, and these opened every push, every young package ... of their kind (review 2026-12-02 r1-3). The
         kinds that ask again."""
         with self.lock:
-            taken = sorted(kind for kind, value in self.decide.items() if value == "allow")
-            if not taken:
+            taken = sorted(kind for kind, value in self.decide.items()
+                           if value == "allow" and decide_split(kind)[0] not in GUARD_VALUES)
+            # (the attack patterns open nothing a default holds: nothing is looked for by default - their allow, report
+            # and ask let pass what a block or an exception held, and a switch to a stricter mode does not take that back)
+            guards = sorted(kind for kind, value in self.decide.items()
+                            if decide_split(kind)[0] in (*GUARD_VALUES, "test-actions")
+                            and decide_split(kind)[0] not in ATTACK_CATEGORIES and decide_lax(decide_split(kind)[0], value))
+            if not taken and not guards:
                 return []
-            changed = {**self.decide, **{kind: "ask" for kind in taken}}
+            changed = {**{k: v for k, v in self.decide.items() if k not in guards},
+                       **{kind: "ask" for kind in taken}}
             if self.proxy_run is not None and Path(self.proxy_run).is_dir():
                 write_decisions(self.proxy_run, changed)
             self.decide = changed
-        return taken
+        return [*taken, *guards]
 
     def control(self, request):
         """The op: {"action": "list"} gives {"decide"}; {"action": "set", "category", "value"} changes one and gives
@@ -20806,23 +23003,40 @@ class RunDecisions:
         if action != "set":
             raise ValueError("decide-kind: list or set")
         category, value = request.get("category"), request.get("value")
-        if not decide_known(category) or value not in DECIDE_VALUES:
-            raise ValueError(f"decide-kind: a category ({', '.join(DECIDE_CATEGORIES)}, or pushes@HOST with a DNS "
-                             f"name in lower case) and a value ({', '.join(DECIDE_VALUES)})")
-        if value == "allow" and SCOPES.index("run") > SCOPES.index(self.max_scope):
+        # (default: the URL guard's kind back to what it does without a setting - its key is dropped)
+        reset = value == "default" and decide_known(category) and decide_split(category)[0] in GUARD_VALUES
+        if not decide_known(category) or not (reset or decide_value_ok(decide_split(category)[0], value)):
+            raise ValueError(f"decide-kind: a category ({', '.join(DECIDE_CATEGORIES)}, or KIND@HOST with a DNS "
+                             f"name in lower case) and a value ({', '.join(DECIDE_VALUES)}; the URL guard's kinds "
+                             "and test-actions take their own: "
+                             + "; ".join(k + ": " + ", ".join(v) for k, v in GUARD_VALUES.items()) + ")")
+        held = None if reset else decide_forbidden(self.forbid, category, value)
+        if held:
+            raise ValueError(f"the administrator's policy forbids loosening {held} (forbid_decide): {category}={value} "
+                             "is not set")
+        kind_ = decide_split(category)[0]
+        # (an attack category's allow lifts something only where it holds one: a block or an exception)
+        lifts = kind_ not in ATTACK_CATEGORIES or self.decide.get(category, ATTACK_OFF) != ATTACK_OFF
+        if not reset and lifts and decide_lax(kind_, value) and SCOPES.index("run") > SCOPES.index(self.max_scope):
             raise ValueError("the administrator's policy approves at most once: an allow for the rest of the run is "
                              "not given (answer each question instead)")
         with self.lock:
-            was = self.decide.get(category, "ask")
+            was = self.decide.get(category, GUARD_DEFAULTS.get(kind_, "ask"))
             changed = {**self.decide, category: value}
+            if kind_ in (*GUARD_VALUES, "test-actions") and (reset or value in (GUARD_DEFAULTS.get(kind_), "none")):
+                # (the default again: the key is dropped - but a host's "none" is what ends the run's wider set for that
+                # host (guard_scope), so it stays while the run has one)
+                if not (value == "none" and category != kind_ and "test-actions" in changed):
+                    changed.pop(category, None)
             if self.proxy_run is not None and Path(self.proxy_run).is_dir():
                 write_decisions(self.proxy_run, changed)
             self.decide = changed
         answered = 0
-        if self.broker is not None and value in ("allow", "deny"):
-            decided, kind = dict(self.decide), decide_split(category)[0]
+        yes = (value.startswith("allow") or value in ("report", "all")) and "+" not in value  # (+except= holds a rule back)
+        if self.broker is not None and kind_ != "test-actions" and (yes or value in ("deny", "block")):
+            decided, kind = dict(self.decide), kind_
             # (a question whose host a more specific decision holds is that one's: not answered by this one)
-            answered = self.broker.answer_kind(category, value,
+            answered = self.broker.answer_kind(category, "allow" if yes else "deny",
                                                held=lambda host: decide_scope(decided, kind, host)[0] == category)
         return {"decide": dict(self.decide), "was": was, "answered": answered}
 
@@ -21635,6 +23849,12 @@ class ApprovalBroker:
             # the secret guard's: "run" covers this kind of value on its way to this host, whatever the endpoint
             return kind, json.dumps([SECRET_RULESET, str(details.get("rule", "")),
                                      str(details["secret"].get("host", ""))])
+        if kind == "http" and isinstance(details.get("guard"), dict):
+            # the URL guard's: "run" covers this rule for this host and what it names (the proxy's inner host, the
+            # embedded URLs' hosts), whatever the endpoint - as --decide RULE@HOST=allow would
+            guard = details["guard"]
+            return kind, json.dumps([URL_GUARD_RULESET, str(details.get("rule", "")), str(guard.get("host", "")),
+                                     str(guard.get("inner", ""))])
         if kind == "http":  # "run" covers this endpoint under this rule, not the rule's other requests
             return kind, json.dumps([str(details.get(k, "")) for k in ("ruleset", "rule", "method", "host", "path",
                                                                       "host_header")])
@@ -23882,10 +26102,18 @@ PRIVACY_THROTTLE = (3, 300)    # refused writes and pushes, seconds
 PRIVACY_PAUSE = 900            # seconds the checked writes stay refused
 PRIVACY_RESUME_FILE = "privacy-resume.json"  # in PROXY_RUN: written by the supervisor (net resume-writes)
 PRIVACY_PAUSE_FILE = "privacy-pause.json"    # in PROXY_RUN: written by the proxy, read by the supervisor (net show)
+SSH_THROTTLE = (3, 600)        # refused calls of an SSH key's tools, seconds (docs/design/ssh-keys.md)
+SSH_PAUSE = 900                # seconds the key's tools stay paused after that
 
 
 class PrivacyThrottle:
-    """One run's refused writes (the proxy's), and its pause."""
+    """One run's refused writes (the proxy's), and its pause. The counting - so many refusals within so many seconds
+    pause everything the throttle guards, a pause the human can lift, an event when it begins and one when it ends - is
+    the code of SshThrottle too (the refused calls of an SSH key: a class of its own, below): its pause, events and files
+    are class attributes."""
+    PAUSE = PRIVACY_PAUSE
+    PAUSE_EVENT, RESUME_EVENT = "privacy-pause", "privacy-resume"
+    PAUSE_FILE, RESUME_FILE = PRIVACY_PAUSE_FILE, PRIVACY_RESUME_FILE
 
     def __init__(self, server, clock=time.time, run_dir=None, limit=PRIVACY_THROTTLE):
         self.server, self.clock, self.limit = server, clock, limit
@@ -23897,7 +26125,7 @@ class PrivacyThrottle:
         """When the human last lifted a pause (PRIVACY_RESUME_FILE's "time"), or None."""
         if self.run_dir is None:
             return None
-        path = self.run_dir / PRIVACY_RESUME_FILE
+        path = self.run_dir / self.RESUME_FILE
         try:
             mtime = path.stat().st_mtime_ns
             if self.resume_seen is None or self.resume_seen[0] != mtime:
@@ -23918,7 +26146,7 @@ class PrivacyThrottle:
             by = "the human (sandbox-ai net resume-writes)" if now < self.until else "its end"
             self.until, self.since = None, None
             self.times.clear()
-        self.server.log({"event": "privacy-resume", "by": by})
+        self.server.log({"event": self.RESUME_EVENT, "by": by})
         self.write_state(None)
         return None
 
@@ -23941,10 +26169,10 @@ class PrivacyThrottle:
             self.times.append(now)
             if self.until is not None or len(self.times) < self.limit[0]:
                 return None, None
-            self.until, self.since, self.pauses = now + PRIVACY_PAUSE, now, self.pauses + 1
+            self.until, self.since, self.pauses = now + self.PAUSE, now, self.pauses + 1
             until, count = self.until, len(self.times)
-        self.server.log({"event": "privacy-pause", "until": utc_stamp(until), "refused": count,
-                         "window": PRIVACY_THROTTLE[1], "seconds": PRIVACY_PAUSE, "pauses": self.pauses,
+        self.server.log({"event": self.PAUSE_EVENT, "until": utc_stamp(until), "refused": count,
+                         "window": self.limit[1], "seconds": self.PAUSE, "pauses": self.pauses,
                          "host": printable_text(host, 200), "kind": printable_text(kind, 40)})
         self.write_state(until)
         return until, None
@@ -23953,7 +26181,7 @@ class PrivacyThrottle:
         if self.run_dir is None:
             return
         with contextlib.suppress(OSError):
-            write_new(self.run_dir / PRIVACY_PAUSE_FILE, json.dumps(
+            write_new(self.run_dir / self.PAUSE_FILE, json.dumps(
                 {"paused": until is not None, **({"until": utc_stamp(until)} if until else {}),
                  "pauses": self.pauses}), 0o644)
 
@@ -23969,6 +26197,40 @@ class PrivacyThrottle:
                 f"{utc_stamp(until)} ({PRIVACY_THROTTLE[0]} writes or pushes were refused by the privacy check within "
                 f"{PRIVACY_THROTTLE[1] // 60} minutes). Do not try variants of the text; change what the refusals "
                 "named, wait, or ask the user to lift the pause (sandbox-ai net resume-writes).")
+
+
+class McpCallLog:
+    """What a throttle writes its events to (server.log): the call log of an MCP gateway."""
+
+    def __init__(self, gateway):
+        self.gateway = gateway
+
+    def log(self, record):
+        self.gateway.emit("sandbox-ai-mcp-call", record)
+
+
+class SshThrottle(PrivacyThrottle):
+    """The refused calls of one SSH key's MCP server (sandbox-ai ssh-keys; docs/design/ssh-keys.md) counted as the privacy
+    check's refused writes are: SSH_THROTTLE[0] refusals within SSH_THROTTLE[1] seconds are a circumvention attempt - an
+    event "ssh-circumvention" in the server's call log (the safeguards tell the human; sandbox-ai ssh-keys log --refused)
+    - and every call of the key's tools is refused for SSH_PAUSE seconds. The agent is told that, never which rule it met."""
+    PAUSE = SSH_PAUSE
+    PAUSE_EVENT, RESUME_EVENT = "ssh-circumvention", "ssh-resume"
+    PAUSE_FILE, RESUME_FILE = "ssh-pause.json", "ssh-resume.json"
+
+    def __init__(self, server, clock=time.time, run_dir=None, limit=None):
+        super().__init__(server, clock, run_dir, limit or SSH_THROTTLE)
+
+    def refusal(self, tool, until):
+        """The text of a call refused during the pause: until when and why, nothing about any rule."""
+        return (f"ssh-refused ssh-paused: the SSH tools of this key are paused until {utc_stamp(until)}: "
+                f"{self.limit[0]} calls were refused within {max(1, self.limit[1] // 60)} minutes, which looks like an "
+                "attempt to get round the rules. Do not try variants; say what you need from the target, wait, or ask the "
+                "user (sandbox-ai ssh-keys log --refused shows what was refused).")
+
+    def pause_said(self, until):
+        return (f"{self.limit[0]} calls were refused within {max(1, self.limit[1] // 60)} minutes: an attempt to get round the "
+                f"rules. The SSH tools of this key are paused until {utc_stamp(until)}.")
 
 
 THROTTLE_MADE = threading.Lock()
@@ -24027,7 +26289,7 @@ def publish_refusal(server, client, refused, entry, headers):
     entry.setdefault("ruleset", PUBLISH_RULESET)
     entry.setdefault("decision", "deny")
     server.log({**entry, "event": "denied", "reason": refused.reason, "privacy": refused.record,
-                "request": {"headers": redact_headers(headers)}})
+                "request": {"headers": record_headers(headers)}})
 
 
 # --- the agent's pre-check of a text: sandbox-ai-privacy-check -------------------------------------------------------
@@ -24602,7 +26864,8 @@ class SecretGuard:
             if text in self.learned:
                 self.learned.move_to_end(text)
                 return
-            forms = set()
+            forms = {text.decode("utf-8", "replace")} if len(text) >= 8 else set()  # (as it is: the logs hold no
+            # token the guard found, with the setting redact_activity off too)
             for skip in range(3):
                 piece = text[skip:]
                 encoded = base64.b64encode(piece[:len(piece) // 3 * 3]).decode()
@@ -24828,7 +27091,7 @@ def secret_request(server, current, target, headers, parts, entry, record, origi
         # (the URL of the record is redacted already; the path as servers read it may hold what was found: no
         # question shows a token, by its shape or by its value)
         return server.http_ask(
-            {"rule": rule, "ruleset": SECRET_RULESET, "reason": reason}, method, guard.clean(entry.get("url")),
+            {"rule": rule, "ruleset": SECRET_RULESET, "reason": reason}, method, guard.clean(redact_text(str(entry.get("url") or ""))),
             guard.clean(redact_text(authority)), guard.clean(redact_text(path or "/")), None,
             {**server.asked_by(record), **({"host_header": guard.clean(redact_text(claim))} if claim else {})},
             exact=[target, header(headers, "host")],
@@ -24869,7 +27132,7 @@ def secret_refusal(server, client, refused, entry, headers=None):
     for name in ("token_added", "llm", "api_keys"):
         entry.pop(name, None)  # nothing more went to the server
     server.log({**entry, "event": "denied", "reason": refused.reason,
-                **({"request": {"headers": redact_headers(headers)}} if headers else {})})
+                **({"request": {"headers": record_headers(headers)}} if headers else {})})
 
 
 def checked_secret_values(entries):

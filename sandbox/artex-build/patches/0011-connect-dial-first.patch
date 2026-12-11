@@ -1,0 +1,190 @@
+sandbox-ai's patch 11 of 11 to ARTEX v0.3.31: traffic/traffic.go, traffic/connect_dial_test.go
+- the recording proxy (:8788, go-mitmproxy v1.9.5) answers a CONNECT with 200 only once the connection to the target
+  exists, and with 502 when it does not (RFC 9110 9.3.6): go-mitmproxy does so by default (UpstreamCert true, which
+  dials first); with it false it answers 200 first and dials after the client's first bytes. The proxy's addon now
+  sets it true on every client connection, so the lazy path is not used. go-mitmproxy itself is not patched
+  and not vendored (go.mod and go.sum stay as upstream's)
+- traffic/connect_dial_test.go: a CONNECT to a closed local port is answered 502 and never 200; a CONNECT to a
+  listening server is answered 200 and the tunnel carries bytes (a plain TCP server and an intercepted TLS one)
+- not a fix for a network that accepts every connection before the target answers (sandbox-ai's own does): the
+  dial succeeds there and 200 is true to what the proxy knows
+
+diff --git a/traffic/traffic.go b/traffic/traffic.go
+--- a/traffic/traffic.go
++++ b/traffic/traffic.go
+@@ -420,6 +420,15 @@
+ 	t *Traffic
+ }
+ 
++// ClientConnected (sandbox-ai): every client connection keeps go-mitmproxy's dial-first CONNECT. With
++// UpstreamCert true (its default) the proxy opens the connection to the target before it answers a CONNECT with
++// 200, and answers 502 when it cannot (RFC 9110 9.3.6); with false it answers 200 first and dials only after the
++// client's first bytes, so a target that is not there would look like an open port.
++// The sink is the proxy's only addon: keep it true.
++func (s *sink) ClientConnected(c *mproxy.ClientConn) {
++	c.UpstreamCert = true
++}
++
+ // Preserve an absent User-Agent when go-mitmproxy creates its outbound Go
+ // request. An explicit empty value suppresses net/http's automatic default.
+ func (s *sink) Requestheaders(f *mproxy.Flow) {
+diff --git a/traffic/connect_dial_test.go b/traffic/connect_dial_test.go
+new file mode 100644
+--- /dev/null
++++ b/traffic/connect_dial_test.go
+@@ -0,0 +1,155 @@
++package traffic
++
++import (
++	"bufio"
++	"crypto/tls"
++	"fmt"
++	"io"
++	"net"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++	"time"
++
++	mproxy "github.com/lqqyt2423/go-mitmproxy/proxy"
++)
++
++// sandbox-ai: the recording proxy answers a CONNECT with 200 only once the TCP connection to the target exists
++// (RFC 9110 9.3.6), 502 when it does not. Both the intercepting and the plain tunnelling path are checked.
++
++// startProxy opens a recording proxy on a free loopback port and returns the address.
++func startProxy(t *testing.T) string {
++	t.Helper()
++	probe, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	addr := probe.Addr().String()
++	probe.Close()
++	tr, err := Open(t.TempDir(), addr)
++	if err != nil {
++		t.Fatal(err)
++	}
++	go tr.Start()
++	t.Cleanup(func() { tr.Close() })
++	for i := 0; i < 100; i++ {
++		if c, err := net.Dial("tcp", addr); err == nil {
++			c.Close()
++			return addr
++		}
++		time.Sleep(50 * time.Millisecond)
++	}
++	t.Fatal("the proxy does not listen")
++	return ""
++}
++
++// connect sends a CONNECT for target and returns the status line, the connection and its reader.
++func connect(t *testing.T, proxy, target string) (*http.Response, net.Conn, *bufio.Reader) {
++	t.Helper()
++	c, err := net.Dial("tcp", proxy)
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { c.Close() })
++	c.SetDeadline(time.Now().Add(15 * time.Second))
++	fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", target, target)
++	br := bufio.NewReader(c)
++	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
++	if err != nil {
++		t.Fatalf("CONNECT %s: no answer: %v", target, err)
++	}
++	return resp, c, br
++}
++
++// bufferedConn reads through the reader that already holds what followed the CONNECT answer.
++type bufferedConn struct {
++	net.Conn
++	r *bufio.Reader
++}
++
++func (c *bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
++
++func TestConnectDialFirstRefused(t *testing.T) {
++	// A loopback port with nothing listening: the dial is refused, so there is no tunnel to announce.
++	l, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	closed := l.Addr().String()
++	l.Close()
++	proxy := startProxy(t)
++	resp, _, _ := connect(t, proxy, closed)
++	if resp.StatusCode == http.StatusOK {
++		t.Fatalf("CONNECT %s to a closed port answered 200 before the connection existed", closed)
++	}
++	if resp.StatusCode != http.StatusBadGateway {
++		t.Fatalf("CONNECT %s to a closed port answered %s, want 502", closed, resp.Status)
++	}
++}
++
++func TestConnectDialFirstPlainTunnel(t *testing.T) {
++	// A listening TCP server (not TLS, not HTTP): 200, then the tunnel carries bytes both ways.
++	l, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer l.Close()
++	go func() {
++		for {
++			c, err := l.Accept()
++			if err != nil {
++				return
++			}
++			go func() { defer c.Close(); io.Copy(c, c) }()
++		}
++	}()
++	proxy := startProxy(t)
++	resp, c, br := connect(t, proxy, l.Addr().String())
++	if resp.StatusCode != http.StatusOK {
++		t.Fatalf("CONNECT to a listening server answered %s, want 200", resp.Status)
++	}
++	if _, err := c.Write([]byte("\x00\x01ping through the tunnel\n")); err != nil {
++		t.Fatal(err)
++	}
++	want := "\x00\x01ping through the tunnel\n"
++	got := make([]byte, len(want))
++	if _, err := io.ReadFull(br, got); err != nil || string(got) != want {
++		t.Fatalf("the tunnel returned %q (%v), want %q", got, err, want)
++	}
++}
++
++func TestConnectDialFirstIntercepted(t *testing.T) {
++	// A TLS server: 200, then the proxy's own certificate answers the client (intercepted) and the request
++	// reaches the target through it.
++	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		io.WriteString(w, "target answered")
++	}))
++	defer srv.Close()
++	proxy := startProxy(t)
++	resp, c, br := connect(t, proxy, strings.TrimPrefix(srv.URL, "https://"))
++	if resp.StatusCode != http.StatusOK {
++		t.Fatalf("CONNECT to a listening TLS server answered %s, want 200", resp.Status)
++	}
++	tc := tls.Client(&bufferedConn{Conn: c, r: br}, &tls.Config{InsecureSkipVerify: true, ServerName: "target.test", NextProtos: []string{"http/1.1"}})
++	defer tc.Close()
++	fmt.Fprintf(tc, "GET / HTTP/1.1\r\nHost: target.test\r\nConnection: close\r\n\r\n")
++	r, err := http.ReadResponse(bufio.NewReader(tc), nil)
++	if err != nil {
++		t.Fatalf("no response through the intercepted tunnel: %v", err)
++	}
++	body, _ := io.ReadAll(r.Body)
++	if string(body) != "target answered" {
++		t.Fatalf("intercepted tunnel body %q", body)
++	}
++}
++
++func TestConnectDialFirstIsPinned(t *testing.T) {
++	// The proxy answers 200 before it dials when a client connection says UpstreamCert=false: the sink sets it
++	// back, so the lazy path is never the one in use.
++	c := &mproxy.ClientConn{UpstreamCert: false}
++	(&sink{}).ClientConnected(c)
++	if !c.UpstreamCert {
++		t.Fatal("the sink left UpstreamCert false: CONNECT would be answered 200 before the dial")
++	}
++}

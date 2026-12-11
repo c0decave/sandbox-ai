@@ -2390,10 +2390,13 @@ class ApprovalsPage(QWidget):
         """QUESTION is a push of this machine whose Allow always sandbox-ai keeps for the project: its repository and
         the rules of its warnings (approvals.push_question); False for any other question, or from an older sandbox-ai
         that does not know it."""
-        if not isinstance(question, dict) or question.get("kind") != "push" or isinstance(question, backend.RemoteQuestion):
+        if not isinstance(question, dict) or question.get("kind") not in ("push", "http") or \
+                isinstance(question, backend.RemoteQuestion):
             return False
         try:
             module = self.sai.module("approvals")
+            if question.get("kind") == "http":  # (a question of the URL guard: "always" is --decide in the project file)
+                return bool(hasattr(module, "guard_question") and module.guard_question(question))
             return bool(hasattr(module, "push_question") and module.push_question(question))
         except Exception as exc:  # noqa: BLE001 - the run's own cap, said in the log
             applog.swallowed("pages", "ApprovalsPage.push_remembers", exc)

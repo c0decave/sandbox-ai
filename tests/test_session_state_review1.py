@@ -285,7 +285,7 @@ def test_a_sparse_header_with_endless_extension_blocks_is_not_read(tmp_path, st)
         handle.write(body)
     tracemalloc.start()
     try:
-        with pytest.raises(st.ImportRefused):
+        with pytest.raises(st.ImportRefused, match="a sparse file"):  # (refused where the header is read, not "damaged")
             st.import_archive(m, path, "x", yes=True)
         peak = tracemalloc.get_traced_memory()[1]
     finally:

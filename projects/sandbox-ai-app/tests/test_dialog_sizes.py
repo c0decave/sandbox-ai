@@ -495,6 +495,12 @@ def more_dialogs(window):
         ("llm params", lambda: llm_params_view.ParamsDialog(
             {"name": "lmstudio", "kind": "lmstudio"}, llm_params.local_catalogue(window.sai, "lmstudio") or [],
             host_label="build-box", parent=window)),
+        ("llm tunnels", lambda: llm_share_view.TunnelsDialog(
+            window, [{"id": f"ein-server-mit-langem-namen-ct{n}-4100{n}", "name": "ein-server-mit-langem-namen",
+                      "host": "build-box-im-keller", "port": 41000 + n, "server": "192.0.2.7:1234",
+                      "run": "claude-auburn-kakapo-bamboo", "state": "up", "reconnects": n} for n in range(1, 4)],
+            lambda ident: None)),
+        ("llm tunnels, none open", lambda: llm_share_view.TunnelsDialog(window, [], lambda ident: None)),
         ("llm share", lambda: llm_share_view.ShareDialog(
             window, {"name": "ein-server-mit-langem-namen", "api_key_secret": "LMS_KEY",
                      "shared": {"key_to": ["ct1"], "hosts": [
@@ -502,6 +508,11 @@ def more_dialogs(window):
                          {"host": "build-box-im-keller", "copied": True, "in_sync": False, "key": "missing",
                           "reachable": False, "reach_error": "connection refused", "error": None}]}},
             "build-box", ["ct1", "build-box-im-keller"])),
+        ("llm tunnels", lambda: llm_share_view.TunnelsDialog(window, [
+            {"id": "t1", "name": "ein-server-mit-langem-namen", "host": "build-box-im-keller", "port": 41234,
+             "server": "192.0.2.20:1234", "run": "brisk-otter-lantern", "state": "open", "reconnects": 2},
+            {"id": "t2", "name": "lms", "host": "ct1", "port": 41235, "server": "192.0.2.21:11434", "state": "dropped"}],
+            lambda _ident: None)),
         ("schedule", lambda: schedules_view.ScheduleDialog(lambda _fields: None, parent=window)),
         ("schedule history", lambda: schedules_view.HistoryDialog(window.sai, "local", "nightly", [
             {"run": "1", "reason": "timer", "started": 1700000000, "status": "ok", "seconds": 61,
@@ -538,9 +549,39 @@ def more_dialogs(window):
         ("give to a running sandbox", lambda: kits_live_view.GiveDialog(window, window.sai, start=name,
                                                                         value=LONG_FOLDER + "/skills/review")),
         ("log viewer", lambda: log_viewer(window, name)),
+        ("network allowances", lambda: allowances_window(window, name)),
+        ("network allowances of a host", lambda: allowances_window(window, name, host="build-box-with-a-long-name",
+                                                                   ended=True)),
+        ("security test allowances", lambda: make_test_actions_dialog(window, name)),
+        ("security test allowances of a host, the policy forbidding", lambda: make_test_actions_dialog(
+            window, name, host="build-box-with-a-long-name", forbidden=["exfil", "relays"], ended=True)),
         ("install", lambda: install_dialog(window)),
         ("text", lambda: text_dialog(window)),
+        # the question of a secret kept where no primary password is set (secret_ask): in a dialog of its own, and
+        # inside the LLM server's dialog, in each of its three states
+        *[(f"secret question: {state}", lambda state=state: secret_question(window, state, own=True))
+          for state in ("choices", "password", "plain")],
+        *[(f"llm server with the secret question: {state}", lambda state=state: secret_question(window, state))
+          for state in ("choices", "password", "plain")],
     ]
+
+
+def secret_question(window, state, own=False):
+    """The strip (secret_ask.SecretStrip) with a long host and secret name, in STATE, in a small dialog of its own (OWN)
+    or above the buttons of the LLM server dialog."""
+    from sandbox_ai_app import llm_page, secret_ask
+    strip = secret_ask.SecretStrip("build-box-with-a-long-name", "a_rather_long_name_of_a_secret_for_an_api_key_9")
+    if state == "password":
+        strip.choose_password()
+        strip.first.setText("correct horse battery staple")
+        strip.second.setText("correct horse battery stapl")
+    elif state == "plain":
+        strip.choose_plain()
+    if own:
+        return secret_ask.SecretAskDialog(strip, window)
+    dialog = llm_page.LlmDialog(window)
+    dialog.layout().insertWidget(dialog.layout().count() - 1, strip)
+    return dialog
 
 
 def install_dialog(window):
@@ -558,6 +599,69 @@ def install_dialog(window):
                                command=lambda *a: list(a), host_terminal=lambda *a: list(a),
                                hosts_supported=lambda: False, host_entries=lambda: [])
     return install_view.InstallDialog(window, stand_in, lambda *a: None, kind="mcp")
+
+
+def allowances_window(window, name, host="local", ended=False):
+    """A run's network allowances (allowances_window.AllowancesWindow), read from a stand-in: every kind of row with long
+    names, a question inside the window (a revoke), and - ENDED - the run's end said."""
+    import json
+    import time
+    from sandbox_ai_app import allowances_window as AW
+    long_name = "a-rather-long-name-of-a-host.in-some-company-network.example.org"
+    shown = {"run": name, "https": [{"address": f"192.0.2.{n}", "names": [f"{long_name}" if n == 1 else f"h{n}.example.org"]}
+                                    for n in range(1, 6)] + [{"address": "203.0.113.9", "names": []}],
+             "tcp": [{"address": "192.0.2.4", "port": 22, "names": []}], "all_ports": ["198.51.100.0/24"],
+             "dns": ["9.9.9.9"], "host_ports": [3000], "host_wildcards": ["*.example.org"],
+             "added_wildcards": ["*.example.org"], "git": [{"url": "https://git.example.org", "user": "me"}],
+             "api_keys": [{"name": "EXAMPLE_KEY", "host": "api.example.org"}],
+             "variables": [{"name": "TOKEN_VAR", "secret": "s1"}],
+             "started": [{"kind": "tcp", "what": "192.0.2.5:22", "source": "option"},
+                         {"kind": "https", "what": long_name, "source": "project", "hosts": [long_name],
+                          "scope": "every start of the project"}]}
+    stand_in = SimpleNamespace(call=lambda *a, **k: (0, json.dumps(shown), ""),
+                               host_run=lambda host, *a, **k: (0, json.dumps(shown), ""),
+                               net_keep=lambda *a, **k: (0, "", ""))
+    dialog = AW.AllowancesWindow(window, stand_in, host, name, alive=(lambda: False) if ended else None)
+    deadline = time.monotonic() + 10
+    while dialog.panel.rows_run is None and time.monotonic() < deadline:
+        QtWidgets.QApplication.processEvents()
+        time.sleep(0.01)
+    dialog.panel.revoke_all.click()  # (a question inside the window: the dialog's largest state)
+    if ended:
+        dialog.tick()
+    return dialog
+
+
+def make_test_actions_dialog(window, name, host="local", forbidden=(), ended=False):
+    """A run's Security test allowances (test_actions_window.TestActionsWindow), read from a stand-in: hosts with long
+    names, a choice that loosens (its confirmation said inside the window), the policy's greying, the run's end."""
+    import json
+    import time
+    from sandbox_ai_app import test_actions_window as TW
+    long_name = "a-rather-long-name-of-a-host.in-some-company-network.example.org"
+    shown = {"https": [{"address": f"192.0.2.{n}", "names": [long_name if n == 1 else f"h{n}.example.org"]}
+                       for n in range(1, 6)], "tcp": []}
+    kinds = {"decide": {"embedded-urls@h2.example.org": "allow"}, "forbidden": list(forbidden), "max_scope": "always"}
+
+    def host_run(host_, *args, **more):
+        return 0, json.dumps(shown if tuple(args[:2]) == ("net", "show") else kinds), ""
+    dialog = TW.TestActionsWindow(window, SimpleNamespace(host_run=host_run), host, name,
+                                  alive=(lambda: False) if ended else None)
+    deadline = time.monotonic() + 10
+    while dialog.reading is not None and time.monotonic() < deadline:
+        QtWidgets.QApplication.processEvents()
+        time.sleep(0.01)
+    for _ in range(3):
+        QtWidgets.QApplication.processEvents()
+    dialog.scope_hosts.setChecked(True)
+    dialog.host_list.item(0).setCheckState(QtCore.Qt.CheckState.Checked)
+    dialog.extra.setText("scope.example.org")
+    dialog.boxes["embedded-urls"].setCurrentIndex(dialog.boxes["embedded-urls"].findData("allow"))
+    dialog.boxes["proxy-requests"].setCurrentIndex(dialog.boxes["proxy-requests"].findData("allow"))
+    dialog.oob.setChecked(not forbidden)
+    if ended:
+        dialog.tick()
+    return dialog
 
 
 def log_viewer(window, name):

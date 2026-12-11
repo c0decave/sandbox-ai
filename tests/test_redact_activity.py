@@ -1,0 +1,385 @@
+"""The setting redact_activity (user 2026-12-10): the records of a start - the connection log, the LLM traffic log, the MCP
+calls, the processes, the Activity timeline - keep what the agent sent and received by default (api.melious.ai's chat
+requests showed many "[redacted]" fields: session_id, signature, a max_tokens string); true redacts them as before.
+
+Always masked, on or off: what the proxy adds (the keys and tokens that replace a placeholder, the Authorization,
+Cookie and Set-Cookie headers), the run's registered secret values (the secret guard's forms), the secrets the guard
+found by their shape, the canary tokens. Every key here is assembled at run time and worthless."""
+import importlib.util
+import json
+from pathlib import Path
+import shutil
+import ssl
+import sys
+import threading
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_llm_traffic as tl  # noqa: E402
+import test_proxy as tp  # noqa: E402
+from test_proxy import pki  # noqa: E402,F401
+from test_egress_dlp import API_TOKEN, GIT_TOKEN, OTHER_GITHUB, settings, world  # noqa: E402,F401
+
+ROOT = Path(__file__).resolve().parents[1]
+rt = tp.rt
+
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "sandbox" / file)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+launcher = load("sandbox_launcher_redact", "agent_sandbox.py")
+activity = load("sandbox_activity_redact", "activity.py")
+request_view = load("sandbox_request_view_redact", "request_view.py")
+needs_openssl = pytest.mark.skipif(not shutil.which("openssl"), reason="needs openssl")
+# What the melious.ai request carried: fields whose names look like secrets and are none.
+CHAT = {"model": "m", "max_tokens": "256", "session_id": "s-17", "signature": "sig-1",
+        "messages": [{"role": "user", "content": "hello"}]}
+REAL_KEY = "mk-" + "REAL0123456789abcdefXYZ"
+PLACEHOLDER = "sandbox-ai-placeholder-0001"
+CANARY = "canary-token-" + "0123456789abcdef"
+
+
+@pytest.fixture(autouse=True)
+def _off_again():
+    """The flag is the process's: every test starts from the default and leaves it there."""
+    rt.set_activity_redaction(False)
+    tl.rt.set_activity_redaction(False)
+    yield
+    rt.set_activity_redaction(False)
+    tl.rt.set_activity_redaction(False)
+
+
+# -- the setting -------------------------------------------------------------------------------------------------
+
+def test_the_default_is_off_and_the_key_is_known(monkeypatch):
+    assert "redact_activity" in launcher.DEFAULTS_KEYS
+    assert launcher.redact_activity(launcher.parse_args(["claude"])) is False
+    assert rt.activity_redaction() is False
+
+
+def test_the_options_win_over_the_default():
+    on = launcher.parse_args(["claude", "--redact-activity"])
+    assert launcher.redact_activity(on) is True
+    a = launcher.parse_args(["claude", "--no-redact-activity"])
+    a.redact_activity_default = True
+    assert launcher.redact_activity(a) is False
+    b = launcher.parse_args(["claude"])
+    b.redact_activity_default = True
+    assert launcher.redact_activity(b) is True
+    b.redact_activity_default = "yes"  # (anything but true: off)
+    assert launcher.redact_activity(b) is False
+
+
+def test_the_proxy_configuration_carries_the_setting():
+    for chosen, expected in ((["--redact-activity"], True), ([], False), (["--no-redact-activity"], False)):
+        a = launcher.parse_args(["codex", *chosen])
+        assert launcher.proxy_config(a, {}, "connections-x.jsonl")["redact_activity"] is expected
+    a = launcher.parse_args(["codex"])
+    a.redact_activity_default = True  # (your default, as the start read it)
+    assert launcher.proxy_config(a, {}, "connections-x.jsonl")["redact_activity"] is True
+
+
+def test_the_start_hands_the_setting_to_the_proxy_the_supervisor_and_the_gateways(monkeypatch):
+    for chosen, expected in ((["--redact-activity"], True), ([], False), (["--no-redact-activity"], False)):
+        a = launcher.parse_args(["claude", *chosen])
+        assert launcher.mcp_relay_config(a, "x")["redact_activity"] is expected
+    a = launcher.parse_args(["claude"])
+    a.redact_activity_default = True
+    assert launcher.mcp_relay_config(a, "x")["redact_activity"] is True
+
+
+def test_a_defaults_file_takes_true_or_false_only(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    path = tmp_path / "sandbox-ai" / "defaults.json"
+    path.parent.mkdir()
+    a = launcher.parse_args(["claude"])
+    for good in (True, False):
+        path.write_text(json.dumps({"version": 1, "redact_activity": good}))
+        assert launcher.load_user_defaults(a)["redact_activity"] is good
+    path.write_text(json.dumps({"version": 1, "redact_activity": "yes"}))
+    with pytest.raises(ValueError, match="redact_activity is true or false"):
+        launcher.load_user_defaults(a)
+
+
+@needs_openssl
+def test_a_proxy_takes_the_setting_from_its_configuration(tmp_path, pki):
+    tp.Proxy(tmp_path, pki, 1, {"redact_activity": True}).close()
+    assert rt.activity_redaction() is True
+    tp.Proxy(tmp_path, pki, 1, {"redact_activity": False}).close()
+    assert rt.activity_redaction() is False
+    rt.set_activity_redaction(True)
+    tp.Proxy(tmp_path, pki, 1, {}).close()  # (no word of it: as it was)
+    assert rt.activity_redaction() is True
+
+
+# -- the connection log through the real proxy -----------------------------------------------------------------
+
+class Echo(tp.Handler):
+    """Gives back what reached it - the real key a proxy put in, a cookie - so that a log could hold them."""
+    seen = []
+
+    def answer(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        Echo.seen.append((dict(self.headers.items()), self.rfile.read(length)))
+        body = json.dumps({"authorization": self.headers.get("Authorization"), "session_id": "srv-9",
+                           "signature": "srv-sig", "max_tokens": "64"}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Set-Cookie", "sid=cookie-value-123")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_GET = do_POST = answer
+
+
+def chat_through_proxy(tmp_path, pki, config, request_headers=b""):
+    """POST CHAT to a proxy of CONFIG; the connection log's text and its http record."""
+    upstream = tp.serve(Echo, pki["server"])
+    port = upstream.server_address[1]
+    proxy = tp.Proxy(tmp_path, pki, port, {**config(port)})
+    body = json.dumps(CHAT).encode()
+    try:
+        tp.https_request(proxy.port, pki["ca"],
+                         b"POST /v1/chat/completions?token=u-123&q=x HTTP/1.1\r\nHost: example.test\r\n"
+                         b"Content-Type: application/json\r\nCookie: sid=agent-cookie-9\r\n" + request_headers +
+                         b"Content-Length: %d\r\nConnection: close\r\n\r\n" % len(body) + body)
+        record = next(r for r in proxy.records(until=lambda r: r.get("event") == "http") if r.get("event") == "http")
+        return proxy.log.read_text(), record
+    finally:
+        proxy.close()
+        upstream.shutdown()
+
+
+@needs_openssl
+def test_off_the_records_keep_what_was_sent_and_the_logins_stay_masked(tmp_path, pki):
+    text, record = chat_through_proxy(tmp_path, pki, lambda port: {}, b"Authorization: Bearer agent-login-value\r\n")
+    body = json.loads(record["request"]["body"]["text"])
+    assert body == CHAT  # session_id, signature and max_tokens "256": as the agent sent them
+    assert record["url"].endswith("?token=u-123&q=x")  # the query as it was
+    answer = json.loads(record["response"]["body"]["text"])
+    assert answer["session_id"] == "srv-9" and answer["signature"] == "srv-sig" and answer["max_tokens"] == "64"
+    headers = dict(record["request"]["headers"])
+    assert headers["Authorization"] == "[redacted]" and headers["Cookie"] == "[redacted]"
+    assert dict(record["response"]["headers"])["Set-Cookie"] == "[redacted]"
+    assert "agent-login-value" not in json.dumps(record["request"]) and "agent-cookie-9" not in text
+    assert "cookie-value-123" not in text  # (a header that carries a login: masked in the record, whatever it holds)
+
+
+@needs_openssl
+def test_on_the_records_are_redacted_as_before(tmp_path, pki):
+    text, record = chat_through_proxy(tmp_path, pki, lambda port: {"redact_activity": True},
+                                      b"Authorization: Bearer agent-login-value\r\n")
+    body = json.loads(record["request"]["body"]["text"])
+    assert body["session_id"] == "[redacted]" and body["signature"] == "[redacted]" and body["model"] == "m"
+    assert body["max_tokens"] == "[redacted]"  # (a string under a name that has "token" in it: the present behaviour)
+    assert record["url"].endswith("?token=[redacted]&q=x")
+    assert json.loads(record["response"]["body"]["text"])["session_id"] == "[redacted]"
+    assert dict(record["request"]["headers"])["Authorization"] == "[redacted]"
+    assert "agent-login-value" not in json.dumps(record["request"])
+
+
+@needs_openssl
+@pytest.mark.parametrize("redact", [False, True])
+def test_a_real_key_the_proxy_added_reaches_no_log(tmp_path, pki, redact):
+    """--api-key: the proxy puts the key where the agent sent its placeholder; the server echoes it back."""
+    Echo.seen = []
+
+    def config(port):
+        return {"redact_activity": redact, "api_keys": [{"name": "melious", "host": "example.test", "port": port,
+                                                         "placeholder": PLACEHOLDER, "key": REAL_KEY}]}
+    text, record = chat_through_proxy(tmp_path, pki, config, f"Authorization: Bearer {PLACEHOLDER}\r\n".encode())
+    assert Echo.seen[-1][0]["Authorization"] == f"Bearer {REAL_KEY}"  # (it did go out on the wire)
+    assert REAL_KEY not in text and record["api_keys"] == ["melious"]
+    assert PLACEHOLDER not in text  # (the Authorization header of the record is masked either way)
+    assert json.loads(record["response"]["body"]["text"])["authorization"] != f"Bearer {REAL_KEY}"
+
+
+@needs_openssl
+@pytest.mark.parametrize("redact", [False, True])
+def test_a_git_token_the_proxy_added_reaches_no_log(tmp_path, pki, redact):
+    token = "tok-" + "GIT0123456789abcdefQRS"
+
+    def config(port):
+        return {"redact_activity": redact, "git_tokens": [{"host": "example.test", "port": port, "user": "x-access-token",
+                                                           "token": token}]}
+    upstream = tp.serve(tp.EchoAuthorization, pki["server"])
+    port = upstream.server_address[1]
+    proxy = tp.Proxy(tmp_path, pki, port, config(port))
+    try:
+        tp.https_request(proxy.port, pki["ca"], b"GET /o/r.git/info/refs?service=git-upload-pack HTTP/1.1\r\n"
+                         b"Host: example.test\r\nConnection: close\r\n\r\n")
+        proxy.records(until=lambda r: r.get("event") == "http")
+        log = proxy.log.read_text()
+    finally:
+        proxy.close()
+        upstream.shutdown()
+    import base64
+    assert token not in log and base64.b64encode(f"x-access-token:{token}".encode()).decode() not in log
+    assert '"token_added": true' in log
+
+
+@needs_openssl
+@pytest.mark.parametrize("redact", [False, True])
+def test_the_runs_registered_secrets_and_what_the_guard_found_are_masked_either_way(world, redact):  # noqa: F811
+    world.start(settings(), redact_activity=redact)
+    body = json.dumps({"session_id": "s-1", "token": API_TOKEN, "note": "hi",
+                       "found": OTHER_GITHUB}).encode()  # (a registered value, and a token shape no one registered)
+    assert world.send("paste.example", "/api/paste", body,
+                      [f"Authorization: token {GIT_TOKEN}"]).startswith(b"HTTP/1.1 200")
+    text = world.log.read_text()
+    assert API_TOKEN not in text and GIT_TOKEN not in text and OTHER_GITHUB not in text
+    sent = json.loads(next(r for r in world.records(lambda r: r.get("event") == "http"))["request"]["body"]["text"])
+    assert sent["note"] == "hi"
+    assert (sent["session_id"] == "s-1") is (not redact)  # the rest depends on the setting
+
+
+def test_canary_tokens_are_masked_in_every_line_a_log_writes():
+    server = rt.ProxyServer.__new__(rt.ProxyServer)
+    server.config = {"canary": {"forms": [[CANARY, "aws-key", "plain"], ["short", "x", "plain"]]}}
+    server.secret_guard = None
+    assert server.canary_secrets() == [CANARY]  # (a form shorter than 8 characters is none: the matcher's rule)
+    assert CANARY in server.logged_secrets()
+    server.config = {}
+    server._canary_secrets = None
+    assert server.canary_secrets() == []
+
+
+# -- the LLM traffic log -------------------------------------------------------------------------------------------
+
+def traffic_text(tmp_path, redact, secrets=()):
+    tl.rt.set_activity_redaction(redact)
+    log, finish, path = tl.recorder(tmp_path, secrets=secrets, record_limit=1 << 16)
+    document = {**CHAT, "messages": [{"role": "user", "content": f"use {secrets[0]} and {REAL_KEY}" if secrets else "x"}]}
+    assert log.submit(tl.item(document, tl.rt.LlmAnswer("chat")))
+    finish()
+    return path.read_text()
+
+
+def test_the_llm_traffic_log_keeps_the_fields_off_and_redacts_them_on(tmp_path):
+    off = json.loads(traffic_text(tmp_path / "a", False).splitlines()[0]) if (tmp_path / "a").mkdir() is None else None
+    assert off["request"]["session_id"] == "s-17" and off["request"]["signature"] == "sig-1"
+    assert off["request"]["max_tokens"] == "256"
+    (tmp_path / "b").mkdir()
+    on = json.loads(traffic_text(tmp_path / "b", True).splitlines()[0])
+    assert on["request"]["session_id"] == "[redacted]" and on["request"]["signature"] == "[redacted]"
+
+
+@pytest.mark.parametrize("redact", [False, True])
+def test_the_llm_traffic_log_never_holds_the_credential_the_proxy_adds(tmp_path, redact):
+    own = "my-endpoint-" + "secret-value-77"
+    text = traffic_text(tmp_path, redact, secrets=(own,))
+    assert own not in text and "[redacted]" in text
+
+
+# -- the activity timeline -----------------------------------------------------------------------------------------
+
+def timeline(patterns, values=()):
+    redact = activity.Redactor(values, patterns=patterns)
+    event = activity.raw("tool", "run curl -H 'Authorization: Bearer abc.def.ghi-1234567' --token sk-" + "a" * 20,
+                         details={"command": "export API_KEY=hunter2-value", "session_id": "s-1", "password": "pw-1",
+                                  "max_tokens": "256", "env": {"HOME": "/root", "API_KEY": "hunter2-value"}})
+    return activity.finalize(event, "run-1", "box", "claude", redact)
+
+
+def test_the_timeline_keeps_what_the_agent_did_off_and_redacts_it_on():
+    off = timeline(False)
+    assert off["details"]["session_id"] == "s-1" and off["details"]["password"] == "pw-1"
+    assert "hunter2-value" in off["details"]["command"] and "Bearer abc.def.ghi" in off["summary"]
+    assert off["details"]["env"] == ["API_KEY", "HOME"]  # (an environment: its names only, either way)
+    on = timeline(True)
+    assert on["details"]["session_id"] == "s-1" and on["details"]["password"] == "[redacted]"
+    assert "hunter2-value" not in on["details"]["command"] and "abc.def.ghi" not in on["summary"]
+
+
+@pytest.mark.parametrize("patterns", [False, True])
+def test_the_timeline_masks_the_secret_values_and_the_canary_tokens_either_way(patterns):
+    event = activity.raw("tool", f"cat {CANARY}", details={"command": f"echo {API_TOKEN} {CANARY}"})
+    record = activity.finalize(event, "run-1", "box", "claude",
+                               activity.Redactor([API_TOKEN, CANARY], patterns=patterns))
+    assert API_TOKEN not in json.dumps(record) and CANARY not in json.dumps(record)
+
+
+# -- the pieces ----------------------------------------------------------------------------------------------------
+
+def test_record_text_headers_and_json_follow_the_setting():
+    rt.set_activity_redaction(False)
+    assert rt.record_text("password=abc123 api_key=zz") == "password=abc123 api_key=zz"
+    assert rt.record_headers([["Authorization", "Bearer x"], ["X-Api-Key", "k"], ["Cookie", "a=b"],
+                              ["Set-Cookie", "a=b"], ["X-Session", "s-1"], ["Accept", "*/*"]]) == [
+        ["Authorization", "[redacted]"], ["X-Api-Key", "[redacted]"], ["Cookie", "[redacted]"],
+        ["Set-Cookie", "[redacted]"], ["X-Session", "s-1"], ["Accept", "*/*"]]
+    assert json.loads(rt.record_json({"session_id": "s", "n": 1})) == {"session_id": "s", "n": 1}
+    assert rt.redacted_json({"session_id": "s"}) == '{"session_id": "[redacted]"}'  # a question's text: always
+    rt.set_activity_redaction(True)
+    assert rt.record_text("password=abc123") == "password=[redacted]"
+    assert dict(rt.record_headers([["X-Session", "s-1"]]))["X-Session"] == "[redacted]"
+    assert json.loads(rt.record_json({"session_id": "s"})) == {"session_id": "[redacted]"}
+
+
+def test_a_body_the_log_keeps_as_base64_is_the_bytes_off_and_redacted_on():
+    data = b"\x00\x01token=abcdef123456\xff"
+    rt.set_activity_redaction(False)
+    assert rt.body_record(data, len(data), [], 1000)["base64"] == __import__("base64").b64encode(data).decode()
+    rt.set_activity_redaction(True)
+    assert b"abcdef123456" not in __import__("base64").b64decode(rt.body_record(data, len(data), [], 1000)["base64"])
+
+
+# -- the setting reaches a start on another host -----------------------------------------------------------------
+
+def test_the_option_is_taken_by_every_agent_with_its_short_names():
+    for agent in ("claude", "codex", "opencode"):
+        assert launcher.parse_args([agent, "--redact-activity"]).redact_activity is True
+        assert launcher.parse_args([agent, "-ra"]).redact_activity is True
+        assert launcher.parse_args([agent, "-nr"]).redact_activity is False
+
+
+def test_the_web_default_keys_agree_with_the_launcher():
+    web = load("sandbox_webui_redact", "webui.py")
+    assert "redact_activity" in web.DEFAULT_KEYS and "redact_activity" in launcher.DEFAULTS_KEYS
+
+
+# -- the supervisor's records: processes and MCP calls --------------------------------------------------------------
+
+def process_log(tmp_path, monkeypatch, redact, secret):
+    monkeypatch.setattr(rt, "LOG_DIR", tmp_path / "log")
+    (tmp_path / "log").mkdir()
+    proc = tmp_path / "proc"
+    (proc / "7").mkdir(parents=True)
+    (proc / "7" / "stat").write_text("7 (x) S 1 " + " ".join(["0"] * 17) + " 100 0 0")
+    (proc / "7" / "cmdline").write_bytes(b"\0".join([b"curl", b"-H", f"Authorization: Bearer {OTHER_GITHUB}".encode(),
+                                                      f"https://x.test/?token=u-1&k={secret}".encode()]) + b"\0")
+    rt.set_activity_redaction(redact)
+
+    class Stop:
+        calls = 0
+
+        def wait(self, interval):
+            Stop.calls += 1
+            return Stop.calls > 1
+    rt.process_logger(Stop(), proc=proc, secret_values=[secret])
+    return json.loads((tmp_path / "log/processes.jsonl").read_text().splitlines()[0])["command"]
+
+
+def test_a_command_line_keeps_its_words_off_and_the_registered_value_never(tmp_path, monkeypatch):
+    (tmp_path / "off").mkdir()
+    off = process_log(tmp_path / "off", monkeypatch, False, API_TOKEN)
+    assert OTHER_GITHUB in off and "token=u-1" in off and API_TOKEN not in off and "[redacted]" in off
+    (tmp_path / "on").mkdir()
+    on = process_log(tmp_path / "on", monkeypatch, True, API_TOKEN)
+    assert OTHER_GITHUB not in on and "token=u-1" not in on and API_TOKEN not in on
+
+
+def test_an_mcp_call_logs_its_arguments_as_sent_and_asks_with_them_redacted(monkeypatch):
+    arguments = {"session_id": "s-1", "signature": "sig", "max_tokens": "256", "note": "hi"}
+    monkeypatch.setitem(rt.ACTIVITY_REDACTION, "on", False)
+    assert json.loads(rt.McpGateway.arguments(arguments)) == arguments  # the log: as sent
+    assert json.loads(rt.McpGateway.arguments(arguments, False)) == {
+        "session_id": "[redacted]", "signature": "[redacted]", "max_tokens": "[redacted]", "note": "hi"}  # a question
+    monkeypatch.setitem(rt.ACTIVITY_REDACTION, "on", True)
+    assert json.loads(rt.McpGateway.arguments(arguments))["session_id"] == "[redacted]"

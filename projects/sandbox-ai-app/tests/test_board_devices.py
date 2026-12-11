@@ -316,7 +316,10 @@ def test_the_new_texts_are_german_too():
 
 
 def test_a_gpu_the_policy_forbids_is_not_offered(board):
-    board.forbidden = {"--gpu": {None}}
+    import time
+    # (the board starts on ct1: ct1's own policy judges it, as read there - BoardPolicy)
+    board.host_policies["ct1"] = {"state": "read", "policy": {"version": 1, "forbid": ["--gpu"]}, "error": None,
+                                  "path": None, "at": time.monotonic()}
     inspect(board)
     assert field(board).value_box.findData("--gpu nvidia") < 0
     assert field(board).value_box.findData("usb:0403:6001") >= 0

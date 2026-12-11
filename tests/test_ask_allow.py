@@ -61,6 +61,7 @@ def run(tmp_path, monkeypatch):
     opened = []
     monkeypatch.setattr(ap, "open_browser", opened.append)
     monkeypatch.setattr(ap, "resolve", lambda name: [PUBLIC])
+    monkeypatch.setattr(ap, "PIN_WAIT", 0.05)  # (no supervisor here: the pin does not wait for its .done)
     monkeypatch.setattr(ap, "policy_scope", lambda: "always")
     monkeypatch.setattr(ap, "policy_allows_host", lambda name: True)
     return types.SimpleNamespace(record=record, approvals=directory / "approvals", opened=opened, session=session)

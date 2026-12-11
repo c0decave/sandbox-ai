@@ -7,6 +7,7 @@ the response (2025-11-25's SSE polling, not resumed here) is answered with an er
 A fake modern endpoint (it validates the headers as the spec's servers must) and a 2025-11-25 one that closes its
 event stream early."""
 import base64
+import http.client
 import http.server
 import importlib.util
 import io
@@ -461,3 +462,33 @@ def test_a_body_shorter_than_its_content_length_is_a_broken_answer_review_r2_13(
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_an_answer_read_to_its_end_is_its_end_also_where_python_closes_the_socket_with_it(monkeypatch):
+    """Regression (06acdbb55, GitHub CI 2026-12-02: Burp, x64dbg and every HTTP endpoint): Python 3.11.x/3.12/3.13 of
+    late 2026 close the connection's socket once an answer of a known length has been read to its end, and the read
+    loop's settimeout on it raised OSError - every answer "broke while it was read". Made here on any Python: the
+    answer is closed as soon as its declared length is read (read1 of those Pythons), and a settimeout on the then
+    closed socket raises."""
+    original_settimeout, original_read1 = socket.socket.settimeout, http.client.HTTPResponse.read1
+
+    def settimeout(self, value):
+        if self.fileno() == -1:
+            raise OSError(9, "Bad file descriptor")
+        return original_settimeout(self, value)
+
+    def read1(self, n=-1):
+        data = original_read1(self, n)
+        if self.length == 0 and not self.isclosed():
+            self._close_conn()
+        return data
+
+    monkeypatch.setattr(socket.socket, "settimeout", settimeout)
+    monkeypatch.setattr(http.client.HTTPResponse, "read1", read1)
+    endpoint = Endpoint()
+    try:
+        found = run(endpoint, modern(1, "tools/list"))
+        assert [t["name"] for t in found[1]["result"]["tools"]] == ["execute_sql", "plain"]
+        assert "error" not in found[1]
+    finally:
+        endpoint.close()

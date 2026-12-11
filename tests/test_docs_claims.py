@@ -12,6 +12,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_feature_matrix as fm  # noqa: E402
+from docs_text import docs  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 s = fm.s
@@ -24,7 +25,7 @@ AGENT_LINE = re.compile(r"^(?:\./)?sandbox-ai (" + "|".join(AGENTS) + r") (.*)$"
 def agent_commands(name):
     """[(agent, argv after the agent, line)] of every `sandbox-ai AGENT ...` example of a doc (continued lines
     joined, a trailing comment cut)."""
-    text = re.sub(r"\\\n\s*", " ", (ROOT / name).read_text())
+    text = re.sub(r"\\\n\s*", " ", docs(name))
     found = []
     for line in text.splitlines():
         line = re.sub(r"\s+#.*$", "", line.strip())
@@ -102,7 +103,7 @@ def test_bridge_add_help_explains_every_option_and_the_capabilities(capsys):
 def test_the_german_docs_say_Sie(name):
     """No familiar "du" in the German docs: not a pronoun (dich, dein, deinen ...) and no imperative of the familiar
     form at the start of a sentence, a list item or a table cell (code and code blocks left out)."""
-    text = re.sub(r"```.*?```", "", (ROOT / name).read_text(), flags=re.S)
+    text = re.sub(r"```.*?```", "", docs(name), flags=re.S)
     text = re.sub(r"`[^`\n]*`", "", text)
     familiar = re.compile(r"\b(du|dich|dir|dein|deine|deinen|deinem|deiner|deines|euch|euer|eure)\b")
     imperative = re.compile(r"(?:^|[.:;!?] |\n|- |\| )(Wähle|Gib|Lege|Öffne|Klicke|Prüfe|Starte|Füge|Nimm|Setze|Stelle|Gehe|"
@@ -123,7 +124,7 @@ def test_show_thinking_help_and_readmes_name_every_agent_it_refuses():
     assert set(names) == set(s.THINKING_NONE) and not set(names) & set(s.AGENT_THINKING)
     assert set(switches) <= set(s.AGENT_THINKING)
     helps = " ".join(next(a.help for a in s.build_parser()._actions if "--show-thinking" in a.option_strings).split())
-    rows = [next(line for line in (ROOT / doc).read_text().splitlines() if line.startswith("| `-sk`"))
+    rows = [next(line for line in docs(doc).splitlines() if line.startswith("| `-sk`"))
             for doc in ("README.md", "README_DE.md")]
     for text in (helps, *rows):
         for name in (*names.values(), *switches.values()):

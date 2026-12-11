@@ -1,13 +1,15 @@
 # ARTEX's own container of sandbox-ai (`sandbox-ai build artex`; --artex, sandbox/artex.py, docs/ARTEX.md):
-# ARTEX (RuoJi6/ARTEX v0.3.15, AGPL-3.0) - an AI penetration-testing platform, its Go server with the web console
+# ARTEX (RuoJi6/ARTEX v0.3.31, AGPL-3.0) - an AI penetration-testing platform, its Go server with the web console
 # embedded - beside the agent in its pod. Built here from the reviewed source only: never a prebuilt image, a
 # release zip, upstream's install.sh/update.sh or its Dockerfile.
 # - Its source: GitHub's archive of the reviewed commit, its git tree checked (ARTEX_TREE); then sandbox-ai's changes,
-#   each a file beside this one: artex-build/REMOVE (the self-update: the selfupdate package, its routes, its tests)
-#   and artex-build/patches/*.patch (the start-time self-update install gone, loopback-only listeners, the admin
-#   password set by sandbox-ai before ARTEX listens, no first-caller setup, no cross-origin access, a token in the
-#   URL only for event streams, the system's DNS instead of public resolvers, the pinned browser MCP). Checked after
-#   they apply, and again in the built binary.
+#   each a file beside this one: artex-build/REMOVE (the self-update: the selfupdate package, its routes, its network
+#   settings, its tests) and artex-build/patches/*.patch (the start-time self-update install gone, loopback-only
+#   listeners, the admin password set by sandbox-ai before ARTEX listens, no first-caller setup, no cross-origin
+#   access, a token in the URL only for event streams, the system's DNS instead of public resolvers, no public
+#   exit-IP service asked, no update UI, the pinned browser MCP, English as the console's default language, the
+#   built-in agents' prompts, tool texts and skills in English, the recording proxy's CONNECT answered 200 only after
+#   the connection to the target exists). Checked after they apply, and again in the built binary.
 # - Its console: `npm ci --ignore-scripts` of its own package-lock.json (every package's integrity checked by npm),
 #   Next.js's telemetry off, a static export embedded into the binary.
 # - Its server: Go modules downloaded through proxy.golang.org, checked against go.sum and the checksum database
@@ -21,7 +23,7 @@
 # No agent of sandbox-ai is in this image. sandbox-ai's runtime (artex_runtime.py) is mounted read-only at every start.
 
 # debian:bookworm-20261104-slim (pushed 2026-11-05), node:22.23.4-bookworm-slim (2026-11-05),
-# golang:1.26.10-bookworm (2026-11-05; ARTEX's go.mod asks go 1.26.3): multi-architecture digests.
+# golang:1.26.10-bookworm (2026-11-05; ARTEX's go.mod asks go 1.26.10): multi-architecture digests.
 ARG DEBIAN_IMAGE=docker.io/library/debian:bookworm-20261104-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
 ARG NODE_IMAGE=docker.io/library/node:22.23.4-bookworm-slim@sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d
 ARG GO_IMAGE=docker.io/library/golang:1.26.10-bookworm@sha256:5de7c99eb78ca5e515a4c340235d0955ec5964a5071c492c15503d7c267da473
@@ -31,9 +33,9 @@ ARG DEBIAN_SNAPSHOT=20261104T000000Z
 # -- the source: the reviewed commit, its tree checked, sandbox-ai's changes applied and checked --
 FROM ${DEBIAN_IMAGE} AS source
 ARG DEBIAN_SNAPSHOT
-# The reviewed commit (tag v0.3.15) and its git tree; another one fails the check below.
-ARG ARTEX_COMMIT=a91b27feb7168c1486f827559bc48a589a920012
-ARG ARTEX_TREE=22083e0bb9db66b76b94814f368d0d1dc5c3adbb
+# The reviewed commit (tag v0.3.31) and its git tree; another one fails the check below.
+ARG ARTEX_COMMIT=253a8eeac3b278cd4ff383674a31a0edcc34e143
+ARG ARTEX_TREE=025c3c32839ed2a54c07031d530b69ac395cafc9
 RUN rm -f /etc/apt/sources.list.d/debian.sources \
     && printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s bookworm main\ndeb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/%s bookworm-security main\n' \
        "${DEBIAN_SNAPSHOT}" "${DEBIAN_SNAPSHOT}" > /etc/apt/sources.list \
@@ -51,12 +53,17 @@ COPY artex-build/patches/ /sandbox-ai/patches/
 RUN cd /src \
     && grep -v '^#' /sandbox-ai/REMOVE | grep . | while read -r path; do test -e "$path" && rm -r -- "$path" || exit 1; done \
     && for patch in /sandbox-ai/patches/*.patch; do git apply --verbose "$patch" || exit 1; done \
-    && test ! -e selfupdate && test ! -e server/update.go \
+    && test ! -e selfupdate && test ! -e server/update.go && test ! -e server/update_settings.go \
     && ! grep -rIq --include='*.go' -e 'artex/selfupdate' -e 'HandleFunc("[A-Z]* /api/update/' \
-         -e 'HandleFunc("POST /api/auth/init"' -e 'Set("Access-Control-Allow-Origin"' -e 'dnsx.DefaultResolvers' . \
+         -e 'HandleFunc("POST /api/auth/init"' -e 'Set("Access-Control-Allow-Origin"' -e 'dnsx.DefaultResolvers' \
+         -e '"https://api.ipify.org' -e '"https://ifconfig.me' \
+         -e '简洁中文' -e '准确的中文' -e '全程\*\*中文\*\*' -e '中文优先' . \
     && grep -q 'admin-password-file' cmd/artex/main.go && grep -q 'loopbackOnly("-addr"' cmd/artex/main.go \
-    && grep -q 'return sandboxOrigin(root)' server/server.go && grep -q 'func SetAdminPassword' server/auth.go \
-    && grep -q "'playwright-mcp'" db/db.go
+    && grep -q 'return sandboxOrigin(top)' server/server.go && grep -q 'func SetAdminPassword' server/auth.go \
+    && grep -q 'func RestartRequested' server/restart.go && grep -q "'playwright-mcp'" db/db.go \
+    && grep -q 'DEFAULT_LOCALE = "en"' web/src/i18n/config.ts && grep -q 'lang="en"' web/src/app/layout.tsx \
+    && grep -q 'var defaultEgressProbes = \[\]string{}' server/egress_probe.go \
+    && grep -q 'func (s \*sink) ClientConnected' traffic/traffic.go && grep -q 'c.UpstreamCert = true' traffic/traffic.go
 
 # -- the console: its own lock, no install scripts, no telemetry; a static export --
 FROM ${NODE_IMAGE} AS web
@@ -79,12 +86,14 @@ ENV CGO_ENABLED=0 GOFLAGS=-mod=readonly GOTOOLCHAIN=local GOPROXY=https://proxy.
     GONOSUMDB= GONOSUMCHECK= GOPRIVATE= GOINSECURE=
 RUN go telemetry off \
     && go mod download && go mod verify \
-    && go vet ./cmd/artex ./server ./enrich ./db \
+    && go vet ./cmd/artex ./server ./enrich ./db ./traffic \
     && go test -count=1 -run 'TestLoopbackOnly' ./cmd/artex && go test -count=1 -run 'TestSystemResolvers' ./enrich \
     && go test -count=1 -run 'TestLoopbackHost|TestSameOrigin|TestSandboxOrigin|TestCorsAddsNoHeader|TestExtractToken|TestAuthInitAlwaysRefuses|TestSetAdminPassword' ./server \
-    && go build -trimpath -tags embedui -ldflags "-s -w -X main.version=v0.3.15+sandbox-ai" -o /out/artex ./cmd/artex \
+    && go test -count=1 -run 'TestConnectDialFirst' ./traffic \
+    && go build -trimpath -tags embedui -ldflags "-s -w -X main.version=v0.3.31+sandbox-ai" -o /out/artex ./cmd/artex \
     && test -z "$(go list -deps ./cmd/artex | grep -e '/selfupdate$')" \
     && ! grep -aq -e 'GET /api/update/' -e 'POST /api/update/' -e 'POST /api/auth/init' /out/artex \
+    && ! grep -aq -e 'api.ipify.org' -e 'ifconfig.me' /out/artex \
     && grep -aq 'sandbox-ai' /out/artex \
     && /out/artex -h 2>&1 | grep -q -- '-admin-password-file' \
     && ! /out/artex -addr 0.0.0.0:8787 -admin-password-file /dev/null 2>/tmp/addr.log \
@@ -104,8 +113,8 @@ RUN cd /opt/artex/tools && npm ci --ignore-scripts --omit=dev --no-audit --no-fu
 FROM ${DEBIAN_IMAGE}
 ARG DEBIAN_IMAGE
 ARG DEBIAN_SNAPSHOT
-ARG ARTEX_COMMIT=a91b27feb7168c1486f827559bc48a589a920012
-ARG ARTEX_TREE=22083e0bb9db66b76b94814f368d0d1dc5c3adbb
+ARG ARTEX_COMMIT=253a8eeac3b278cd4ff383674a31a0edcc34e143
+ARG ARTEX_TREE=025c3c32839ed2a54c07031d530b69ac395cafc9
 # Exactly these versions (the snapshot's): PostgreSQL 15.19, Chromium 156.0.8078.79, nmap 7.93.
 RUN rm -f /etc/apt/sources.list.d/debian.sources \
     && printf 'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/%s bookworm main\ndeb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/%s bookworm-security main\n' \
@@ -125,7 +134,7 @@ COPY artex-build/ /opt/artex/sandbox-ai/
 RUN ln -s /opt/artex/tools/node_modules/@playwright/mcp/cli.js /usr/local/bin/playwright-mcp \
     && ln -s /opt/artex/tools/node_modules/@playwright/cli/playwright-cli.js /usr/local/bin/playwright-cli \
     && printf 'ARTEX %s\nsource: https://github.com/RuoJi6/ARTEX commit %s (git tree %s)\nchanges: /opt/artex/sandbox-ai (REMOVE, patches/)\nlicence: AGPL-3.0 (/opt/artex/LICENSE)\n' \
-       "v0.3.15" "${ARTEX_COMMIT}" "${ARTEX_TREE}" > /opt/artex/SOURCE \
+       "v0.3.31" "${ARTEX_COMMIT}" "${ARTEX_TREE}" > /opt/artex/SOURCE \
     && useradd --uid 1000 --user-group --no-create-home --home-dir /var/lib/artex/home --shell /usr/sbin/nologin artex \
     && mkdir -p /var/lib/artex /sandbox-artex && chown 1000:1000 /var/lib/artex && chmod 700 /var/lib/artex
 RUN /opt/artex/bin/artex -h 2>&1 | grep -q -- '-admin-password-file' \

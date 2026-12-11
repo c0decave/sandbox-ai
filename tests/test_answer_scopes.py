@@ -8,6 +8,8 @@ import json
 from pathlib import Path
 import re
 
+from docs_text import guide_files
+
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("approvals_scopes_test", ROOT / "sandbox/approvals.py")
 ap = importlib.util.module_from_spec(SPEC)
@@ -21,7 +23,8 @@ OLD = re.compile(r"Always allow(?! everything)(?!ed\b)|Always, also for later se
                  r"Immer, auch für Folgesitzungen|Namen erlauben, bis diese Sandbox stoppt")
 READ_BY_HUMANS = ["README.md", "README_DE.md", "projects/sandbox-ai-app/README.md", "sandbox/web/app.js",
                   "sandbox/web/i18n.js", "sandbox/web/help.json", "sandbox/web/lang/pl.js", "sandbox/web/lang/fi.js",
-                  "sandbox/approvals.py", *[str(p.relative_to(ROOT)) for p in sorted(
+                  "sandbox/approvals.py", *[str(p.relative_to(ROOT)) for lang in ("en", "de") for p in guide_files(lang)],
+                  *[str(p.relative_to(ROOT)) for p in sorted(
                       (ROOT / "projects/sandbox-ai-app/sandbox_ai_app").glob("**/*.py"))]]
 
 

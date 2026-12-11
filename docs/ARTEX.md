@@ -4,8 +4,8 @@ ARTEX (RuoJi6/ARTEX, **AGPL-3.0**, Go with a Next.js console) is an AI penetrati
 web console, PostgreSQL for its settings, SQLite stores for what it finds, and agents of its own (the norma harness)
 that run shell commands, nmap, a headless browser and custom tools against targets you give it, with an LLM of your
 choice. sandbox-ai runs it as a part of its own, `--artex`: a container beside the agent in the session's pod, built
-by sandbox-ai from the reviewed source with sandbox-ai's security patches. Reviewed on 2026-11-22 (phase 1); the
-integration the same day (phase 2).
+by sandbox-ai from the reviewed source with sandbox-ai's security patches. Reviewed on 2026-11-22 (phase 1, v0.3.15);
+the integration the same day (phase 2); updated to v0.3.31 and reviewed again on 2026-12-10 (see the design note).
 
 The user asked for it with a warning: "check if we can integrate artex ... but check for backdoors of it. if none we
 add it" - "they claim they have removed the backdoors spreaded with other versions, we still have to be careful".
@@ -15,13 +15,13 @@ add it" - "they claim they have removed the backdoors spreaded with other versio
 | | |
 |---|---|
 | Repository | https://github.com/RuoJi6/ARTEX (the original, Autumn-27/ARTEX, is gone; RuoJi6 is one of its developers), licence AGPL-3.0 |
-| Commit | `a91b27feb7168c1486f827559bc48a589a920012`, tag `v0.3.15`, 2026-10-09 (44 days old when pinned); git tree `22083e0bb9db66b76b94814f368d0d1dc5c3adbb` - the tree reviewed, and the tree failsafe-security/artex imported |
+| Commit | `253a8eeac3b278cd4ff383674a31a0edcc34e143`, tag `v0.3.31`, 2026-11-23 (17 days old when pinned on 2026-12-10); git tree `025c3c32839ed2a54c07031d530b69ac395cafc9`. The first review (phase 1, below) read `a91b27feb7168c1486f827559bc48a589a920012`, tag `v0.3.15`, 2026-10-09, git tree `22083e0bb9db66b76b94814f368d0d1dc5c3adbb`; what changed up to v0.3.31 was reviewed on 2026-12-10: [design/artex-0.3.31-review.md](design/artex-0.3.31-review.md). v0.3.32 (2026-11-27) was too new |
 | Agent harness | `github.com/Autumn-27/norma v0.4.3` (commit `320ae329`, 2026-09-30), Apache-2.0, its `h1:` hash in ARTEX's `go.sum` (recomputed from the tag in the review) |
 | Never used | any `artex` image (the backdoored `tomicdd/artex` and every other), a release zip, `install.sh`, `update.sh`, the upstream `Dockerfile`; not failsafe-security/artex's HEAD (5 days old at the review) |
 
 ## The review (phase 1), in short
 
-No backdoor was found in the source: not in ARTEX v0.3.15, not in norma v0.4.3, not in failsafe-security/artex. The
+No backdoor was found in the source: not in ARTEX v0.3.15 (v0.3.31: design/artex-0.3.31-review.md), not in norma v0.4.3, not in failsafe-security/artex. The
 reported backdoor of the `tomicdd/artex` image (a `captcha` field of the login handled by `sh -c` before the password
 check) exists in no published source: no `captcha`, no exec path in `server/auth.go` at v0.3.15 and seven later tags.
 The only unauthenticated routes are `/api/auth/status|init|login|change-password`, `/api/health` and the static
@@ -51,9 +51,11 @@ sandbox-ai builds ARTEX unmodified except these security changes, each a file in
 image at `/opt/artex/sandbox-ai`, with `/opt/artex/SOURCE` naming the commit), applied at every build and reviewed
 line by line:
 
-- `REMOVE`: `selfupdate/`, `server/update.go`, `server/update_test.go` - the self-update and its HTTP routes.
+- `REMOVE`: `selfupdate/`, `server/update.go`, `server/update_test.go`, `server/update_settings.go`,
+  `server/update_settings_test.go` - the self-update, its HTTP routes and its proxy setting.
 - `patches/0001-main-no-self-update-loopback-password.patch` (`cmd/artex/main.go`): no `selfupdate.Bootstrap()`, no
-  boot state, no settle timer, no restart exit; `-addr` and `-proxy` must be loopback addresses (127.0.0.0/8, ::1,
+  boot state, no settle timer; exit status 75 only for the console's restore of a backup (`server/restart.go`; the
+  runtime starts ARTEX again, up to five times a run, and the start applies the restore); `-addr` and `-proxy` must be loopback addresses (127.0.0.0/8, ::1,
   localhost; default `-addr 127.0.0.1:8787`); `-admin-password-file` (required) is read and the password set with
   `server.SetAdminPassword` before the server exists; `-keys` is the folder of the JWT key (upstream: beside the
   binary, read-only in the image).
@@ -61,15 +63,32 @@ line by line:
   refuses; `SetAdminPassword`; no `/api/update/*` routes; `cors()` adds no header; `sandbox_origin.go` refuses a
   request whose Host is not the loopback or whose Origin is another origin; `?token=` only on a GET with
   `Accept: text/event-stream`.
+  Since v0.3.31 `cors()` also reflected a loopback Origin with credentials: it is a pass-through now, `/mcp` sits
+  behind the same Host and Origin checks, and the console's answers carry `Content-Security-Policy: img-src 'self'
+  data: blob:; connect-src 'self'; form-action 'self'` (a Markdown image in a finding or an answer never makes the
+  operator's browser ask another host).
 - `patches/0003-enrich-system-resolvers.patch` (`enrich/`): dnsx resolves through `/etc/resolv.conf`'s nameservers;
   none: DNS enrichment off.
 - `patches/0004-browser-mcp-pinned.patch` (`db/db.go`): the seeded browser MCP is `playwright-mcp --headless
   --no-sandbox --executable-path /usr/lib/chromium/chromium`, not `npx @playwright/mcp`.
+- `patches/0005-egress-no-public-probe.patch` (`server/egress_probe.go`, the proxy test's help text): the default exit-IP
+  probes (api.ipify.org, ifconfig.me) are an empty list; only an address the operator sets is asked.
+- `patches/0006-web-english-default.patch` (`web/src/i18n/config.ts`, the page's `lang`, title and description): English
+  is the console's default language; the language switch (English, 简体中文) and `artex_locale` stay.
+- `patches/0007-web-no-update-ui.patch`: no update badge in the top bar and no update card in the settings.
+- `patches/0008-agent-prompts-english.patch`, `patches/0009-tool-texts-english.patch`: the built-in agents' prompts
+  (seeded into the `agent_prompts` table and used by "reset to default"), their fixed blocks, their tool descriptions
+  and the texts they get back, in English, and no demand to answer in Chinese. Text inside string literals only.
+- `patches/0010-skills-english.patch`: the skill documents the agents read (`api-recon`, `scopesentry`), in English.
+- `patches/0011-connect-dial-first.patch` (`traffic/traffic.go`, a Go test): the recording proxy answers a CONNECT 200 only
+  once its connection to the target exists and 502 when it does not (go-mitmproxy's dial-first path, pinned); a network
+  that accepts every connection itself still shows every address as open (docs/design/artex-0.3.31-review.md).
 - `tools/package.json`, `tools/package-lock.json`: Playwright's MCP 0.0.84 and CLI 0.1.23 with their Playwright
   1.65.0-alpha-2026-10-30, integrity-locked.
 
 The build checks after the patches apply: no `selfupdate` import, no `/api/update/` or `/api/auth/init` route, no CORS
-header, no `dnsx.DefaultResolvers`; the patched lines there. In the built binary: `go list -deps` holds no
+header, no `dnsx.DefaultResolvers`, no `https://api.ipify.org` or `https://ifconfig.me`, no Chinese demand to answer in
+Chinese in the agents' prompts; the patched lines there. In the built binary: `go list -deps` holds no
 `selfupdate`, the route strings are absent, `-h` names `-admin-password-file`, and the binary refuses `-addr
 0.0.0.0:8787`, `-proxy :8788` and a start without a password file. `tests/test_artex.py` checks every one of these, and
 with `ARTEX_SOURCE` set to an unpacked archive of the commit also that the tree is the reviewed one and the patches
@@ -144,7 +163,7 @@ together.
 Checked in the development sandbox on 2026-11-23 (Go 1.27.3 from sandbox-ai's signed toolchain catalog, GOSUMDB on,
 `GOFLAGS=-mod=readonly`, `GOTOOLCHAIN=local`, Go's telemetry off; Node 26 for the console):
 
-- GitHub's archive of the commit: its git tree is `22083e0b...`; `REMOVE` and the four patches apply exactly as the
+- GitHub's archive of the commit: its git tree is `22083e0b...`; `REMOVE` and the ten patches apply exactly as the
   build does, and the build's source checks hold.
 - `go mod download` through proxy.golang.org and `go mod verify`: every module verified - except that the zips of
   `modernc.org/sqlite` and `modernc.org/libc` (and `klauspost/compress`) come from storage.googleapis.com, which this

@@ -138,6 +138,19 @@ def test_check_refuses(options, match):
         b.check(start(*options), s)
 
 
+def test_a_kept_profile_folder_of_another_user_is_refused(tmp_path, monkeypatch):
+    """Regression (cbaa3a635, 2026-11-14): --browser-profile DIR with an existing folder another user owns was used -
+    its owner could read and plant the browser's logins and cookies. check() refuses a folder that is not yours."""
+    folder = tmp_path / "profiles" / "firefox"
+    folder.mkdir(parents=True)
+    a = start("--browser", "--browser-profile", str(folder), "--workspace", str(tmp_path / "work"))
+    assert b.check(a, s)["profile_dir"] == str(folder)  # yours: given
+    mine = os.getuid()
+    monkeypatch.setattr(b.os, "getuid", lambda: mine + 1)  # (the folder's owner is now another user's)
+    with pytest.raises(ValueError, match="not your folder"):
+        b.check(start("--browser", "--browser-profile", str(folder), "--workspace", str(tmp_path / "work")), s)
+
+
 def test_check_edges(tmp_path, monkeypatch, capsys):
     # a profile of yours: a folder outside the agent's reach (not a workspace, not in one)
     folder = tmp_path / "profiles" / "chromium"

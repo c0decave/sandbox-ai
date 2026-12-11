@@ -1862,7 +1862,7 @@ class SandboxWizard(QWizard):
         document, main = self.document()
         intro = tr("Write {path} with this content and trust exactly it? The details show the changes against the "
                    "version you trusted last, and the whole file.", path=f"{main}/.sandbox-ai.json")
-        return PT.question(self.sai, main or self.directory or ".", document, intro)
+        return PT.question(self.sai, main or self.directory or ".", document, intro, read=None)  # (a new board)
 
     def file_diff(self):
         """What the last page shows: what will be trusted, and the changes against the version trusted last."""

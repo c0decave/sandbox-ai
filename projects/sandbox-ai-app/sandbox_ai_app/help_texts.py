@@ -80,7 +80,7 @@ KIND_SECTIONS = {"workspace": "workspaces-mounts", "mount": "workspaces-mounts",
                  "display": "display", "browser": "browser", "cairn": "cairn", "artex": "artex", "session": "sessions",
                  "logs": "logs",
                  "engine": "sandbox", "bridge": "bridges", "team": "page-team", "other": "page-launch",
-                 "companion": "page-board", "helper": "page-board"}
+                 "companion": "page-board", "helper": "page-board", "ssh": "mcp"}
 KIND_DOES = {
     "workspace": ("Connected to the agent, its folder is mounted: the first at /work (the project file is written "
                   "there), further ones at /workspaces/NAME. Not connected, it does not count.",
@@ -215,6 +215,17 @@ KIND_DOES = {
                "Sandbox auf demselben /work, ein MCP-Server, dem der Agent mit ask Aufgaben gibt. Läuft das Projekt "
                "des Boards, bietet das Hinzufügen oder Entfernen des Teils dasselbe für den laufenden Start an "
                "(vorher gefragt)."),
+    "ssh": ("Connected to the agent, the start gets this key's MCP server (--ssh-key NAME): a container of its own that "
+            "reaches only the key's servers and holds the key in memory, with the tools ssh_exec, ssh_upload, "
+            "ssh_download, ssh_list and ssh_targets. What only reads runs at once, the rest is asked; keys, credentials "
+            "and secrets are never transferred; every call is logged, and three refusals within ten minutes pause the "
+            "tools. Its image is built once: sandbox-ai build ssh.",
+            "Mit dem Agenten verbunden, bekommt der Start den MCP-Server dieses Schlüssels (--ssh-key NAME): einen "
+            "eigenen Container, der nur die Server des Schlüssels erreicht und den Schlüssel im Speicher hält, mit den "
+            "Werkzeugen ssh_exec, ssh_upload, ssh_download, ssh_list und ssh_targets. Was nur liest, läuft sofort, der "
+            "Rest wird erfragt; Schlüssel, Zugangsdaten und Geheimnisse werden nie übertragen; jeder Aufruf wird "
+            "protokolliert, und drei Ablehnungen innerhalb von zehn Minuten halten die Werkzeuge an. Sein Image wird "
+            "einmal gebaut: sandbox-ai build ssh."),
     "engine": ("Podman or Bubblewrap, the image or variant, and the agent's executable.",
                "Podman oder Bubblewrap, das Image oder die Variante und die ausführbare Datei des Agenten."),
     "other": ("Holds the options of the start that no other part shows, exactly as the command line has them: the "
@@ -239,6 +250,7 @@ def _kind_tips():
                "team": "sandbox-ai team start NAME --agents A,B --role A=TEXT --member-model A=MODEL",
                "companion": "--with AGENT; sandbox-ai agents add START AGENT",
                "helper": "--helper AGENT; sandbox-ai agents add START AGENT --helper",
+               "ssh": "--ssh-key NAME; sandbox-ai ssh-keys add|list|log",
                "proxy": "--no-proxy, --allow-http, --no-inspect"}.get(key, options)
         found[f"kind.{key}"] = Tip(f"kind.{key}", both(kind.title), both(kind.help), Text(*KIND_DOES[key]), cli,
                                    KIND_SECTIONS[key])
@@ -1379,6 +1391,8 @@ SETTING_TIPS = _terms(
      "never a private address. Ask: each such address is a question.", "Eine Adresse, die niemand freigab, geht für "
      "einen freigegebenen Namen durch, sobald der Name bewiesen ist; nie eine private. Fragen: jede solche "
      "Adresse wird gefragt."),
+    ("redact_activity", "On: the records are redacted. Off (default): they keep what the agent sent; what the proxy adds and the start's secrets stay masked.",
+     "An: Einträge werden geschwärzt. Aus (Standard): sie behalten, was der Agent sandte; was der Proxy einsetzt und die Geheimnisse des Starts bleiben maskiert."),
     ("hide_secrets", "On: the session file views leave logins and keys out and say how many. Off (the default): "
      "listed, marked, opened only after asking.",
      "An: die Sitzungsdatei-Ansichten lassen Anmeldungen und Schlüssel weg und sagen, wie viele. Aus (Standard): gezeigt, "
@@ -1466,6 +1480,10 @@ SETTING_TIPS = _terms(
     ("default_template", "The preset a new board starts from.", "Die Vorlage, mit der ein neues Board beginnt."),
     ("board_confirm_remove", "On: the [x] of a part asks first. Off: it removes the part at once (Undo brings it "
      "back).", "An: das [x] eines Teils fragt zuerst. Aus: es entfernt das Teil sofort (Rückgängig holt es zurück)."),
+    ("policy_source", "Whose policy judges a start on another host: that host's own (read there) or this "
+     "machine's. A note on the Board says where they differ.",
+     "Wessen Richtlinie einen Start auf einem anderen Host beurteilt: die des Hosts (dort gelesen) oder die dieses "
+     "Rechners. Ein Hinweis im Board nennt Unterschiede."),
     ("agent_intro", "On: every start writes /sandbox/session/INTRO.md (what its sandbox has and how to use it) "
      "and tells the agent to read it. Off: none does.",
      "An: Jeder Start schreibt /sandbox/session/INTRO.md (was seine Sandbox hat und wie man es benutzt) und "

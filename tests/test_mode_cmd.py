@@ -16,6 +16,7 @@ import threading
 import time
 
 import pytest
+from docs_text import docs  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("sandbox_net_mode_cmd", ROOT / "sandbox/net.py")
@@ -411,7 +412,7 @@ def test_the_command_is_in_the_help_the_completion_and_the_docs():
     assert main.PYTHON_COMMANDS["mode"] == ("mode_cmd.py",)
     assert any(name == "mode" for _, commands in main.HELP for name, _ in commands)
     for readme in ("README.md", "README_DE.md"):
-        text = (ROOT / readme).read_text()
+        text = docs(readme)
         assert "sandbox-ai mode " in text and "--restart" in text, readme
     assert sys.version_info >= (3, 9)
 

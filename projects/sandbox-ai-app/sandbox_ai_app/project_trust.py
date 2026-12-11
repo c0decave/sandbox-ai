@@ -14,6 +14,7 @@ defaults, diffed against the version the app saw trusted last (backend.shown_bas
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -163,11 +164,48 @@ def baseline_details(state, old_text, new_text):
     return "\n".join(parts)
 
 
-def question(sai, directory, document, intro, new_text=None):
+NOT_ASKED = object()  # question(read=...): the caller does not know which version of the file its board was read from
+
+
+def replaced_note(sai, directory, document, read=None):
+    """What the human must know before DOCUMENT replaces the project file now in DIRECTORY, as lines of text ([] when
+    nothing is lost): the file is not the version the board was READ from (its sha256, None: none - the board is of
+    nothing read from a file; the agent or another window wrote it since, or it could not be used then), or it holds
+    keys this sandbox-ai does not know (never written: the launcher would refuse the file). What it holds is kept as
+    a copy (backend.keep_replaced_copy) when it is written."""
+    launcher = sai.launcher
+    try:
+        data = backend.read_bounded(Path(os.fspath(directory)) / launcher.CONFIG_NAME, launcher.CONFIG_LIMIT)
+    except (OSError, ValueError):
+        return []  # (none there; a link or a larger file is refused by the write itself)
+    if data == (json.dumps(document, indent=2) + "\n").encode():
+        return []
+    lines = []
+    if hashlib.sha256(data).hexdigest() != read:
+        lines.append(tr("The file in the folder is not the version this board was read from (it was changed since - by "
+                        "the agent or another window -, or it could not be used then): writing replaces what it holds "
+                        "now, which the board does not show."))
+    try:
+        old = json.loads(data.decode())
+    except (ValueError, RecursionError, UnicodeDecodeError):
+        old = None
+    unknown = sorted(printable(k) for k in old if k not in launcher.CONFIG_KEYS) if isinstance(old, dict) else []
+    if unknown:
+        lines.append(tr("Keys it holds that this sandbox-ai does not know are not written (the launcher would refuse "
+                        "the file): {keys}.", keys=", ".join(unknown)))
+    if lines:
+        lines.append(tr("The file as it is now is kept in {folder}.", folder=printable(backend.replaced_copies_dir())))
+    return lines
+
+
+def question(sai, directory, document, intro, new_text=None, read=NOT_ASKED):
     """(text, details) of the question before DOCUMENT is written into DIRECTORY/.sandbox-ai.json and trusted (or,
-    with NEW_TEXT, before those exact bytes are trusted): INTRO, every key, what weakens, and the details."""
+    with NEW_TEXT, before those exact bytes are trusted): INTRO, every key, what weakens, and the details. READ: the
+    sha256 of the file the board was read from (None: of none; replaced_note names what writing then replaces)."""
     new_text = new_text if new_text is not None else json.dumps(document, indent=2) + "\n"
-    return question_text(sai, document, intro), diff_details(sai, directory, new_text)
+    note = replaced_note(sai, directory, document, read) if read is not NOT_ASKED else []
+    return question_text(sai, document, "\n\n".join([intro, *note]) if note else intro), \
+        diff_details(sai, directory, new_text)
 
 
 def question_text(sai, document, intro, defaults=None):

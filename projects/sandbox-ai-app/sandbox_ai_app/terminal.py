@@ -815,7 +815,7 @@ class TerminalView(QWidget):
         if page is not None and getattr(page, "board_request", None) is not None:
             _text, enabled, _why, act = page.board_entry(page.instance_of(self))
             actions += [("", False, None), (tr("Show on the Board"), enabled, act)]
-        # Shell on the host here: the sandbox process's folder on the host, outside the sandbox (its tab's menu too).
+        # Session HOST Shell: the sandbox process's folder on the host, outside the sandbox (its tab's menu too).
         if page is not None and getattr(page, "host_shells", None) is not None:
             text, enabled, _why, act = page.host_shell_entry(page.instance_of(self), self)
             actions.append((text, enabled, act))
@@ -1512,24 +1512,37 @@ class TerminalsPage(QWidget):
         if signature == self.shown_rows:
             return  # nothing changed: no flicker, the selection and the buttons stay
         self.shown_rows = signature
-        for row in range(self.list.rowCount()):
-            self.list.removeCellWidget(row, 4)
         fill(self.list, rows, colors, tooltips=tips, keys=[entry_key(e) for e in self.entries])
+        # The buttons of the rows stay where they are (a start whose state or step changed made every row's button new:
+        # 40 starts, one of them flipping, were 194 Show and ~400 Move and Resize of the cells in 6 s): the one of a row
+        # that says something else is set, one is made for a row that has none and goes where its row is not attachable.
         for row, entry in enumerate(self.entries):
+            cell = self.list.cellWidget(row, 4)
             if not entry.get("attachable"):
+                if cell is not None:
+                    self.list.removeCellWidget(row, 4)
                 continue
-            button = QPushButton(tr("Show its tab") if open_[row] else tr("Open terminal"))
-            button.setToolTip(safe_tooltip(tr("Attach to {name} in a terminal tab (detach with Ctrl-b d: it keeps running)",
-                                 name=printable(entry["name"]) + (f" ({printable(entry[AGENT_TAB])})"
-                                                                  if entry.get(AGENT_TAB) else ""))))
-            button.clicked.connect(lambda _=False, name=entry["name"], agent=entry.get(AGENT_TAB):
-                                   self.attach_start(name, agent))
-            cell = QWidget()
-            cell_layout = QHBoxLayout(cell)
-            cell_layout.setContentsMargins(2, 0, 2, 0)
-            cell_layout.addWidget(button)
-            cell_layout.addStretch(1)
-            self.list.setCellWidget(row, 4, cell)
+            button = cell.findChild(QPushButton) if cell is not None else None
+            if button is None:
+                button = QPushButton()
+                button.clicked.connect(lambda _=False, b=button: self.attach_start(b.property("start"),
+                                                                                  b.property("agent")))
+                cell = QWidget()
+                cell_layout = QHBoxLayout(cell)
+                cell_layout.setContentsMargins(2, 0, 2, 0)
+                cell_layout.addWidget(button)
+                cell_layout.addStretch(1)
+                self.list.setCellWidget(row, 4, cell)
+            text = tr("Show its tab") if open_[row] else tr("Open terminal")
+            tip = safe_tooltip(tr("Attach to {name} in a terminal tab (detach with Ctrl-b d: it keeps running)",
+                                  name=printable(entry["name"]) + (f" ({printable(entry[AGENT_TAB])})"
+                                                                   if entry.get(AGENT_TAB) else "")))
+            if button.text() != text:
+                button.setText(text)
+            if button.toolTip() != tip:
+                button.setToolTip(tip)
+            button.setProperty("start", entry["name"])
+            button.setProperty("agent", entry.get(AGENT_TAB))
         fit_columns(self.list)  # the buttons too
 
     def entry_at(self, key):
@@ -2640,7 +2653,7 @@ class TerminalsPage(QWidget):
         return (tr("Open shell"), why is None, why, lambda: self.shell_request(instance))
 
     def host_shell_entry(self, instance, view=None):
-        """The menus' "Shell on the host here" (user 2026-12-05): a shell OUTSIDE the sandbox, on the host where it runs,
+        """The menus' "Session HOST Shell" (user 2026-12-05): a shell OUTSIDE the sandbox, on the host where it runs,
         in the folder its process is in (host_shell.py) - a tab that can be undocked into a window; while it runs."""
         return self.host_shells.entry(instance, view)
 

@@ -702,3 +702,49 @@ def test_a_hosts_install_output_reaches_its_details_with_its_line_breaks(qapp, e
     details = [shown[2] for shown in widgets.SHOWN if shown[2]]
     assert details and details[-1] == output
     assert "\\x0a" not in details[-1] and "\\x1b" not in details[-1]
+
+
+def test_this_machines_row_names_its_address(qapp, env, monkeypatch):
+    """User 2026-12-10: the row of this machine on the Hosts page had an empty SSH column - "da könnte doch localhost
+    oder die lokale IP stehen". It says localhost with this machine's address on its network (the one a host would
+    reach it by), the address in the tooltip of the cell; no address known: localhost alone."""
+    from sandbox_ai_app import hosts_page
+    sai = backend.SandboxAI()
+    if not sai.hosts_supported():
+        pytest.skip("this sandbox-ai has no hosts.py")
+    monkeypatch.setattr(hosts_page, "local_address", lambda: "192.0.2.5")
+    page = HostsPage(sai, lambda argv, title: None)
+    assert page.table.item(widgets.find_row(page.table, "local"), 1).text() == "localhost (192.0.2.5)"
+    assert "localhost (192.0.2.5)" in page.table.item(widgets.find_row(page.table, "local"), 1).toolTip()  # (cut when narrow)
+    monkeypatch.setattr(hosts_page, "local_address", lambda: None)
+    page = HostsPage(sai, lambda argv, title: None)
+    assert page.table.item(widgets.find_row(page.table, "local"), 1).text() == "localhost"
+
+
+def test_local_address_never_sends_anything_and_says_none_when_there_is_none(monkeypatch):
+    from sandbox_ai_app import hosts_page
+    import socket
+
+    class Probe:
+        def __init__(self, *a):
+            pass
+
+        def connect(self, where):  # (a UDP socket's connect sends nothing: it only picks the route)
+            pass
+
+        def getsockname(self):
+            return ("198.51.100.7", 40000)
+
+        def close(self):
+            pass
+    monkeypatch.setattr(socket, "socket", Probe)
+    hosts_page.local_address.cache_clear()
+    assert hosts_page.local_address() == "198.51.100.7"
+
+    class NoRoute(Probe):
+        def connect(self, where):
+            raise OSError("Network is unreachable")
+    monkeypatch.setattr(socket, "socket", NoRoute)
+    hosts_page.local_address.cache_clear()
+    assert hosts_page.local_address() is None
+    hosts_page.local_address.cache_clear()

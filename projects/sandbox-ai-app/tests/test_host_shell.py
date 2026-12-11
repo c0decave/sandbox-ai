@@ -1,6 +1,6 @@
 """A shell OUTSIDE the sandbox, on the host, in the folder of the sandbox's process (user 2026-12-05: "start a shell
 outside - on the host - as a window, but in the directory of the sandbox's process; docked and undocked"): the right
-click of a terminal and of its tab offers "Shell on the host here"; the folder the agent's tmux pane is in (read with
+click of a terminal and of its tab offers "Session HOST Shell"; the folder the agent's tmux pane is in (read with
 `sandbox-ai shell -n NAME -- tmux display-message ...`, in the background) is mapped to the host's folder through the
 run's workspaces; the shell is the user's own ($SHELL here, ssh for a start on another host), marked as not
 sandboxed, a tab that can be undocked into a window of its own and docked again; closing it ends the shell."""
@@ -209,9 +209,12 @@ def test_the_ssh_command_is_the_hosts_own_with_a_terminal_and_the_script(sai):
 
 def test_the_title_says_this_is_not_the_sandbox():
     where = H.Where("/srv/proj/sub", "/work/sub", "/srv/proj")
-    assert H.title_of(where) == "Host shell (not sandboxed): /srv/proj/sub"
-    assert H.tab_title(where) == "Host shell: sub"
-    assert H.title_of(H.Where(None, None, None, "none")) == "Host shell (not sandboxed): ~"
+    me = H.host_name(H.LOCAL)  # (this machine: its own host name - user 2026-12-10: the machine first)
+    assert me and H.title_of(where) == f"{me}: Host shell (not sandboxed): /srv/proj/sub"
+    assert H.tab_title(where) == f"{me}: Host shell: sub"
+    assert H.title_of(H.Where(None, None, None, "none")) == f"{me}: Host shell (not sandboxed): ~"
+    assert H.title_of(where, "lab") == "lab: Host shell (not sandboxed): /srv/proj/sub"
+    assert H.tab_title(where, "lab") == "lab: Host shell: sub"
 
 
 # -- the tab, the menus, the window --
@@ -262,7 +265,7 @@ def host_shell_view(page, index):
 
 def test_the_entry_is_offered_for_a_running_session_only(page):
     text, enabled, why, callback = page.host_shell_entry(session())
-    assert text == "Shell on the host here" and enabled and why is None and callable(callback)
+    assert text == "Session HOST Shell" and enabled and why is None and callable(callback)
     for instance in (session(state="paused"), session(state="stopped"), None,
                      backend.Instance("run", "run:x", "x", run="x", state="running")):
         _text, enabled, why, _ = page.host_shell_entry(instance)
@@ -274,9 +277,9 @@ def test_the_entry_is_in_the_tabs_menu_after_open_shell_and_in_the_terminals_rig
     page.sessions_page = lambda: type("S", (), {"instances": {"session:work": session()}})()
     view.instance_key = "session:work"
     names = [entry[0] for entry in page.tab_actions(page.tabs.indexOf(view)) if entry]
-    assert names.index("Open shell") + 1 == names.index("Shell on the host here")
+    assert names.index("Open shell") + 1 == names.index("Session HOST Shell")
     menu = {text: (enabled, callback) for text, enabled, callback in view.menu_actions({}) if callback is not None}
-    assert menu["Shell on the host here"][0]
+    assert menu["Session HOST Shell"][0]
 
 
 def test_opening_reads_the_pane_in_the_background_and_starts_the_shell_in_the_mapped_folder(page, qapp, wait, sai,
@@ -289,11 +292,11 @@ def test_opening_reads_the_pane_in_the_background_and_starts_the_shell_in_the_ma
     assert (tmp_path / "shell-cwd").read_text().strip() == expected, "the shell runs in the host folder of /work/sub"
     assert view.argv == [os.environ["SHELL"]]
     index = page.tabs.indexOf(view)
-    assert page.tabs.tabText(index).startswith("Host shell: sub")
+    assert page.tabs.tabText(index).startswith(f"{H.host_name(H.LOCAL)}: Host shell: sub")
     assert not page.tabs.tabIcon(index).isNull() and "outside the sandbox" in page.tabs.tabToolTip(index)
     assert view.tab_tag is None and view.start_name is None, "no start's tag: it is no session's tab"
     header = view.host_header
-    assert header.title.text() == f"Host shell (not sandboxed): {sai.project / 'sub'}"
+    assert header.title.text() == f"{H.host_name(H.LOCAL)}: Host shell (not sandboxed): {sai.project / 'sub'}"
     assert header.title.property("role") == "notice-error", "the theme's error colour, not a colour of its own"
     assert "In the sandbox: /work/sub" in header.note.text()
 
@@ -344,7 +347,7 @@ def test_a_start_of_another_host_runs_the_shell_over_ssh_in_its_mapped_folder(pa
     page.host_shells.open(instance)
     assert wait(lambda: seen, 20)
     argv, title, cwd, plain = seen[0]
-    assert argv[:2] == ["ssh", "-tt"] and cwd is None and plain and title == "Host shell: sub"
+    assert argv[:2] == ["ssh", "-tt"] and cwd is None and plain and title.endswith(": Host shell: sub") and not title.startswith(H.host_name(H.LOCAL) + ":")
     assert hosts.neutral_script(argv[-1]) == H.remote_script("/srv/proj/sub", "/srv/proj")
     assert any(args[:3] == ("shell", "-n", "work") for host, args in sai.asked if host == "box")
 
@@ -355,14 +358,14 @@ def test_docked_it_is_a_tab_undocked_a_window_and_back(page, qapp, wait):
     assert header.button.text() == "Open in its own window" and page.host_shells.frame_of(view) is None
     frame = page.host_shells.to_window(view)
     assert frame is not None and page.tabs.indexOf(view) < 0 and view.window() is frame
-    assert frame.windowTitle().startswith("Host shell (not sandboxed): ") and frame.isVisible()
+    assert ": Host shell (not sandboxed): " in frame.windowTitle() and frame.isVisible()
     assert header.button.text() == "Back into the tabs" and view.running
     assert page.host_shells.running_titles() == [H.of(view).title()]
     assert page.ending() and H.of(view).title() in page.ending()
     page.host_shells.to_tabs(view)
     assert page.tabs.indexOf(view) >= 0 and view.window() is page.window() and not page.host_shells.frames
     assert header.button.text() == "Open in its own window" and view.running
-    assert page.tabs.tabText(page.tabs.indexOf(view)).startswith("Host shell: ")
+    assert ": Host shell: " in page.tabs.tabText(page.tabs.indexOf(view))
     assert "outside the sandbox" in page.tabs.tabToolTip(page.tabs.indexOf(view))
 
 

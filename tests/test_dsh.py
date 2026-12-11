@@ -15,6 +15,7 @@ import sys
 import tempfile
 
 import pytest
+from docs_text import docs  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -229,7 +230,7 @@ def test_the_review_names_the_release_and_the_official_repository():
     assert "### Telemetry: always off, never switchable" in review
     assert all(host in review for host in dsh.TELEMETRY_HOSTS) and all(name in review for name in dsh.TELEMETRY_ENV)
     for readme in ("README.md", "README_DE.md"):
-        text = (ROOT / readme).read_text()
+        text = docs(readme)
         assert "DeepSeek Harness" in text and dsh.TELEMETRY_HOSTS[0] in text, readme
 
 

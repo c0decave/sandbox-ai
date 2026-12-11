@@ -152,19 +152,29 @@ ENV_REFUSED = LazyRegex("|".join(f"(?:{pattern})" for pattern, _ in ENV_REFUSALS
 # the signed, read-only one; any other value - a folder the sandbox can write, a list - stays refused, and so does
 # every other PYTHON* variable. sandbox-ai's own hooks run python3 -I, which does not read it.
 PYTHON_PATH = LazyRegex(r"\{prefix\}(?:/[A-Za-z0-9_+@-][A-Za-z0-9._+@-]*)+")
-LIMITS = {"commands": 256, "env": 32, "caches": 16, "hosts": 64, "allow": 8, "libraries": 16, "requires": 4,
+LIMITS = {"commands": 256, "env": 32, "caches": 16, "hosts": 64, "allow": 8, "libraries": 32, "requires": 4,
           "sources": 64}
 # What sandbox-ai's own agent images have (Debian bookworm: node:lts-bookworm-slim, with openssl): what a
 # toolchain's "needs" is checked against under Podman. An image of your own is not known (a note instead of a check).
 # The second group is of their GUI base (Containerfile.*: libglib2.0-0, libegl1, libgl1, libx11-6, libfontconfig1,
-# libxkbcommon0, libdbus-1-3 and what curl and FreeType bring): what Qt's libraries load (pyside6, qt).
+# libxkbcommon0, libdbus-1-3 and what curl and FreeType bring): what Qt's libraries load (pyside6, qt). The third is
+# of the runtime libraries Playwright's Chromium needs, which the same base installs (libnss3, libnspr4, libasound2,
+# libatk1.0-0, libatk-bridge2.0-0, libatspi2.0-0, libgbm1, libxcomposite1, libxdamage1, libxext6, libxfixes3,
+# libxrandr2, libxcb1; libexpat1 and libudev1 come with fontconfig and util-linux): what chrome-headless-shell of the
+# toolchain security loads.
 OWN_IMAGE = {"glibc": "2.36", "libraries": frozenset({"libgcc_s.so.1", "libstdc++.so.6", "libatomic.so.1",
                                                      "libz.so.1", "libssl.so.3", "libcrypto.so.3",
                                                      "libzstd.so.1", "libglib-2.0.so.0", "libgthread-2.0.so.0",
                                                      "libEGL.so.1", "libGL.so.1", "libX11.so.6",
                                                      "libfontconfig.so.1", "libfreetype.so.6", "libxkbcommon.so.0",
                                                      "libbrotlicommon.so.1", "libbrotlidec.so.1",
-                                                     "libgssapi_krb5.so.2", "libdbus-1.so.3"})}
+                                                     "libgssapi_krb5.so.2", "libdbus-1.so.3",
+                                                     "libgobject-2.0.so.0", "libgio-2.0.so.0", "libnspr4.so",
+                                                     "libnss3.so", "libnssutil3.so", "libatk-1.0.so.0",
+                                                     "libatk-bridge-2.0.so.0", "libatspi.so.0", "libasound.so.2",
+                                                     "libgbm.so.1", "libXcomposite.so.1", "libXdamage.so.1",
+                                                     "libXext.so.6", "libXfixes.so.3", "libXrandr.so.2",
+                                                     "libxcb.so.1", "libexpat.so.1", "libudev.so.1"})}
 # glibc's own libraries: never named in "needs.libraries" (the floor covers them).
 GLIBC_LIBRARIES = frozenset({"libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "librt.so.1",
                              "libutil.so.1", "libresolv.so.2", "libanl.so.1", "libmvec.so.1",

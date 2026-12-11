@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 
 from . import i18n, l10n, tables, theme
 from . import applog
-from .i18n import tr
+from .i18n import N_, tr
 
 MONO = QFont("monospace")
 MONO.setStyleHint(QFont.StyleHint.Monospace)
@@ -63,6 +63,15 @@ def safe_tooltip(text, limit=TOOLTIP_LIMIT):
     if len(text) > limit:
         text = text[:limit] + "…"
     return "<p style='white-space:pre-wrap'>" + html.escape(text, quote=False) + "</p>"
+
+
+def set_sheet(widget, sheet):
+    """WIDGET's style sheet is SHEET - set only when it is another: setStyleSheet styles the widget and everything in it
+    anew (and asks for their layout) also for the very same text, so a status line coloured at every poll was a layout
+    at every poll (flicker review 3; tests/test_no_flash.py: a style sheet is set through this, or guarded by a
+    comparison, or where a widget is made)."""
+    if widget.styleSheet() != sheet:
+        widget.setStyleSheet(sheet)
 
 
 def shown_as_text(text):
@@ -1562,6 +1571,8 @@ SCREEN_SHARE = 0.9  # the most of its screen's free area a dialog takes; beyond 
 SMALL_SCREEN = 800  # px: on a smaller screen (a phone) a dialog may take all of the free area
 LARGE_SHARE = 0.7  # a dialog wider or higher than this share of the screen: at its window's top left, not centred
 LARGE_INSET = 24  # px: a large dialog's place inside its window's top left corner
+ANSWER_WITHIN = 1.0  # s: the window manager answers a resize refit asked for within this (ContentFollower)
+REFUSALS_MOST = 12  # the sizes of one showing of a dialog the window manager may refuse before refit asks no more
 MOVED = 24  # px: a dialog this far from where it was placed (or sized this much otherwise) was moved by the human
 PLACES = {}  # the dialog's key (place_key) -> QRect: where the human moved or sized it, for this app session
 UNLIMITED = (1 << 24) - 1  # QWIDGETSIZE_MAX
@@ -2154,6 +2165,12 @@ def fit_labels(holder):
             form_label_height(label)  # (a text set since: measured again)
 
 
+def from_window_system(event):
+    """Whether EVENT came from the window system (the window manager's answer, the human's drag) and not from the app's
+    own call (the tests' stand-in for a window manager replaces this: offscreen sends no spontaneous event)."""
+    return event.spontaneous()
+
+
 class ContentFollower(QObject):
     """Watches its dialog (an event filter on that dialog alone, never the app's): when what it shows changes after it
     was shown - Advanced options opened or folded, another entry of a drop-down that shows other fields, a row or a
@@ -2163,6 +2180,45 @@ class ContentFollower(QObject):
     def __init__(self, dialog):
         super().__init__(dialog)
         self.pending = False
+        self.asked, self.asking = [], False  # (the sizes refit asked for lately, with the time: [(QSize, seconds)])
+        self.refused = set()  # (the sizes refit asked for that the window manager answered with another)
+
+    def ask(self, size):
+        """The dialog resized to SIZE (QSize) by refit: noted, so that an answer of the window manager that is another
+        size is told from the human's (answered_otherwise)."""
+        now = time.monotonic()
+        self.asked = [(s, t) for s, t in self.asked if now - t <= ANSWER_WITHIN] + [(QSize(size), now)]
+        self.asking = True
+        try:
+            self.parent().resize(size)
+        finally:
+            self.asking = False
+
+    def answered_otherwise(self, event):
+        """Whether the Resize EVENT is the window manager's answer to what refit asked for a moment ago: sent by the
+        window system (from_window_system), another size than any asked for lately (a tiling window manager gives a
+        dialog the room its tile has) - noted as refused: the last size asked for."""
+        now = time.monotonic()
+        size = event.size()
+        recent = [s for s, t in self.asked if now - t <= ANSWER_WITHIN]
+        if self.asking or not recent or size in recent or not from_window_system(event):
+            return False
+        self.refused.add((recent[-1].width(), recent[-1].height()))
+        self.asked = []  # (one answer to one question)
+        return True
+
+    def wont_help(self, size):
+        """Whether asking for SIZE (QSize) is no use: the window manager answered it with another size already, or
+        refused so many sizes that it is not going to give what is asked (refit asked again at every change of what
+        its own answer changed - a scroll bar, a wrapped label - sixty times a second: the window flickered)."""
+        return (size.width(), size.height()) in self.refused or len(self.refused) >= REFUSALS_MOST
+
+    def forget(self):
+        """The dialog is shown anew: what the window manager refused before is asked again, and where it put the dialog
+        is no more taken for its choice."""
+        self.refused.clear()
+        self.asked = []
+        self.parent().setProperty("windowManagerPlaced", False)
 
     def eventFilter(self, watched, event):  # noqa: N802
         kind = event.type()
@@ -2174,6 +2230,14 @@ class ContentFollower(QObject):
         elif watched is not dialog and isinstance(watched, QLabel):
             if kind in LABEL_EVENTS:
                 form_label_height(watched)
+        elif kind == QEvent.Type.Resize and watched is dialog and self.answered_otherwise(event):
+            pass  # (the window manager's size, not the human's: refit does not fight it)
+        elif kind == QEvent.Type.Move and watched is dialog and event.pos() != event.oldPos() and \
+                from_window_system(event) and dialog.property("placedAt") is not None:
+            # (the window manager put the dialog somewhere else than where refit placed it - a tiling one centres every
+            # dialog it floats on the screen again at each size it gets: its place is kept, not moved back at each
+            # refit, a few pixels off from the centre over the window: that was a jump at every change of size)
+            dialog.setProperty("windowManagerPlaced", True)
         elif kind == QEvent.Type.Resize and event.spontaneous() and watched is dialog:  # (the human sized it)
             placed = watched.property("placedAt")
             if isinstance(placed, QRect) and (abs(event.size().width() - placed.width()) > MOVED or
@@ -2205,6 +2269,7 @@ def follow_content(dialog):
             label.setProperty("followed", True)
             label.installEventFilter(follower)
         form_label_height(label)  # (a text set since - its layout asked again, refit runs this: measured again)
+    return follower
 
 
 def form_labels(dialog):
@@ -2216,6 +2281,9 @@ def form_labels(dialog):
         inner = area.widget()
         if inner is not None and not isinstance(area, QAbstractItemView):
             found += [label for label in inner.findChildren(QLabel) if label.wordWrap() and label not in found]
+    for label in dialog.findChildren(QLabel):  # (a text in a row of its own widget, which asked for tight_label)
+        if label.wordWrap() and label.property("tight") and label not in found:
+            found.append(label)
     for form in dialog.findChildren(QFormLayout):
         for row in range(form.rowCount()):
             for role in (QFormLayout.ItemRole.LabelRole, QFormLayout.ItemRole.FieldRole,
@@ -2225,6 +2293,14 @@ def form_labels(dialog):
                 if isinstance(widget, QLabel) and widget.wordWrap() and widget not in found:
                     found.append(widget)
     return found
+
+
+def tight_label(label):
+    """LABEL (word-wrapped, in a form's row or a widget of one) is as high as its text needs at its width, no higher
+    (form_label_height keeps it so): its size hint is taller than that (QLabel guesses a width), and a form row gave
+    a note or a test's answer that much room - the text in the middle of empty space above and below. Returns it."""
+    label.setProperty("tight", True)
+    return label
 
 
 def form_label_height(label):
@@ -2244,6 +2320,8 @@ def form_label_height(label):
             label.setMinimumHeight(0)  # (QLabel's heightForWidth is never below its minimum height)
         need = label.heightForWidth(label.width()) if label.text() else 0
         label.setMinimumHeight(max(0, need))
+        if label.property("tight"):  # (no taller: a layout gives a text more than it needs its size hint's room, and
+            label.setMaximumHeight(max(0, need))  # the text sat in the middle of empty space)
     except RuntimeError:  # (deleted meanwhile)
         pass
 
@@ -2327,9 +2405,14 @@ def refit(dialog):
                 dialog.setMinimumHeight(limit[1])
         width, height = min(width, dialog.maximumWidth()), min(height, dialog.maximumHeight())
         if (width, height) != (size.width(), size.height()):
-            dialog.resize(width, height)
+            follower = dialog.findChild(ContentFollower, None, Qt.FindChildOption.FindDirectChildrenOnly)
+            if follower is None:
+                dialog.resize(width, height)
+            elif not follower.wont_help(QSize(width, height)):  # (not what the window manager answered with another)
+                follower.ask(QSize(width, height))
         # (moved by the human now, or opened where they left one of its kind (PLACES): it stays there)
-        moved = (dialog.pos() - placed.topLeft()).manhattanLength() > MOVED or place_key(dialog) in PLACES
+        moved = (dialog.pos() - placed.topLeft()).manhattanLength() > MOVED or place_key(dialog) in PLACES or \
+            bool(dialog.property("windowManagerPlaced"))
         if not moved:
             place(dialog)
         else:
@@ -2370,6 +2453,28 @@ def ensure_default_button(dialog):
     return None
 
 
+@contextlib.contextmanager
+def held_minimum_size(window):
+    """WINDOW (a top-level window whose layout sets its minimum size) keeps the minimum size it has while the block runs:
+    pages shown and hidden in it for a picture (the Help's screenshots) would set it to what each needs, and the window
+    system is told at every change at once (WM_NORMAL_HINTS) - a tiling window manager resized the window to the minimum
+    of a page, a tile too wide for it, and kept it. (The layout's size constraint is lifted meanwhile: a minimum set by
+    hand is overwritten by the layout all the same.) The layout sets the minimum again when the block ends."""
+    from PySide6.QtWidgets import QLayout
+    layout = window.layout()
+    if layout is None:
+        yield window.minimumSize()
+        return
+    constraint = layout.sizeConstraint()
+    layout.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
+    try:
+        yield window.minimumSize()
+    finally:
+        layout.setSizeConstraint(constraint)
+        layout.invalidate()
+        layout.activate()
+
+
 def fitting_dialogs():
     """Every dialog and message box follows the one rule when it is shown (dialog_rule, then place), and a dialog
     the human moved or sized opens there again (keep_place). Once per process."""
@@ -2394,7 +2499,7 @@ def fitting_dialogs():
                 place(dialog)
                 if not isinstance(dialog, Box):  # (a message box sizes itself)
                     QTimer.singleShot(0, lambda d=dialog: after_shown(d))
-                    follow_content(dialog)  # (and again whenever what it shows changes)
+                    follow_content(dialog).forget()  # (and again whenever what it shows changes)
             return result
         show_event.fits = True
         cls.showEvent = show_event
@@ -2443,6 +2548,13 @@ def show_modeless(dialog):
     dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
     dialog.show()
     return dialog
+
+
+def enter_goes_nowhere(event):
+    """True for an Enter or Return that reached a window's keyPressEvent: a button takes its own Enter (when it has the
+    focus), so one that gets here was pressed in a field, a list or a tick box. A window with no accept button (a
+    non-modal one) would press its first auto-default button with it - the Pentest preset, which overwrote the choices."""
+    return event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
 
 
 def confirm(parent, title_text, text, accept, destructive=False, details=None, reject=None):
@@ -4532,18 +4644,32 @@ def fill(widget, rows, colors=None, tooltips=None, icons=None, sort=None, keys=N
         fit_columns(widget)
         return
     previous = selected_keys(widget)
-    widget.clearSelection()
-    sorting = widget.isSortingEnabled()
-    widget.setSortingEnabled(False)
-    widget.row_keys = keys
-    widget.setRowCount(len(rows))
-    for r, row in enumerate(rows):
-        _set_row(widget, r, r, row, colors[r] if colors else None, tooltips[r] if tooltips else None,
-                 icons[r] if icons else None, sort[r] if sort else None)
-    if getattr(widget, "sortable", False) or sorting:
-        widget.setSortingEnabled(True)
-    if previous:
-        select_keys(widget, previous)
+    # The selection is cleared and made again below: whoever follows it (a page's details and buttons: hidden, then shown
+    # again, at every refill of a list that changes) is told once, with the selection that is left - and not at all when
+    # there was none and is none (measured: 24 Hide and 24 Show of the Approvals page's Details in 6 s).
+    selection = widget.selectionModel()
+    quiet = selection is not None and bool(previous)
+    if quiet:
+        selection.blockSignals(True)
+    try:
+        widget.clearSelection()
+        sorting = widget.isSortingEnabled()
+        widget.setSortingEnabled(False)
+        widget.row_keys = keys
+        widget.setRowCount(len(rows))
+        for r, row in enumerate(rows):
+            _set_row(widget, r, r, row, colors[r] if colors else None, tooltips[r] if tooltips else None,
+                     icons[r] if icons else None, sort[r] if sort else None)
+        if getattr(widget, "sortable", False) or sorting:
+            widget.setSortingEnabled(True)
+        if previous:
+            select_keys(widget, previous)
+    finally:
+        if quiet:
+            selection.blockSignals(False)
+    if quiet:
+        widget.viewport().update()  # (the selection model said nothing to the view: what is selected is drawn again)
+        widget.itemSelectionChanged.emit()
     fit_columns(widget)
 
 
@@ -4699,12 +4825,16 @@ def select_keys(widget, keys):
                 selection.select(widget.model().index(start, 0), widget.model().index(row, last))
                 start = None
         model.select(selection, flags.ClearAndSelect | flags.Rows)
+        # (the keyboard goes on from the row chosen, not from the top of the table it was filled again)
+        model.setCurrentIndex(widget.model().index(rows[0], 0), flags.NoUpdate)
         return
     first = True
     for row in range(widget.rowCount()):
         if row_key(widget, row) in wanted:
             model.select(widget.model().index(row, 0),
                          (flags.ClearAndSelect if first else flags.Select) | flags.Rows)
+            if first:
+                model.setCurrentIndex(widget.model().index(row, 0), flags.NoUpdate)
             first = False
             if not multi:
                 break
@@ -5761,3 +5891,22 @@ def wheel_guard(app):
     if not _wheel_guard and app is not None:
         _wheel_guard.append(WheelGuard(app))
     return _wheel_guard[0] if _wheel_guard else None
+
+
+VIEW_MODES = (N_("As recorded"), N_("As the agent sent it"), N_("As forwarded upstream"))
+
+
+def request_view_box(parent, changed):
+    """The combo box of the Connections and LLM traffic pages: how a request is shown (request_view.MODES, in this
+    order, as data): as recorded; only what the agent itself sent - none of sandbox-ai's own fields, none of what the
+    proxy added or changed; as forwarded upstream, the proxy's changes named. The logins stay masked in all three."""
+    box = QComboBox(parent)
+    for text, mode in zip(VIEW_MODES, ("recorded", "sent", "upstream")):
+        box.addItem(tr(text), mode)
+    box.setAccessibleName(tr("Show the request"))
+    box.setToolTip(tr("As recorded: the entry as the proxy wrote it. As the agent sent it: only the agent's own "
+                      "request, without sandbox-ai's fields and what the proxy added or changed. As forwarded "
+                      "upstream: the request as it went on, the proxy's changes named. Logins stay masked in every "
+                      "view."))
+    box.currentIndexChanged.connect(changed)
+    return box

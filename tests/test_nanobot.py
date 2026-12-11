@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 import pytest
+from docs_text import docs  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -464,7 +465,7 @@ def test_the_docs_say_telemetry_is_never_switchable():
     assert all(host in review for host in nanobot.TELEMETRY_HOSTS)
     assert all(name in review for name in nanobot.TELEMETRY_ENV)
     for readme in ("README.md", "README_DE.md"):
-        text = (ROOT / readme).read_text()
+        text = docs(readme)
         assert "nanobot" in text and "--nanobot-enable" in text, readme
         assert all(host in text for host in nanobot.TELEMETRY_HOSTS), readme
 

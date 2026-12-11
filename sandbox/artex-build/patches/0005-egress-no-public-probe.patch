@@ -1,0 +1,39 @@
+sandbox-ai's patch 5 of 11 to ARTEX v0.3.31: server/egress_probe.go, web/src/i18n/settings-messages.ts
+- no public service is asked on its own: upstream's default probes (api.ipify.org, ifconfig.me: the exit IP,
+  asked at the proxy test, by the proxy's supervisor and by the console's optional exit-IP banner) are an empty
+  list; only the address the operator sets (egress_probe_url) is asked, and without one nothing is sent
+- web/src/i18n/settings-messages.ts: the help of the proxy test says so (it named the two services)
+
+diff --git a/server/egress_probe.go b/server/egress_probe.go
+--- a/server/egress_probe.go
++++ b/server/egress_probe.go
+@@ -29,11 +29,10 @@
+ 
+ const settingEgressProbeURL = "egress_probe_url"
+ 
+-// defaultEgressProbes 按顺序尝试，第一个成功即停；自定义地址为空时使用。
+-var defaultEgressProbes = []string{
+-	"https://api.ipify.org?format=json", // 返回 {"ip":"1.2.3.4"}
+-	"https://ifconfig.me/ip",            // 返回纯文本 1.2.3.4
+-}
++// defaultEgressProbes (sandbox-ai): none. Upstream asked api.ipify.org and ifconfig.me for the exit IP when no
++// probe address was set; sandbox-ai's build asks no public service on its own, only the address the operator
++// sets (egress_probe_url). Without one the probe reports "no probe address" and sends nothing.
++var defaultEgressProbes = []string{}
+ 
+ func (m *Manager) EgressProbeURL() string {
+ 	if m == nil || m.pg == nil {
+diff --git a/web/src/i18n/settings-messages.ts b/web/src/i18n/settings-messages.ts
+--- a/web/src/i18n/settings-messages.ts
++++ b/web/src/i18n/settings-messages.ts
+@@ -255,8 +255,8 @@
+   ],
+   "settings.egressTestDetails": ["出口 IP 测试说明", "About outbound IP tests"],
+   "settings.egressTestHelp": [
+-    "测试会访问 IP 回显服务。未设置自定义地址时，默认访问 api.ipify.org，失败时改用 ifconfig.me。 配置自定义地址后仅使用该服务。结果中的直连 IP 与代理 IP 可用于确认代理是否生效。修改地址后无需保存即可测试。",
+-    "Tests contact an IP echo service. Without a custom URL, api.ipify.org is used first, then ifconfig.me if it fails. When a custom URL is set, only that service is used. Compare the direct and proxy IPs to confirm the proxy is working. You can test a changed URL before saving it.",
++    "测试会访问 IP 回显服务。此版本（sandbox-ai）不设默认服务：未设置自定义地址时不发送任何请求。配置自定义地址后仅使用该服务。结果中的直连 IP 与代理 IP 可用于确认代理是否生效。修改地址后无需保存即可测试。",
++    "Tests contact an IP echo service. This build (sandbox-ai) has no default service: without a custom URL nothing is sent. When a custom URL is set, only that service is used. Compare the direct and proxy IPs to confirm the proxy is working. You can test a changed URL before saving it.",
+   ],
+   "settings.customProbe": ["自定义 IP 探测服务（可选）", "Custom IP probe service (optional)"],
+   "settings.probeUrl": ["IP 探测服务地址", "IP probe service URL"],

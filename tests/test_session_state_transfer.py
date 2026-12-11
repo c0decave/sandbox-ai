@@ -511,6 +511,17 @@ def test_a_home_that_gc_packed_is_unpacked_before_it_is_copied_not_silently_left
     assert "work/home/.claude/projects/-work/conv.jsonl" in members(out)
 
 
+def test_an_export_of_a_home_that_gc_packed_carries_its_conversation(tmp_path, st):
+    """0.2.73 (7309f6a69), the export itself: "A HOME that `gc --pack` packed is unpacked first (an export used to carry
+    no conversation for it)". The test above unpacks through the transfer; here `session export` alone is asked."""
+    home, _ = make_session(tmp_path)
+    put(home, ".claude/projects/-work/conv.jsonl", "the conversation")
+    m.homepack().pack(m.session_dir("work"))
+    assert not home.exists()
+    result, out = export(st, tmp_path, name="work")
+    assert members(out)["work/home/.claude/projects/-work/conv.jsonl"] == b"the conversation"
+
+
 def test_ended_while_it_starts_there_says_that_it_was_imported_and_how_to_go_on(tmp_path, st, monkeypatch):
     make_session(tmp_path)
     guard = st.module("transfer_guard")

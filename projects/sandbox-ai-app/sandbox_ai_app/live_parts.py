@@ -32,7 +32,7 @@ OWN_ROWS = ("--memory", "--cpus", "--pids", "--mcp-limits", "--mcp-mount", "--mc
             "--browser-profile", "--browser-tor-security", "--toolchain-offline", "--workspace-ro", "--rules")
 # The part of each option that is not a part kind's own (B.KINDS[kind].options).
 PART_OF = {"--workspace": "workspace", "--mount": "mount", "--mcp": "mcp", "--mcp-service": "mcp",
-           "--service": "service", "--with": "companion", "--helper": "helper"}
+           "--service": "service", "--with": "companion", "--helper": "helper", "--ssh-key": "ssh"}
 
 
 def kind_of(option):

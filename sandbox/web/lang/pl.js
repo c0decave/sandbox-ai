@@ -6,6 +6,7 @@
 
 addLanguage("pl", {
   // == web-01 ==
+  "proxy request": "żądanie przez proxy",
   "severity|Block": "Blokada",
   "no checksum": "brak sumy kontrolnej",
   "Supply chain of {path} on {host}": "Łańcuch dostaw {path} na {host}",
@@ -438,6 +439,7 @@ addLanguage("pl", {
   "Reading what {provider} offers…": "Odczytywanie oferty {provider}…",
   "Works": "Działa",
   // == web-02 ==
+  "rule": "reguła",
   "no lockfile": "brak pliku blokady",
   "installed from a URL": "instalowany z adresu URL",
   "All findings": "Wszystkie ustalenia",
@@ -907,6 +909,12 @@ addLanguage("pl", {
   "Abilities": "Możliwości",
   "{provider}: the credits are used up (the provider answered HTTP {status}; the agent was told so and the request was not repeated). Add credits or raise the key's limit at the provider, then go on.": "{provider}: kredyty się skończyły (dostawca odpowiedział HTTP {status}; agent został o tym poinformowany, a żądanie nie zostało powtórzone). Doładuj kredyty lub podnieś limit klucza u dostawcy, a potem kontynuuj.",
   // == web-03 ==
+  "malformed request": "źle sformułowane żądanie",
+  "relay service": "usługa przekaźnikowa",
+  "URL in a request": "adres URL w żądaniu",
+  "security test pattern": "wzorzec testu bezpieczeństwa",
+  "security mode": "tryb bezpieczeństwa",
+  "unanswered": "bez odpowiedzi",
   "young release": "młode wydanie",
   "Checked": "Sprawdzono",
   "Also for its later starts: written into the project's trusted .sandbox-ai.json (--allow-domain {domain}); Forget under Remembered answers takes it out again.": "Także dla jego późniejszych uruchomień: zapisane w zaufanym .sandbox-ai.json projektu (--allow-domain {domain}); Zapomnij w Zapamiętanych odpowiedziach usuwa to z powrotem.",
@@ -1336,6 +1344,8 @@ addLanguage("pl", {
   "Chat Completions": "Chat Completions",
   "vision": "obrazy (VL)",
   // == web-04 ==
+  "blocked always": "zawsze zablokowane",
+  "kill switch": "wyłącznik awaryjny",
   "not pinned": "bez przypiętej wersji",
   "install script": "skrypt instalacyjny",
   "Warnings only": "Tylko ostrzeżenia",
@@ -1772,6 +1782,10 @@ addLanguage("pl", {
   "Could not read the providers": "Nie można odczytać dostawców",
   "The cloud providers (OpenRouter, Mistral, Melious) need sandbox-ai 0.2.72 or newer: update it on the page Hosts.": "Dostawcy w chmurze (OpenRouter, Mistral, Melious) wymagają sandbox-ai 0.2.72 lub nowszego: zaktualizuj go na stronie Hosty.",
   // == web-05 ==
+  "Decided for this run: {decision}": "Rozstrzygnięto dla tego przebiegu: {decision}",
+  "Allowed: kept in this project's file ({decision}); this run holds it too": "Zezwolono: zachowano w pliku projektu ({decision}); ten przebieg też to trzyma",
+  "policy": "polityka",
+  "denied": "odrzucone",
   "{block} blocking, {warn} warnings, {note} notes in {packages} packages of {files} files": "{block} blokujących, {warn} ostrzeżeń, {note} uwag w {packages} pakietach z {files} plików",
   "severity|Warning": "Ostrzeżenie",
   "severity|Note": "Uwaga",
@@ -2229,6 +2243,7 @@ addLanguage("pl", {
   "Last at {time}.": "Ostatnio o {time}.",
   "no agent can use it": "żaden agent nie może go użyć",
   // == web-06 ==
+  "tainted run": "przebieg z niezaufaną treścią",
   "{shown} of {count} listed": "wyświetlono {shown} z {count}",
   "the list is cut at {count} findings": "lista jest ucięta przy {count} ustaleniach",
   "malicious package": "złośliwy pakiet",
@@ -2249,6 +2264,7 @@ addLanguage("pl", {
   "Yes, release it": "Tak, zezwól",
   "Address and TCP port": "Adres i port TCP",
   "the agent's writes are paused by the privacy check": "zapisy agenta są wstrzymane przez kontrolę prywatności",
+  "the agent tried to get round the rules of an SSH key": "agent próbował obejść zasady klucza SSH",
   "the agent probed the privacy rules": "agent odpytywał reguły prywatności",
   "Your privacy rules: a folder outside every workspace with global.rules.toml and PROJECT.rules.toml; pushes and what agents publish through an API are checked against it (empty: none)": "Twoje reguły prywatności: folder poza każdym folderem roboczym z global.rules.toml i PROJECT.rules.toml; wypchnięcia i to, co agenci publikują przez API, są z nim sprawdzane (puste: brak)",
   "no record who opened it": "brak zapisu, kto to otworzył",
@@ -2608,6 +2624,8 @@ addLanguage("pl", {
   "A page is opened once: nothing is kept for it.": "Strona jest otwierana raz: nic nie jest dla niej zapamiętywane.",
   "It replaces the login the sandbox has now, of ANOTHER account (or one that cannot be told).": "Zastępuje logowanie, które piaskownica ma teraz, z INNEGO konta (lub takiego, którego nie da się ustalić).",
   "Hide logins and keys in file views": "Ukrywaj logowania i klucze w podglądach plików",
+  "Redact the activity records": "Maskuj wpisy aktywności",
+  "Off (the default): the records of a start - the connection log, the LLM traffic, the MCP calls, the processes, the Activity - keep what the agent sent and received, so that a request to a model API reads as it was sent. On: token shapes, values under names such as api_key, session_id or signature, and login headers are replaced by [redacted]. The credentials the proxy adds, the secrets of the start and the canary tokens are masked either way. A change applies from the next start; records already written stay as they were.": "Wyłączone (domyślnie): wpisy uruchomienia - log połączeń, ruch LLM, wywołania MCP, procesy, Aktywność - zachowują to, co agent wysłał i odebrał, więc żądanie do API modelu wygląda tak, jak zostało wysłane. Włączone: kształty tokenów, wartości pod nazwami takimi jak api_key, session_id czy signature oraz nagłówki z logowaniem są zastępowane przez [redacted]. Dane logowania dodawane przez proxy, sekrety uruchomienia i tokeny canary są maskowane w obu przypadkach. Zmiana działa od następnego uruchomienia; już zapisane wpisy zostają takie, jakie były.",
   "What Clean up… does (leftovers, logs compressed, expired starts)": "Co robi Posprzątaj… (pozostałości, kompresja logów, wygasłe uruchomienia)",
   "Remove sandbox-ai's Podman images without a name": "Usuń obrazy Podmana sandbox-ai bez nazwy",
   "{size} could be freed (the notice comes above {threshold}).": "Można zwolnić {size} (powiadomienie pojawia się powyżej {threshold}).",
@@ -2647,6 +2665,8 @@ addLanguage("pl", {
   "no chat": "brak czatu",
   "It says: {text}": "Komunikat: {text}",
   // == web-07 ==
+  "other": "inne",
+  "exfiltration service": "usługa eksfiltracji",
   "{count} findings": "Ustalenia: {count}",
   "online: registries and osv.dev asked": "online: zapytano rejestry i osv.dev",
   "new package": "nowy pakiet",

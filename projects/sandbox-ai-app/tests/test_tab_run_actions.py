@@ -30,7 +30,7 @@ def test_the_tab_menu_has_the_run_actions_of_its_session(window, monkeypatch):  
     assert [a.text() for a in sub["Add…"].actions()] == ["Add MCP server…", "Add skills/plugins…", "Add toolchain…",
                                                           "Add workspace…", "Add device…", "Add a service…",
                                                           "Restart with…"]
-    assert [a.text() for a in sub["Remove…"].actions()][0] == "Remove MCP server…"
+    assert [a.text() for a in sub["Remove…"].actions()][:2] == ["Network allowances…", "Remove MCP server…"]
     assert not any(text.startswith(("Add ", "Remove ")) for text in texts), "none of them flat any more"
     assert window.current_page() == shown, "the Sessions page is not shown for it"
     called = []

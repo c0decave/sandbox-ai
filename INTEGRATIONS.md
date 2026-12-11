@@ -1,6 +1,6 @@
 # Integrations: MCP servers, kits and services
 
-[Deutsch](INTEGRATIONS_DE.md) · [README](README.md)
+[Deutsch](INTEGRATIONS_DE.md) · [README](README.md) · [Guide](docs/guide/README.md)
 
 Tools that were asked for, checked against their sources (release, commit,
 license, what they send where), and where each one stands in sandbox-ai. Three
@@ -10,7 +10,7 @@ ways in, safest first:
   no capabilities, read-only root, network only as its entry says, files only
   through mounted folders, everything pinned. The agent's own sandbox stays as
   it is.
-- **Kit** ([Kits](README.md#kits-project-memory-and-plugins)): skills, plugins
+- **Kit** ([Kits](docs/guide/workspace.md#kits-project-memory-and-plugins)): skills, plugins
   and hooks for the agent itself, inside its sandbox. Hooks run only once you
   approve them (`sandbox-ai kits trust-hooks KIT`).
 - **Remote service**: the agent talks to a hosted MCP endpoint. That needs its

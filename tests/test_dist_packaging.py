@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 import pytest
+from docs_text import docs  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
@@ -370,7 +371,7 @@ def test_a_sticky_root_folder_above_is_fine(tmp_path):
 def test_extract_and_run_uses_a_private_tmpdir():
     """The README, the e2e checks and the build never let the runtime extract into the shared /tmp."""
     for readme in ("README.md", "README_DE.md"):
-        text = (ROOT / readme).read_text()
+        text = docs(readme)
         assert "--appimage-extract-and-run" in text
         for line in text.splitlines():
             if "--appimage-extract-and-run" in line and line.startswith(("TMPDIR", "./", "~")):

@@ -104,15 +104,15 @@ GROUPS = {
                 "--allow-http", "--allow-pypi", "--allow-github", "--allow-gitlab",
                 "--allow-kernel-org", "--allow-duckduckgo", "--allow-npm", "--allow-tcp", "--allow", "--allow-host-port",
                 "--frontier", "--no-provider-defaults", "--dns", "--nameserver", "--egress-all-allow", "--offline",
-                "--network", "--ip", "--ip6", "--subnet", "--subnet6", "--vpn", "--vpn-check", "--vpn-bypass-host-ports", "--vpn-bypass-tcp", "--llm", "--use-case", "--llm-models", "--llm-param", "--llm-tools", "--no-llm-profile", "--llm-for", "--llm-traffic", "--llm-traffic-limit"],
+                "--network", "--ip", "--ip6", "--subnet", "--subnet6", "--vpn", "--vpn-check", "--vpn-bypass-host-ports", "--vpn-bypass-tcp", "--llm", "--llm-via", "--use-case", "--llm-models", "--llm-param", "--llm-tools", "--no-llm-profile", "--llm-for", "--llm-traffic", "--llm-traffic-limit"],
     "Proxy & privacy": ["--mode", "--mode-at-least", "--no-proxy", "--no-inspect", "--rules", "--privacy-check", "--privacy-rules",
                         "--privacy-writes", "--address-by-name", "--canaries", "--no-canaries", "--allow-package", "--no-package-guard", "--decide", "--dns-lists", "--no-dns-lists",
                         "--allow-send",
-                        "--telemetry",
+                        "--telemetry", "--redact-activity", "--no-redact-activity",
                         "--log-dir", "--log-debug", "--budget"],
     "Git": ["--identity", "--git-identity", "--git-token-env", "--git-token-file", "--git-token-secret", "--git-logins",
             "--token-proxy", "--git-credentials"],
-    "Agent": ["--model", "--effort", "--show-thinking", "--preset", "--preset-value", "--dangerously-skip-permissions", "--mcp", "--mcp-limits", "--mcp-mount", "--mcp-env", "--mcp-service", "--service", "--helper", "--with", "--no-companion-tabs", "--kit", "--kit-dir", "--skip-kit", "--no-default-kit",
+    "Agent": ["--model", "--effort", "--show-thinking", "--preset", "--preset-value", "--dangerously-skip-permissions", "--mcp", "--mcp-limits", "--mcp-mount", "--mcp-env", "--mcp-service", "--service", "--helper", "--ssh-key", "--with", "--no-companion-tabs", "--kit", "--kit-dir", "--skip-kit", "--no-default-kit",
               "--no-memory", "--no-plugins", "--intro", "--no-intro", "--local-config", "--env", "--secret-env",
               "--api-key", "--publish",
               "--hermes-enable", "--qwen-enable", "--goose-enable", "--openhands-enable", "--nanobot-enable", "--letta-enable",
@@ -137,8 +137,12 @@ PATH_OPTIONS = {"--workspace", "--state-dir", "--privacy-rules", "--rules", "--l
 HIDDEN = {"--session", "--dry-run", "--help", "--version", "--yes", "--fix", "--fix-only", "--fix-plan"}
 # A hidden launcher option the app adds to its own starts on this machine (SandboxAI.as_given).
 AS_GIVEN = "--workspaces-as-given"
+REDACT_OPTION = "--redact-activity"  # a start with the records redacted (the setting redact_activity)
+REDACT_SINCE = (0, 2, 76)  # the release whose launcher takes it
 SCOPES = ("once", "run", "always")
 REMOTE_QUESTION_WAIT = 30  # seconds a host may take to list its open questions (over SSH)
+# The options of `approvals allow|deny` newer sandbox-ai versions brought: sent to another host only where its --help lists them.
+ANSWER_OPTIONS = ("--no-open", "--name", "--domain", "--yes", "--all-of-kind", "--host", "--keep")
 WATCH_SECONDS = 25  # seconds one `approvals watch` waits on a host for a change of its questions (its own most)
 # The Files page's folders of a host's sandboxes (host_file_roots: `sandbox-ai list --folders --json` there): how long
 # the host has to answer, what each entry is (as file_roots names this machine's), how many are taken.
@@ -173,6 +177,15 @@ KIT_DEFAULT_ACTIONS = {"add-plugin", "remove-plugin", "enable-plugin", "disable-
 
 class Unavailable(RuntimeError):
     """sandbox-ai is not installed where the app can find it."""
+
+
+def forbidden_of(policy):
+    """{option: forbidden value or None (any use)} of POLICY's "forbid" list."""
+    found = {}
+    for entry in (policy or {}).get("forbid", []):
+        option, equals, value = str(entry).partition("=")
+        found.setdefault(option, set()).add(value if equals else None)
+    return found
 
 
 def locate(which=shutil.which, run=subprocess.run, forbidden=None, package=None):
@@ -302,6 +315,34 @@ class OlderSandboxAI(ValueError):
     def __init__(self, host):
         super().__init__(host)
         self.host = host
+
+
+class LlmTunnel:
+    """A tunnel made for one start (SandboxAI.open_llm_tunnel): the process that holds it, its port on the host."""
+
+    def __init__(self, sai, process):
+        self.sai, self.process, self.port, self.ident = sai, process, None, ""
+
+    def close(self):
+        """End it (SIGTERM to its group: its command closes ssh and its record), reaped; harmless twice."""
+        process = self.process
+        if process is None:
+            return
+        self.process = None
+        with contextlib.suppress(OSError, ProcessLookupError):
+            os.killpg(process.pid, signal.SIGTERM)
+        try:
+            process.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(OSError, ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=3)
+        for stream in (process.stdout, process.stderr):
+            with contextlib.suppress(OSError, ValueError):
+                stream.close()
+        with self.sai._signal_lock:
+            self.sai._processes.discard(process)
 
 
 class SandboxAI:
@@ -1296,6 +1337,74 @@ class SandboxAI:
         """[{name, kind, url, vpn, model, ...}] of `sandbox-ai llm list --json` (keys stay in sandbox-ai secrets)."""
         return [e for e in self.listing("llm", "list") if isinstance(e.get("name"), str)]
 
+    # -- tunnels to an LLM server a host cannot reach (sandbox-ai llm tunnel): made after a question, one per start --
+
+    def llm_tunnel_offer(self, host, name):
+        """{"state", "reason", "server", ...} of `sandbox-ai llm tunnel NAME HOST --check --json`: whether host HOST
+        reaches the shared server NAME itself ("direct"), not but this machine does ("possible": a tunnel can be
+        offered), "unreachable", "forbidden" (the policy), "unsupported" (https, a VPN profile), "none" (not shared) or
+        "unknown" (HOST did not answer). ValueError: this sandbox-ai cannot say."""
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}", str(name)) or not re.fullmatch(
+                r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", str(host)):
+            raise ValueError("not a server's or a host's name")
+        status, out, err = self.call("llm", "tunnel", name, host, "--check", "--json", timeout=90)
+        try:
+            found = json_part(out)
+        except ValueError:
+            found = None
+        if status != 0 or not isinstance(found, dict) or not isinstance(found.get("state"), str):
+            raise ValueError(printable_text((err or out or "no answer").strip()[-300:]))
+        return found
+
+    def llm_tunnels(self):
+        """[{id, name, host, port, server, run, since, state, reconnects}] of `sandbox-ai llm tunnels --json`."""
+        return [e for e in self.listing("llm", "tunnels") if isinstance(e.get("id"), str)]
+
+    def llm_tunnel_close(self, ident):
+        """`sandbox-ai llm tunnels --close ID`: the tunnel's process is told to end."""
+        return self.call("llm", "tunnels", "--close", ident, timeout=30)
+
+    def open_llm_tunnel(self, name, host, run, timeout=90):
+        """A tunnel to the server NAME for the start RUN on HOST (the question was answered with a yes): `sandbox-ai llm
+        tunnel NAME HOST --yes --run RUN --json` held as a process of this app, until it says it is open; an
+        LlmTunnel (port, ident, close()). ValueError: why it could not be made. It ends with the run (the command
+        watches the host's list), when closed, and with the app (stop_commands)."""
+        import select
+        for value in (name, host, run):
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", str(value)):
+                raise ValueError("not a name that can be passed on")
+        try:
+            process = subprocess.Popen(self.command("llm", "tunnel", name, host, "--yes", "--run", run, "--json"),
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       start_new_session=True)
+        except OSError as exc:
+            raise ValueError(printable_text(exc)) from None
+        with self._signal_lock:
+            self._processes.add(process)
+        tunnel = LlmTunnel(self, process)
+        deadline, said = time.monotonic() + timeout, b""
+        while time.monotonic() < deadline and process.poll() is None and b"\n" not in said:
+            ready, _, _ = select.select([process.stdout], [], [], 0.2)
+            if ready:
+                chunk = os.read(process.stdout.fileno(), 4096)
+                if not chunk:
+                    break
+                said += chunk
+        try:
+            found = json.loads(said.split(b"\n", 1)[0].decode(errors="replace"))
+        except (ValueError, RecursionError):
+            found = None
+        if not isinstance(found, dict) or found.get("ok") is not True or not isinstance(found.get("port"), int):
+            err = b""
+            if process.poll() is not None:  # (it ended: what it said; one still running is ended, its words are none)
+                with contextlib.suppress(OSError, ValueError):
+                    err = process.stderr.read() or b""
+            tunnel.close()
+            raise ValueError(printable_text((err.decode(errors="replace") or said.decode(errors="replace") or
+                                             "no answer").strip()[-300:]))
+        tunnel.port, tunnel.ident = found["port"], str(found.get("id") or "")
+        return tunnel
+
     # -- approvals --
 
     def questions(self, answered=False, runs=None):
@@ -1571,11 +1680,27 @@ class SandboxAI:
 
     def forbidden(self):
         """{option: forbidden value or None (any use)} of the policy's "forbid" list."""
-        found = {}
-        for entry in self.policy()[0].get("forbid", []):
-            option, equals, value = str(entry).partition("=")
-            found.setdefault(option, set()).add(value if equals else None)
-        return found
+        return forbidden_of(self.policy()[0])
+
+    def host_policy(self, name):
+        """The administrator's policy of host NAME as its launcher applies it (`sandbox-ai policy show --json` there,
+        over SSH): {"policy": {...}, "error": why its launcher refuses the file or None, "path": ...}. A slow call:
+        only from a background thread. ValueError: no answer, or a sandbox-ai there too old to have the command
+        (0.2.76) - such a host's launcher decides at the start."""
+        status, out, err = self.host_run(name, "policy", "show", "--json", timeout=60)
+        try:
+            data = json.loads(out)
+        except (ValueError, RecursionError):
+            data = None
+        if not isinstance(data, dict) or not isinstance(data.get("policy"), dict):
+            said = (err or out or "").strip()
+            if "unknown command 'policy'" in said or "invalid choice: 'policy'" in said:
+                from .i18n import tr  # (no Qt)
+                raise ValueError(tr("the sandbox-ai on {host} is too old to tell its policy (sandbox-ai policy show, "
+                                    "0.2.76): update it there (sandbox-ai hosts update {host})", host=printable(name)))
+            raise ValueError(said[-300:] or f"exit status {status}")
+        return {"policy": data["policy"], "error": data.get("error") if isinstance(data.get("error"), str) else None,
+                "path": data.get("path") if isinstance(data.get("path"), str) else None}
 
     def max_scope(self):
         """The widest answer the policy allows: "once", "run" or "always"."""
@@ -2570,15 +2695,52 @@ class SandboxAI:
         files = set(module.FileStore().names()) if store.name != "file" else set()
         return store.name, [(name, store.name if name in names else "file") for name in sorted(names | files)]
 
-    def set_secret(self, name, value, host="local"):
+    # The exit status of `sandbox-ai secrets set` (and of every command that keeps a secret) that found private files
+    # without a primary password and nobody to ask (sandbox-ai secret_store.EXIT_NO_PASSWORD).
+    NO_PASSWORD = 3
+    # What asks the human what to do then: ASKER(host, name) -> ("password", PASSWORD) | ("plain", None) | None
+    # (cancelled). The window installs it (secret_ask.install); it blocks the thread that called set_secret until the
+    # human has answered, so every place that keeps a secret - a dialog's worker, a page's - asks the same way.
+    secret_asker = None
+
+    @classmethod
+    def no_primary_password(cls, result):
+        """Whether RESULT ((status, out, err) of a command that keeps a secret) is the marked refusal: no primary
+        password in the private files there, and the command had no one to ask. An older sandbox-ai (before 2026-12:
+        status 1 and the words only) is told by its words."""
+        status, out, err = result
+        if status == cls.NO_PASSWORD:
+            return True
+        return status == 1 and "no primary password is set" in f"{err or ''}{out or ''}"
+
+    def set_secret(self, name, value, host="local", plain=False):
         """Keep VALUE as secret NAME with `sandbox-ai secrets set NAME` (on HOST: over SSH), the value on standard
-        input - never an argument."""
-        argv = self.set_secret_argv(name, value)
+        input - never an argument. Private files without a primary password there: the human is asked (secret_asker:
+        set one now, keep it unencrypted, or cancel) and the store is repeated - this call only, whatever else the
+        caller did before it (an LLM server added, a profile made) is not done twice. PLAIN: unencrypted, chosen."""
+        argv = self.set_secret_argv(name, value, plain)
         if argv is None:
             return 2, "", "invalid name or value"
         if host != "local":
-            return self.host_run(host, *argv[3:], timeout=90, input=value + "\n")
-        return self.call(*argv[3:], input=value + "\n", timeout=60)
+            result = self.host_run(host, *argv[3:], timeout=90, input=value + "\n")
+            too_old = self.too_old_text(host, result, ("secrets", "set", "--plain")) if plain else None
+            if too_old:  # (--plain is 0.2.76's: an older host says its usage - said as an update to do)
+                return 2, "", too_old
+        else:
+            result = self.call(*argv[3:], input=value + "\n", timeout=60)
+        if plain or not self.no_primary_password(result) or self.secret_asker is None:
+            return result
+        answer = self.secret_asker(host, name)
+        if not answer:
+            return (self.NO_PASSWORD, "", "no primary password is set for the private files on "
+                    f"{host if host != 'local' else 'this machine'}: {name} was not kept (nothing was chosen)")
+        kind, password = answer
+        if kind == "plain":
+            return self.set_secret(name, value, host, plain=True)
+        status, out, err = self.secrets_new_password(password, host)
+        if status != 0 and "already set" not in f"{err}{out}":
+            return status, out, err
+        return self.set_secret(name, value, host)
 
     def host_secrets(self, host):
         """(store, [(name, where)]) of the secrets kept on HOST - names only (`sandbox-ai secrets list` there, its
@@ -2680,9 +2842,11 @@ class SandboxAI:
         return value is None or (bool(value) and len(value) <= self.secret_limit
                                  and not any(ord(c) < 32 or ord(c) == 127 for c in value))
 
-    def set_secret_argv(self, name, value):
-        """argv of `sandbox-ai secrets set NAME` (the value goes on standard input), or None if invalid."""
-        return self.command("secrets", "set", name) if self.valid_secret(name, value) else None
+    def set_secret_argv(self, name, value, plain=False):
+        """argv of `sandbox-ai secrets set NAME` (the value goes on standard input), or None if invalid. PLAIN: the
+        private files without a primary password keep it unencrypted (--plain: this command only)."""
+        return self.command("secrets", "set", name, *(["--plain"] if plain else [])) \
+            if self.valid_secret(name, value) else None
 
     def delete_secret(self, name, host="local"):
         if not self.valid_secret(name):
@@ -3485,6 +3649,28 @@ class SandboxAI:
             known = self.__dict__["_session_inspect_supported"] = (self.directory / "session_inspect.py").is_file()
         return known
 
+    def redact_activity_here(self):
+        """Settings > Privacy: Redact the activity records (redact_activity of this machine's defaults)."""
+        return self.sandbox_defaults()[0].get("redact_activity") is True
+
+    def host_redaction(self, name, agent):
+        """["--redact-activity"] for a start on host NAME when this machine's setting redacts the records and that
+        host's launcher takes the option (its kept version is 0.2.76 or later, or its options read already list it): the
+        host's own defaults would otherwise decide. [] for this machine (its own start reads the setting itself), for an
+        older host (it would refuse the option), and when this machine's setting is off."""
+        if name == "local" or not self.redact_activity_here():
+            return []
+        known = self.cached_launch_options(name, agent)
+        if known is not None:
+            return [REDACT_OPTION] if REDACT_OPTION in known else []
+        try:
+            version = (self.host_statuses(cached=True).get(name) or {}).get("version")
+        except Exception as _exc:  # noqa: BLE001
+            applog.swallowed("backend", "SandboxAI.host_redaction: no status of the host", _exc)
+            return []
+        parts = tuple(int(x) for x in re.findall(r"\d+", str(version or ""))[:3])
+        return [REDACT_OPTION] if parts >= REDACT_SINCE else []
+
     def hide_secrets_here(self):
         """Settings > Privacy: Hide logins and keys in file views (hide_secrets of this machine's defaults)."""
         return self.sandbox_defaults()[0].get("hide_secrets") is True
@@ -3666,12 +3852,14 @@ class SandboxAI:
         return found
 
     def host_answer(self, host, argv, timeout=60):
-        """`sandbox-ai approvals allow|deny ID --scope S [--no-open]` (ARGV) on HOST: (status, out, err); --no-open only
-        where that host's sandbox-ai knows it (else said: update the host)."""
-        if len(argv) < 2 or argv[0] != "approvals" or argv[1] not in ("allow", "deny"):
+        """`sandbox-ai approvals allow|deny ID --scope S [--no-open|--name|--domain D|--yes|--all-of-kind|--host|--keep]`
+        (ARGV) on HOST: (status, out, err); each option newer sandbox-ai versions brought only where that host's
+        sandbox-ai knows it (else said: update the host - never its "unrecognized arguments")."""
+        # (ask-again: the answer taken back - Undo, Ask again - is that host's command too)
+        if len(argv) < 2 or argv[0] != "approvals" or argv[1] not in ("allow", "deny", "ask-again"):
             return 2, "", "not an answer"
         try:
-            self.require_options(host, ("approvals", argv[1]), [o for o in argv if o == "--no-open"])
+            self.require_options(host, ("approvals", argv[1]), [o for o in argv if o in ANSWER_OPTIONS])
         except HostTooOld as exc:
             return 2, "", str(exc)
         return self.host_run(host, *argv, timeout=timeout)
@@ -4199,6 +4387,12 @@ class SandboxAI:
         elif key == "desktop_notifications":
             if value is not None and value not in self.desktop_notification_levels():
                 raise ValueError(f"this sandbox-ai has no default {key} = {value!r}")
+        elif key == "redact_activity":
+            # Settings > Privacy: Redact the activity records (a start reads it: runtime.record_text)
+            if "redact_activity" not in getattr(self.launcher, "DEFAULTS_KEYS", ()):
+                raise ValueError("this sandbox-ai has no default redact_activity yet; update it")
+            if value is not None and value is not True:
+                raise ValueError("redact_activity is true, or unset (the records keep what the agent sent: the default)")
         elif key == "hide_secrets":
             # Settings > Privacy: Hide logins and keys in file views (session_inspect.py reads it)
             if "hide_secrets" not in getattr(self.launcher, "DEFAULTS_KEYS", ()):
@@ -4378,6 +4572,8 @@ class SandboxAI:
                 raise ValueError(f"{name} in {directory} is a symbolic link; it was not written (remove the link)")
             if info is not None and not stat.S_ISREG(info.st_mode):
                 raise ValueError(f"{name} in {directory} is not a regular file; it was not written")
+            if info is not None:
+                keep_replaced_copy(read_at(fd, name, launcher.CONFIG_LIMIT), data)
             temporary = f".{name}.sandbox-ai-app-{os.getpid()}-{secrets.token_hex(8)}"
             out = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644,
                           dir_fd=fd)
@@ -5506,6 +5702,15 @@ class SandboxAI:
         values = data.get("values") if isinstance(data, dict) and isinstance(data.get("values"), dict) else {}
         return {key: values[key] for key in ("mode", "canaries") if key in values}
 
+    def host_default_values(self, host):
+        """{key: value} of the defaults of HOST (`sandbox-ai defaults show --json` there: what a start there does when
+        no option says otherwise). ValueError when the host does not answer."""
+        data = self.host_json(host, "defaults", "show", "--json", timeout=60)
+        values = data.get("values") if isinstance(data, dict) else None
+        if not isinstance(values, dict):
+            raise ValueError("sandbox-ai defaults show --json: not the defaults")
+        return values
+
     def shown_baseline(self, shown):
         """(state, text) of the version trusted last of the project file SHOWN describes (host_project_show): ("kept",
         its text) from the app's copies (or the file itself while it is exactly the trusted one: kept now), ("unknown",
@@ -6071,6 +6276,8 @@ class SandboxAI:
             raise ValueError("a session name is letters, digits, '_', '.' or '-'")
         extra = ["--session", session] if session else []
         argv = self.host_as_given(name, agent, argv)
+        if REDACT_OPTION not in argv and "--no-redact-activity" not in argv:
+            argv = [*argv, *self.host_redaction(name, agent)]  # (this machine's setting reaches the host's start)
         return self.host_terminal(name, agent, *argv, *extra, *(["--", *agent_args] if agent_args else []))
 
     def cached_launch_options(self, name, agent=None):
@@ -6141,6 +6348,16 @@ class SandboxAI:
         if not hasattr(mcp, "origin"):
             return {}
         return {name: origin_text(mcp.origin(name, d)) for name, d in mcp.definitions().items()}
+
+    def host_ssh_keys(self, name):
+        """[{"name", "targets", "mode", "commands", "transfers", ...}] of the SSH keys of host NAME (`sandbox-ai ssh-keys list
+        --json` there; this machine's from sandbox-ai's own module): their records, never a key (only the name of its secret)."""
+        if name == "local":
+            return [dict(entry) for entry in self.module("ssh_keys").load()]
+        rows = self.host_json(name, "ssh-keys", "list", "--json", timeout=60)
+        if not isinstance(rows, list):
+            raise ValueError("the SSH keys there were not read: not a list")
+        return [row for row in rows if isinstance(row, dict) and isinstance(row.get("name"), str)]
 
     def host_mcp_servers(self, name):
         """[(name, status, the starts it serves, what runs, the catalog it came from)] of the MCP servers defined on
@@ -6854,6 +7071,7 @@ class SandboxAI:
         ids = [i for i in ids if isinstance(i, str) and KEEP_ID.fullmatch(i)]
         if not ids:
             return {"project": None, "saved": [], "added": [], "new_file": False, "notes": []}
+        self.require_options(host, ("keep",), ["--only"])  # (HostTooOld is a ValueError: update the host)
         status, out, err = self.host_run(host, "keep", name, "--yes", "--json", *(f"--only={i}" for i in ids),
                                          timeout=90)
         try:
@@ -6869,6 +7087,76 @@ class SandboxAI:
                 "added": [printable(a)[:600] for a in data.get("added") or [] if isinstance(a, str)],
                 "new_file": data.get("new_file") is True,
                 "notes": [printable(n)[:600] for n in data.get("notes") or [] if isinstance(n, str)]}
+
+    def keep_selection(self, host, name):
+        """What the running start NAME on HOST got during its run that its project file lacks, to keep a selection of it
+        (`sandbox-ai keep NAME --json`, then `keep NAME --yes --only ID`: the Network allowances window): as keep_list.
+        ValueError saying to update the host when that host's sandbox-ai has no `keep` or no `--only`; None when the
+        start does not run (any more)."""
+        if not valid_run(name):
+            raise ValueError("invalid start")
+        self.require_options(host, ("keep",), ["--only", "--json"])  # (HostTooOld: update the host)
+        result = self.host_run(host, "keep", name, "--json", timeout=90)
+        too_old = self.too_old_text(host, result, "keep")
+        if too_old:
+            raise ValueError(too_old)
+        status, out, err = result
+        if status != 0:
+            if "does not run" in (err or "") or "nothing named" in (err or ""):
+                return None
+            raise ValueError(printable_text((err or out).strip()[-400:]) or f"exit status {status}")
+        return checked_keep_list(out)
+
+    def session_saved_options(self, host, name):
+        """The saved options of the kept session NAME on HOST (`sandbox-ai session options NAME --json` there):
+        {"session", "state", "options": [long forms]}. None when HOST has no session of that name (a run without a
+        kept start); ValueError saying to update the host when its sandbox-ai has no such command."""
+        if not valid_run(name):
+            raise ValueError("invalid session")
+        self.require_options(host, ("session", "options"), ["--drop-option"])
+        result = self.host_run(host, "session", "options", name, "--json", timeout=60)
+        too_old = self.too_old_text(host, result, "session options")
+        if too_old:
+            raise ValueError(too_old)
+        status, out, err = result
+        if status != 0:
+            if "No session named" in (err or "") or "No session named" in (out or ""):
+                return None
+            raise ValueError(printable_text((err or out).strip()[-400:]) or f"exit status {status}")
+        try:
+            data = json.loads(out)
+        except (ValueError, RecursionError):
+            raise ValueError("not what sandbox-ai session options says") from None
+        options = data.get("options") if isinstance(data, dict) else None
+        if not isinstance(options, list) or not all(isinstance(o, str) for o in options):
+            raise ValueError("not what sandbox-ai session options says")
+        return {"session": printable(str(data.get("session") or name))[:200],
+                "state": printable(str(data.get("state") or ""))[:40], "options": [printable(o)[:600] for o in options]}
+
+    def session_drop_options(self, host, name, specs):
+        """`sandbox-ai session options NAME --drop-option=SPEC ...` on HOST: the options SPECS (OPTION or OPTION=VALUE,
+        without dashes) taken out of the kept session's saved options, for its later starts, without starting it. The
+        lines it said (what was dropped); ValueError when nothing changed (also: update the host)."""
+        if not valid_run(name):
+            raise ValueError("invalid session")
+        specs = [str(spec) for spec in specs if isinstance(spec, str) and spec and not spec.startswith("-")
+                 and "\n" not in spec and len(spec) <= 640]
+        if not specs:
+            raise ValueError("nothing to take out")
+        self.require_options(host, ("session", "options"), ["--drop-option"])
+        result = self.host_run(host, "session", "options", name, *(f"--drop-option={spec}" for spec in specs),
+                               "--json", timeout=60)
+        too_old = self.too_old_text(host, result, "session options")
+        if too_old:
+            raise ValueError(too_old)
+        status, out, err = result
+        try:
+            data = json.loads(out)
+        except (ValueError, RecursionError):
+            data = None
+        if status != 0 or not isinstance(data, dict) or data.get("saved") is not True:
+            raise ValueError(printable_text((err or out).strip()[-400:]) or f"exit status {status}")
+        return [printable(str(line))[:600] for line in data.get("changes") or [] if isinstance(line, str)]
 
     def keep_at_stop_known(self):
         """This sandbox-ai has `sandbox-ai keep` and its default keep_at_stop."""
@@ -7624,6 +7912,9 @@ APP_NEEDS_CONFIRM = {
                        "with its version)",
     # the Approvals page's Allowed now: Revoke takes back what was allowed during the run, at once
     "net-revoke": "revoking takes back what the running sandbox may reach, at once (open connections to it end)",
+    # the Network allowances window: Remove at the next start… takes an option out of a kept session's saved options
+    "session-options-drop": "taking an option out of a session's saved options changes what every later start of that "
+                            "session gets (what runs now goes on with what it has)",
     # sandbox-ai session move: no route of the web interface does it
     "session-move": "moving a session stops it here once it runs on the other host (its HOME stays here until it is "
                     "deleted)",
@@ -8428,7 +8719,10 @@ SETTINGS = {"theme": "system", "ui_font": "", "mono_font": "",
             "login_links": "app", "copy_on_select": False, "paste_warn": True, "terminal_osc52": "ask",
             # a device sign-in (Codex's one-time code, Hermes' Nous Portal, Qwen OAuth): its page opens by itself in
             # the system browser (system) or in the app's login browser (app); the code is shown either way
-            "device_signin": "system"}
+            "device_signin": "system",
+            # whose administrator policy a board for another host is judged by: that host's own ("host": read there,
+            # sandbox-ai policy show) or this machine's ("local"); the launcher of the host decides at the start anyway
+            "policy_source": "host"}
 
 
 def setting(name, settings=None):
@@ -8472,6 +8766,46 @@ def read_bounded(path, limit):
         return b"".join(chunks)
     finally:
         os.close(fd)
+
+
+def replaced_copies_dir():
+    """Where the app keeps what a project file held that its Apply replaced and nobody had seen trusted (an untrusted
+    version, one the agent or another window wrote after the board was read, one the board could not show), named by
+    its sha256 (beside the trusted copies, outside every workspace)."""
+    return trusted_copies_dir().with_name("replaced")
+
+
+def read_at(directory_fd, name, limit):
+    """The bytes of the regular file NAME in the directory DIRECTORY_FD (never through a link), at most LIMIT; None
+    when it is not there, no regular file or larger."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=directory_fd)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        chunks, size = [], 0
+        while chunk := os.read(fd, 65536):
+            size += len(chunk)
+            if size > limit:
+                return None
+            chunks.append(chunk)
+        return b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def keep_replaced_copy(old, new):
+    """Keep OLD (the bytes of a project file about to be replaced by NEW) unless it is NEW, or a version the app kept
+    as trusted: what the human never had in a copy of its own would be lost with the write."""
+    if old is None or old == new:
+        return
+    digest = hashlib.sha256(old).hexdigest()
+    if trusted_copy(digest) is None:
+        keep_copy(replaced_copies_dir(), f"{digest}.json", old)
 
 
 def keep_trusted_copy(data):

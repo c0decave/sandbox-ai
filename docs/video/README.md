@@ -16,9 +16,12 @@ checked the same way.
 |---|---|
 | `storyboard.py` | Every chapter, scene and text of the course and of the app series, in English and German (data only, no rendering) |
 | `make_video.py` | The generator: storyboard → frames (Pillow) → MP4 (ffmpeg), plus the `.vtt` files; with `--voice` also the spoken narration |
+| `pointers.py` | Red boxes and arrows over the app's screenshots: the checks of a caption's `show`, the placement and the drawing (see [Pointing at things](#pointing-at-things-boxes-and-arrows)) |
 | `narrate.py` | The narration's speech: Piper text to speech, the English IT terms spliced in as English phonemes |
 | `pronunciation.py` | The lexicon of English IT terms (data only; easy to extend) and the words said the German way on purpose |
-| `capture_app.py` | Optional: real screenshots of the desktop app's pages and of its dialogs, rendered offscreen |
+| `capture_app.py` | Optional: real screenshots of the desktop app's pages and of its dialogs, rendered offscreen, and the rectangles of the elements the captions point at (`NAME-LANG.json`) |
+| `voice.py` | Experimental: reference clips from recordings, speech from Chatterbox, Zonos or Orpheus, a blind listening test (see [A voice of your own](#a-voice-of-your-own-experimental)) |
+| `test_voice.py` | The tests of `voice.py` (no engine, no ffmpeg needed): `python3 -m pytest docs/video/test_voice.py` |
 | `tests/test_video_storyboard.py` | Every text in both languages, every command exists in `sandbox-ai --help`, the chapters cover the course, every page has its video, every English term of the German narration is in the lexicon, the timing follows the speech |
 
 ## Render it
@@ -89,6 +92,47 @@ The README's screenshots in `docs/screenshots/` are these pages in English, stag
 (`--lang en --home /home/me`, then `PAGE-en.png` renamed to `PAGE.png`); `help.png`, `notifications.png` and
 `web.png` are taken by hand. Refresh them before a release when a page they show has changed.
 
+## Pointing at things: boxes and arrows
+
+A caption of an app scene can say where something is on the screenshot: a red box around it, or an arrow towards it,
+shown while that caption is spoken (a short fade in and out; the box grows a little once as it appears). The caption's
+text should say where it is as well ("at the top right", "in the row above the list").
+
+```python
+T("At the top right, above the page, a switch chooses the view: Board or Expert.",
+  "Oben rechts über der Seite wählt ein Schalter die Ansicht: Board oder Experte.",
+  show=[P("launch.view-switch", "box+arrow", ("Board or Expert", "Board oder Experte"))])
+```
+
+`show` is a list of `P(what, how, label)` (a dictionary `{"what", "how", "label"}`):
+
+| Field | Meaning |
+|---|---|
+| `what` | the key of an element, one of `ELEMENTS` in `capture_app.py` (`launch.host`, `sandboxes.allow`, `approvals.allow-buttons`, ...) |
+| `how` | `"box"` (default), `"arrow"` or `"box+arrow"` |
+| `label` | optional, `("English", "Deutsch")`: a short text in a pill beside the arrow (or above the box) |
+
+Several entries in one `show` appear together. Only `"app"` scenes with a screenshot can point; the schematic of a
+page that was not captured has nothing to point at. The box is `#e5484d`, 4 px at 1920 x 1080; the arrow comes from the
+side where there is the most room, inside the frame and clear of the element and the burned-in caption; the label uses
+the video's bold font.
+
+**Where an element is.** `capture_app.py` records, next to each picture, `NAME-LANG.json` with the rectangle of every
+element the storyboard's captions name for that picture: `{"launch.host": [x, y, w, h], ...}` in the picture's own
+pixels (the window's pixels times the grab's scale, exactly like the PNG). An element is found by its `objectName`,
+its accessible name or button text as the app's `tr()` key (so the same entry works in every language), an icon
+button's key, a tab's text or data, a page attribute, or the box around a group (`union`, `extent`; the comment above
+`ELEMENTS` lists them). Add a key to `ELEMENTS` for a new element; add an `objectName` in the app only where nothing
+stable is there. An element that is not on the page, is hidden, is cut off by a scroll area, or matches several
+widgets stops the capture with the scene and the element named. `make_video.py` reads the JSON, and stops where it is
+missing, lacks a key, or the element lies outside the part a scene's `zoom` shows. Capture again after a change of
+which elements the captions name (`capture_app.py --only PAGE` takes about forty seconds).
+
+`tests/test_video_pointers.py` checks the geometry (a fake widget tree and real Qt widgets), the drawing (pixels), that
+the arrow stays inside the frame for an element at every edge and corner, that a pointer shows only while its caption is
+spoken, and that every `what` of the storyboard is a known element; with `SANDBOX_AI_VIDEO_SHOTS=DIR` (the folder of
+`capture_app.py`'s pictures) also that every one is in its picture's JSON and inside its zoom.
+
 ## The app series, spoken
 
 One video per page of the app (Board: Expert view, Board, Sessions, ... Help: `SERIES` in `storyboard.py`), each
@@ -155,6 +199,168 @@ limited to ten CPUs, after about five minutes of speaking the narration once (`-
 (0.1.95: one to two and a half minutes each; capturing the pictures takes about three minutes more) and take
 about 45 MB.
 
+## A voice of your own (experimental)
+
+`voice.py` is a test bench for replacing Piper by a cloned voice: it makes reference clips from recordings, speaks a
+text with one of three engines and runs a blind listening test between them. Nothing of it is wired into
+`make_video.py` yet (the videos are still spoken by `narrate.py`'s Piper voice); it writes WAV files. It is standard
+library only; each engine is imported inside its own adapter, so it runs in any of the engines' environments. What was
+checked against the engines' source, which versions are pinned and what could not be checked is in the docstring at the
+top of `voice.py`.
+
+| Engine | What | Licence | Clones a voice | Runs on the Mac |
+|---|---|---|---|---|
+| Chatterbox Multilingual (Resemble AI) | `chatterbox-tts` 0.1.7, German among 23 languages | MIT | yes, from a clip | PyTorch, MPS or CPU |
+| Zonos (Zyphra) | the "transformer" model, from GitHub (pinned commit) | Apache-2.0 | yes, from a clip | PyTorch; upstream has MPS commented out, so the CPU may be needed; the "hybrid" model needs CUDA |
+| Orpheus (Canopy Labs) | `mlx-audio` 0.6.8, the German research model | Llama 3.2 licence | no: fixed voices (a voice needs fine-tuning) | MLX (GPU) |
+
+Safety. The recordings, the clips and the speech made from them are a person's voice: the tools refuse an output
+folder inside any Git work tree (`--allow-in-repo` overrides it), and `.gitignore` ignores `docs/video/voice-*`.
+Chatterbox puts an inaudible watermark (Resemble's Perth) into everything it says; it stays on. Clone only a voice you
+have the right to use: the Thorsten dataset (CC0) first, then your own. Telemetry is switched off before any import
+(`HF_HUB_DISABLE_TELEMETRY`, `DO_NOT_TRACK`). The models are downloaded from Hugging Face on first use (several GB).
+
+### Set-up on the Mac (MAC)
+
+No Homebrew, nothing system-wide: everything lives under `~/sandbox-ai-research/tts/`, and `uv` is installed into that
+folder (the installer is told not to touch your shell files). One virtual environment per engine, because their pins
+disagree (numpy 1 against 2, transformers 4 against 5). Every release is at least 14 days old on 2026-12-10
+(`--exclude-newer`).
+
+```bash
+mkdir -p ~/sandbox-ai-research/tts && cd ~/sandbox-ai-research/tts
+curl -LsSf https://astral.sh/uv/0.13.10/install.sh | UV_UNMANAGED_INSTALL="$HOME/sandbox-ai-research/tts/bin" sh
+export PATH="$HOME/sandbox-ai-research/tts/bin:$PATH"            # this shell only
+export UV_CACHE_DIR="$HOME/sandbox-ai-research/tts/uv-cache" UV_PYTHON_INSTALL_DIR="$HOME/sandbox-ai-research/tts/python"
+CUT=2026-11-26T00:00:00Z
+
+uv venv --python 3.11 chatterbox
+uv pip install --python chatterbox/bin/python --exclude-newer $CUT chatterbox-tts==0.1.7 imageio-ffmpeg==0.7.0
+
+uv venv --python 3.11 zonos
+uv pip install --python zonos/bin/python --exclude-newer $CUT \
+    "zonos @ https://github.com/Zyphra/Zonos/archive/bc40d98e1e1ab54fc65c483be127a90e3c7c0645.tar.gz" \
+    torch==2.6.0 torchaudio==2.6.0 transformers==4.49.0 phonemizer==3.3.0 espeakng-loader==0.2.4 imageio-ffmpeg==0.7.0
+
+uv venv --python 3.11 orpheus
+uv pip install --python orpheus/bin/python --exclude-newer $CUT mlx-audio==0.6.8 imageio-ffmpeg==0.7.0
+
+uv venv --python 3.11 prepare                                    # only for `prepare`: ffmpeg and a transcript
+uv pip install --python prepare/bin/python --exclude-newer $CUT imageio-ffmpeg==0.7.0 faster-whisper==1.2.1
+# for `prepare --separate` (vocals out of music): demucs==4.1.0 into that venv too (it brings torch)
+
+for v in chatterbox zonos orpheus prepare; do uv pip freeze --python $v/bin/python > $v.lock; done   # the exact set
+```
+
+`voice.py` is one file with no dependencies: run it from the checkout with the Python of the venv the engine lives in.
+Below, `P` is that Python (`~/sandbox-ai-research/tts/chatterbox/bin/python`, ...) and the outputs go to folders under
+`~/sandbox-ai-research/tts/`, outside the checkout.
+
+### 1. The Thorsten dataset as the first reference
+
+The dataset (Thorsten-Voice, licence CC0, recorded by Thorsten Müller) is on Zenodo, record 7265581 (2022.10,
+about 1.4 GB). The folder layout inside the archive was not checked here: look for the WAV files.
+
+```bash
+mkdir -p ~/sandbox-ai-research/tts/data && cd ~/sandbox-ai-research/tts/data
+curl -L -o thorsten.zip https://zenodo.org/api/records/7265581/files/ThorstenVoice-Dataset_2022.10.zip/content
+unzip -q thorsten.zip -d thorsten && find thorsten -name '*.wav' | sort | head -3
+cd ~/path/to/your/checkout          # and back to the checkout
+# the first 60 sentences, joined into clips of 5 to 15 seconds (each sentence alone is too short)
+~/sandbox-ai-research/tts/prepare/bin/python docs/video/voice.py prepare \
+    $(find ~/sandbox-ai-research/tts/data/thorsten -name '*.wav' | sort | head -60) \
+    --out ~/sandbox-ai-research/tts/clips-thorsten --lang de --join-short
+```
+
+It prints the best clips (rank 1 first) and writes `manifest.json`: file, seconds, loudness, text, language, source and
+the score (duration near 10 s, little silence, no clipping). Take one of the first few as `--ref`. Then speak one
+sentence with each engine (the first run of each downloads its model):
+
+```bash
+REF=~/sandbox-ai-research/tts/clips-thorsten/clip-001.wav        # the best one of manifest.json
+T="Die Sandbox startet den Workspace und prüft jede Verbindung über den Proxy."
+~/sandbox-ai-research/tts/chatterbox/bin/python docs/video/voice.py say --engine chatterbox --lang de --ref $REF \
+    --text "$T" --out ~/sandbox-ai-research/tts/out/chatterbox.wav --exaggeration 0.5 --cfg-weight 0.5
+~/sandbox-ai-research/tts/zonos/bin/python docs/video/voice.py say --engine zonos --lang de --ref $REF \
+    --text "$T" --out ~/sandbox-ai-research/tts/out/zonos.wav --speaking-rate 15 --pitch-std 30
+~/sandbox-ai-research/tts/orpheus/bin/python docs/video/voice.py say --engine orpheus --lang de \
+    --text "$T" --out ~/sandbox-ai-research/tts/out/orpheus.wav        # no --ref: it does not clone
+```
+
+`say` prints the length, the time it took and the real-time factor. Device: `mps` when PyTorch has it, else `cpu`
+(`--device`); when a run on MPS fails the engine is loaded again on the CPU (`--no-fallback` to stop that). `--seed`
+(1234) makes a render repeat. `--normalize` brings it to -16 LUFS.
+
+### 2. Your own voice
+
+The references may come from your public videos (wav, mp3, m4a, mp4, mkv, webm; folders work too). Cut them, with the
+music taken out if there is any:
+
+```bash
+~/sandbox-ai-research/tts/prepare/bin/python docs/video/voice.py prepare ~/Movies/talk-1.mp4 ~/Movies/talk-2.mp4 \
+    --out ~/sandbox-ai-research/tts/clips-me --lang en --separate
+```
+
+A reference clip is one voice, no music, no laughter, no second speaker, 5 to 15 seconds: listen to the top clips and
+delete the ones that are not clean. **A German reference gives a better German accent.** With English clips the
+engines clone the timbre, but the German is then said with more or less of a foreign accent: cross-lingual cloning
+is a start, not the result. A few minutes of German, read aloud in the room the videos are made in, make a better
+voice than hours of English.
+
+### 3. The pronunciation of the English terms
+
+These engines take text, not phonemes, so `pronunciation.LEXICON`'s IPA cannot be used. `voice.py` applies
+**hints**: term to the spelling as it should sound, whole words only, longest term first (`Sandbox` -> `Sändbocks`).
+For German text they are on by default, from the lexicon's plain English spellings plus a short table of German
+respellings that is a first guess, not yet listened to:
+
+```bash
+~/sandbox-ai-research/tts/prepare/bin/python docs/video/voice.py hints --seed ~/sandbox-ai-research/tts/hints.json
+# listen, edit the file, then give it to say and ab:  --hints ~/sandbox-ai-research/tts/hints.json   (--no-hints: none)
+```
+
+`narrate.spoken()` runs first (backticks, `&`), then the hints; long texts are cut into sentences (not inside `z. B.`
+or `0.1.95`), each sentence is spoken alone and the pieces are joined with `narrate.SENTENCE_PAUSE`, the pause Piper's
+path leaves.
+
+### 4. The blind listening test
+
+Write a file with the texts, one per line (`#` comments), for example three German sentences from the storyboard with
+many English terms, one with numbers, one long one. Give `ab` the engines, the references and each engine's Python:
+
+```bash
+TTS=~/sandbox-ai-research/tts
+~/sandbox-ai-research/tts/prepare/bin/python docs/video/voice.py ab --engines chatterbox,zonos,orpheus \
+    --refs $TTS/clips-thorsten/clip-001.wav,$TTS/clips-thorsten/clip-002.wav --texts $TTS/texts.txt \
+    --python chatterbox=$TTS/chatterbox/bin/python --python zonos=$TTS/zonos/bin/python \
+    --python orpheus=$TTS/orpheus/bin/python --out $TTS/ab-1 --lang de
+open $TTS/ab-1/sheet.html
+```
+
+Every engine x reference x text (x each option set of `--settings FILE`: a JSON list such as
+`[{"temperature": 0.5}, {"temperature": 0.9}]`, or `{"zonos": [{"pitch_std": 60}], "chatterbox": [...]}`) becomes a
+file `sample-07.wav`, all brought to -16 LUFS the same way, in an order the seed fixes. Orpheus does not clone, so it is
+rendered once per text. `key.json` says what each sample is and holds the real-time factor of each engine; `sheet.html`
+(no engine named) has a player, the text, a 1 to 5 rating and a note per sample. Listen, rate, press *Ratings as JSON*,
+save the text as `ratings.json` in the folder, then:
+
+```bash
+~/sandbox-ai-research/tts/prepare/bin/python docs/video/voice.py reveal $TTS/ab-1
+```
+
+It prints the mean rating per engine, reference and settings, best first, and each engine's speed.
+
+### What to try first on the Mac
+
+1. Chatterbox with the Thorsten clip (above): does it start on MPS, how fast is it, how does the German sound, how do
+   the English terms sound with and without the hints?
+2. Orpheus German: does the model load through `mlx-audio` (its repository is the ungated MLX conversion
+   `mlx-community/3b-de-ft-research_release-bf16`), are the voice names right (the default `jana` is a guess: try
+   `--voice thomas`, `--voice max`), does the English tokenizer that `mlx-audio` uses for it work?
+3. Zonos: whether the transformer model runs on MPS at all (otherwise `--device cpu`, slow), whether the espeak-ng of
+   `espeakng-loader` is found (the script says what it misses), how German sounds (it is mostly an English model).
+4. Then `ab` with two or three texts and one reference, before the long run.
+
 ## Update it when sandbox-ai changes
 
 1. Change the texts in `storyboard.py`: a scene's `heading`, `bullets`, `captions` (the narration, one cue each)
@@ -218,6 +424,18 @@ Binnen-Großbuchstaben, das weder Begriff ist noch in `GERMAN` steht (bewusst de
 Szene dauert so lange wie ihre Sprache plus kurze Pausen; die Untertitel folgen ihr. Die gesprochene Erzählung
 enthält keine Pfade, Optionen oder Zeichen; Knöpfe und Seiten heißen so, wie die deutsche App sie zeigt.
 
+**Zeigen: Rahmen und Pfeile.** Eine Untertitelzeile (Caption) einer App-Szene kann auf dem Screenshot zeigen, wo etwas
+ist: ein roter Rahmen darum oder ein Pfeil darauf, solange die Zeile gesprochen wird (kurz ein- und ausgeblendet, der
+Rahmen wächst beim Erscheinen einmal etwas). Der Text sagt es auch („oben rechts“, „in der Zeile über der Liste“).
+Syntax: `T("English", "Deutsch", show=[P("launch.view-switch", "box+arrow", ("Board or Expert", "Board oder Experte"))])`;
+`P(what, how, label)` mit `what` einem Schlüssel aus `ELEMENTS` in `capture_app.py`, `how` `"box"`, `"arrow"` oder
+`"box+arrow"`, `label` einem kurzen Text in einer Pille neben dem Pfeil (oder über dem Rahmen). `capture_app.py` findet
+das Element in der App (objectName, Accessible Name oder Knopftext als `tr()`-Schlüssel, Icon-Schlüssel, Tab, ...) und
+schreibt sein Rechteck `[x, y, w, h]` in Bildpixeln nach `NAME-LANG.json` neben das PNG; ein Element, das fehlt, nicht
+sichtbar oder abgeschnitten ist, stoppt die Aufnahme mit Szene und Element. Der Pfeil kommt von der Seite mit dem
+meisten Platz, innerhalb des Bildes und ohne das Element zu verdecken. Die Tests stehen in
+`tests/test_video_pointers.py`.
+
 **Was echt ist.** Terminal-Schritte mit `"live": True` führt `make_video.py` mit dem `sandbox-ai` dieses
 Checkouts in einem Wegwerf-HOME aus (angezeigt als `/home/me`; nichts von Ihnen wird gelesen oder geändert); sie
 tragen das Abzeichen *echte Ausgabe*. Was ohne eingerichteten Host nicht läuft (eine Agenten-Session, `doctor`
@@ -227,6 +445,31 @@ Schema der Seite (`python3 docs/video/capture_app.py --app projects/sandbox-ai-a
 die Screenshots der README in `docs/screenshots/` sind dieselben Seiten auf Englisch, mit `--lang en --home
 /home/me`, `PAGE-en.png` umbenannt in `PAGE.png`; `help.png`, `notifications.png` und `web.png` entstehen von
 Hand). Der Kurs hat ohne `--voice` keinen Sprecher-Ton: Die Erzählung steht im Bild und in den `.vtt`-Dateien.
+
+**Eine eigene Stimme (experimentell).** `docs/video/voice.py` ist ein Prüfstand, um Piper durch eine geklonte Stimme zu
+ersetzen: Es schneidet aus Aufnahmen Referenz-Clips (`prepare`), spricht einen Text mit Chatterbox Multilingual,
+Zonos oder Orpheus (`say`) und führt einen Blindhörtest durch (`ab`, danach `reveal`). `make_video.py` nutzt es noch
+nicht; die Videos spricht weiter `narrate.py` mit Piper. Eine virtuelle Umgebung je Engine unter
+`~/sandbox-ai-research/tts/` (mit einem benutzerlokalen `uv`, ohne Homebrew, nichts systemweit), die Befehle, die
+gepinnten Versionen und was nur gegen den Quelltext geprüft, aber nicht ausgeführt wurde, stehen im englischen
+Abschnitt „A voice of your own“ oben und im Kopf von `voice.py`.
+
+- **Erst Thorsten, dann Sie.** Als erste Referenz der Datensatz Thorsten-Voice (CC0), danach Ihre eigene Stimme aus
+  Ihren öffentlichen Videos (wav, mp3, m4a, mp4, mkv, webm). **Eine deutsche Referenz ergibt den besseren deutschen
+  Akzent**: Aus englischen Aufnahmen klonen die Engines das Timbre, das Deutsche klingt dann mehr oder weniger fremd;
+  das sogenannte Cross-lingual Cloning ist ein Anfang, nicht das Ergebnis. Für die endgültige Stimme einige Minuten
+  Deutsch aufnehmen.
+- **Sicherheit.** Aufnahmen, Clips und die damit erzeugte Sprache sind eine Stimme, also personenbezogen: `prepare`,
+  `say` und `ab` verweigern eine Ausgabe in einem Git-Arbeitsverzeichnis (`--allow-in-repo` hebt das auf), und
+  `.gitignore` ignoriert `docs/video/voice-*`. Chatterboxs unhörbares Wasserzeichen (Perth) bleibt immer an.
+  Telemetrie ist aus. Nur eine Stimme klonen, für die Sie die Erlaubnis haben.
+- **Englische Begriffe.** Diese Engines nehmen Text, keine Phoneme: `voice.py hints --seed DATEI` schreibt eine Liste
+  Begriff -> Schreibweise, wie er klingen soll (`Sandbox` -> `Sändbocks`); zum Anhören, Ändern und mit `--hints DATEI`
+  zurückgeben. Die eingebauten Umschreibungen sind ein erster Wurf, nicht abgehört.
+- **Hörtest.** `ab` erzeugt jede Kombination aus Engine, Referenz und Text als `sample-07.wav` (alle auf -16 LUFS,
+  Reihenfolge nach Seed), dazu `key.json` (was was ist, plus Echtzeitfaktor je Engine) und `sheet.html` (Player,
+  Text, Bewertung 1 bis 5, ohne Engine-Namen). Bewerten, auf *Ratings as JSON* drücken, als `ratings.json` im Ordner
+  speichern, `voice.py reveal ORDNER` zeigt die Mittelwerte je Engine.
 
 **Aktualisieren.** Texte in `storyboard.py` ändern (jeder Text ist `T("English", "Deutsch")`), dann
 `python3 -m pytest tests/test_video_storyboard.py`: Der Test schlägt fehl, wenn ein gezeigter Befehl oder eine

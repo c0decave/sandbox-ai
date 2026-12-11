@@ -365,7 +365,7 @@ def files(a, content, llm_files=None, hooks=None):
 # rejection of execute.before refuses that call alone). OpenCode 2 runs the call with event.tool and event.input as
 # the hooks left them, so the checked event is frozen: a plugin after this one that changes it throws, and its call
 # fails instead of running changed.
-HOOKS_SCRIPT = r'''// sandbox-ai: the rules for OpenCode 2's own tools (README, Rulesets: "The agent's own tools") and the approved
+HOOKS_SCRIPT = r'''// sandbox-ai: the rules for OpenCode 2's own tools (docs/guide/approvals.md, Rulesets: "The agent's own tools") and the approved
 // kits' hooks. Installed read-only by the launcher. Each tool call asks the sandbox's supervisor first; a refusal, or
 // anything that goes wrong on the way, refuses the call.
 import { spawn } from "node:child_process";

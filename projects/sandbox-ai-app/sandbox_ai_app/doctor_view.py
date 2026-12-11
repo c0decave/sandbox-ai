@@ -257,7 +257,7 @@ class DoctorView(QWidget):
             self.raw = "\n".join(printable(line) for line in str(text).strip().splitlines())
             self.summary.setText(tr("The doctor answered in a form this app does not read: its text is below, as it "
                                     "came."))
-            self.summary.setStyleSheet("")
+            widgets.set_sheet(self.summary, "")
             self.detail.setPlainText(self.raw)
 
     def count(self):
@@ -269,7 +269,7 @@ class DoctorView(QWidget):
     def show_checks(self):
         text, kind = summary(self.checks)
         self.summary.setText(text)
-        self.summary.setStyleSheet(f"color: {theme.color(kind)}; font-weight: 600;" if kind != "muted" else "")
+        widgets.set_sheet(self.summary, f"color: {theme.color(kind)}; font-weight: 600;" if kind != "muted" else "")
         self.tree.clear()
         only = self.only_problems.isChecked()
         order = {s: i for i, s in enumerate(STATUSES)}

@@ -158,6 +158,28 @@ def test_approved_always_held_back_by_a_strict_mode_is_said_and_its_blocks_still
     assert s.held_back_approvals(b) == []  # nothing approved for that project: nothing said
 
 
+def test_e2e_a_start_in_a_strict_mode_says_what_approved_always_it_does_not_apply(host):
+    """0.2.71 (1d77b3d3b), through the real start: the helper alone said it, but the launcher has to call it - a start
+    in the security mode high (approvals for the run at most) left the names approved always for the project out
+    without a word ("a restart lost them"). A mode that approves always (lax) says nothing and applies them."""
+    approvals = load("approvals_held_back_e2e", "approvals.py")
+    old = os.environ.get("XDG_CONFIG_HOME")
+    os.environ["XDG_CONFIG_HOME"] = str(host.home / ".config")
+    try:
+        approvals.remember(str(host.workspace), host="always.example.org")
+    finally:
+        if old is None:
+            os.environ.pop("XDG_CONFIG_HOME")
+        else:
+            os.environ["XDG_CONFIG_HOME"] = old
+    strict = host.run("qwen", "--mode", "high", "--dry-run")
+    assert strict.returncode == 0, strict.stderr
+    assert "not applied, the security mode high approves at most for the run: always.example.org" in strict.stderr
+    lax = host.run("qwen", "--mode", "lax", "--dry-run")
+    assert lax.returncode == 0, lax.stderr
+    assert "not applied" not in lax.stderr
+
+
 # --- a decision kept again after another one is the one that holds ------------------------------------------------------
 
 def test_a_decision_kept_again_is_the_last_one_of_its_key_in_the_file(tmp_path, monkeypatch):

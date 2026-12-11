@@ -1,6 +1,6 @@
 # sandbox-ai: Schnellstart-Tutorial
 
-[English](QUICKSTART.md) · [Vollständige Dokumentation](README_DE.md)
+[English](QUICKSTART.md) · [Anleitung](docs/guide/de/README.md)
 
 In etwa fünfzehn Minuten bauen Sie die Images, prüfen die Isolation, lassen
 einen Agenten an einem Projekt arbeiten, richten das Projekt mit dem Wizard ein
@@ -11,7 +11,7 @@ Alle Befehle als normaler Benutzer ausführen, nie mit `sudo`. Das
 Standard-Backend braucht funktionierendes rootless Podman mit `pasta`;
 `podman info --format '{{.Host.Security.Rootless}}'` sollte `true` ausgeben.
 Unter macOS laufen die Sandboxes in einer rootless `podman machine`, die
-`/Users` freigibt (`sandbox-ai doctor` prüft das; die README sagt, was dort
+`/Users` freigibt (`sandbox-ai doctor` prüft das; die [Grenzen](docs/guide/de/troubleshooting.md#grenzen-und-offene-arbeiten) sagen, was dort
 bisher geht).
 
 ## 0. Installieren
@@ -33,7 +33,7 @@ kommt mit (`sandbox-ai completion install` richtet sie erneut ein).
 Ohne Checkout: Die [Release-Seite](https://github.com/c0decave/sandbox-ai/releases)
 bietet `sandbox-ai.pyz` (eine Datei, jedes Python ab 3.9), ein AppImage für
 Linux (x86_64, aarch64) und `sandbox-ai.app` für macOS, fertig zum Starten
-([Vier Wege zur Installation](README_DE.md#vier-wege-zur-installation)). Mit der
+([Vier Wege zur Installation](docs/guide/de/install.md#vier-wege-zur-installation)). Mit der
 `.pyz` lauten die Befehle unten `./sandbox-ai.pyz build all` usw.
 
 ## 1. Images bauen
@@ -155,7 +155,7 @@ Antworten lassen sich wie in einer Shell bearbeiten (Backspace, Pfeiltasten,
 Tab ergänzt Pfade). Zuerst kommt der Sicherheitsmodus: Enter behält `medium`
 (oder den Modus Ihrer Vorgaben), und die Fragen danach bieten nur an, was der
 Modus erlaubt (`high` und `paranoid` öffnen nichts über den Anbieter des
-Agenten hinaus; README, „Sicherheitsmodi“). `development` erlaubt PyPI, GitHub
+Agenten hinaus; [Sicherheitsmodi](docs/guide/de/security.md#sicherheitsmodi)). `development` erlaubt PyPI, GitHub
 und die APIs von OpenAI und Anthropic. Die letzten drei Blöcke sind optional;
 mit `n` überspringen. Der
 Git-Block bietet einen Token für das `origin`-Remote des Projekts an (mit `y`
@@ -229,8 +229,7 @@ sandbox-ai llm check gpu --agent claude      # Claude braucht Ollama 0.14 oder n
 ./sandbox-ai claude --llm gpu:qwen2.5-coder:14b --no-provider-defaults
 ```
 
-Auch der Wizard bietet angelegte Server an. Einzelheiten: README_DE,
-„LLM-Server: lokal und entfernt“.
+Auch der Wizard bietet angelegte Server an. Einzelheiten: [LLM-Server](docs/guide/de/llm.md#llm-server-lokal-und-entfernt).
 
 ## 7. Optional: GUI-Programme und Browser-Tests
 
@@ -262,7 +261,7 @@ Währenddessen das Display mit
 
 Der eingebaute Server `demo` läuft in einer eigenen Sandbox und antwortet mit
 seiner Version und Umgebung; `list_directory` listet sein eigenes `/work`.
-Echte Server in `~/.config/sandbox-ai/mcp.json` definieren (siehe README).
+Echte Server in `~/.config/sandbox-ai/mcp.json` definieren (siehe [MCP-Server](docs/guide/de/mcp.md)).
 
 ## 9. Optional: die Logs ansehen
 
@@ -357,7 +356,7 @@ export SANDBOX_GIT_TOKEN=...   # Gitea: Einstellungen -> Anwendungen
 ```
 
 `./sandbox-ai claude --help` listet jede Option; die
-[Optionsübersicht](README_DE.md#optionsübersicht) der README fasst alle
+[Optionsübersicht](docs/guide/de/reference.md#optionsübersicht) fasst alle
 zusammen, dazu `sandbox-ai list`, `sandbox-ai mcp`, `sandbox-ai wizard` und
 `sandbox-ai build`.
 
@@ -368,8 +367,8 @@ Ging etwas schief? `sandbox-ai doctor` prüft den Host;
 was er entschied und warum er endete (`SANDBOX_AI_DEBUG=1` fügt jeden
 Podman-Befehl hinzu); in der Desktop-App legt *Für einen Fehlerbericht
 kopieren* im Protokollfenster das Ende ihres `app.log` und von `launcher.log` in
-die Zwischenablage, Geheimnisse maskiert ([Fehlersuche](README_DE.md#fehlersuche)).
+die Zwischenablage, Geheimnisse maskiert ([Fehlersuche](docs/guide/de/troubleshooting.md#fehlersuche)).
 
-Die [vollständige Dokumentation](README_DE.md) erklärt jede Option:
+Die [Anleitung](docs/guide/de/README.md) erklärt jede Option:
 Netzwerkmodi, mehrere Workspaces, Anmeldung und den Claude-Token-Abgleich,
 Bubblewrap, Wayland und die Testsuiten.

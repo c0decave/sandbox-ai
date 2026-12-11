@@ -2,6 +2,7 @@
 import importlib.util
 import ipaddress
 import json
+import re
 import os
 import shutil
 import stat
@@ -276,3 +277,24 @@ def test_builder_defaults_to_newest_and_pins_on_request(scenario, fake_podman, f
     assert ("(pinned)" in result.stderr) == (scenario == "pinned")
     if scenario == "bases":
         assert "UV_VERSION=0.5.11" in args and "NODE_IMAGE=docker.io/library/node@sha256:abc" in args
+
+
+AGENT_IMAGES = ("claude", "codex", "dsh", "goose", "hermes", "letta", "nanobot", "opencode", "opencode2", "openhands",
+                "pi", "qwen", "team")
+
+
+@pytest.mark.parametrize("agent", AGENT_IMAGES)
+def test_every_agent_image_has_rsync(agent):
+    """rsync in every agent's image (user 2026-12-10: "alle unsere agents sollen in ihrem images rsync haben"), installed
+    with the image's other tools from its distribution's packages."""
+    recipe = (ROOT / "sandbox" / f"Containerfile.{agent}").read_text()
+    assert re.search(r"apt-get install -y --no-install-recommends \\\n(?:.*\\\n)*?.* rsync[ \\]", recipe), agent
+
+
+def test_the_agent_image_list_is_complete():
+    """Every agent's recipe is in AGENT_IMAGES (a new agent gets rsync too): the Containerfiles of the agents, not of
+    the services beside them."""
+    services = {"artex", "browser", "cairn", "ssh", "tor", "torbrowser", "vpn"}
+    found = {path.name.split(".", 1)[1] for path in (ROOT / "sandbox").glob("Containerfile.*")
+             if not path.name.endswith(".lock")} - services
+    assert found == set(AGENT_IMAGES)

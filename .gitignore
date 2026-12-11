@@ -26,3 +26,7 @@ evidence/
 
 # the temporary file of a remote upload (sandbox_ai_app.remote), never project content
 .sandbox-ai-app-*.part
+
+# The user's voice (docs/video/voice.py): clips of recordings, speaker embeddings and speech made from them are
+# personal data and never part of the repository; its tools refuse an output inside a work tree as well.
+docs/video/voice-*

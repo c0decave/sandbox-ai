@@ -139,6 +139,7 @@ def test_the_mode_is_kept_in_the_defaults_file_and_makes_the_timer(home, install
     assert "update mode: auto, window 02:00-04:30" in said
     # The schedules' timer is another one: untouched.
     assert not (units / "sandbox-ai-schedule.timer").exists()
+    U.save_settings({"packages_sync": "off"})  # (else the timer stays for the daily refresh of the malicious packages)
     U.set_mode("off", info=installed, out=said.append, run=run)
     assert not (units / "sandbox-ai-update.timer").exists() and not (units / "sandbox-ai-update.service").exists()
     assert ["systemctl", "--user", "disable", "--now", "sandbox-ai-update.timer"] in calls
@@ -805,6 +806,7 @@ def test_rollback_without_another_version_says_so(home, installed):
 def test_the_hint_is_one_line_on_stderr_at_most_once_a_day(home, installed, monkeypatch):
     import io
     monkeypatch.setattr(U, "installation", lambda here=None: installed)
+    U.save_settings({"packages_sync": "off"})  # (the daily refresh of the malicious packages is started from here too)
     at = local(2026, 11, 18, 10, 0)
     U.save_state({"last_check": at, "result": {"available": "9.9.9", "signature": "good", "installed": "1.0.0"}})
     stream, started = io.StringIO(), []
@@ -840,7 +842,7 @@ def test_download_and_auto_never_start_a_check_from_a_command(home, installed, m
     command that may be a start itself."""
     import io
     monkeypatch.setattr(U, "installation", lambda here=None: installed)
-    U.save_settings({"update_mode": "auto"})
+    U.save_settings({"update_mode": "auto", "packages_sync": "off"})
     started = []
     U.cli_hint("ps", [], io.StringIO(), lambda: local(2026, 11, 18, 3, 30), True, lambda: started.append(1))
     assert started == []

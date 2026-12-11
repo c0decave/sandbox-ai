@@ -170,7 +170,7 @@ def add_argv(fields):
 
 def colored(label, status):
     """LABEL's text in a status colour ("ok", "bad"; None: the usual one)."""
-    label.setStyleSheet(f"color: {theme.color(status)};" if status else "")
+    widgets.set_sheet(label, f"color: {theme.color(status)};" if status else "")
 
 
 class LlmDialog(QDialog):
@@ -228,7 +228,7 @@ class LlmDialog(QDialog):
         for key in WL.PROVIDER_NAMES:
             self.provider.addItem(WL.provider_label(key), key)
         self.providers, self.preset, self.providers_asked = None, None, 0  # (what `llm providers` said; the one chosen)
-        self.provider_note = plain_label(role="secondary", selectable=True)
+        self.provider_note = widgets.tight_label(plain_label(role="secondary", selectable=True))
         self.provider_note.setAccessibleName(tr("Where the provider's requests go"))
         self.provider_table = table([tr("Agent"), tr("API"), tr("Works")], stretch=0, compact=(1, 2))
         self.provider_table.setAccessibleName(tr("What each agent can do at this provider"))
@@ -248,7 +248,7 @@ class LlmDialog(QDialog):
         self.test_button.setToolTip(tr("Ask the server for its models now, without saving it (sandbox-ai wizard "
                                        "models), and offer them as the default model"))
         self.test_button.clicked.connect(lambda _=False: self.test())
-        self.test_result = plain_label(role="secondary", selectable=True, log="llm")  # (what a test said: logged)
+        self.test_result = widgets.tight_label(plain_label(role="secondary", selectable=True, log="llm"))  # (logged)
         self.test_result.setAccessibleName(tr("Result of the test"))
         self.test_row = QWidget()
         test = QHBoxLayout(self.test_row)
@@ -792,6 +792,12 @@ class LlmPage(QWidget):
                                         "share): its entry copied there and kept in sync, its key only to the hosts "
                                         "ticked; each host's state"))
         self.share_button.clicked.connect(lambda _=False: self.share())
+        self.tunnels_button = QPushButton(tr("Tunnels…"))
+        self.tunnels_button.setAccessibleName(tr("LLM tunnels"))
+        self.tunnels_button.setToolTip(tr("The tunnels open now (sandbox-ai llm tunnels): one per start of a host that "
+                                          "cannot reach a shared server, made after you said yes, closed with the "
+                                          "start; each can be closed here"))
+        self.tunnels_button.clicked.connect(lambda _=False: self.tunnels())
         self.remove_button = QPushButton(tr("Remove…"))
         self.refresh_button = QPushButton(tr("Refresh"))
         for button, name, tip in (
@@ -815,10 +821,10 @@ class LlmPage(QWidget):
         # A row that wraps when the window is narrow (it made the window 1300 px wide in German before).
         layout.addWidget(flow(self.add_button, self.edit_button, self.check_button, self.agent, self.models_button,
                               self.sort, self.show_button, self.params_button, self.loaded_button, self.share_button,
-                              self.remove_button, self.refresh_button))
+                              self.tunnels_button, self.remove_button, self.refresh_button))
         widgets.list_menu(self.servers, lambda: [
             self.edit_button, self.check_button, self.models_button, self.show_button, self.params_button,
-            self.loaded_button, self.share_button, None, self.remove_button, None, self.add_button,
+            self.loaded_button, self.share_button, self.tunnels_button, None, self.remove_button, None, self.add_button,
             self.refresh_button])
         layout.addWidget(self.build_models(), 3)
         self.status = plain_label(role="secondary", selectable=True, log="llm")
@@ -1126,6 +1132,11 @@ class LlmPage(QWidget):
             dialog.failed(printable_text(exc))
             return
         title = dialog.title_text
+        if value and getattr(dialog, "key_pending", None) == (host, name):
+            # The server was added by the save before, only its key was not kept (no primary password, nothing
+            # chosen): the key alone is kept now - llm add does not run twice, nothing is asked twice.
+            self.start_add(host, fields, args, value, True, dialog, False)
+            return
         changed = WL.changes(old, fields) if old is not None else []
         if old is not None and not changed and not value:
             wanted = dialog.share_wanted() if hasattr(dialog, "share_wanted") else None
@@ -1178,7 +1189,8 @@ class LlmPage(QWidget):
         note there), then the typed key VALUE as its secret (standard input): a server refused keeps no key. A secret
         of that name that EXISTS (None: not known) is replaced only after a yes."""
         secret = fields["secret"]
-        if value:
+        only_key = bool(value) and getattr(dialog, "key_pending", None) == (host, fields["name"])
+        if value and not only_key:
             text = tr("A secret {name} is kept already: the key typed replaces its value, for everything that names "
                       "it. Replace it?", name=secret) if exists else \
                 tr("Whether a secret {name} is kept already could not be told: the key typed would replace its "
@@ -1191,11 +1203,16 @@ class LlmPage(QWidget):
                 return
 
         def work():
-            status, out, err = self.sai.host_run(host, *args, timeout=ADD_SECONDS)
+            if only_key:
+                status, out, err = 0, "", ""
+            else:
+                status, out, err = self.sai.host_run(host, *args, timeout=ADD_SECONDS)
             if status != 0 or not value:
-                return (status, out, err), None
+                return (status, out, err), None, False
+            # (A store without a primary password: set_secret asks, in the dialog, and repeats only this store.)
             kept = self.sai.set_secret(secret, value, host=host)
-            return (status, out, err), None if kept[0] == 0 else (kept[2] or kept[1]).strip() or "?"
+            return ((status, out, err), None if kept[0] == 0 else (kept[2] or kept[1]).strip() or "?",
+                    kept[0] == backend.SandboxAI.NO_PASSWORD)
 
         self.status.setText(tr("Adding {name} on {host}…", name=fields["name"], host=self.host_label(host)))
         sources = [self.add_button, self.edit_button]
@@ -1208,10 +1225,17 @@ class LlmPage(QWidget):
     def added(self, host, name, result, error, secret="", dialog=None, check=False):
         """RESULT: (the outcome of llm add, why the key was not kept or None). An open DIALOG closes once the server
         is saved and shows the CLI's message otherwise (everything typed kept); CHECK: `llm check` it then."""
-        result, problem = result if error is None else (None, None)
+        result, problem, refused = result if error is None else (None, None, False)
         status, out, err = outcome(result, error)
         open_ = dialog is not None and self.dialog is dialog
-        if status == 0 and problem is not None:
+        if status == 0 and problem is not None and refused and open_:
+            # No primary password and nothing chosen (Cancel): the dialog stays open with everything typed, the key
+            # included; the next Add keeps only the key (the server is added).
+            dialog.key_pending = (host, name)
+            self.status.setText(tr("{name} added, but its key was not kept: no primary password is set and nothing "
+                                   "was chosen. Add again to keep the key only.", name=name))
+            dialog.failed(self.status.text())
+        elif status == 0 and problem is not None:
             self.status.setText(tr("{name} added, but its key was not kept as the secret {secret}: {error}",
                                    name=name, secret=secret, error=printable_text(problem)[:300]))
             if open_:
@@ -1662,6 +1686,32 @@ class LlmPage(QWidget):
             dialog.deleteLater()
         self.apply_share(host, name, entry, wanted, key_to)
 
+    def tunnels(self):
+        """Tunnels…: the tunnels open now (made from this machine, one per start), each to be closed."""
+        self.status.setText(tr("Reading the open tunnels…"))
+        background(self.sai.llm_tunnels, owner=self, source=self.tunnels_button, timeout=60, done=self.tunnels_read)
+
+    def tunnels_read(self, found, error):
+        if error is not None:
+            self.status.setText(tr("Could not read the tunnels: {error}", error=printable_text(error)))
+            return
+        self.status.setText("")
+        dialog = TunnelsDialog(self, found, self.close_tunnel)
+        self.tunnels_dialog = dialog
+        try:
+            dialog.exec()
+        finally:
+            self.tunnels_dialog = None
+            dialog.deleteLater()
+
+    def close_tunnel(self, ident):
+        """`sandbox-ai llm tunnels --close ID` (the tunnel's own command ends it)."""
+        background(lambda: self.sai.llm_tunnel_close(ident), owner=self, work=True, timeout=45,
+                   done=lambda result, error: self.status.setText(
+                       tr("Told the tunnel {id} to close.", id=printable(ident)) if error is None and outcome(
+                           result, error)[0] == 0 else tr("Could not close the tunnel {id}: {error}", id=printable(ident),
+                                                          error=failure(result, error))))
+
     def share_after_save(self, host, name, fields, wanted):
         """The box For all hosts of the dialog, applied once the server is saved: shared with the hosts its key went
         to before (none for a new one: For all hosts… ticks them), or unshared (asked first)."""
@@ -1723,7 +1773,8 @@ class LlmPage(QWidget):
             self.refresh()
 
 
-lazy(globals(), "ShareDialog", ".llm_share_view")  # (a name of this module: the tests stand in for its exec)
+lazy(globals(), "ShareDialog", ".llm_share_view")
+lazy(globals(), "TunnelsDialog", ".llm_share_view")  # (a name of this module: the tests stand in for its exec)
 
 
 class ServerStatusLine(QLabel):

@@ -385,7 +385,9 @@ class TrafficPage(QWidget):
         self.export_button.setMenu(menu)
         show = QLabel(tr("Show"))
         show.setBuddy(self.source)
-        layout.addWidget(flow(self.hosts, show, self.source, refresh, other, self.search, self.follow,
+        # How the request is shown (request_view): as recorded, as the agent sent it, as forwarded upstream.
+        self.view_box = widgets.request_view_box(self, lambda _=0: self.load_detail())
+        layout.addWidget(flow(self.hosts, show, self.source, refresh, other, self.search, self.follow, self.view_box,
                               self.export_button))
         split = QSplitter(Qt.Orientation.Horizontal)
         self.model = TrafficModel(self)
@@ -422,6 +424,7 @@ class TrafficPage(QWidget):
         right_layout.addLayout(row)
         self.tabs = QTabWidget()
         widgets.arrow_tabs(self.tabs)  # (the app's tab row: arrows at its end when the tabs do not fit)
+        widgets.whole_tabs(self.tabs)  # (its three tabs whole in every language: the page scrolls sideways first, at the window's least size)
         self.chat = QTextBrowser()
         self.chat.setAccessibleName(tr("Chat"))
         self.chat.setOpenLinks(False)
@@ -684,6 +687,7 @@ class TrafficPage(QWidget):
         self.detail_token += 1
         self.detail, self.toggled, self.whole = None, set(), set()
         self.heading.setText("")
+        self.heading.setToolTip("")
         self.chat.clear()
         self.raw.clear()
         self.params.setRowCount(0)
@@ -702,7 +706,9 @@ class TrafficPage(QWidget):
                                 time=short_time(summary.get("time"))))
         self.chat.setPlainText(tr("Reading…"))
         token = self.detail_token
-        argv = [*arguments, "--request", str(summary["n"]), "--json"]
+        mode = self.view_box.currentData()
+        argv = [*arguments, "--request", str(summary["n"]), "--json",
+                *({"sent": ["--as-sent"], "upstream": ["--upstream"]}.get(mode, []))]
         widgets.background(self.fetch, argv, self.host(), owner=self, timeout=DETAIL_SECONDS,
                            done=lambda result, error: self.fetched(token, result, error))
 
@@ -711,9 +717,18 @@ class TrafficPage(QWidget):
         raw JSON's text."""
         code, out, err = self.sai.call(*argv, timeout=DETAIL_SECONDS) if host == LOCAL else \
             self.sai.host_run(host, *argv, timeout=DETAIL_SECONDS)
+        older = None
+        if code != 0 and "unrecognized arguments" in (err or "") and argv[-1] in ("--as-sent", "--upstream"):
+            # an older sandbox-ai on that host knows no view: the record as recorded - and said so, not shown as the view
+            argv = argv[:-1]
+            older = tr("{host} runs a sandbox-ai older than 0.2.76: it knows no such view, so the request is shown as "
+                       "recorded. Update the host (Hosts › Update sandbox-ai).", host=printable(host))
+            code, out, err = self.sai.host_run(host, *argv, timeout=DETAIL_SECONDS)
         if code != 0:
             raise ValueError((err.strip().splitlines() or [tr("no answer")])[-1].removeprefix("sandbox-ai llm traffic: "))
         document = json.loads(out.strip().splitlines()[-1])
+        if older and isinstance(document, dict):
+            document["older_host"] = older
         raw = json.dumps(document.get("record"), indent=2, ensure_ascii=False)
         if len(raw) > RAW_LIMIT:
             raw = raw[:RAW_LIMIT] + "\n…" + tr("(cut here: Export… holds all of it)")
@@ -726,6 +741,10 @@ class TrafficPage(QWidget):
             self.chat.setPlainText(printable_text(error)[:500])
             return
         self.detail, raw = result
+        older = self.detail.get("older_host") if isinstance(self.detail, dict) else None
+        if older:
+            self.heading.setText(f"{self.heading.text()} · {older}".strip(" ·"))
+            self.heading.setToolTip(older)
         self.raw.setPlainText(raw)
         self.fill_params()
         self.render()

@@ -196,6 +196,23 @@ def watch_unanswered_dialogs():
 
 
 @pytest.fixture(autouse=True)
+def no_secret_question():
+    """The window asks what to do when a secret is kept where no primary password is set (secret_ask.install, a dialog's
+    strip) and waits for the human: a test that made a window leaves nobody to answer it in the next. Only the tests
+    of the question itself (test_secret_ask.py) install it."""
+    try:
+        from sandbox_ai_app import backend
+    except ImportError:
+        yield
+        return
+    backend.SandboxAI.secret_asker = None
+    yield
+    backend.SandboxAI.secret_asker = None
+    if "sandbox_ai_app.secret_ask" in sys.modules:
+        sys.modules["sandbox_ai_app.secret_ask"]._installed.clear()
+
+
+@pytest.fixture(autouse=True)
 def unanswered_dialogs():
     """A test that left a dialog open without an answer fails, naming it (watch_unanswered_dialogs)."""
     del UNANSWERED[:]

@@ -1,5 +1,5 @@
-"""Every option of every command's --help is in README.md and README_DE.md, and every command `sandbox-ai --help`
-lists is named there as `sandbox-ai COMMAND`. Found missing (2026-11-16): `net allow --public-only`, `bridge add
+"""Every option of every command's --help is in the README.md and README_DE.md and their guide (docs/guide), and every
+command `sandbox-ai --help` lists is named there as `sandbox-ai COMMAND`. Found missing (2026-11-16): `net allow --public-only`, `bridge add
 --limit KEY=VALUE`, `images search --limit N`, `approvals blocked --limit`, `mcp catalog/add --catalog`, `report
 --format/--output`, and `sandbox-ai help`. The parsers are the commands' own (completion.parser_of: each script runs
 up to its parse_args, nothing after), the agents' start options included; an option or subcommand hidden from --help
@@ -10,6 +10,8 @@ from pathlib import Path
 import re
 
 import pytest
+
+from docs_text import docs
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("sandbox_completion_docs", ROOT / "sandbox/completion.py")
@@ -70,7 +72,7 @@ def test_the_walk_finds_the_options_it_should(options):
 
 @pytest.mark.parametrize("name", READMES)
 def test_every_option_of_every_command_is_in_the_readme(name, options):
-    text = (ROOT / name).read_text()
+    text = docs(name)
     missing = sorted(" ".join(path) + " " + option for path, option in options
                      if (path, option) not in ALLOWED and not re.search(re.escape(option) + r"(?![\w-])", text))
     assert not missing, f"{name} does not name these options (document them, or add them to ALLOWED with why): " \
@@ -79,7 +81,7 @@ def test_every_option_of_every_command_is_in_the_readme(name, options):
 
 @pytest.mark.parametrize("name", READMES)
 def test_every_command_of_the_help_is_in_the_readme(name):
-    text = (ROOT / name).read_text()
+    text = docs(name)
     commands = [command.split(",")[0] for title, rows in completion.module("main").HELP
                 if title != "Global Options" for command, _ in rows]
     assert "help" in commands and "pause" in commands
@@ -91,4 +93,4 @@ def test_an_allowed_omission_is_still_an_option_and_still_missing(options):
     """ALLOWED stays honest: an entry whose option is gone, or that a README now names, is removed."""
     for (path, option), why in ALLOWED.items():
         assert why and (path, option) in options, (path, option)
-        assert any(not re.search(re.escape(option) + r"(?![\w-])", (ROOT / name).read_text()) for name in READMES)
+        assert any(not re.search(re.escape(option) + r"(?![\w-])", docs(name)) for name in READMES)

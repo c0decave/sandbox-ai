@@ -8,5 +8,5 @@
 #   mcp@sandbox-ai namespaces="sandbox-ai-mcp" ssh-ed25519 AAAA... comment
 #
 # Make a key with: ssh-keygen -t ed25519 -f ~/.config/sandbox-ai/mcp-signing-key -C "sandbox-ai-mcp"
-# and add the line for its .pub here (README, "Signed MCP servers").
+# and add the line for its .pub here (docs/guide/mcp.md, "Signed MCP servers").
 mcp@sandbox-ai namespaces="sandbox-ai-mcp" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBnhgaPUYUKqV9BD7PmdSluu1jRmEgzGo8NEW6XNisEJ sandbox-ai-mcp

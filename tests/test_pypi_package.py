@@ -16,6 +16,8 @@ import zipfile
 
 import pytest
 
+from docs_text import guide_files
+
 ROOT = Path(__file__).resolve().parents[1]
 DIST = "sandbox-ai-app"
 MIN_AGE = datetime.timedelta(days=14)
@@ -149,7 +151,8 @@ def test_the_release_publishes_exactly_this_wheel_and_sdist():
     assert not re.search(r"(pip|pipx) (install|upgrade)( -U| --user)? sandbox-ai(?![-\w])", text)
 
 
-@pytest.mark.parametrize("path", ["README.md", "README_DE.md", "RELEASING.md", "sandbox/main.py", "sandbox/hosts.py",
+@pytest.mark.parametrize("path", ["README.md", "README_DE.md", *[p.relative_to(ROOT).as_posix() for p in guide_files("en") + guide_files("de")],
+                                  "RELEASING.md", "sandbox/main.py", "sandbox/hosts.py",
                                   "sandbox/web/help.json", "scripts/release_notes.py",
                                   "projects/sandbox-ai-app/sandbox_ai_app/help_content.py",
                                   "projects/sandbox-ai-app/sandbox_ai_app/ui.py",

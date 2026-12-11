@@ -14,6 +14,7 @@ import pytest
 
 import test_feature_matrix as fm
 from test_feature_matrix import m  # noqa: F401  (fixture)
+from docs_text import docs  # noqa: E402
 
 s = fm.s
 OTHERS = {"claude": ["codex", "opencode"], "codex": ["claude", "opencode"], "opencode": ["claude", "codex"]}
@@ -326,7 +327,7 @@ def test_the_names_are_the_agents_own():
         (None, "check_for_update_on_startup"), ("analytics", "enabled"), ("feedback", "enabled"),
         ("otel", "metrics_exporter"), ("otel", "exporter"), ("otel", "trace_exporter"), ("features", "plugins")]
     assert s.codex_telemetry_keys("on") == s.codex_telemetry_keys("off")
-    readme = (Path(s.__file__).resolve().parents[1] / "README.md").read_text()
+    readme = docs("README.md")
     assert s.TELEMETRY_TOOLS["DO_NOT_TRACK"] == "1" and s.TELEMETRY_TOOLS["OPENSPEC_TELEMETRY"] == "0"
     for name in [*s.TELEMETRY_ENV["claude"]["off"], *s.TELEMETRY_ENV["opencode"]["off"], "analytics.enabled"]:
         assert name in readme, name

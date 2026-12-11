@@ -31,6 +31,7 @@ helper = load("agent_mcp_revisions", "agent_mcp.py")
 board = load("team_board_revisions", "team_board.py")
 bridge = load("bridge_revisions", "bridge.py")
 browser = load("browser_mcp_revisions", "browser_mcp.py")
+ssh = load("ssh_mcp_revisions", "ssh_mcp.py")
 
 MODERN = "2026-07-28"
 CAPS = {"io.modelcontextprotocol/clientCapabilities": {}}
@@ -50,7 +51,7 @@ def bridge_handler():
     return lambda message: broker.handle("a", message)
 
 
-@pytest.fixture(params=["demo", "helper", "board", "bridge", "browser"])
+@pytest.fixture(params=["demo", "helper", "board", "bridge", "browser", "ssh"])
 def handle(request, tmp_path):
     if request.param == "demo":
         return demo.handle
@@ -61,6 +62,9 @@ def handle(request, tmp_path):
     if request.param == "browser":  # (no browser behind it: the calls here are of no tool it has)
         found = browser.Browser(browser.Bidi("ws://127.0.0.1:9/session"))
         return lambda message: browser.handle(found, message)
+    if request.param == "ssh":  # (a key's tools; the calls here are of no tool it has)
+        found = ssh.Server({"targets": ["example.org"]}, tmp_path / "key", tmp_path / "state")
+        return lambda message: ssh.handle(found, message)
     return bridge_handler()
 
 

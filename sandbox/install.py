@@ -7,11 +7,13 @@
 
 ITEM is KIND:NAME - image:AGENT (claude, codex ...), image:team, image:cairn, image:artex, image:browser, image:vpn,
 image:tor; mcp:NAME or mcp:CATALOG:NAME (mcp:duckduckgo, mcp:hub:binwalk); toolchain:NAME[@VERSION] (toolchain:go,
-toolchain:jdk@17); preset:ID (its agent's image, its MCP servers and toolchains). KIND for --list and --all: images,
-mcp, toolchains, presets.
+toolchain:jdk@17); preset:ID (its agent's image, its MCP servers and toolchains); data:malicious-packages (the
+package guard's copy of the known malicious packages: the signed copy when the release source publishes one, else
+built from OSV's dumps - sandbox-ai packages update; first, as it is the quickest and what a start's guard needs).
+KIND for --list and --all: images, mcp, toolchains, presets, data.
 
 Each item runs the command that does it, one after the other, in this terminal: sandbox-ai build TARGET, sandbox-ai
-mcp add ENTRY, sandbox-ai toolchain add NAME[@VERSION]. Their checks stay as they are: only entries of the signed
+mcp add ENTRY, sandbox-ai toolchain add NAME[@VERSION], sandbox-ai packages update. Their checks stay as they are: only entries of the signed
 catalogs (an MCP server's image pulled by its digest, a toolchain's archive checked against its SHA-256); an MCP
 server the catalog has no signed image of yet (pending) is built from its reviewed source only when named, after
 mcp add --build's own question; --all leaves it out, and so an MCP server that needs a secret of yours (named: set
@@ -30,10 +32,10 @@ import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
-KINDS = ("images", "mcp", "toolchains", "presets")
-KIND_OF_PREFIX = {"image": "images", "mcp": "mcp", "toolchain": "toolchains", "preset": "presets"}
+KINDS = ("images", "mcp", "toolchains", "presets", "data")
+KIND_OF_PREFIX = {"image": "images", "mcp": "mcp", "toolchain": "toolchains", "preset": "presets", "data": "data"}
 # The images of `sandbox-ai build` besides the agents', with what each is for; their names as the launcher, vpn.py,
-# cairn.py, artex.py and browser.py name them (tests/test_install_cmd.py keeps both the same).
+# cairn.py, artex.py, browser.py and ssh_keys.py name them (tests/test_install_cmd.py keeps both the same).
 OTHER_IMAGES = {"team": ("localhost/team-sandbox:latest", "Claude Code, Codex and OpenCode in one image (--with)"),
                 "cairn": ("localhost/sandbox-ai-cairn:latest", "Cairn's board (--cairn)"),
                 "artex": ("localhost/sandbox-ai-artex:latest", "ARTEX (--artex)"),
@@ -41,10 +43,11 @@ OTHER_IMAGES = {"team": ("localhost/team-sandbox:latest", "Claude Code, Codex an
                 "torbrowser": ("localhost/sandbox-ai-torbrowser:latest",
                                "Tor Browser as the sandbox's browser (--browser torbrowser, with Tor)"),
                 "vpn": ("localhost/sandbox-ai-vpn:latest", "WireGuard, OpenVPN, Mullvad, Tailscale (--vpn)"),
-                "tor": ("localhost/sandbox-ai-tor:latest", "Tor (--vpn with a Tor profile)")}
+                "tor": ("localhost/sandbox-ai-tor:latest", "Tor (--vpn with a Tor profile)"),
+                "ssh": ("localhost/sandbox-ai-ssh:latest", "the SSH keys' server (--ssh-key)")}
 # What a preset's options need beside its agent: an image of its own.
 OPTION_IMAGES = {"--cairn": "cairn", "--artex": "artex", "--browser": "browser"}
-ITEM = re.compile(r"(image|mcp|toolchain|preset):[A-Za-z0-9][A-Za-z0-9_.@+:-]{0,127}")
+ITEM = re.compile(r"(image|mcp|toolchain|preset|data):[A-Za-z0-9][A-Za-z0-9_.@+:-]{0,127}")
 READ_SECONDS = 180  # one listing (the catalogs are read over the network)
 
 _launcher = None
@@ -225,6 +228,15 @@ def preset_items(presets, by_id):
     return rows
 
 
+def packages_item(info):
+    """The package guard's copy of the known malicious packages as an item (data:malicious-packages): built from
+    the signed copy of the release source, else from OSV's dumps (sandbox-ai packages update); INFO: packages.status()."""
+    return item("data", "malicious-packages", "the package guard's copy of the known malicious packages",
+                bool(info.get("present")) and not info.get("problem"), None,
+                "a download of OSV's dumps (some hundred MB, deleted after the build) unless the release source "
+                "publishes the signed copy", command=["packages", "update"])
+
+
 def listing(kinds=KINDS, run=subprocess.run):
     """{"items": [...], "problems": [...]}: what can be installed here, each with its state (item())."""
     problems, rows = [], []
@@ -243,6 +255,11 @@ def listing(kinds=KINDS, run=subprocess.run):
         if why:
             problems.append(f"toolchain catalog: {why}")
         rows += toolchain_items(catalog)
+    if "data" in kinds:
+        try:
+            rows.append(packages_item(read_json(["packages", "status", "--json"], run)[0] or {}))
+        except Exception as exc:  # noqa: BLE001 - the other items are still listed
+            problems.append(f"packages: {exc}")
     if "presets" in kinds:
         presets, why = read_json(["presets", "list", "--json"], run)
         if why:
@@ -292,7 +309,7 @@ def plan(found, wanted, every=False, kinds=KINDS):
     expanded = []
     for name in chosen:
         expanded += by_id[name].get("needs") or [] if by_id[name]["kind"] == "presets" else [name]
-    order = {"images": 0, "toolchains": 1, "mcp": 2}
+    order = {"images": 0, "toolchains": 1, "mcp": 2, "data": -1}
     steps, skipped = [], []
     for name in sorted(dict.fromkeys(expanded), key=lambda n: order.get(by_id[n]["kind"], 3)):
         row = by_id[name]
@@ -342,7 +359,7 @@ def parser():
                                 epilog="\n\n".join(__doc__.split("\n\n")[1:5]))
     p.add_argument("items", nargs="*", metavar="ITEM",
                    help="KIND:NAME - image:claude, mcp:duckduckgo, mcp:hub:binwalk, toolchain:go, toolchain:jdk@17, "
-                        "preset:python")
+                        "preset:python, data:malicious-packages")
     p.add_argument("-l", "--list", action="store_true", help="what there is, whether it is installed, its size")
     p.add_argument("-a", "--all", action="store_true",
                    help="everything signed not installed yet (not: pending MCP servers, those that need a secret)")

@@ -167,7 +167,7 @@ Auf den Bildschirm kommt sie auf einem von drei Wegen:
 Statt eines Desktops im Container verwalten Sie ihn von Ihrem eigenen Rechner
 über SSH: `sandbox-ai hosts` führt den Container als Host, und die Desktop-App
 und die Weboberfläche (`sandbox-ai web`) zeigen seine Starts, Rückfragen und
-seinen Doctor neben Ihren eigenen (README, „Andere Hosts“).
+seinen Doctor neben Ihren eigenen ([Andere Hosts](docs/guide/de/hosts.md)).
 
 ```
 sandbox-ai hosts add ct1 user@ct1.lan --description "Proxmox 101"

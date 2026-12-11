@@ -111,6 +111,12 @@ KINDS = {kind.key: kind for kind in (
     Kind("mcp", N_("MCP server"), single=False, column=2,
          help=N_("An MCP server gives the agent more tools (a search, a database, a browser ...). It runs in a "
                  "sandbox of its own with its own network and folders; the agent reaches only its tools")),
+    # An SSH key the agent never sees (sandbox-ai ssh-keys, --ssh-key NAME): one part per key, connected to the agent. Its MCP
+    # server is a container of its own that holds the key and reaches only the key's targets; the agent gets tools.
+    Kind("ssh", N_("SSH key"), single=False, column=2,
+         help=N_("An SSH key the agent never sees (sandbox-ai ssh-keys): its tools run commands and move files on the key's "
+                 "servers only, from a container that holds the key. What only reads runs at once, the rest is asked; "
+                 "every call is logged")),
     Kind("service", N_("Service (container)"), single=False, column=2,
          help=N_("A container of one of your images (a database, a cache, a search engine, a test target) beside the "
                  "agent, in the sandbox's pod: reached at localhost:PORT, behind the same firewall and proxy. Its image "
@@ -214,14 +220,14 @@ EDGES = {("workspace", "agent"), ("mount", "agent"), ("home", "agent"), ("kits",
          ("limits", "agent"), ("display", "agent"), ("session", "agent"), ("logs", "proxy"), ("engine", "agent"),
          ("vpn", "network"), ("agent", "llm"), ("agent", "service"), ("service", "proxy"), ("browser", "proxy"),
          ("agent", "bridge"), ("agent", "cairn"), ("cairn", "proxy"), ("agent", "artex"), ("artex", "proxy"),
-         ("agent", "team"), ("other", "agent"), ("agent", "companion"), ("agent", "helper")}
-CONNECTED_ONLY = {"workspace", "mount", "mcp", "service", "bridge", "team", "companion", "helper"}
+         ("agent", "team"), ("other", "agent"), ("agent", "companion"), ("agent", "helper"), ("agent", "ssh")}
+CONNECTED_ONLY = {"workspace", "mount", "mcp", "service", "bridge", "team", "companion", "helper", "ssh"}
 OWNER = {option: kind.key for kind in KINDS.values() for option in kind.options}
 # Options shown as a property of their own: proxy "enabled" (--no-proxy), workspace "readonly" (--workspace-ro),
 # the workspace, mount and MCP nodes themselves.
 OWNER.update({"--no-proxy": "proxy", "--workspace-ro": "workspace", "--workspace": "workspace", "--mount": "mount",
               "--mcp": "mcp", "--mcp-limits": "mcp", "--mcp-env": "mcp", "--mcp-service": "mcp", "--service": "service",
-              "--llm-param": "llm", "--with": "companion", "--helper": "helper"})
+              "--llm-param": "llm", "--with": "companion", "--helper": "helper", "--ssh-key": "ssh"})
 # The parts that stand for one more agent each: their kind and the launcher option that names their agent.
 AGENT_PART_OPTIONS = {"companion": "--with", "helper": "--helper"}
 # A part's own settings (no launcher options) that are texts wherever a part has them: its name, path or choice.
@@ -233,8 +239,9 @@ TEXT_PROPS = frozenset(("name", "path", "source", "dest", "mode", "agent", "mode
 LINE_PROPS = {"agent": ("agent", "model", "arguments", "effort", "thinking"), "workspace": ("path", "readonly"),
               "mount": ("source", "dest", "mode"), "mcp": ("name", "limits", "variables", "service_link"),
               "proxy": ("enabled",),
-              "llm": ("params",), "other": ("tokens",), "companion": ("agent",), "helper": ("agent",)}
-LINE_KINDS = ("workspace", "mount", "mcp", "service", "companion", "helper")  # the parts a command line names one by one (CONNECTED_ONLY)
+              "llm": ("params",), "other": ("tokens",), "companion": ("agent",), "helper": ("agent",),
+              "ssh": ("name",)}
+LINE_KINDS = ("workspace", "mount", "mcp", "service", "companion", "helper", "ssh")  # the parts a command line names one by one (CONNECTED_ONLY)
 LIMIT_KEYS = ("memory", "cpus", "pids", "tmp")  # an MCP node's own limits (props "limits"), --mcp-limits NAME:KEY=VALUE,...
 
 
@@ -253,13 +260,13 @@ class Node:
                   "mcp": self.props.get("name"), "service": self.props.get("name"), "agent": self.props.get("agent"),
                   "llm": self.props.get("--llm"), "bridge": self.props.get("peer"),
                   "team": self.props.get("name"), "companion": self.props.get("agent"),
-                  "helper": self.props.get("agent")}.get(self.kind)
+                  "helper": self.props.get("agent"), "ssh": self.props.get("name")}.get(self.kind)
         return f"{name}: {printable(detail)}" if detail else name
 
     def key(self):
         """A stable name for the layout file (positions survive a reload of the options)."""
         detail = {"workspace": "path", "mount": "source", "mcp": "name", "service": "name",
-                  "bridge": "peer", "companion": "agent", "helper": "agent"}.get(self.kind)
+                  "bridge": "peer", "companion": "agent", "helper": "agent", "ssh": "name"}.get(self.kind)
         return f"{self.kind}:{self.props.get(detail, '')}" if detail else self.kind
 
 
@@ -514,7 +521,7 @@ class Board:
     FLOW = (("workspace", "mount", "home", "kits", "engine", "devices", "toolchains", "limits", "display", "session",
              "other"),
             ("agent", "approvals", "git", "logs"),
-            ("mcp", "llm", "service", "cairn", "artex", "browser", "bridge", "team", "proxy", "vpn"),
+            ("mcp", "ssh", "llm", "service", "cairn", "artex", "browser", "bridge", "team", "proxy", "vpn"),
             ("network",))
 
     def layout(self, grid=0):
@@ -606,11 +613,38 @@ def _split_agent_args(agent_args):
     return model, shlex.join(rest)
 
 
+# Flags that undo each other (one setting, two switches): the launcher takes the LAST one given.
+OPPOSED_FLAGS = (("--intro", "--no-intro"), ("--tmux", "--no-tmux"))
+
+
+def last_of_opposed(tokens):
+    """TOKENS with, of two flags that undo each other (OPPOSED_FLAGS), only the last one given - as the launcher reads
+    them; both kept, the part would show the first of them and the start would do the other."""
+    tokens = list(tokens)
+    for pair in OPPOSED_FLAGS:
+        places = [i for i, token in enumerate(tokens) if token in pair]
+        if len({tokens[i] for i in places}) > 1:
+            tokens = [token for i, token in enumerate(tokens) if i not in places or i == places[-1]]
+    return tokens
+
+
+def split_mount(value):
+    """(source, dest, mode) of a --mount VALUE as the launcher reads it: SOURCE:DEST:MODE, the last two fields (a remote
+    source keeps its own colons, sshfs://USER@HOST:PORT/PATH); a remote one whose DEST is no path or whose mode is
+    neither ro nor rw is no mount the launcher takes - shown whole as the source, nothing cut into the wrong fields."""
+    if remote_source.is_remote(value):
+        source, dest, mode = (value.rsplit(":", 2) + ["", ""])[:3] if value.count(":") >= 3 else (value, "", "")
+        return (source, dest, mode) if dest.startswith("/") and mode in ("ro", "rw") else (value, "", "ro")
+    return (value.rsplit(":", 2) + ["", ""])[:3] if value.count(":") >= 2 else (value, "", "ro")
+
+
 def from_argv(sai, agent, argv, agent_args=(), workspaces=()):
     """The board of a launcher command line (short forms included): every option goes to the node that owns
     it; what no node owns stays in Board.extra."""
     options = _options(sai)
-    values, unknown = backend.values_from_argv(list(options.values()), list(argv), backend.canonical_of(sai))
+    canonical = backend.canonical_of(sai)
+    values, unknown = backend.values_from_argv(list(options.values()), last_of_opposed(canonical(list(argv))),
+                                               canonical)
     board = Board()
     model, arguments = _split_agent_args(agent_args)
     model = str(values.pop("--model", "") or "") or model  # the launcher's option, else the agent's own
@@ -627,11 +661,12 @@ def from_argv(sai, agent, argv, agent_args=(), workspaces=()):
     if readonly and not paths:
         board.extra += ["--workspace-ro"]  # (no folder part to say it on: kept, not dropped)
     for value in values.pop("--mount", []) or []:
-        source, dest, mode = (str(value).rsplit(":", 2) + ["", ""])[:3] if str(value).count(":") >= 2 else \
-            (str(value), "", "ro")
+        source, dest, mode = split_mount(str(value))
         board.add("mount", source=source, dest=dest, mode=mode)
     for name in values.pop("--mcp", []) or []:
         board.add("mcp", name=name)
+    for name in dict.fromkeys(str(value).strip() for value in values.pop("--ssh-key", []) or [] if str(value).strip()):
+        board.add("ssh", name=name)
     for value in values.pop("--mcp-limits", []) or []:
         name, limits = parse_mcp_limits(value)
         node = next((n for n in board.of_kind("mcp") if n.props.get("name") == name), None) if limits else None
@@ -672,9 +707,13 @@ def from_argv(sai, agent, argv, agent_args=(), workspaces=()):
     for option, value in values.items():
         kind = OWNER.get(option)
         if kind is None or option not in options:
-            board.extra += options[option].tokens(value) if option in options else []
+            if option in options:  # (a choice given as the launcher's default stays: a defaults file may say another)
+                board.extra += options[option].tokens(value) or (
+                    options[option].pair(str(value).strip()) if options[option].kind == "choice" and str(value).strip()
+                    else [])
             continue
-        if options[option].tokens(value):  # only what differs from the default
+        # only what differs from the default (a value of MODE_CHOICES stays: a mode's default is no launcher default)
+        if options[option].tokens(value) or (option in MODE_CHOICES and str(value).strip()):
             grouped.setdefault(kind, {})[option] = value
     for kind in KINDS.values():
         if kind.key in ("agent", "workspace", "mount", "mcp", "service"):
@@ -832,19 +871,32 @@ def parse_mcp_service(value):
 
 
 def adopt_links(board):
-    """The --mcp-service values kept in BOARD.extra for a server that had no part yet (a preset's servers come after
-    its options) put onto the MCP part of that server."""
+    """The --mcp-service, --mcp-env and --mcp-limits values kept in BOARD.extra for a server that had no part yet (a
+    preset's servers come after its options) put onto the MCP part of that server, as from_argv puts them for a server
+    it has."""
     kept, index = [], 0
     while index < len(board.extra):
         token = str(board.extra[index])
-        if token == "--mcp-service" and index + 1 < len(board.extra):
-            name, spec = parse_mcp_service(board.extra[index + 1])
-            node = next((n for n in board.of_kind("mcp") if n.props.get("name") == name), None) if spec else None
-            if node is not None:
-                node.props["service_link"] = spec
+        name, equals, attached = token.partition("=")
+        if name in ("--mcp-service", "--mcp-env", "--mcp-limits") and (equals or index + 1 < len(board.extra)):
+            value = attached if equals else str(board.extra[index + 1])
+            width = 1 if equals else 2
+            if name == "--mcp-service":
+                server, spec = parse_mcp_service(value)
+            elif name == "--mcp-env":
+                server, spec = parse_mcp_env(value)
             else:
-                kept += board.extra[index:index + 2]
-            index += 2
+                server, spec = parse_mcp_limits(value)
+            node = next((n for n in board.of_kind("mcp") if n.props.get("name") == server), None) if spec else None
+            if node is None:
+                kept += board.extra[index:index + width]
+            elif name == "--mcp-service":
+                node.props["service_link"] = spec
+            elif name == "--mcp-env":
+                node.props["variables"] = with_variable(node.props.get("variables"), spec)
+            else:
+                node.props["limits"] = {**node.props.get("limits", {}), **spec}
+            index += width
             continue
         kept.append(board.extra[index])
         index += 1
@@ -1079,6 +1131,21 @@ def launcher_knows(sai, option):
         return False
 
 
+def workspaces_read_only(board):
+    """Whether the start mounts its workspaces read-only: the launcher has one switch for all of them
+    (--workspace-ro), so one part set read-only makes every folder of the start read-only."""
+    return any(n.props.get("readonly") for n in board.included()
+               if n.kind == "workspace" and str(n.props.get("path", "")).strip())
+
+
+def workspace_summary(board, node):
+    """What a folder part shows of its access: what the start does for it (not its own setting, which the launcher
+    cannot hold apart from the others)."""
+    left_off = node not in board.included()
+    return tr("read-only") if workspaces_read_only(board) or (left_off and node.props.get("readonly")) else \
+        tr("writable")
+
+
 def values(board, sai=None):
     """({long option: value} of the included nodes, the agent, the agent arguments) - the form's format. The agent
     node's model and effort become --model and --effort where SAI's launcher has them (it turns them into the
@@ -1100,7 +1167,7 @@ def values(board, sai=None):
     workspaces = [n for n in board.included() if n.kind == "workspace" and str(n.props.get("path", "")).strip()]
     if workspaces:
         found["--workspace"] = [str(n.props["path"]).strip() for n in workspaces]
-    if any(n.props.get("readonly") for n in workspaces):
+    if workspaces_read_only(board):
         found["--workspace-ro"] = True
     mounts = [n for n in board.included() if n.kind == "mount" and n.props.get("source")]
     if mounts:
@@ -1108,6 +1175,10 @@ def values(board, sai=None):
     servers = [n.props["name"] for n in board.included() if n.kind == "mcp" and n.props.get("name")]
     if servers:
         found["--mcp"] = servers
+    ssh_keys = list(dict.fromkeys(str(n.props["name"]).strip() for n in board.included()
+                                  if n.kind == "ssh" and str(n.props.get("name") or "").strip()))
+    if ssh_keys:
+        found["--ssh-key"] = ssh_keys
     # An MCP node's own limits (this board's; the server's own are the default): --mcp-limits NAME:memory=...
     limits = [mcp_limits_value(n.props["name"], n.props["limits"]) for n in board.included()
               if n.kind == "mcp" and n.props.get("name") and isinstance(n.props.get("limits"), dict)]
@@ -1159,6 +1230,63 @@ def values(board, sai=None):
     return (agent.props.get("agent", "claude") if agent else "claude"), found, agent_args
 
 
+# Choices whose launcher default a security mode changes (modes.py: lax asks nothing, high and paranoid check every
+# push): a value given equal to the launcher's default still says "this, whatever the mode defaults to" - kept on
+# the board and written, not dropped as if unset.
+MODE_CHOICES = ("--ask", "--privacy-check")
+
+
+MODE_ORDER = ("lax", "low", "medium", "high", "paranoid")
+
+
+def board_mode(board, plan=None):
+    """The security mode the board's start gives: the launcher's PLAN of it (its dry run) says, else --mode in Other
+    options (the last one), else the project file's own key; a floor (--mode-at-least, a preset's) above medium holds
+    where nothing says more. "" when none is known."""
+    named = ((plan or {}).get("mode") or {}).get("name") if isinstance((plan or {}).get("mode"), dict) else None
+    if isinstance(named, str) and named:
+        return named
+    tokens, mode, floor, index = [str(t) for t in board.extra], "", "", 0
+    while index < len(tokens):
+        name, equals, attached = tokens[index].partition("=")
+        if name in ("--mode", "--mode-at-least"):
+            value = attached if equals else tokens[index + 1] if index + 1 < len(tokens) else ""
+            index += 0 if equals else 1
+            if name == "--mode":
+                mode = value
+            else:
+                floor = value
+        index += 1
+    mode = mode or str(board.document_extra.get("mode") or "")
+    if floor in MODE_ORDER[3:] and (mode not in MODE_ORDER or MODE_ORDER.index(floor) > MODE_ORDER.index(mode)):
+        return floor
+    return mode
+
+
+def choice_default(sai, board, long, plan=None):
+    """The value a choice of MODE_CHOICES has when the part leaves it unset: the board's security mode's own default for
+    it (lax asks nothing: --ask off; PLAN: the launcher's dry run of the board, which knows the mode), else the
+    launcher's."""
+    option = _options(sai)[long]
+    try:
+        modes = sai.launcher.load_modes()
+        given = modes.MODES.get(board_mode(board, plan), {}).get(long.lstrip("-").replace("-", "_"))
+    except Exception:  # (a launcher without modes: its own default)
+        given = None
+    return str(given) if given else str(option.default)
+
+
+def options_argv(options, found):
+    """Launcher arguments of FOUND ({long option: value}) for OPTIONS (backend.argv_from_values), and a value of
+    MODE_CHOICES that equals the launcher's default as an option of its own."""
+    argv = backend.argv_from_values(options, found)
+    for option in options:
+        value = str(found.get(option.long) or "").strip()
+        if option.long in MODE_CHOICES and value and value == str(option.default):
+            argv += option.pair(value)
+    return argv
+
+
 def to_argv(sai, board, workspaces=True):
     """The launcher options of the board, in the parser's order, then Board.extra. Without WORKSPACES, the
     --workspace options are left out (a project file names its own)."""
@@ -1166,7 +1294,7 @@ def to_argv(sai, board, workspaces=True):
     agent, found, _ = values(board, sai)
     if not workspaces:
         found.pop("--workspace", None)
-    return backend.argv_from_values(list(options.values()), found) + backend.without_retired(board.extra)
+    return options_argv(list(options.values()), found) + backend.without_retired(board.extra)
 
 
 def document_argv(board):
@@ -1801,7 +1929,7 @@ def project_document(sai, board):
     kept = {name: value for name, value in found.items()
             if name not in forbidden and not backend.project_refused(name, value)}
     options = _options(sai)
-    argv = backend.argv_from_values(list(options.values()), kept)
+    argv = options_argv(list(options.values()), kept)
     moved = {}
     for group in extra_groups(sai, _refused_extra(board.extra)[1]):
         name, equals, attached = group[0].partition("=")
@@ -1946,6 +2074,35 @@ def fill(board, values, sai=None):
                 not PLACEHOLDER.search(node.props["raw"]):
             node.props = service_props(sai, node.props["raw"])
     board.extra = [put(str(t)) for t in board.extra]
+    adopt_agents(board)  # (--helper {helper}: an agent only now)
+    return board
+
+
+def adopt_agents(board):
+    """The --with and --helper values kept in BOARD.extra that name an agent of this version (a preset's value, filled in
+    after its options were read: --helper <text:helper> became --helper codex) put onto the part of that agent - as
+    from_argv has it for a value it knows at once; what is no agent stays in Other options."""
+    kept, index = [], 0
+    while index < len(board.extra):
+        token = str(board.extra[index])
+        name, equals, attached = token.partition("=")
+        kind = next((k for k, option in AGENT_PART_OPTIONS.items() if option == name), None)
+        if kind is not None and (equals or index + 1 < len(board.extra)):
+            value = attached if equals else str(board.extra[index + 1])
+            width = 1 if equals else 2
+            names = [n.strip() for n in value.split(",")] if kind == "companion" else [value]
+            known = [n for n in names if n in AGENTS]
+            others = [n for n in names if n and n not in AGENTS]
+            for agent in dict.fromkeys(known):
+                if not any(n.props.get("agent") == agent for n in board.of_kind(kind)):
+                    board.add(kind, agent=agent)
+            if others:
+                kept += [name, ",".join(others)]
+            index += width
+            continue
+        kept.append(board.extra[index])
+        index += 1
+    board.extra = kept
     return board
 
 
@@ -2160,7 +2317,7 @@ def problems(sai, board, policy=None, user_images=None, session_logins=None, tem
             add("error", tr("The workspace {path} is a relative path: give the folder in full (/… or ~/…).",
                             path=printable(path)), node)
     found += workspace_overlaps(board)
-    workspaces = board.of_kind("workspace")
+    workspaces = [n for n in board.included() if n.kind == "workspace"]
     if len({bool(n.props.get("readonly")) for n in workspaces}) > 1:
         add("warning", tr("Read-only applies to every workspace (--workspace-ro), not to one."), workspaces[0])
     for node in board.of_kind("mount"):
@@ -2180,8 +2337,8 @@ def problems(sai, board, policy=None, user_images=None, session_logins=None, tem
             add("error", dest_problem, node)
         elif any(c in str(node.props.get("source", "")) + str(node.props.get("dest", "")) for c in ",\n\r\0"):
             add("error", tr("Mount paths cannot contain commas or control characters."), node)
-    from .decide_field import read as read_decision
-    allows = ["=".join(one) for one in map(read_decision, values_.get("--decide") or []) if one and one[1] == "allow"]
+    from .decide_field import loosens, read as read_decision
+    allows = ["=".join(one) for one in map(read_decision, values_.get("--decide") or []) if one and loosens(*one)]
     if allows and security_mode(board) in ("high", "paranoid"):
         # (the launcher says the same at the start: you chose both, so both hold - never refused)
         add("warning", tr("{options} in the security mode {mode}: this run passes without a question what that mode "
@@ -2314,6 +2471,7 @@ def problems(sai, board, policy=None, user_images=None, session_logins=None, tem
                                                                    tr("MCP server")), node)
         found += mcp_limit_problems(sai, node)
         found += mcp_env_problems(sai, node)
+    found += ssh_key_problems(board)
     found += llm_param_problems(sai, board)
     found += service_problems(sai, board, user_images, templates)
     found += bridge_problems(board)
@@ -2365,6 +2523,27 @@ def set_login_choice(props, choice, value=None):
             props["--auth-from-session"] = str(value)
         else:
             props["login_from"] = "session"
+
+
+SSH_KEY_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,26}")
+
+
+def ssh_key_problems(board):
+    """The SSH key parts (--ssh-key NAME): each names one key (sandbox-ai ssh-keys list), once. Whether the key exists and is
+    usable, the launcher's own start check says (a dry run: an unknown key, a key of mode agent whose targets are not pinned, the image not built yet)."""
+    found, seen = [], set()
+    for node in board.of_kind("ssh"):
+        name = str(node.props.get("name") or "").strip()
+        if not name:
+            found.append(Problem("error", tr("An SSH key part needs the name of a key (sandbox-ai ssh-keys list)."), node.id))
+        elif not SSH_KEY_NAME.fullmatch(name):
+            found.append(Problem("error", tr("{name} is no name of an SSH key: lower case letters, digits, - and _ (sandbox-ai "
+                                             "ssh-keys list).", name=printable(name)), node.id))
+        elif name in seen:
+            found.append(Problem("warning", tr("The SSH key {name} is on the board twice: once is enough.",
+                                               name=printable(name)), node.id))
+        seen.add(name)
+    return found
 
 
 def session_login_problems(board, agent, values_, sessions):
@@ -2826,6 +3005,24 @@ def policy_problems(board, values_, policy):
                 found.append(Problem("error", tr("The administrator's policy does not list {host} in allow_hosts.",
                                                  host=printable(host)), network.id if network else None))
     return found
+
+
+def policy_difference(here, there):
+    """The sorted keys in which two policies differ (None counts as {}; "version" is no difference), as the launcher
+    would apply them: a list is compared as a set (its order does not matter), a key one has and the other lacks
+    differs."""
+    def norm(value):
+        return sorted(map(str, value)) if isinstance(value, list) else value
+    here, there = here or {}, there or {}
+    return sorted(key for key in (set(here) | set(there)) - {"version"} if norm(here.get(key)) != norm(there.get(key)))
+
+
+def policy_value_text(policy, key, limit=120):
+    """The value of KEY in POLICY as a short text for a tooltip ("not set" without it)."""
+    if key not in (policy or {}):
+        return tr("not set")
+    text = json.dumps(policy[key], sort_keys=True, ensure_ascii=False)
+    return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
 SECRET_NAME = re.compile(r"(?i)(secret|token|passw|pwd|key|credential|cookie|session|auth|private|^aws_|^gh_|"

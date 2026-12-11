@@ -35,6 +35,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shlex
 import shutil
@@ -178,16 +179,29 @@ def image_secrets(definition):
     return found
 
 
+ARCHITECTURES = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
+
+
+def host_architecture():
+    """The processor of THIS host as an image names it (amd64, arm64), or None: another one, not known."""
+    return ARCHITECTURES.get(platform.machine().lower())
+
+
 def image_facts(ref, run=subprocess.run):
-    """{"ref", "present", "size"} of the image REF in this host's Podman (size in bytes; None: not known)."""
+    """{"ref", "present", "size", "arch"} of the image REF in this host's Podman (size in bytes; arch as an image names
+    it: amd64, arm64; None: not known)."""
     present = m.image_present(ref)
-    size = None
+    size = arch = None
     if present and shutil.which("podman"):
         with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
             done = run(["podman", "image", "inspect", "--format", "{{.Size}}", ref], stdin=subprocess.DEVNULL,
                        capture_output=True, text=True, timeout=30)
             size = int(done.stdout.strip()) if done.returncode == 0 and done.stdout.strip().isdigit() else None
-    return {"ref": ref, "present": present, "size": size}
+        with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
+            done = run(["podman", "image", "inspect", "--format", "{{.Architecture}}", ref], stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, timeout=30)
+            arch = ARCHITECTURES.get(done.stdout.strip().lower()) if done.returncode == 0 else None
+    return {"ref": ref, "present": present, "size": size, "arch": arch}
 
 
 def export(name, run=subprocess.run):
@@ -793,6 +807,13 @@ def plan_image(plan, document, pull_image, no_vpn):
     size = image.get("size") if isinstance(image.get("size"), int) else None
     plan["image"] = {"ref": definition["image"], "present": present, "size": size,
                      "action": "none" if present else "pull" if pull_image else "missing"}
+    # An image made for another processor than THIS host's (the source's, as its export says) does not run here: sent
+    # or pulled, it would fail only at the first start (exec format error).
+    source_arch, here_arch = image.get("arch"), host_architecture()
+    if present is False and source_arch in ARCHITECTURES.values() and here_arch and source_arch != here_arch:
+        problem(plan, "image-arch", f"its image {definition['image']} is for {source_arch} and {plan['here']} runs "
+                f"{here_arch}", "an image for this processor there: build or pull one and add the server there "
+                "(sandbox-ai mcp add), or add it from a catalog that has one")
     if present is False and not pull_image:
         problem(plan, "image", f"{plan['here']} does not have its image {definition['image']}",
                 "--pull-image (Podman pulls it there by its digest), or --copy-image (sent from the source: podman "
@@ -989,12 +1010,16 @@ def confirm(question):
 class TooOld(ValueError):
     """The sandbox-ai on HOST does not know `sandbox-ai mcp COMMAND` yet."""
 
-    def __init__(self, host, command):
+    def __init__(self, host, command, remembered=False):
         self.host, self.command = host, command
         version = getattr(m.launcher(), "__version__", "?") if m else "?"
+        # (REMEMBERED: the version the last `hosts list` found, not one asked now: the host may have updated itself
+        # since - its own update mode - and is read again by --refresh)
         super().__init__(f"the sandbox-ai on {host} does not know `sandbox-ai mcp {command}` yet: it needs "
                          f"{'.'.join(map(str, COPY_SINCE))} or later (this machine has {version}); update it from "
-                         f"here: sandbox-ai hosts update {host} --from-here, then copy again")
+                         f"here: sandbox-ai hosts update {host} --from-here, then copy again"
+                         + (f" (the version is as sandbox-ai hosts list last found it; if {host} was updated since: "
+                            "sandbox-ai hosts list --refresh)" if remembered else ""))
 
 
 def too_old(status, err):
@@ -1018,7 +1043,7 @@ def check_version(host):
     if host == hosts_module().LOCAL:
         return
     if hosts_module().older_than(host, COPY_SINCE):
-        raise TooOld(host, "copy")
+        raise TooOld(host, "copy", remembered=True)
 
 
 def export_from(host, name):

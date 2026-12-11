@@ -37,6 +37,7 @@ import wave
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 sys.path.insert(0, str(HERE))
+import pointers  # noqa: E402
 import storyboard as SB  # noqa: E402
 
 try:
@@ -1062,6 +1063,78 @@ class AppPage(Scene):
                 scene.get("shot") or scene["page"]) else None
         else:
             self.region = self.focus = None
+        # what the captions point at (a caption's "show"): (the caption's index, the highlight)
+        self.pointers = [(i, item) for i, caption in enumerate(scene.get("captions", [])) for item in
+                         caption.get("show", [])]
+        self.geometry = None  # {element key: [x, y, w, h]} in the screenshot's pixels (capture_app.py's NAME-LANG.json)
+        self._placement = None
+        if self.pointers and self.shot and Image is not None:
+            self.geometry = self.load_geometry()
+
+    def load_geometry(self):
+        """The rectangles of the elements the captions point at, from the .json beside the screenshot; stops, naming
+        the scene and the element, where one is missing or lies outside the picture the scene shows."""
+        path = self.shot.with_suffix(".json")
+        if not path.is_file():
+            raise SystemExit(f"make_video: {self.ident}: the captions point at parts of the page, but {path.name} "
+                             f"is not beside the screenshot: capture the app again (capture_app.py)")
+        geometry = json.loads(path.read_text())
+        with Image.open(self.shot) as picture:
+            placement = self.place_shot(picture.size)
+        for _index, item in self.pointers:
+            if item["what"] not in geometry:
+                raise SystemExit(f"make_video: {self.ident}: {item['what']} is not in {path.name} "
+                                 f"(capture_app.py did not record it for {self.shot.name})")
+            if not placement.shows(geometry[item["what"]]):
+                raise SystemExit(f"make_video: {self.ident}: {item['what']} lies outside the part of {self.shot.name} "
+                                 f"that this scene shows (its zoom): move the zoom or the pointer")
+        return geometry
+
+    def place_shot(self, size):
+        """pointers.Placement of the screenshot (SIZE: its pixels) in the picture: where draw_static puts it."""
+        box = self.box()
+        width, height = box[2] - box[0], box[3] - box[1]
+        if self.region:
+            x0, y0, x1, y1 = self.region
+            crop = (int(x0 * size[0]), int(y0 * size[1]), int(x1 * size[0]), int(y1 * size[1]))
+        else:
+            crop = (0, 0, size[0], size[1])
+        crop_w, crop_h = crop[2] - crop[0], crop[3] - crop[1]
+        scale = min(width / crop_w, height / crop_h)
+        shown = max(1, int(crop_w * scale))
+        return pointers.Placement(box[0] + (width - shown) // 2, box[1], scale, crop)
+
+    def pointer_key(self, t):
+        return tuple(pointers.step(t, *self.cues[i][:2]) for i, _ in self.pointers if i < len(self.cues))
+
+    def key(self, t):
+        return super().key(t) + (self.pointer_key(t),) if self.pointers and self.geometry else super().key(t)
+
+    def draw_pointers(self, img, t):
+        """The boxes and arrows of the captions that are spoken now, over the screenshot."""
+        if not (self.pointers and self.geometry):
+            return
+        cv = self.cv
+        if self._placement is None:
+            with Image.open(self.shot) as picture:
+                self._placement = self.place_shot(picture.size)
+        safe = (cv.s(24), cv.s(100), cv.w - cv.s(24), cv.h - cv.s(160))  # (not under the header or the captions)
+        font = cv.font("bold", 30)
+        for index, item in self.pointers:
+            if index >= len(self.cues):
+                continue
+            start, end, _ = self.cues[index]
+            strength = pointers.level(t, start, end)
+            if strength <= 0:
+                continue
+            box, arrow = pointers.hows(item)
+            label = self.t(item["label"]) if item.get("label") else None
+            size = pointers.label_size(font, label, cv.k) if label else None
+            rect = self._placement.rect(self.geometry[item["what"]])
+            around = [pointers._padded(self._placement.rect(self.geometry[o["what"]]), pointers.PAD * cv.k)
+                      for i, o in self.pointers if i == index and o is not item]
+            planned = pointers.place(rect, (cv.w, cv.h), safe, size, arrow, cv.k, others=around)
+            pointers.draw(img, planned, label, font, cv.k, strength, pointers.pulse(t, start), box=box)
 
     def reveal(self, i):
         return 1.0 + i * 0.8
@@ -1088,6 +1161,7 @@ class AppPage(Scene):
                                   int(y1 * shot.height)))
             elif self.focus:
                 frame = self.focus
+            # (place_shot, which the pointers use, computes this same layout)
             width, height = box[2] - box[0], box[3] - box[1]
             scale = min(width / shot.width, height / shot.height)
             shot = shot.resize((max(1, int(shot.width * scale)), max(1, int(shot.height * scale))), Image.LANCZOS)
@@ -1161,6 +1235,7 @@ class AppPage(Scene):
                                    fill=C["accent"])
             lines = layout(cv, self.t(item), size, cv.s(460))
             y = draw_lines(draw, lines, cv.s(1385), y, cv.s(size * 41 / 30), C["text"], C["accent"]) + cv.s(24)
+        self.draw_pointers(img, t)
 
 
 class SeriesTitle(Scene):

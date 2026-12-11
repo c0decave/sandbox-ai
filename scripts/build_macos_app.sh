@@ -7,7 +7,7 @@
 # Writes OUT/sandbox-ai-ARCH.dmg (default OUT: dist/), with sandbox-ai.app and a link to /Applications in it.
 # Contents/MacOS/sandbox-ai-app is the app (the bundle's executable), Contents/MacOS/sandbox-ai the command line.
 # Every download is pinned by SHA-256 (packaging/pins.sh, packaging/requirements-app.txt). The app is not signed
-# by a developer ID and not notarised (ad-hoc signature only): see README, "Install", for the first start.
+# by a developer ID and not notarised (ad-hoc signature only): see docs/guide/install.md, "Install", for the first start.
 # Needs: bash (3.2 is enough), curl, tar, shasum, hdiutil, iconutil, codesign (all part of macOS).
 set -euo pipefail
 

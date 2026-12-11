@@ -1063,6 +1063,12 @@ def parser(add_help=True):
                    "new since the request before, long texts cut)")
     p.add_argument("-j", "--json", action="store_true", help="JSON lines: the records (with --request: the record "
                    "and its readable view; with --summary: the summaries; with --runs: the runs)")
+    seen = p.add_mutually_exclusive_group()
+    seen.add_argument("--as-sent", action="store_const", const="sent", dest="view",
+                      help="Each request as the agent sent it: none of the proxy's changes (the --llm server's "
+                           "parameters, the budget's stream_options.include_usage, the loop guard's edits)")
+    seen.add_argument("--upstream", action="store_const", const="upstream", dest="view",
+                      help="With --json: each request as it went on, with the proxy's changes named (proxy_changes)")
     out = p.add_mutually_exclusive_group()
     out.add_argument("--summary", action="store_true", help="One line per request")
     out.add_argument("--markdown", action="store_true", help="A Markdown report")
@@ -1086,13 +1092,29 @@ def summary_line(info, colour):
     return line
 
 
+def shown_as(record, a):
+    """RECORD as --as-sent and --upstream show it (request_view): as the agent sent it; as it went on, with the changes
+    (--json). Without either option, as it is."""
+    mode = getattr(a, "view", None)
+    if mode is None or not isinstance(record, dict):
+        return record
+    views = module("request_view")
+    if a.json and a.request is None:
+        return views.traffic_view(record, mode)
+    if mode == "sent" and isinstance(record.get("request"), dict) and not record.get("delta"):
+        return {**record, "request": views.undo(record["request"], record.get("changes")), "changes": []}
+    return record
+
+
 def emit(records, a, out, thread, colour):
     for record in records:
         new_from, continues = thread.new_from(record)
         if a.request is not None and record.get("n") != a.request:
             continue
-        if a.json and a.request is not None:
-            out(json.dumps({"record": record, "view": view(record, new_from), "continues": continues,
+        raw = module("request_view").traffic_view(record, a.view) if getattr(a, "view", None) else record
+        record = shown_as(record, a)
+        if a.json and a.request is not None:  # (the record as the view shows it; the chat is laid out from the request)
+            out(json.dumps({"record": raw, "view": view(record, new_from), "continues": continues,
                             "summary": summary(record, new_from, continues)}, ensure_ascii=False))
         elif a.json:
             out(json.dumps(record, ensure_ascii=False))

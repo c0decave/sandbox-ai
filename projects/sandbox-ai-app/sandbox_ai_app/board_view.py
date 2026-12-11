@@ -36,12 +36,13 @@ from PySide6.QtWidgets import (
 
 from . import l10n
 from . import applog, backend, board as B, board_icons, remote_chooser as RC, remote_folders as RF, widgets
-from .prerequisites import Prerequisites, busy_now
-from .session_start import SessionStart, TeamStart
+from .prerequisites import Prerequisites, busy_now, llm_of_start
+from .session_start import SessionStart, TeamStart, TunnelEnd
 from .board_agents_live import BoardAgentsLive, wanted as agents_wanted
 from .board_live_parts import BoardLiveParts
 from .board_active import BoardActive
 from .board_problems import BoardProblems
+from .board_policy import BoardPolicy
 from . import help_view, labels as OL, project_trust as PT, rules_tools, tables, theme
 from .files import printable, printable_text
 from .host_choice import on_host
@@ -587,12 +588,12 @@ class NodeItem(QGraphicsRectItem):
         self.setPos(node.x, node.y)
         self.update_from(node, None, True)
 
-    def update_from(self, node, level, included, why=(), agent=None):
+    def update_from(self, node, level, included, why=(), agent=None, access=None):
         """The node's texts, the colour of its worst problem and whether it counts; nothing is done again when none
         of them changed (every step of the board updates every node). WHY: its problems' texts - a part outlined in
         red says why on it (its first error) and in its tooltip (all of them)."""
         color = {"error": theme.color("bad"), "warning": theme.color("warn")}.get(level, theme.colors()["border"])
-        detail = summary(node, agent)
+        detail = summary(node, agent, access)
         if node.kind == "llm" and hasattr(self.page, "profile_badge"):
             badge = self.page.profile_badge()  # the model profile of its model in the board's agent
             detail = " · ".join(filter(None, [detail, badge]))
@@ -1297,8 +1298,9 @@ def elide_middle(text, limit):
     return text if len(text) <= limit else text[:limit // 2 - 1] + "…" + text[-(limit // 2):]
 
 
-def summary(node, agent=None):
-    """One line of what a node sets (shown under its title); AGENT: the board's agent (what its LLM part offers)."""
+def summary(node, agent=None, access=None):
+    """One line of what a node sets (shown under its title); AGENT: the board's agent (what its LLM part offers);
+    ACCESS: what a folder part shows of its access (the start's, B.workspace_summary: one switch holds for all)."""
     props = node.props
     if node.kind == "agent":
         # Which model and effort it works with, at a glance (the agent's default when none is chosen; the effort
@@ -1313,11 +1315,13 @@ def summary(node, agent=None):
             parts.append("-D")
         return printable(" · ".join(parts))
     if node.kind == "workspace":
-        return tr("read-only") if props.get("readonly") else tr("writable")
+        return access or (tr("read-only") if props.get("readonly") else tr("writable"))
     if node.kind == "companion":
         return tr("in the same sandbox")
     if node.kind == "helper":
         return tr("a sandbox of its own, the agent's tool ask")
+    if node.kind == "ssh":
+        return tr("tools only: the key stays out of the sandbox")
     if node.kind == "mount":
         return f"→ {props.get('dest', '')} ({props.get('mode', 'ro')})"
     if node.kind == "proxy":
@@ -1378,11 +1382,21 @@ def summary(node, agent=None):
     if node.kind == "network":
         if props.get("--offline"):
             return tr("offline")
-        parts = list(props.get("--profile", [])) + [o[len("--allow-"):] for o in B.PRESET_OPTIONS if props.get(o)]
-        parts += list(props.get("--allow-host", []))[:3]
+        parts = [tr("every destination")] if props.get("--egress-all-allow") else []
+        parts += list(props.get("--profile", [])) + [o[len("--allow-"):] for o in B.PRESET_OPTIONS if props.get(o)]
+        parts += list(props.get("--allow-host", []))
         # --allow-domain as what it stands for, as `sandbox-ai net show` shows it: the name and *.DOMAIN.
-        parts += [part for value in list(props.get("--allow-domain", []))[:3]
+        parts += [part for value in list(props.get("--allow-domain", []))
                   for part in (B._domain(value), "*." + B._domain(value))]
+        # what else lets the agent reach something (a network of addresses, a TCP address, a port of this machine, a
+        # wildcard, real DNS, the name servers ...): none of it is "the provider only"
+        parts += [str(v) for option in ("--allow", "--allow-tcp") for v in props.get(option, [])]
+        parts += [f"{option} {v}" for option in ("--allow-shared-wildcard", "--nameserver")
+                  for v in props.get(option, [])]
+        parts += [f"{option} {props[option]}" for option in ("--network", "--ip", "--ip6", "--subnet", "--subnet6")
+                  if props.get(option)]
+        parts += [f"localhost:{v}" for v in props.get("--allow-host-port", [])]
+        parts += [option for option in ("--dns", "--frontier", "--no-provider-defaults") if props.get(option)]
         return ", ".join(parts) or tr("the agent's provider only")
     if node.kind == "toolchains":  # which, and whether their registries are opened with them
         names = [str(value) for value in props.get("--toolchain") or []]
@@ -1620,7 +1634,7 @@ class HostCombo(QComboBox):
         return True
 
 
-class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgentsLive, BoardLiveParts, BoardActive,
+class BoardPage(BoardPolicy, BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgentsLive, BoardLiveParts, BoardActive,
                 QWidget):
     """The board of one sandbox, its checks, and Apply / Dry run / Start."""
 
@@ -1694,8 +1708,9 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
         names_hub().changed.connect(self.names_changed)
         self.state, self.saved_boards, self.restored = None, {}, set()  # drafts and zoom kept between starts
         self.history_restoring = False  # restore_history puts kept steps back: a Change folder only changes the board
-        self.forbidden = self.read_forbidden()
+        self.local_forbidden = self.read_forbidden()  # (this machine's: BoardPolicy.forbidden is the one that applies)
         self.policy_data = self.read_policy()
+        self.policy_init()
         # The inspector is rebuilt after the signal that changed the model has returned: its widgets may be
         # the ones that sent it.
         self.inspect_timer = QTimer(self)
@@ -2001,6 +2016,7 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
         self.host_note = plain_label(role="secondary")
         self.host_note.hide()
         layout.addWidget(self.host_note)
+        layout.addWidget(self.policy_note)  # (BoardPolicy: where the host's policy differs from this machine's)
         layout.addWidget(flow(self.host_choice, self.apply_button, self.dry_button, self.clone_button,
                               self.start_controls))
         self.check_timer = QTimer(self)
@@ -2079,9 +2095,6 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
         except Exception as _exc:  # noqa: BLE001
             applog.swallowed("board_view", "BoardPage.read_policy failed (went on without it)", _exc)
             return {}
-
-    def policy(self):
-        return self.policy_data
 
     # -- the model --
 
@@ -2214,6 +2227,15 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
             return
         self.undo_group.removeStack(stack)
         stack.deleteLater()
+
+    def may_drop_kept(self, directory):
+        """True if the board kept for the project DIRECTORY (the tab of another project than the one shown) may be
+        replaced by one loaded for it: nothing unapplied there, or the human agrees (load() drops what is kept)."""
+        if not directory or self.key_of(directory) == self.key_of(self.directory) or not self.dirty_for(directory):
+            return True
+        return ask_first(self, "board-discard", tr("Changes not applied"),
+                         tr("The board of {path} has changes that are not applied. Drop them?",
+                            path=printable(directory)), tr("Drop the changes"), reject=tr("Keep them"))
 
     def dirty_for(self, directory):
         """True while the board of the project DIRECTORY (shown or kept) has unapplied changes."""
@@ -2428,11 +2450,15 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
         """Add a node of KIND (centred on the scene point AT, else in its column); GUIDED (from the parts list):
         then help set it up, unless the setting says no."""
         if kind == "workspace" and not props:
-            props = {"path": "", "readonly": False}
+            props = {"path": "", "readonly": B.workspaces_read_only(self.board)}  # (one switch holds for all)
         if kind == "mount" and not props:
             props = {"source": "", "dest": "/mnt/data", "mode": "ro"}
         if kind == "mcp" and not props:
             names = self.mcp_names()
+            props = {"name": names[0] if names else ""}
+        if kind == "ssh" and not props:  # the first key the board has no part of yet (none yet: chosen in the inspector)
+            taken = {n.props.get("name") for n in self.board.of_kind("ssh")}
+            names = [row["name"] for row in self.ssh_keys() if row["name"] not in taken]
             props = {"name": names[0] if names else ""}
         if kind == "browser" and not props:
             props = {"--browser": "chromium"}  # on the board: a browser (for you, until you choose otherwise)
@@ -3208,7 +3234,9 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
         for node in self.board.nodes:
             if node.id in self.items:
                 self.items[node.id].update_from(node, levels.get(node.id), self.board.connected(node, lead),
-                                                tuple(why.get(node.id, ())), agent=agent)
+                                                tuple(why.get(node.id, ())), agent=agent,
+                                                access=B.workspace_summary(self.board, node)
+                                                if node.kind == "workspace" else None)
         # The findings (text, colour, part) as they would be listed: the list is filled again only when they differ -
         # every step of the board (a move, a property) filled it anew, the list laid out and drawn again each time.
         findings = [(("✘ " if problem.level == "error" else "! ") + problem.text,
@@ -3239,6 +3267,7 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
         host = self.host()
         if host != LOCAL and str(agent).strip():  # (no agent: nothing to ask; the check says so: backend.NoAgent)
             self.read_host_options(host, agent)
+        self.load_host_policy()  # (with the host's other reads: read again when older than POLICY_TTL)
         self.check_team()  # (a board with a Team part: team start's own verdict too)
         if self.rules_wait(host):  # (the project's ruleset goes to that host first; the check comes after it)
             self.check_token += 1  # (an answer of a check before is about the board without it there)
@@ -3858,9 +3887,10 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
             path.fallback = lambda text: self.set_prop(node_id, "path", text.strip())
             path.changed.connect(path.fallback)
             self.inspector.addRow(tr("Folder"), path)
-            self.remote_note_row(node.props.get("path", ""), bool(node.props.get("readonly")))
+            started_ro = B.workspaces_read_only(self.board) or bool(node.props.get("readonly"))
+            self.remote_note_row(node.props.get("path", ""), started_ro)
             readonly = QCheckBox(OL.shown(tr("every workspace read-only (--workspace-ro)")))
-            readonly.setChecked(bool(node.props.get("readonly")))
+            readonly.setChecked(started_ro)
             readonly.toggled.connect(lambda on: self.set_readonly(on))
             self.disable_if_forbidden(readonly, "--workspace-ro")
             self.inspector.addRow("", readonly)
@@ -3915,6 +3945,8 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
             self.team_rows(node)
         elif kind in ("companion", "helper"):
             self.agent_part_choice(node)
+        elif kind == "ssh":
+            self.ssh_key_rows(node)
         elif kind == "kits":
             self.kit_rows(node)
         elif kind == "home":
@@ -3970,6 +4002,15 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
             self.live_agent_rows(node)  # (what the start that runs the project has of it now)
         if kind == "engine":
             self.engine_rows(node)
+        if kind == "artex" and self.host() != LOCAL:  # (its console is on the 127.0.0.1 of the computer the start runs on)
+            port = str(node.props.get("--artex-port") or "").strip()
+            port = port if port.isdigit() and 1 <= int(port) <= 65535 else "8787"
+            self.inspector.addRow(plain_label(tr(
+                "This start runs on {host}: ARTEX's console is on {host}'s 127.0.0.1, not this computer's. Reach it from "
+                "here through an SSH tunnel (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS, the address of {host} in "
+                "sandbox-ai hosts list); its address (the next free port, if {port} is taken), user and password: "
+                "sandbox-ai artex console there.", host=printable(self.host()), port=port), role="notice-warn",
+                selectable=True))
         if kind == "llm":
             self.use_case_row()
             self.llm_profile_rows(node)
@@ -5258,21 +5299,29 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
 
     # -- kits --
 
-    def set_kit_inventory(self, inventory):
-        """What `sandbox-ai kits list --json` said (from the Kits page or read here): the kits node offers them."""
+    def set_kit_inventory(self, inventory, host=LOCAL):
+        """What `sandbox-ai kits list --json` said on HOST (from the Kits page or read here): the kits node offers
+        them when HOST is the board's own - the kits of another host are not the ones its start finds."""
+        if host != self.host():
+            if self.kit_loading == host:  # (the board's own read of a host it left: this host's is read now)
+                self.kit_loading = False
+                self.load_kit_inventory()
+            return
         self.kit_inventory, self.kit_loading = inventory or {}, False
         if self.inspected in self.items and self.board.node(self.inspected).kind == "kits":
             self.inspect_timer.start()
 
     def load_kit_inventory(self):
-        if self.kit_loading:
+        host = self.host()
+        if self.kit_loading == host:
             return
-        self.kit_loading = True
-        if not self.sai.has_kits_command():
-            self.set_kit_inventory({})
+        self.kit_loading = host
+        if host == LOCAL and not self.sai.has_kits_command():
+            self.set_kit_inventory({}, host)
             return
-        background(self.sai.kits_inventory, timeout=90,
-                   done=self.while_alive(lambda result, error: self.set_kit_inventory(result if error is None else {})))
+        background(lambda: self.sai.host_kits_inventory(host), timeout=90,
+                   done=self.while_alive(lambda result, error: self.set_kit_inventory(
+                       result if error is None else {}, host)))
 
     def kit_rows(self, node):
         """The kits for the board's agent, by name with what they are (sandbox-ai's built-in ones such as egm
@@ -5416,13 +5465,55 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
         """The launcher refused a start for a secret that is not kept (--api-key host=NAME ...): the value is asked for
         in a password field and kept with the launcher's own `secrets set NAME` (on this board's host; the value goes
         on its standard input, never on a command line), then the board is checked again."""
-        import functools
         # The board changed since the verdict that offered it (an edit meanwhile): the next verdict says anew.
         if not self.offered_keys or self.secret_state != self.board.state():
             return
         name, host = self.offered_keys[0], self.host()
         if not self.sai.valid_secret(name):
             return
+        if host == LOCAL:
+            self.type_key(name, host)
+            return
+        # The start runs on another host: this machine may keep the key already (the server was set up here) - then the
+        # key can be sent there, after a question, instead of typed again. Nothing is sent without a yes.
+        state = self.board.state()
+        background(lambda: self.sai.secret_exists(name), owner=self, source=self.secret_button, timeout=60,
+                   done=lambda exists, error: alive(self) and self.secret_state == state and
+                   self.offer_send(name, host, exists is True and error is None))
+
+    def offer_send(self, name, host, here):
+        """HERE: this machine keeps the secret NAME: asked whether to send it to HOST (`sandbox-ai secrets send NAME
+        HOST --yes`: its value goes from this machine's store over SSH on standard input, never through the app), else
+        - or when not - the value is typed (type_key)."""
+        if here and widgets.confirm(self, tr("Keep the key"), tr(
+                "The start runs on {host}. This machine keeps the secret {name}, {host} does not.\n\nSend it to "
+                "{host}? Its value goes over the SSH connection into that host's secret store and is kept there from "
+                "then on: whoever controls {host} can use it. It is never in a command line, a log or a file on the "
+                "way.", host=printable(host), name=printable(name)), tr("Send it"), reject=tr("Type it instead")):
+            self.secret_button.setEnabled(False)
+
+            def sent(result, error):
+                if alive(self):
+                    self.secret_button.setEnabled(True)
+                    status, out, err = result if error is None else (1, "", str(error))
+                    applog.log("INFO" if status == 0 else "WARNING", "board",
+                               f"send the secret {name} to {host}: " + ("sent" if status == 0 else "not sent"))
+                    if status == 0:
+                        self.show_notice(tr("Sent the secret {name} to {host}.", name=printable(name),
+                                            host=printable(host)))
+                        self.check()
+                    else:
+                        warn(self, tr("Keep the key"), tr("Not sent: {error}", error=printable_text(
+                            (err or out).strip())[-500:] or tr("exit status {status}", status=status)))
+            background(lambda: self.sai.call("secrets", "send", name, host, "--yes", timeout=180), owner=self,
+                       work=True, timeout=240, done=sent)
+            return
+        self.type_key(name, host)
+
+    def type_key(self, name, host):
+        """The value of the secret NAME asked for in a password field and kept on HOST (`secrets set NAME`, the value on
+        its standard input)."""
+        import functools
         where = tr("on {host}", host=printable(host)) if host != LOCAL else ""
         value = widgets.ask_secret_value(
             self, tr("Keep the key"), tr("The value of {name}{where}: it is kept as a secret of sandbox-ai "
@@ -5732,6 +5823,9 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
         def listed(result, error):
             # Not read (a host that does not answer): said under the choice and asked again after HOST_RETRY seconds
             # when the part is looked at - it read as "no model servers" until another host was chosen.
+            if host != self.host():  # (the host chosen now is read: this one's error is not its)
+                self.set_llm_servers([], host)
+                return
             self.llm_problem = None if error is None else (printable_text(str(error))[-200:] or "?")
             self.llm_failed = time.monotonic()
             if error is not None or not isinstance(result, list) or not result:
@@ -6169,8 +6263,11 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
             else:
                 widget = QComboBox()
                 widget.addItems(items)
-            widget.setCurrentText(str(value) if value not in (None, "") else ("" if option.default is None
-                                                                               else str(option.default)))
+            state, plan = getattr(self, "plan_found", (None, None))
+            default = B.choice_default(self.sai, self.board, long, plan if state == self.board.state() else None) \
+                if long in B.MODE_CHOICES else \
+                ("" if option.default is None else str(option.default))  # (a security mode's own: what an unset one is)
+            widget.setCurrentText(str(value) if value not in (None, "") else default)
             for index, item in enumerate(items):
                 if item and item in self.forbidden.get(long, set()):
                     widgets.set_row_enabled(widget, index, False)
@@ -6184,10 +6281,10 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
                 widgets.set_row_tip(widget, index, tr(TOR_BROWSER_TIP if chosen else TOR_BROWSER_WHY))
             if long == "--ask":  # the value, not the words shown
                 widget.currentIndexChanged.connect(lambda _i, box=widget: self.set_prop(
-                    node_id, long, "" if box.currentText() == str(option.default) else box.currentText()))
+                    node_id, long, "" if box.currentText() == default else box.currentText()))
             else:
                 widget.currentTextChanged.connect(lambda text: self.set_prop(
-                    node_id, long, "" if text == str(option.default) else text))
+                    node_id, long, "" if text == (default if long in B.MODE_CHOICES else str(option.default)) else text))
         elif option.kind == "multi":
             widget = QWidget()
             row = QHBoxLayout(widget)
@@ -6507,14 +6604,38 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
     # -- the agent's intro: /sandbox/session/INTRO.md and the line that names it --
 
     def intro_default(self):
-        """Whether a start tells its agent what its sandbox has when no option says otherwise: sandbox-ai's default
-        agent_intro (Settings > New projects), true without it."""
+        """Whether a start tells its agent what its sandbox has when no option says otherwise: the default agent_intro
+        of the host it starts on (this machine's Settings > New projects; another host's `defaults show`, read in the
+        background), true without it."""
+        host = self.host()
+        if host != LOCAL:
+            known = self.__dict__.setdefault("host_defaults", {})
+            if host not in known:
+                self.read_host_defaults(host)
+            return (known.get(host) or {}).get("agent_intro") is not False
         try:
             defaults, _problem = self.sai.sandbox_defaults()
         except Exception as _exc:  # noqa: BLE001 - a defaults file that cannot be read: sandbox-ai's own default
             applog.swallowed("board_view", "BoardPage.intro_default: sandbox-ai's own default then", _exc)
             defaults = {}
         return defaults.get("agent_intro") is not False
+
+    def read_host_defaults(self, host):
+        """HOST's defaults (backend.host_default_values) read in the background, once: the Agent part's intro box is
+        made again with them (until then sandbox-ai's own default); a host that does not answer: its own default too."""
+        reading = self.__dict__.setdefault("host_defaults_reading", set())
+        if host in reading:
+            return
+        reading.add(host)
+
+        def done(result, error):
+            reading.discard(host)
+            self.__dict__.setdefault("host_defaults", {})[host] = result if error is None else {}
+            if host == self.host() and self.inspected in self.items and \
+                    self.board.node(self.inspected).kind == "agent":
+                self.inspect_timer.start()
+        background(lambda: self.sai.host_default_values(host), timeout=90, done=self.while_alive(done),
+                   what=f"reading the defaults of {host} (sandbox-ai defaults show)")
 
     def intro_row(self, node):
         """The Agent part's check box "Tell the agent what its sandbox has": on by default (--no-intro when it is
@@ -6893,6 +7014,100 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
             applog.swallowed("board_view", "BoardPage.mcp_names failed (went on without it)", _exc)
             return []
 
+    SSH_KEYS_KEEP = 30  # seconds the SSH keys of a host are offered before they are read again
+
+    def ssh_keys(self):
+        """The SSH keys of the host the board starts on, as `sandbox-ai ssh-keys list` has them (records: names, targets, mode -
+        never a key): this machine's at once, another host's read in the background ([] until then, the inspector shown
+        again when they came), read again when older than SSH_KEYS_KEEP."""
+        host = self.host()
+        if host == LOCAL:
+            try:
+                return [dict(entry) for entry in self.sai.module("ssh_keys").load()]
+            except Exception as _exc:  # noqa: BLE001 - a record that does not load: said in the row
+                applog.swallowed("board_view", "BoardPage.ssh_keys: the SSH keys do not load", _exc)
+                return []
+        known = self.__dict__.setdefault("ssh_known", {})
+        read_at = self.__dict__.setdefault("ssh_read_at", {})
+        if host not in known or time.monotonic() - read_at.get(host, 0) >= self.SSH_KEYS_KEEP:
+            read_at[host] = time.monotonic()
+            known.setdefault(host, [])
+
+            def done(rows, error):
+                problems = self.__dict__.setdefault("ssh_problems", {})
+                if error is None and isinstance(rows, list):
+                    known[host] = rows
+                    problems.pop(host, None)
+                else:  # (kept, per host: the part says why there are no keys - a host before 0.2.76 has no SSH keys)
+                    problems[host] = printable_text(str(error or "no answer"))[-300:]
+                if self.inspected in self.items and self.board.node(self.inspected).kind == "ssh":
+                    self.inspect_timer.start()
+            background(self.sai.host_ssh_keys, host, owner=self, done=done, timeout=90)
+        return list(known.get(host) or [])
+
+    def ssh_key_rows(self, node):
+        """An SSH key part: which key (one of sandbox-ai ssh-keys list, or a name typed for a key of another host), what it
+        reaches and how it is used - the key itself is never here."""
+        node_id = node.id
+        rows = self.ssh_keys()
+        combo = QComboBox()
+        combo.setEditable(True)
+        combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        combo.setAccessibleName(tr("SSH key"))
+        combo.lineEdit().setPlaceholderText(tr("Choose a key…"))
+        for row in rows:
+            combo.addItem(printable(row["name"]), row["name"])
+        current = str(node.props.get("name") or "")
+        index = combo.findData(current)
+        if index >= 0:
+            combo.setCurrentIndex(index)
+        else:
+            combo.setEditText(current)
+
+        def chosen(_index=None):
+            data = combo.currentData()
+            text = data if isinstance(data, str) and combo.currentText() == combo.itemText(combo.currentIndex()) \
+                else combo.currentText()
+            self.set_prop(node_id, "name", str(text or "").strip())
+        combo.activated.connect(chosen)
+        combo.lineEdit().editingFinished.connect(chosen)
+        self.inspector.addRow(tr("Key"), combo)
+        self.disable_if_forbidden(combo, "--ssh-key")
+        found = next((row for row in rows if row.get("name") == current), None)
+        host = self.host()
+        problem = self.__dict__.get("ssh_problems", {}).get(host) if host != LOCAL else None
+        if found is None and problem:
+            text = str(problem)
+            if re.search(r"invalid choice|unrecognized arguments|unknown command", text):
+                text = tr("its sandbox-ai is older than 0.2.76 and has no SSH keys: update it (Hosts › Update "
+                          "sandbox-ai)")
+            self.inspector.addRow(plain_label(tr("The SSH keys of {host} could not be read: {error}", host=printable(host),
+                                                 error=text), role="notice-warn", selectable=True))
+            return
+        if found is None:
+            self.inspector.addRow(explanation(tr("Keep a key first: sandbox-ai ssh-keys add NAME --secret SECRET --for HOST")
+                                              + ((" " + tr("(the key and its secret are kept on {host}, where the start "
+                                                           "runs: run it there)", host=printable(host)))
+                                                 if host != LOCAL else "")))
+            return
+        self.inspector.addRow(tr("Reaches"), plain_label(printable(", ".join(found.get("targets") or []))))
+        if found.get("mode") == "agent":  # a key container with an agent socket: no MCP server, no commands or transfers of its own
+            self.inspector.addRow(plain_label(tr("This key is of the mode agent: a key container whose socket the agent's "
+                                                 "sandbox gets (SSH_AUTH_SOCK). The session is encrypted: only the mode mcp "
+                                                 "lets sandbox-ai see or limit what the agent does on the target."),
+                                              role="notice-warn"))
+            return
+        self.inspector.addRow(tr("Commands"), plain_label(printable({
+            "read-free": tr("what only reads runs at once, the rest is asked"), "ask-all": tr("every command is asked"),
+            "allowlist": tr("the commands of its allow list run at once, the rest is asked"),
+            "free": tr("none is asked")}.get(found.get("commands"), str(found.get("commands")))))
+        )
+        self.inspector.addRow(tr("Transfers"), plain_label(printable({
+            "no-secrets": tr("no keys, no secrets, a size limit"), "off": tr("none"),
+            "free": tr("without these checks")}.get(found.get("transfers"), str(found.get("transfers"))))))
+        self.inspector.addRow(explanation(tr("Its image is built once: sandbox-ai build ssh. What it refused is in sandbox-ai "
+                                             "ssh-keys log --refused.")))
+
     def mcp_chooser(self, node):
         """Every MCP server there is to choose from: those defined here (sandbox-ai mcp list, the built-in ones),
         the project's own (.sandbox-ai.json) and, once read, the catalogs' entries not added yet (marked: they are
@@ -7039,6 +7254,9 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
             return False
         if not quiet and self.key_of(directory) == self.key_of(self.directory) and not self.may_discard():
             return False
+        if not self.may_drop_kept(directory):
+            self.activate(directory)  # (loaded below, it would replace the board kept for it: its changes with it)
+            return True
         self.reasked = None
         self.sources[self.key_of(directory)] = {"digest": None, "trusted": True}  # a board of nothing read from a file
         try:
@@ -7830,7 +8048,7 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
                    + (f", {len(values)} value(s) filled in" if values else ", its placeholders left to fill in"
                       if values is None else ""))
         board = presets.build(self.sai, preset, folder, agent=self.default_agent(), values=values,
-                              grid=self.grid(), backend=self.settings().get("default_backend"))
+                              grid=self.grid(), backend=self.settings().get("default_backend"), host=host)
         self.load(board, directory, positioned=True)
         if remote is not None:
             self.remote_project = remote  # (load forgets it: the board of that host's folder still)
@@ -7862,7 +8080,8 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
                 preset = PR.from_board(self.sai, self.board, current.title, current.description,
                                        current.category or "simple", ident=current.id,
                                        keep=bool(folders) or "--workspace" in current.options,
-                                       notes=[n for n in current.notes if n != generated], host=self.host())
+                                       notes=[n for n in current.notes if n != generated], host=self.host(),
+                                       like=current)
                 PR.add_mine(self.sai, preset)
             except (OSError, ValueError) as exc:
                 warn(self, tr("Not saved"), printable_text(exc))
@@ -7978,6 +8197,8 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
                              "notice-warn")
             return False
         if not self.may_discard():
+            return False
+        if host == LOCAL and not self.may_drop_kept(folder):
             return False
         if host == LOCAL:
             self.load(board, folder, positioned=True)
@@ -8296,6 +8517,9 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
         folder of the board shown, it would replace that board's unapplied changes: asked now."""
         if not asked and self.key_of(directory) == self.key_of(self.directory) and not self.may_discard():
             return  # the board stays, with its changes (the wizard's file is written all the same)
+        if not self.may_drop_kept(directory):  # (another project's tab with changes of its own: kept, shown)
+            self.activate(directory)
+            return
         self.load(board, directory)
 
     def show_board(self, board, directory):
@@ -8337,8 +8561,10 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
         self.llm_servers = None  # the agent's Model server: that host's servers, read again (load_llm_servers)
         self.llm_problem = None
         self.__dict__.get("mcp_known", {}).pop(host, None)  # that host's MCP servers, read again (mcp_names)
+        self.__dict__.get("host_defaults", {}).pop(host, None)  # its defaults, read again (intro_default)
         # that host's images, templates and variants, read again (a read of the host before: its answer dropped)
         self.user_images, self.image_bases, self.image_templates = None, None, None
+        self.kit_inventory, self.kit_loading = None, False  # that host's kits, read again (load_kit_inventory)
         if remote:
             self.host_note_base = tr(
                 "Starts on {host}: folders and files are {host}'s (… and Open project folder… list {host}'s folders), "
@@ -8349,6 +8575,7 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
             self.remote_project = None
             self.show_folder()
         self.inspect_timer.start()  # the path fields: a chooser of the host chosen now
+        self.policy_host_changed()  # (that host's own policy judges the board: read there; the note)
         self.check_timer.start(0)
 
     def host_options_read(self, host, agent, found, error):
@@ -8497,7 +8724,9 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
         if left:  # (the board and its starts have them; the launcher refuses a project file that holds them)
             intro += "\n\n" + tr("Not written into the file, which cannot hold them (a start of this board still "
                                   "passes them): {options}", options=printable("; ".join(left)))
-        question, details = PT.question(self.sai, main, document, (lead + "\n\n" + intro) if lead else intro)
+        read = (self.sources.get(self.key_of(main)) or {}).get("digest")  # (the file the board was read from)
+        question, details = PT.question(self.sai, main, document, (lead + "\n\n" + intro) if lead else intro,
+                                        read=read)
         # Trusted, the file's options apply at every later start of the project: asked first (Cancel the default).
         if not ask_first(self, "project-trust", tr("Write and trust"), question, tr("Write and trust"), details=details):
             return False
@@ -9018,11 +9247,36 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
                       for widening in PT.option_warnings(self.sai, self.board.extra)]
         return lines
 
-    def run_start(self, options, embedded, session, rechecked=False):
+    def open_tunnel_then(self, served, host, run, options, embedded, session):
+        """The tunnel to the LLM server SERVED for the start RUN on HOST, made in the background (the human said yes in the
+        start's preparation); then the start goes on with --llm-via PORT (run_start with the tunnel), or is not started and
+        the reason said. A board closed meanwhile closes the tunnel it was waiting for."""
+        def made(found, error):
+            if error is not None or found is None:
+                reason = error if error is not None else "no tunnel"
+                applog.log("WARNING", "board", f"no tunnel to {printable(served)} for the start on "
+                                               f"{printable(host)}: {applog.error_text(reason)}")
+                if alive(self):
+                    warn(self, tr("Not started"), tr("The tunnel to the LLM server {name} could not be made: {error}",
+                                                     name=printable(served), error=printable_text(reason)))
+                return
+            if not alive(self):
+                found.close()
+                return
+            applog.log("INFO", "board", f"a tunnel to {printable(served)} for the start on {printable(host)}: "
+                                        f"127.0.0.1:{found.port} there ({found.ident}), ends with the run "
+                                        f"{printable(run)}")
+            self.run_start([*options, "--llm-via", str(found.port)], embedded, session, rechecked=True, tunnel=found)
+        background(self.sai.open_llm_tunnel, served, host, run, timeout=100, work=True, owner=self, done=made,
+                   what=f"opening a tunnel to the LLM server {printable(served)} for the start on {printable(host)}")
+
+    def run_start(self, options, embedded, session, rechecked=False, tunnel=None):
         """Run the start in a terminal; a failure to start it is a message, never an exception in a slot. The Bridge
         parts are made once it runs (here or on the board's host): it is named for them (its session's name, the
         board's --name, or one given here). Options the host's launcher did not take when it was last read are asked
-        of it once more first (RECHECKED: that was done): it may have been updated since."""
+        of it once more first (RECHECKED: that was done): it may have been updated since. A tunnel to a shared LLM server is
+        opened in the background (an SSH connection: seconds, never on the GUI thread) and the start goes on with it
+        (TUNNEL: the one made, its port is in OPTIONS already)."""
         try:
             agent, _, agent_args = B.values(self.board, self.sai)
             host = self.host()
@@ -9045,7 +9299,10 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
                 known = self.host_known.get((host, agent))
                 if not known:  # not read yet, or the read failed: asked again now, for the next start and the verdict
                     self.read_host_options(host, agent, now=True)
-                unknown = backend.unknown_options(self.sai.options(), options, known) if known else []
+                served = llm_of_start(options)
+                tunnelled = bool(served and self.llm_tunnel_answers.get((host, served), False))  # (the human said yes)
+                unknown = backend.unknown_options(self.sai.options(), [*options, *(["--llm-via", "1"] if tunnelled else [])],
+                                                  known) if known else []
                 if unknown and not rechecked:
                     # What was read may be from before an update there (user report 2026-11-23: coding-101 just
                     # updated, --toolchain refused): asked once more, then the start goes on - or is refused.
@@ -9066,12 +9323,31 @@ class BoardPage(BoardProblems, Prerequisites, SessionStart, TeamStart, BoardAgen
                                                      "Take them off the board, or update sandbox-ai there.",
                                                      host=printable(host), list=" ".join(unknown)))
                     return False
-                argv = self.sai.host_launch_argv(host, agent, options, agent_args, session or None)
-                title = f"{printable(host)}: {agent}" + (f" ({session})" if session else "")
-                applog.log("INFO", "board", f"the start on {printable(host)} goes to a terminal ({title}), options: "
-                                            f"{applog.argv_text(options, 2000)}")
-                self.start_terminal(argv, title, embedded, None, ended=self.start_watch(
-                    host, agent, session, embedded, lambda name_: self.start(embedded, name_)) if embedded else None)
+                if tunnelled and tunnel is None:  # (asked about in the start's preparation; made for this start, closed with it)
+                    self.llm_tunnel_answers.pop((host, served), None)  # (a yes is for this start only)
+                    run = session or next((options[i + 1] for i, word in enumerate(options[:-1]) if word == "--name"),
+                                          None)
+                    if not run:
+                        import secrets
+                        run = f"{agent}-{secrets.token_hex(3)}"
+                        options = [*options, "--name", run]
+                    self.show_notice(tr("Opening the tunnel to the LLM server {name}…", name=printable(served)))
+                    self.open_tunnel_then(served, host, run, options, embedded, session)
+                    return True
+                try:
+                    argv = self.sai.host_launch_argv(host, agent, options, agent_args, session or None)
+                    title = f"{printable(host)}: {agent}" + (f" ({session})" if session else "")
+                    applog.log("INFO", "board", f"the start on {printable(host)} goes to a terminal ({title}), "
+                                                f"options: {applog.argv_text(options, 2000)}")
+                    watch = self.start_watch(host, agent, session, embedded,
+                                             lambda name_: self.start(embedded, name_)) if embedded else None
+                    if tunnel is not None:
+                        watch = TunnelEnd(tunnel, bool(session), watch)
+                    self.start_terminal(argv, title, embedded, None, ended=watch)
+                except Exception:
+                    if tunnel is not None:  # (a start that did not go to a terminal leaves no tunnel open)
+                        tunnel.close()
+                    raise
                 self.session_started(session)
                 if name:
                     self.start_bridges(name, host)  # (made once that host lists both as running)

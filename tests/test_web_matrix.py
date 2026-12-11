@@ -276,6 +276,9 @@ ACTIONS = [
     # Settings: Hide logins and keys in file views (hiding protects; listing them again is the default: no question)
     ("POST", "/defaults", {"key": "hide_secrets", "value": True}, [["defaults", "set", "hide_secrets", "true"]]),
     ("POST", "/defaults", {"key": "hide_secrets", "value": None}, [["defaults", "unset", "hide_secrets"]]),
+    # Settings: Redact the activity records (off by default; redacting protects: no question either way)
+    ("POST", "/defaults", {"key": "redact_activity", "value": True}, [["defaults", "set", "redact_activity", "true"]]),
+    ("POST", "/defaults", {"key": "redact_activity", "value": None}, [["defaults", "unset", "redact_activity"]]),
     ("GET", "/net/web", None, [["net", "show", "web", "--json"]]),
     ("POST", "/net/web", {"op": "allow", "allow_host": ["pypi.org"], "allow_tcp": [], "host_ports": [3000],
                           "dns": False, "git_login": {"url": "https://github.com", "kind": "secret", "ref": "GH_PUSH"},

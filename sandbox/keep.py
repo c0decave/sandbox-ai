@@ -175,7 +175,9 @@ def extra_items(entry, record):
         if added["name"] not in (record.get("mcp_servers") or []):
             continue  # detached again
         helper = added.get("helper")
-        if isinstance(helper, str) and helper in launcher().AUTH_TARGETS:
+        if isinstance(added.get("ssh_key"), str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,26}", added["ssh_key"]):
+            item("mcp", added["name"], ["--ssh-key", added["ssh_key"]], "ssh-keys attach")  # (its server is no --mcp NAME)
+        elif isinstance(helper, str) and helper in launcher().AUTH_TARGETS:
             item("helper", helper, ["--helper", helper], "mcp attach")
         elif re.fullmatch(launcher().MCP_NAME, added["name"]):
             item("mcp", added["name"], ["--mcp", added["name"]], "mcp attach")

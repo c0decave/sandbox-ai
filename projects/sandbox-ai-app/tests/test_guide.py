@@ -37,7 +37,7 @@ def test_the_tour_walks_every_page_in_the_windows_order():
     assert guide.tour_step(-3) is guide.TOUR[0] and guide.tour_step(99) is guide.TOUR[-1]
 
 
-OWN = {"workspace": {"path", "readonly"}, "mount": {"source", "dest", "mode"}, "mcp": {"name"}, "service": {"name", "image"},
+OWN = {"workspace": {"path", "readonly"}, "mount": {"source", "dest", "mode"}, "mcp": {"name"}, "ssh": {"name"}, "service": {"name", "image"},
        "agent": {"agent", "model", "effort", "thinking"}, "proxy": {"enabled"}, "home": {"login"},
        "session": {"tmux"}, "bridge": {"peer", "direction", "message", "watch"}, "team": {"name", "lead"},
        "other": {"tokens"}, "companion": {"agent"}, "helper": {"agent"}}

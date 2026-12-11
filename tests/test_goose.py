@@ -11,6 +11,7 @@ import subprocess
 import sys
 
 import pytest
+from docs_text import docs  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -421,5 +422,5 @@ def test_the_docs_say_telemetry_is_never_switchable():
     assert all(host in review for host in goose.TELEMETRY_HOSTS) and "us.i.posthog.com" in review
     assert all(name in review for name in goose.TELEMETRY_ENV)
     for readme in ("README.md", "README_DE.md"):
-        text = (ROOT / readme).read_text()
+        text = docs(readme)
         assert "Goose" in text and "--goose-enable" in text and all(host in text for host in goose.TELEMETRY_HOSTS), readme

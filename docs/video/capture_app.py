@@ -19,6 +19,12 @@ window (the app's VNC view fed a staged picture), an MCP tool call's arguments i
 Properties, the LLM traffic log of the staged run as a chat and its parameters, and others. A dialog or menu is drawn over the window where the app would show it. A state the
 app of this checkout cannot show (renamed, not there yet) is skipped with a warning; the video then falls back to
 the page's own picture. make_video.py picks the files up from OUT/app-shots (or --app-shots DIR).
+
+Next to each picture it writes NAME-LANG.json: the rectangles ([x, y, w, h], in the picture's own pixels, so scaled
+exactly as the picture) of the app's widgets that the storyboard's captions point at (a caption's "show", see
+pointers.py). ELEMENTS says how each element is found: by objectName, accessible name or button text in the
+language of the capture, an icon button's key and so on. A named element that is not on the page, not visible or cut
+off stops the capture with the scene and the element named: nothing is drawn without a place.
 """
 import argparse
 import hashlib
@@ -34,6 +40,8 @@ import traceback
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
+sys.path.insert(0, str(HERE))
+import storyboard as SB  # noqa: E402 - the captions' "show" lists say which elements to record
 PAGES = ["launch", "board", "sandboxes", "terminals", "approvals", "files", "kits", "mcp", "llm", "images", "credentials",
          "team", "connections", "activity", "traffic", "statistics", "monitor", "system", "hosts",
          "help"]
@@ -50,6 +58,211 @@ STATES = {
     "files-remote": "files", "system-settings": "system",
     "system-log": "system", "hosts-defaults": "hosts", "help-section": "help",
 }
+# -- the elements a caption can point at (storyboard "show": {"what": KEY}) ------------------------------------------
+#
+# KEY -> how to find the widget on its page (or in the window: "window": True). A spec has one of:
+#   "object": an objectName            "name": the accessible name, as the app's tr() key (so it holds in every language)
+#   "text": a button's or label's text (tr() key)        "icon": an icon button's icon_key (the Sessions page's rows)
+#   "tab": {"text": tr() key | "data": the tab's data, "bar": the tab bar's accessible name}: one tab of a tab bar
+#   "tabbar": {"has": tr() key of a tab}: the whole tab bar      "attr": an attribute of the page
+#   "extent": a spec: the box around everything visible inside it     "union": [KEY or spec, ...]: the box around all
+# "cls" narrows by the widget's class (or a base class). A spec that finds none or several widgets, or one hidden or
+# cut off, is an error that names the element: there is no silent drawing nothing.
+ELEMENTS = {
+    "launch.view-switch": {"object": "viewSwitch", "window": True},
+    "launch.host": {"name": "Host", "cls": "HostCombo"},
+    "launch.agent": {"name": "Agent", "cls": "QComboBox"},
+    "launch.model": {"name": "Model", "cls": "QComboBox"},
+    "launch.preset": {"union": [{"name": "Preset", "cls": "QComboBox"}, {"text": "Gallery…"}]},
+    "launch.tabs": {"tabbar": {"has": "Network"}},
+    "launch.network-tab": {"tab": {"text": "Network"}},
+    "launch.command": {"name": "Command line", "cls": "CommandEdit"},
+    "sandboxes.tree": {"name": "Sandboxes and sessions"},
+    "sandboxes.session-row": {"extent": {"attr": "session_row"}},
+    "sandboxes.run-row": {"extent": {"attr": "run_row"}},
+    "sandboxes.allow": {"icon": "allow"},
+    "sandboxes.allowances": {"icon": "allowances"},
+    "sandboxes.move": {"icon": "move"},
+    "sandboxes.kill-switch": {"name": "Kill switch", "cls": "QPushButton"},
+    "terminals.sessions": {"name": "Sessions", "cls": "QToolButton"},
+    "terminals.host": {"name": "Host", "cls": "QComboBox"},
+    "approvals.questions-tab": {"tab": {"text": "tab|Questions"}},
+    "approvals.timeout-tab": {"tab": {"data": "timeout", "bar": "Which questions"}},
+    "approvals.refused-tab": {"tab": {"data": "refused", "bar": "Which questions"}},
+    "approvals.allow-buttons": {"union": [{"name": "Allow once"}, {"name": "Allow for this run"},
+                                          {"name": "Allow always"}]},
+    "approvals.details": {"name": "Details of the question"},
+}
+
+
+class MissingElement(SystemExit):
+    """An element a caption points at is not on the page (a SystemExit: the capture's own `except Exception` for a
+    state that cannot be shown does not swallow it)."""
+
+
+class _Problem(Exception):
+    pass
+
+
+def _widgets(root):
+    """Every widget inside ROOT (not ROOT itself, not another window)."""
+    found, todo = [], list(root.children())
+    while todo:
+        item = todo.pop(0)
+        if item.isWidgetType() and not item.isWindow():
+            found.append(item)
+        todo.extend(item.children())
+    return found
+
+
+def _classes(widget):
+    return {cls.__name__ for cls in type(widget).__mro__}
+
+
+def visible_rect(widget, window, local=None):
+    """(rect, share): WIDGET's rectangle (x0, y0, x1, y1) in WINDOW's coordinates, cut by every widget it is inside
+    of (a scroll area hides what is scrolled away), and the share of it that is left (1.0: all of it shows); None when
+    hidden or empty. LOCAL: (x, y, w, h) of a part of the widget (a tab of a tab bar). Only x(), y(), width(),
+    height(), isVisible() and parentWidget() of the widgets are used."""
+    if not widget.isVisible():
+        return None
+    if local is None:
+        x0, y0, x1, y1 = 0, 0, widget.width(), widget.height()
+    else:
+        x0, y0, x1, y1 = local[0], local[1], local[0] + local[2], local[1] + local[3]
+    whole = max(1, (x1 - x0) * (y1 - y0))
+    x0, y0, x1, y1 = max(x0, 0), max(y0, 0), min(x1, widget.width()), min(y1, widget.height())
+    node = widget
+    while node is not window:
+        parent = node.parentWidget()
+        if parent is None:
+            return None
+        x0, x1, y0, y1 = x0 + node.x(), x1 + node.x(), y0 + node.y(), y1 + node.y()
+        x0, y0, x1, y1 = max(x0, 0), max(y0, 0), min(x1, parent.width()), min(y1, parent.height())
+        node = parent
+    if x1 <= x0 or y1 <= y0:
+        return None
+    return (x0, y0, x1, y1), min(1.0, (x1 - x0) * (y1 - y0) / whole)
+
+
+def _single(found, what):
+    if not found:
+        raise _Problem(f"{what}: no such widget (visible) on the page")
+    if len(found) > 1:
+        raise _Problem(f"{what}: {len(found)} widgets match, give a more exact spec")
+    return found[0]
+
+
+def _find(spec, ctx):
+    """[(widget, local rect or None)] of the visible widgets SPEC names (before the visibility check)."""
+    root = ctx.window if spec.get("window") else ctx.page
+    tr = ctx.tr
+    cls = spec.get("cls")
+    if "attr" in spec:
+        widget = getattr(ctx.page, spec["attr"], None)
+        return [(widget, None)] if widget is not None else []
+    candidates = [w for w in _widgets(root) if w.isVisible() and (not cls or cls in _classes(w))]
+    if "object" in spec:
+        return [(w, None) for w in candidates if w.objectName() == spec["object"]]
+    if "name" in spec:
+        return [(w, None) for w in candidates if w.accessibleName() == tr(spec["name"])]
+    if "icon" in spec:
+        return [(w, None) for w in candidates if getattr(w, "icon_key", None) == spec["icon"]]
+    if "text" in spec:
+        wanted_text = tr(spec["text"])
+        return [(w, None) for w in candidates
+                if hasattr(w, "text") and callable(w.text) and str(w.text()).replace("&", "") == wanted_text]
+    if "tabbar" in spec or "tab" in spec:
+        want = spec.get("tabbar") or spec["tab"]
+        found = []
+        for bar in candidates:
+            if not (hasattr(bar, "tabRect") and hasattr(bar, "tabText")):
+                continue
+            if want.get("bar") and bar.accessibleName() != tr(want["bar"]):
+                continue
+            for index in range(bar.count()):
+                if "data" in want:
+                    hit = bar.tabData(index) == want["data"]
+                else:
+                    text, label = str(bar.tabText(index)).replace("&", ""), tr(want.get("text") or want["has"])
+                    hit = text == label or text.startswith(label + " (")
+                if hit:
+                    rect = bar.tabRect(index)
+                    found.append((bar, None if "tabbar" in spec else (rect.x(), rect.y(), rect.width(),
+                                                                       rect.height())))
+                    break
+        return found
+    raise _Problem(f"unknown spec {sorted(spec)}")
+
+
+def element_rect(spec, ctx, seen=()):
+    """The rectangle (x0, y0, x1, y1) of the element SPEC in the window's coordinates; _Problem when it cannot be
+    shown (not found, ambiguous, hidden, more than 3 % cut off). SPEC: a spec, or a key of ELEMENTS."""
+    if isinstance(spec, str):
+        if spec in seen or spec not in ELEMENTS:
+            raise _Problem(f"{spec}: not a known element")
+        return element_rect(ELEMENTS[spec], ctx, seen + (spec,))
+    if "union" in spec:
+        rects = [element_rect(part, ctx, seen) for part in spec["union"]]
+        return (min(r[0] for r in rects), min(r[1] for r in rects), max(r[2] for r in rects),
+                max(r[3] for r in rects))
+    if "extent" in spec:
+        root = _single(_find(spec["extent"], ctx), str(spec["extent"]))[0]
+        leaves = []
+        for widget in _widgets(root):
+            if widget.isVisible() and not any(w.isVisible() for w in _widgets(widget)):
+                got = visible_rect(widget, ctx.window)
+                if got:
+                    leaves.append(got[0])
+        if not leaves:
+            raise _Problem(f"{spec['extent']}: nothing visible inside")
+        return (min(r[0] for r in leaves), min(r[1] for r in leaves), max(r[2] for r in leaves),
+                max(r[3] for r in leaves))
+    widget, local = _single(_find(spec, ctx), str(spec))
+    got = visible_rect(widget, ctx.window, local)
+    if got is None:
+        raise _Problem(f"{spec}: not visible")
+    rect, share = got
+    if share < 0.97:
+        raise _Problem(f"{spec}: only {share:.0%} of it is visible (cut off by its scroll area or window)")
+    return rect
+
+
+def scaled(rect, ratio):
+    """RECT (x0, y0, x1, y1) of the window's own pixels as [x, y, w, h] in the picture's pixels (RATIO of them)."""
+    x0, y0, x1, y1 = rect
+    left, top, right, bottom = round(x0 * ratio), round(y0 * ratio), round(x1 * ratio), round(y1 * ratio)
+    return [left, top, right - left, bottom - top]
+
+
+def record(shot, names, ctx, ratio, lang):
+    """{key: [x, y, w, h]} for NAMES ([(scene id, element key)]) of the picture SHOT, in the picture's pixels (RATIO
+    times the window's); MissingElement naming the scene and the element where one cannot be shown."""
+    found = {}
+    for scene, element in names:
+        try:
+            found[element] = scaled(element_rect(element, ctx), ratio)
+        except _Problem as error:
+            raise MissingElement(f"capture_app: scene {scene} points at {element} in the picture {shot} ({lang}): "
+                                 f"{error}") from None
+    return found
+
+
+def wanted(shot, series=None):
+    """[(scene id, element key)] the storyboard's captions point at in the picture SHOT (a page key or a state)."""
+    found = []
+    for video, index, scene in (series or SB.iter_series_scenes()):
+        if scene["kind"] != "app" or (scene.get("shot") or scene["page"]) != shot:
+            continue
+        for caption in scene["captions"]:
+            for item in caption.get("show", []):
+                entry = (f"{video['id']}/{index}", item["what"])
+                if entry not in found:
+                    found.append(entry)
+    return found
+
+
+
 RUN = "claude-3f9a2b1c"
 NAME = "brisk-otter-lantern"
 
@@ -342,7 +555,26 @@ class Capture:
         self.window.statusBar().clearMessage()
         self.settle(0.3)
         image = image or self.window.grab().toImage()
+        rects = self.element_rects(name, image)
         image.save(str(self.out / f"{name}-{self.lang}.png"))
+        path = self.out / f"{name}-{self.lang}.json"
+        if rects:
+            path.write_text(json.dumps(rects, indent=1, sort_keys=True) + "\n")
+        elif path.exists():
+            path.unlink()  # (an old file of a picture that points at nothing now)
+
+    def element_rects(self, name, image):
+        """{key: [x, y, w, h]} of the elements the storyboard points at in the picture NAME, in the picture's pixels
+        (the window grab is devicePixelRatio times larger than the window: --scale). MissingElement for one that is
+        not there."""
+        names = wanted(name)
+        if not names:
+            return {}
+        from types import SimpleNamespace
+        from sandbox_ai_app.i18n import tr
+        key = name if name in PAGES else STATES[name]
+        ctx = SimpleNamespace(window=self.window, page=getattr(self.window, key), tr=tr)
+        return record(name, names, ctx, image.width() / self.window.width(), self.lang)
 
     def over(self, widget, at=None, title=None):
         """The window's picture with WIDGET (a dialog, a menu) drawn over it: at AT (a QPoint in the window), else
@@ -741,9 +973,16 @@ class Capture:
         return image
 
     def state_approvals_blocked(self, page):
-        """The page scrolled down to the list of what the run was refused."""
+        """The page with its tab Refused: the list of what the run was refused (an older page: scrolled down to it)."""
         from PySide6.QtWidgets import QScrollArea
         self.page_approvals(page)
+        tabs = getattr(page, "state_tabs", None)
+        if tabs is not None:  # (the narration names the tab: it is the one shown)
+            for index in range(tabs.count()):
+                if tabs.tabData(index) == "refused":
+                    tabs.setCurrentIndex(index)
+            self.settle(1.0)
+            return self.window.grab().toImage()
         area, widget = None, page
         while widget is not None and area is None:
             widget = widget.parentWidget()

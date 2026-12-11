@@ -186,6 +186,263 @@ def say(text, language=None):
 
 
 TEXTS = {
+    # == The window of a run's network allowances (user 2026-12-10) ==
+    'Network allowances of {run}': {
+        'en': 'Network allowances of {run}',
+        'de': 'Netzwerk-Freigaben von {run}'},
+    'Network allowances…': {
+        'en': 'Network allowances…',
+        'de': 'Netzwerk-Freigaben…'},
+    'Network allowances': {
+        'en': 'Network allowances',
+        'de': 'Netzwerk-Freigaben'},
+    'A window with everything the selected sandbox may reach now - names, addresses, ports, networks, DNS - each with its source and how long it holds: revoke the selection or all of it, keep it for later starts, untaint, copy (sandbox-ai net show, net revoke)': {
+        'en': 'A window with everything the selected sandbox may reach now - names, addresses, ports, networks, DNS - each with its source and how long it holds: revoke the selection or all of it, keep it for later starts, untaint, copy (sandbox-ai net show, net revoke)',
+        'de': 'Ein Fenster mit allem, was die gewählte Sandbox jetzt erreichen darf - Namen, Adressen, Ports, Netze, DNS - jeweils mit Quelle und Dauer: die Auswahl oder alles zurücknehmen, für spätere Starts behalten, Taint aufheben, kopieren (sandbox-ai net show, net revoke)'},
+    'Take back what was allowed during the run (sandbox-ai net revoke): a window with everything the selected sandbox may reach now, to revoke the selection or all of it, keep it for later starts and more': {
+        'en': 'Take back what was allowed during the run (sandbox-ai net revoke): a window with everything the selected sandbox may reach now, to revoke the selection or all of it, keep it for later starts and more',
+        'de': 'Zurücknehmen, was während des Laufs erlaubt wurde (sandbox-ai net revoke): ein Fenster mit allem, was die gewählte Sandbox jetzt erreichen darf - die Auswahl oder alles zurücknehmen, für spätere Starts behalten und mehr'},
+    'Kept in {project}: {what}': {
+        'en': 'Kept in {project}: {what}',
+        'de': 'Behalten in {project}: {what}'},
+    'What its start opened cannot be taken back while it runs. This takes it out of where it comes from, so that it is not open from the next start: the project file or the saved options of a kept session (shown first, asked first); for the rest it says where it comes from and what to do': {
+        'en': 'What its start opened cannot be taken back while it runs. This takes it out of where it comes from, so that it is not open from the next start: the project file or the saved options of a kept session (shown first, asked first); for the rest it says where it comes from and what to do',
+        'de': 'Was sein Start geöffnet hat, lässt sich im Lauf nicht zurücknehmen. Das nimmt es dort heraus, woher es kommt, damit es ab dem nächsten Start nicht mehr offen ist: aus der Projektdatei oder den gespeicherten Optionen einer behaltenen Sitzung (erst gezeigt, erst gefragt); für alles andere steht da, woher es kommt und was zu tun ist'},
+    'Keep selection for later starts…': {
+        'en': 'Keep selection for later starts…',
+        'de': 'Auswahl für spätere Starts behalten…'},
+    "Keep what you selected for later starts: its names, addresses, networks, DNS servers and ports go into the project's trusted .sandbox-ai.json (sandbox-ai keep NAME --only ID); no Git logins, keys or variables. A row that cannot be kept says why.": {
+        'en': "Keep what you selected for later starts: its names, addresses, networks, DNS servers and ports go into the project's trusted .sandbox-ai.json (sandbox-ai keep NAME --only ID); no Git logins, keys or variables. A row that cannot be kept says why.",
+        'de': 'Das Gewählte für spätere Starts behalten: seine Namen, Adressen, Netze, DNS-Server und Ports kommen in die vertraute .sandbox-ai.json des Projekts (sandbox-ai keep NAME --only ID); keine Git-Logins, Schlüssel oder Variablen. Eine Zeile, die sich nicht behalten lässt, sagt warum.'},
+    'Reading what the project file lacks…': {
+        'en': 'Reading what the project file lacks…',
+        'de': 'Lese, was der Projektdatei fehlt…'},
+    'Reading where it comes from…': {
+        'en': 'Reading where it comes from…',
+        'de': 'Lese, woher es kommt…'},
+    '{run} keeps what its start opened until it ends: a running sandbox cannot take it back. A start after it goes without.': {
+        'en': '{run} keeps what its start opened until it ends: a running sandbox cannot take it back. A start after it goes without.',
+        'de': '{run} behält, was sein Start geöffnet hat, bis er endet: eine laufende Sandbox kann es nicht zurücknehmen. Ein Start danach kommt ohne aus.'},
+    '{run} does not run any more: there is nothing to keep.': {
+        'en': '{run} does not run any more: there is nothing to keep.',
+        'de': '{run} läuft nicht mehr: es gibt nichts zu behalten.'},
+    'Nothing can be kept: {why}': {
+        'en': 'Nothing can be kept: {why}',
+        'de': 'Nichts lässt sich behalten: {why}'},
+    'Keep what you chose for later starts in {project}? Every later start of that project gets it:': {
+        'en': 'Keep what you chose for later starts in {project}? Every later start of that project gets it:',
+        'de': 'Das Gewählte für spätere Starts in {project} behalten? Jeder spätere Start dieses Projekts bekommt es:'},
+    'Some of it was allowed once or by --ask allow: sandbox-ai keep does not tick it, and keeps it because you chose it.': {
+        'en': 'Some of it was allowed once or by --ask allow: sandbox-ai keep does not tick it, and keeps it because you chose it.',
+        'de': 'Einiges wurde nur einmal oder durch --ask allow erlaubt: sandbox-ai keep hakt es nicht an und behält es, weil Sie es gewählt haben.'},
+    'The saved options of the session {name} cannot be read: {error}': {
+        'en': 'The saved options of the session {name} cannot be read: {error}',
+        'de': 'Die gespeicherten Optionen der Sitzung {name} lassen sich nicht lesen: {error}'},
+    'Take this out for the next start?': {
+        'en': 'Take this out for the next start?',
+        'de': 'Das für den nächsten Start herausnehmen?'},
+    '(--allow-domain also opens every name below the domain: they go with it.)': {
+        'en': '(--allow-domain also opens every name below the domain: they go with it.)',
+        'de': '(--allow-domain öffnet auch jeden Namen unterhalb der Domain: sie gehen mit.)'},
+    'The session is not started: its saved options are changed, and its later starts (resume) go without it.': {
+        'en': 'The session is not started: its saved options are changed, and its later starts (resume) go without it.',
+        'de': 'Die Sitzung wird nicht gestartet: ihre gespeicherten Optionen werden geändert, und ihre späteren Starts (resume) kommen ohne es aus.'},
+    'Choose what to keep first.': {
+        'en': 'Choose what to keep first.',
+        'de': 'Wählen Sie zuerst, was behalten werden soll.'},
+    'nothing new': {
+        'en': 'nothing new',
+        'de': 'nichts Neues'},
+    '{what}: not saved (it is not listed any more, or sandbox-ai keep never saves it).': {
+        'en': '{what}: not saved (it is not listed any more, or sandbox-ai keep never saves it).',
+        'de': '{what}: nicht gespeichert (es steht nicht mehr in der Liste, oder sandbox-ai keep speichert es nie).'},
+    'the project file {path}: {what}': {
+        'en': 'the project file {path}: {what}',
+        'de': 'die Projektdatei {path}: {what}'},
+    'the saved options of the session {name}: {what}': {
+        'en': 'the saved options of the session {name}: {what}',
+        'de': 'die gespeicherten Optionen der Sitzung {name}: {what}'},
+    'Removed from {path}: {what}': {
+        'en': 'Removed from {path}: {what}',
+        'de': 'Entfernt aus {path}: {what}'},
+    'Removed from the saved options of the session {name}: {what}': {
+        'en': 'Removed from the saved options of the session {name}: {what}',
+        'de': 'Entfernt aus den gespeicherten Optionen der Sitzung {name}: {what}'},
+    'The running sandbox keeps it until it ends: a running sandbox cannot take back what its start opened. A start after it goes without.': {
+        'en': 'The running sandbox keeps it until it ends: a running sandbox cannot take back what its start opened. A start after it goes without.',
+        'de': 'Die laufende Sandbox behält es, bis sie endet: eine laufende Sandbox kann nicht zurücknehmen, was ihr Start geöffnet hat. Ein Start danach kommt ohne aus.'},
+    'Nothing of what you chose can be kept:': {
+        'en': 'Nothing of what you chose can be kept:',
+        'de': 'Nichts von dem, was Sie gewählt haben, lässt sich behalten:'},
+    "{what}: it comes from the project file on {host}: change it there (the Board of this machine writes this machine's files only).": {
+        'en': "{what}: it comes from the project file on {host}: change it there (the Board of this machine writes this machine's files only).",
+        'de': '{what}: es kommt aus der Projektdatei auf {host}: ändern Sie sie dort (das Board dieses Rechners schreibt nur die Dateien dieses Rechners).'},
+    'not read': {
+        'en': 'not read',
+        'de': 'nicht gelesen'},
+    'The project file is written again without it and trusted as it is then, as Apply on the Board does (what it holds now is kept as a copy). The changes:': {
+        'en': 'The project file is written again without it and trusted as it is then, as Apply on the Board does (what it holds now is kept as a copy). The changes:',
+        'de': 'Die Projektdatei wird ohne es neu geschrieben und so, wie sie dann ist, vertraut, wie Anwenden auf dem Board es tut (was sie jetzt enthält, bleibt als Kopie erhalten). Die Änderungen:'},
+    'Not removable here:': {
+        'en': 'Not removable here:',
+        'de': 'Hier nicht entfernbar:'},
+    '{path} changed meanwhile: look at it again.': {
+        'en': '{path} changed meanwhile: look at it again.',
+        'de': '{path} hat sich inzwischen geändert: sehen Sie es sich noch einmal an.'},
+    'Not removed from {path}: {error}': {
+        'en': 'Not removed from {path}: {error}',
+        'de': 'Nicht entfernt aus {path}: {error}'},
+    'Not removed from the saved options of the session {name}: {error}': {
+        'en': 'Not removed from the saved options of the session {name}: {error}',
+        'de': 'Nicht entfernt aus den gespeicherten Optionen der Sitzung {name}: {error}'},
+    '{what}: the project file {path} cannot be read: {error}': {
+        'en': '{what}: the project file {path} cannot be read: {error}',
+        'de': '{what}: die Projektdatei {path} lässt sich nicht lesen: {error}'},
+    'the project file now': {
+        'en': 'the project file now',
+        'de': 'die Projektdatei jetzt'},
+    'without it': {
+        'en': 'without it',
+        'de': 'ohne es'},
+    '{what}: {path} cannot be used as it is ({problems}): look at it on the Board.': {
+        'en': '{what}: {path} cannot be used as it is ({problems}): look at it on the Board.',
+        'de': '{what}: {path} lässt sich so nicht verwenden ({problems}): sehen Sie es sich auf dem Board an.'},
+    '{what}: {path} is not the version you trusted last (it was changed since - by the agent or another window): look at it on the Board first; Apply there writes and trusts what you see.': {
+        'en': '{what}: {path} is not the version you trusted last (it was changed since - by the agent or another window): look at it on the Board first; Apply there writes and trusts what you see.',
+        'de': '{what}: {path} ist nicht die Version, der Sie zuletzt vertraut haben (sie wurde seither geändert - vom Agenten oder einem anderen Fenster): sehen Sie sie sich zuerst auf dem Board an; Anwenden dort schreibt und vertraut, was Sie sehen.'},
+    '{what}: the project file {path} has not got it any more (the start read an older version): there is nothing to remove there.': {
+        'en': '{what}: the project file {path} has not got it any more (the start read an older version): there is nothing to remove there.',
+        'de': '{what}: die Projektdatei {path} enthält es nicht mehr (der Start hat eine ältere Version gelesen): dort ist nichts zu entfernen.'},
+    'Passed by name, not released by you: there is nothing of yours to keep (keep its name instead).': {
+        'en': 'Passed by name, not released by you: there is nothing of yours to keep (keep its name instead).',
+        'de': 'Namentlich durchgelassen, nicht von Ihnen freigegeben: es gibt nichts von Ihnen zu behalten (behalten Sie stattdessen seinen Namen).'},
+    "Its start opened it: this run was not given it, so there is nothing to keep (the project file, the saved options or the start's own options have it already).": {
+        'en': "Its start opened it: this run was not given it, so there is nothing to keep (the project file, the saved options or the start's own options have it already).",
+        'de': 'Sein Start hat es geöffnet: dieser Lauf hat es nicht bekommen, also gibt es nichts zu behalten (die Projektdatei, die gespeicherten Optionen oder die eigenen Optionen des Starts haben es schon).'},
+    'A key or a variable is never kept for later starts: secrets never go into a project file.': {
+        'en': 'A key or a variable is never kept for later starts: secrets never go into a project file.',
+        'de': 'Ein Schlüssel oder eine Variable wird nie für spätere Starts behalten: Geheimnisse kommen nie in eine Projektdatei.'},
+    'A Git login is never kept for later starts: its token never goes into a project file (sandbox-ai git-logins, or --git-token-env at the start).': {
+        'en': 'A Git login is never kept for later starts: its token never goes into a project file (sandbox-ai git-logins, or --git-token-env at the start).',
+        'de': 'Ein Git-Login wird nie für spätere Starts behalten: sein Token kommt nie in eine Projektdatei (sandbox-ai git-logins oder --git-token-env beim Start).'},
+    'This kind of allowance is not kept for later starts.': {
+        'en': 'This kind of allowance is not kept for later starts.',
+        'de': 'Diese Art von Freigabe wird nicht für spätere Starts behalten.'},
+    'Its project file has it already, or it lies below a wildcard that is kept instead: there is nothing to add.': {
+        'en': 'Its project file has it already, or it lies below a wildcard that is kept instead: there is nothing to add.',
+        'de': 'Seine Projektdatei hat es schon, oder es liegt unter einem Platzhalter, der stattdessen behalten wird: es gibt nichts hinzuzufügen.'},
+    'sandbox-ai keep never saves it.': {
+        'en': 'sandbox-ai keep never saves it.',
+        'de': 'sandbox-ai keep speichert es nie.'},
+    'Revoke everything allowed during this run…': {
+        'en': 'Revoke everything allowed during this run…',
+        'de': 'Alles zurücknehmen, was in diesem Lauf erlaubt wurde…'},
+    'Revoke everything allowed during this run': {
+        'en': 'Revoke everything allowed during this run',
+        'de': 'Alles zurücknehmen, was in diesem Lauf erlaubt wurde'},
+    'Revoke everything allowed during this run?': {
+        'en': 'Revoke everything allowed during this run?',
+        'de': 'Alles zurücknehmen, was in diesem Lauf erlaubt wurde?'},
+    'This takes back everything the run was given since its start (a connection open already stays until it ends). What its start opened stays.': {
+        'en': 'This takes back everything the run was given since its start (a connection open already stays until it ends). What its start opened stays.',
+        'de': 'Das nimmt alles zurück, was der Lauf seit seinem Start bekommen hat (eine schon offene Verbindung bleibt, bis sie endet). Was sein Start geöffnet hat, bleibt.'},
+    'Take back everything this run was given since its start (all of it, whatever the filter shows): names, addresses, ports, networks, DNS, Git logins, API keys, variables. What its start opened stays.': {
+        'en': 'Take back everything this run was given since its start (all of it, whatever the filter shows): names, addresses, ports, networks, DNS, Git logins, API keys, variables. What its start opened stays.',
+        'de': 'Alles zurücknehmen, was dieser Lauf seit seinem Start bekommen hat (alles, was der Filter auch zeigt): Namen, Adressen, Ports, Netze, DNS, Git-Logins, API-Schlüssel, Variablen. Was sein Start geöffnet hat, bleibt.'},
+    'Nothing was allowed during this run (what its start opened stays).': {
+        'en': 'Nothing was allowed during this run (what its start opened stays).',
+        'de': 'In diesem Lauf wurde nichts erlaubt (was sein Start geöffnet hat, bleibt).'},
+    'Nothing is read yet.': {
+        'en': 'Nothing is read yet.',
+        'de': 'Es ist noch nichts gelesen.'},
+    'Remove at the next start…': {
+        'en': 'Remove at the next start…',
+        'de': 'Beim nächsten Start entfernen…'},
+    'Remove at the next start': {
+        'en': 'Remove at the next start',
+        'de': 'Beim nächsten Start entfernen'},
+    'Choose a row that comes from its start first.': {
+        'en': 'Choose a row that comes from its start first.',
+        'de': 'Wählen Sie zuerst eine Zeile, die von seinem Start kommt.'},
+    'Everything chosen can be revoked now.': {
+        'en': 'Everything chosen can be revoked now.',
+        'de': 'Alles Gewählte lässt sich jetzt zurücknehmen.'},
+    'Revoke by typing…': {
+        'en': 'Revoke by typing…',
+        'de': 'Per Eingabe zurücknehmen…'},
+    'Revoke by typing': {
+        'en': 'Revoke by typing',
+        'de': 'Per Eingabe zurücknehmen'},
+    'The older form: type the names, ports or networks to revoke (sandbox-ai net revoke), also what this list does not show': {
+        'en': 'The older form: type the names, ports or networks to revoke (sandbox-ai net revoke), also what this list does not show',
+        'de': 'Die ältere Form: Namen, Ports oder Netze zum Zurücknehmen eintippen (sandbox-ai net revoke), auch was diese Liste nicht zeigt'},
+    'Not available here.': {
+        'en': 'Not available here.',
+        'de': 'Hier nicht verfügbar.'},
+    'It ended: nothing can be changed any more.': {
+        'en': 'It ended: nothing can be changed any more.',
+        'de': 'Sie ist beendet: Es lässt sich nichts mehr ändern.'},
+    '{run} has ended: nothing can be changed any more. The list is what it had last.': {
+        'en': '{run} has ended: nothing can be changed any more. The list is what it had last.',
+        'de': '{run} ist beendet: Es lässt sich nichts mehr ändern. Die Liste zeigt, was zuletzt galt.'},
+    'State of the run': {
+        'en': 'State of the run',
+        'de': 'Zustand des Laufs'},
+    'What went wrong': {
+        'en': 'What went wrong',
+        'de': 'Was schiefging'},
+    '{count} of {total} selected can be revoked; the rest stays (it was opened by its start): Remove at the next start… says what to do.': {
+        'en': '{count} of {total} selected can be revoked; the rest stays (it was opened by its start): Remove at the next start… says what to do.',
+        'de': '{count} von {total} Gewählten lassen sich zurücknehmen; der Rest bleibt (sein Start hat es geöffnet): Beim nächsten Start entfernen… sagt, was zu tun ist.'},
+    'Revoked; reading what it may reach now…': {
+        'en': 'Revoked; reading what it may reach now…',
+        'de': 'Zurückgenommen; liest, was sie jetzt erreichen darf…'},
+    'Revoked; the list cannot be read again to check it: {error}': {
+        'en': 'Revoked; the list cannot be read again to check it: {error}',
+        'de': 'Zurückgenommen; die Liste lässt sich zur Prüfung nicht erneut lesen: {error}'},
+    'Not applied: still allowed: {what}': {
+        'en': 'Not applied: still allowed: {what}',
+        'de': 'Nicht wirksam: noch erlaubt: {what}'},
+    'this run and every start of the project': {
+        'en': 'this run and every start of the project',
+        'de': 'dieser Lauf und jeder Start des Projekts'},
+    'Passed by name, not released by you: revoke its name instead (every connection there proves it again).': {
+        'en': 'Passed by name, not released by you: revoke its name instead (every connection there proves it again).',
+        'de': 'Über den Namen durchgelassen, nicht von Ihnen freigegeben: Nehmen Sie stattdessen seinen Namen zurück (jede Verbindung dorthin beweist ihn erneut).'},
+    'It was opened by its start ({source}): a running sandbox cannot take it back. Remove at the next start… says what to do.': {
+        'en': 'It was opened by its start ({source}): a running sandbox cannot take it back. Remove at the next start… says what to do.',
+        'de': 'Sein Start hat es geöffnet ({source}): Eine laufende Sandbox kann es nicht zurücknehmen. Beim nächsten Start entfernen… sagt, was zu tun ist.'},
+    'It was opened at its start (a wildcard of its options): a running sandbox cannot take it back. Remove at the next start… says what to do.': {
+        'en': 'It was opened at its start (a wildcard of its options): a running sandbox cannot take it back. Remove at the next start… says what to do.',
+        'de': 'Es wurde bei seinem Start geöffnet (ein Platzhalter seiner Optionen): Eine laufende Sandbox kann es nicht zurücknehmen. Beim nächsten Start entfernen… sagt, was zu tun ist.'},
+    '{what}: not released by you - its released name proved itself there. Revoke the name instead: every connection there proves it again.': {
+        'en': '{what}: not released by you - its released name proved itself there. Revoke the name instead: every connection there proves it again.',
+        'de': '{what}: nicht von Ihnen freigegeben - der freigegebene Name hat sich dort bewiesen. Nehmen Sie stattdessen den Namen zurück: Jede Verbindung dorthin beweist ihn erneut.'},
+    '{what}: it comes from the project file (.sandbox-ai.json). Take it out of it - Show on the Board, remove the part, Apply - and it is closed from the next start.': {
+        'en': '{what}: it comes from the project file (.sandbox-ai.json). Take it out of it - Show on the Board, remove the part, Apply - and it is closed from the next start.',
+        'de': '{what}: es kommt aus der Projektdatei (.sandbox-ai.json). Nehmen Sie es dort heraus - Auf dem Board zeigen, den Teil entfernen, Übernehmen - und es ist ab dem nächsten Start zu.'},
+    '{what}: it is approved always for the project. Approvals › Inspection › Remembered › Forget… takes it back for the next start.': {
+        'en': '{what}: it is approved always for the project. Approvals › Inspection › Remembered › Forget… takes it back for the next start.',
+        'de': '{what}: es ist für das Projekt immer freigegeben. Freigaben › Inspektion › Gemerkt › Vergessen… nimmt es für den nächsten Start zurück.'},
+    "{what}: the administrator's policy opens it. Only your administrator changes that.": {
+        'en': "{what}: the administrator's policy opens it. Only your administrator changes that.",
+        'de': '{what}: Die Richtlinie des Administrators öffnet es. Nur Ihr Administrator ändert das.'},
+    "{what}: it was opened by {source}; a running sandbox cannot take it back. Start it again without it (Show on the Board, or the start's options) and it is closed from the next start.": {
+        'en': "{what}: it was opened by {source}; a running sandbox cannot take it back. Start it again without it (Show on the Board, or the start's options) and it is closed from the next start.",
+        'de': '{what}: es wurde geöffnet von {source}; eine laufende Sandbox kann es nicht zurücknehmen. Starten Sie sie ohne es neu (Auf dem Board zeigen, oder die Optionen des Starts), dann ist es ab dem nächsten Start zu.'},
+    '{what}: it was opened at its start (a wildcard of its options); a running sandbox cannot take it back. Start it again without it and it is closed from the next start.': {
+        'en': '{what}: it was opened at its start (a wildcard of its options); a running sandbox cannot take it back. Start it again without it and it is closed from the next start.',
+        'de': '{what}: es wurde bei seinem Start geöffnet (ein Platzhalter seiner Optionen); eine laufende Sandbox kann es nicht zurücknehmen. Starten Sie sie ohne es neu, dann ist es ab dem nächsten Start zu.'},
+    # == Apply over a project file the board was not read from (Board review 2026-12-10) ==
+    'The file in the folder is not the version this board was read from (it was changed since - by the agent or another window -, or it could not be used then): writing replaces what it holds now, which the board does not show.': {
+        'en': 'The file in the folder is not the version this board was read from (it was changed since - by the agent or another window -, or it could not be used then): writing replaces what it holds now, which the board does not show.',
+        'de': 'Die Datei im Ordner ist nicht die Fassung, aus der dieses Board gelesen wurde (sie wurde seitdem geändert - vom Agenten oder einem anderen Fenster - oder sie war damals nicht benutzbar): Schreiben ersetzt, was sie jetzt enthält und das Board nicht zeigt.'},
+    'Keys it holds that this sandbox-ai does not know are not written (the launcher would refuse the file): {keys}.': {
+        'en': 'Keys it holds that this sandbox-ai does not know are not written (the launcher would refuse the file): {keys}.',
+        'de': 'Schlüssel in ihr, die dieses sandbox-ai nicht kennt, werden nicht geschrieben (der Launcher würde die Datei ablehnen): {keys}.'},
+    'The file as it is now is kept in {folder}.': {
+        'en': 'The file as it is now is kept in {folder}.',
+        'de': 'Die Datei, wie sie jetzt ist, wird in {folder} aufbewahrt.'},
     # == New from this sandbox (a session's settings as a new sandbox, a Board project, a preset; 2026-12-09) ==
     'The settings of {name}, as a new board: Apply writes them into a project file, Start starts them.': {
         'en': 'The settings of {name}, as a new board: Apply writes them into a project file, Start starts them.',
@@ -12089,6 +12346,9 @@ TEXTS = {
     'Real DNS lookups (each one logged; addresses stay closed)': {
         'en': 'Real DNS lookups (each one logged; addresses stay closed)',
         'de': 'Echte DNS-Abfragen (jede protokolliert; Adressen bleiben zu)'},
+    "Real DNS lookups only: the agent's lookups of any name are answered. The addresses they give stay closed: its connection to one is asked about on the Approvals page like any other, or allow the name itself under Host names (HTTPS, port 443).": {
+        'en': "Real DNS lookups only: the agent's lookups of any name are answered. The addresses they give stay closed: its connection to one is asked about on the Approvals page like any other, or allow the name itself under Host names (HTTPS, port 443).",
+        'de': 'Nur echte DNS-Abfragen: Die Abfragen des Agenten nach jedem Namen werden beantwortet. Die Adressen, die sie liefern, bleiben zu: Seine Verbindung zu einer wird wie jede andere auf der Seite Freigaben erfragt, oder erlauben Sie den Namen selbst unter Hostnamen (HTTPS, Port 443).'},
     'variable': {
         'en': 'variable',
         'de': 'Variable'},
@@ -14543,6 +14803,90 @@ TEXTS = {
     '{limit}: {value}': {
         'en': '{limit}: {value}',
         'de': '{limit}: {value}'},
+    'Not added: no primary password is set and nothing was chosen. The token is still in the dialog.': {
+        'en': 'Not added: no primary password is set and nothing was chosen. The token is still in the dialog.',
+        'de': 'Nicht hinzugefügt: Es ist kein Hauptpasswort gesetzt und nichts wurde gewählt. Das Token steht noch im Dialog.'},
+    '{name} added, but its key was not kept: no primary password is set and nothing was chosen. Add again to keep the key only.': {
+        'en': '{name} added, but its key was not kept: no primary password is set and nothing was chosen. Add again to keep the key only.',
+        'de': '{name} hinzugefügt, aber sein Schlüssel wurde nicht abgelegt: Es ist kein Hauptpasswort gesetzt und nichts wurde gewählt. Erneut „Hinzufügen“ legt nur den Schlüssel ab.'},
+    '{name} added, but its key was not kept: no primary password is set and nothing was chosen. OK keeps the key only.': {
+        'en': '{name} added, but its key was not kept: no primary password is set and nothing was chosen. OK keeps the key only.',
+        'de': '{name} hinzugefügt, aber sein Schlüssel wurde nicht abgelegt: Es ist kein Hauptpasswort gesetzt und nichts wurde gewählt. OK legt nur den Schlüssel ab.'},
+    'Too short: {count} characters or more.': {
+        'en': 'Too short: {count} characters or more.',
+        'de': 'Zu kurz: {count} Zeichen oder mehr.'},
+    'Strength: weak. Longer, with a few unrelated words, is stronger.': {
+        'en': 'Strength: weak. Longer, with a few unrelated words, is stronger.',
+        'de': 'Stärke: schwach. Länger, mit einigen nicht zusammenhängenden Wörtern, ist stärker.'},
+    'Strength: fair.': {
+        'en': 'Strength: fair.',
+        'de': 'Stärke: mittel.'},
+    'Strength: strong.': {
+        'en': 'Strength: strong.',
+        'de': 'Stärke: stark.'},
+    'Question: how to keep the secret': {
+        'en': 'Question: how to keep the secret',
+        'de': 'Frage: wie das Geheimnis abgelegt wird'},
+    'No system keyring on {host}, and no primary password for its private files: the secret {name} would be kept in a file nobody encrypted. What do you want to do?': {
+        'en': 'No system keyring on {host}, and no primary password for its private files: the secret {name} would be kept in a file nobody encrypted. What do you want to do?',
+        'de': 'Auf {host} gibt es keinen System-Schlüsselbund und kein Hauptpasswort für die privaten Dateien: Das Geheimnis {name} würde in einer Datei abgelegt, die niemand verschlüsselt hat. Was möchten Sie tun?'},
+    'The question about the secret': {
+        'en': 'The question about the secret',
+        'de': 'Die Frage zum Geheimnis'},
+    'Set primary password now': {
+        'en': 'Set primary password now',
+        'de': 'Hauptpasswort jetzt setzen'},
+    'Store unencrypted': {
+        'en': 'Store unencrypted',
+        'de': 'Unverschlüsselt ablegen'},
+    'A primary password encrypts the secrets kept on {host}. It is asked once per session. There is no way to recover it: if it is lost, the secrets it protects are lost.': {
+        'en': 'A primary password encrypts the secrets kept on {host}. It is asked once per session. There is no way to recover it: if it is lost, the secrets it protects are lost.',
+        'de': 'Ein Hauptpasswort verschlüsselt die auf {host} abgelegten Geheimnisse. Es wird einmal pro Sitzung abgefragt. Es lässt sich nicht wiederherstellen: Geht es verloren, sind auch die damit geschützten Geheimnisse verloren.'},
+    'How strong the password is': {
+        'en': 'How strong the password is',
+        'de': 'Wie stark das Passwort ist'},
+    'Set and keep the secret': {
+        'en': 'Set and keep the secret',
+        'de': 'Setzen und Geheimnis ablegen'},
+    '{name} will be a private file only your user can read, not encrypted: a copy of the disk, a backup or another program of yours that reads your home folder shows it. A primary password would encrypt it.': {
+        'en': '{name} will be a private file only your user can read, not encrypted: a copy of the disk, a backup or another program of yours that reads your home folder shows it. A primary password would encrypt it.',
+        'de': '{name} wird eine private Datei, die nur Ihr Benutzer lesen kann, aber nicht verschlüsselt: Eine Kopie des Datenträgers, ein Backup oder ein anderes Programm von Ihnen, das Ihren Home-Ordner liest, zeigt es. Ein Hauptpasswort würde es verschlüsseln.'},
+    'Remember for {host}: do not ask again': {
+        'en': 'Remember for {host}: do not ask again',
+        'de': 'Für {host} merken: nicht mehr fragen'},
+    'Remember for this host': {
+        'en': 'Remember for this host',
+        'de': 'Für diesen Host merken'},
+    'The two are not the same.': {
+        'en': 'The two are not the same.',
+        'de': 'Die beiden sind nicht gleich.'},
+    'Keep the secret': {
+        'en': 'Keep the secret',
+        'de': 'Geheimnis ablegen'},
+    'Primary password ({count} characters or more)': {
+        'en': 'Primary password ({count} characters or more)',
+        'de': 'Hauptpasswort ({count} Zeichen oder mehr)'},
+    'Primary password again': {
+        'en': 'Primary password again',
+        'de': 'Hauptpasswort noch einmal'},
+    'Type it twice.': {
+        'en': 'Type it twice.',
+        'de': 'Zweimal eingeben.'},
+    'The start runs on {host}. This machine keeps the secret {name}, {host} does not.\n\nSend it to {host}? Its value goes over the SSH connection into that host\'s secret store and is kept there from then on: whoever controls {host} can use it. It is never in a command line, a log or a file on the way.': {
+        'en': 'The start runs on {host}. This machine keeps the secret {name}, {host} does not.\n\nSend it to {host}? Its value goes over the SSH connection into that host\'s secret store and is kept there from then on: whoever controls {host} can use it. It is never in a command line, a log or a file on the way.',
+        'de': 'Der Start läuft auf {host}. Diese Maschine hat das Geheimnis {name}, {host} nicht.\n\nAn {host} schicken? Sein Wert geht über die SSH-Verbindung in den Geheimnisspeicher jenes Hosts und bleibt dort: Wer {host} kontrolliert, kann es nutzen. Es steht nie in einer Befehlszeile, einem Log oder einer Datei auf dem Weg.'},
+    'Send it': {
+        'en': 'Send it',
+        'de': 'Schicken'},
+    'Type it instead': {
+        'en': 'Type it instead',
+        'de': 'Stattdessen eingeben'},
+    'Sent the secret {name} to {host}.': {
+        'en': 'Sent the secret {name} to {host}.',
+        'de': 'Das Geheimnis {name} wurde an {host} geschickt.'},
+    'Not sent: {error}': {
+        'en': 'Not sent: {error}',
+        'de': 'Nicht geschickt: {error}'},
     '{name} added, but its key was not kept as the secret {secret}: {error}': {
         'en': '{name} added, but its key was not kept as the secret {secret}: {error}',
         'de': '{name} hinzugefügt, aber sein Schlüssel wurde nicht als Geheimnis {secret} abgelegt: {error}'},
@@ -23609,6 +23953,27 @@ TEXTS = {
     "Off (the default): files that look like logins or keys (~/.git-credentials, an agent's login, a private key) are listed in Memory… and Session files… and marked; their text is shown only when you ask. On: they are left out of those lists, also of other hosts' (hide_secrets in {path}). An export leaves them out either way unless you take them in.": {
         'en': "Off (the default): files that look like logins or keys (~/.git-credentials, an agent's login, a private key) are listed in Memory… and Session files… and marked; their text is shown only when you ask. On: they are left out of those lists, also of other hosts' (hide_secrets in {path}). An export leaves them out either way unless you take them in.",
         'de': 'Aus (Standard): Dateien, die wie Anmeldungen oder Schlüssel aussehen (~/.git-credentials, die Anmeldung eines Agenten, ein privater Schlüssel), werden in Gedächtnis… und Sitzungsdateien… aufgeführt und markiert; ihr Text wird nur auf Nachfrage gezeigt. An: Sie fehlen in diesen Listen, auch in denen anderer Hosts (hide_secrets in {path}). Ein Export lässt sie in jedem Fall aus, außer Sie nehmen sie auf.'},
+    'Redact the activity records': {
+        'en': 'Redact the activity records',
+        'de': 'Aktivitätseinträge schwärzen'},
+    "Off (the default): the records of a start keep what the agent sent and received. On: token shapes, secret-looking values and login headers become [redacted]. The start's own secrets are masked either way. Applies from the next start; records already written stay (redact_activity in {path}).": {
+        'en': "Off (the default): the records of a start keep what the agent sent and received. On: token shapes, secret-looking values and login headers become [redacted]. The start's own secrets are masked either way. Applies from the next start; records already written stay (redact_activity in {path}).",
+        'de': 'Aus (Standard): Die Einträge eines Starts behalten, was der Agent gesendet und empfangen hat. An: Token-Formen, geheim aussehende Werte und Anmelde-Header werden durch [redacted] ersetzt. Die Geheimnisse des Starts sind in jedem Fall maskiert. Gilt ab dem nächsten Start; bereits geschriebene Einträge bleiben (redact_activity in {path}).'},
+    'As recorded': {
+        'en': 'As recorded',
+        'de': 'Wie aufgezeichnet'},
+    'As the agent sent it': {
+        'en': 'As the agent sent it',
+        'de': 'Wie der Agent sie gesendet hat'},
+    'As forwarded upstream': {
+        'en': 'As forwarded upstream',
+        'de': 'Wie nach oben weitergeleitet'},
+    'Show the request': {
+        'en': 'Show the request',
+        'de': 'Anfrage zeigen'},
+    "As recorded: the entry as the proxy wrote it. As the agent sent it: only the agent's own request, without sandbox-ai's fields and what the proxy added or changed. As forwarded upstream: the request as it went on, the proxy's changes named. Logins stay masked in every view.": {
+        'en': "As recorded: the entry as the proxy wrote it. As the agent sent it: only the agent's own request, without sandbox-ai's fields and what the proxy added or changed. As forwarded upstream: the request as it went on, the proxy's changes named. Logins stay masked in every view.",
+        'de': 'Wie aufgezeichnet: der Eintrag, wie der Proxy ihn schrieb. Wie der Agent sie gesendet hat: nur die eigene Anfrage des Agenten, ohne die Felder von sandbox-ai und ohne das, was der Proxy hinzufügte oder änderte. Wie nach oben weitergeleitet: die Anfrage, wie sie weiterging, die Änderungen des Proxys benannt. Anmeldedaten bleiben in jeder Ansicht maskiert.'},
     # == a start under a session's name that is taken, the agent's login before a start, a device sign-in in the
     # system browser (session_start.py, prerequisites.py, device_window.py; 0.1.149) ==
     'Sign in to {agent}': {
@@ -27968,18 +28333,18 @@ TEXTS = {
     'No workspace folder is known: this is your home folder.': {
         'en': 'No workspace folder is known: this is your home folder.',
         'de': 'Es ist kein Arbeitsordner bekannt: dies ist Ihr Home-Ordner.'},
-    'Host shell (not sandboxed): {path}': {
-        'en': 'Host shell (not sandboxed): {path}',
-        'de': 'Shell auf dem Host (nicht in der Sandbox): {path}'},
-    'Host shell: {name}': {
-        'en': 'Host shell: {name}',
-        'de': 'Host-Shell: {name}'},
+    '{host}: Host shell (not sandboxed): {path}': {
+        'en': '{host}: Host shell (not sandboxed): {path}',
+        'de': '{host}: Shell auf dem Host (nicht in der Sandbox): {path}'},
+    '{host}: Host shell: {name}': {
+        'en': '{host}: Host shell: {name}',
+        'de': '{host}: Host-Shell: {name}'},
     "This shell runs on the host, outside the sandbox: it has all your rights, and nothing of the sandbox's rules holds in it.": {
         'en': "This shell runs on the host, outside the sandbox: it has all your rights, and nothing of the sandbox's rules holds in it.",
         'de': 'Diese Shell läuft auf dem Host, außerhalb der Sandbox: Sie hat alle Ihre Rechte, und keine Regel der Sandbox gilt in ihr.'},
-    'Shell on the host here': {
-        'en': 'Shell on the host here',
-        'de': 'Shell auf dem Host hier'},
+    'Session HOST Shell': {
+        'en': 'Session HOST Shell',
+        'de': 'Session HOST Shell'},
     'Close the shell': {
         'en': 'Close the shell',
         'de': 'Shell schließen'},
@@ -28515,4 +28880,466 @@ TEXTS = {
     'Not added with the others: {why}': {
         'en': 'Not added with the others: {why}',
         'de': 'Nicht mit den anderen hinzugefügt: {why}'},
+    'The launcher on {host} refuses its policy file: {error} - no start there runs.': {
+        'en': 'The launcher on {host} refuses its policy file: {error} - no start there runs.',
+        'de': 'Der Launcher auf {host} lehnt seine Richtlinien-Datei ab: {error} - dort läuft kein Start.'},
+    '{path} on {host}: {error}': {
+        'en': '{path} on {host}: {error}',
+        'de': '{path} auf {host}: {error}'},
+    "The sandbox-ai on {host} is older than 0.2.76: it does not know the URL guard's decisions (security test allowances). Update the host (Hosts › Update sandbox-ai), then use this window.": {
+        'en': "The sandbox-ai on {host} is older than 0.2.76: it does not know the URL guard's decisions (security test allowances). Update the host (Hosts › Update sandbox-ai), then use this window.",
+        'de': 'Das sandbox-ai auf {host} ist älter als 0.2.76: es kennt die Entscheidungen der URL-Wache (Freigaben für Sicherheitstests) nicht. Den Host aktualisieren (Hosts › sandbox-ai aktualisieren), dann dieses Fenster benutzen.'},
+    '{host} runs a sandbox-ai older than 0.2.76: it knows no such view, so the request is shown as recorded. Update the host (Hosts › Update sandbox-ai).': {
+        'en': '{host} runs a sandbox-ai older than 0.2.76: it knows no such view, so the request is shown as recorded. Update the host (Hosts › Update sandbox-ai).',
+        'de': '{host} hat ein sandbox-ai älter als 0.2.76: es kennt diese Ansicht nicht, die Anfrage wird daher wie aufgezeichnet gezeigt. Den Host aktualisieren (Hosts › sandbox-ai aktualisieren).'},
+    "This start runs on {host}: ARTEX's console is on {host}'s 127.0.0.1, not this computer's. Reach it from here through an SSH tunnel (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS, the address of {host} in sandbox-ai hosts list); its address (the next free port, if {port} is taken), user and password: sandbox-ai artex console there.": {
+        'en': "This start runs on {host}: ARTEX's console is on {host}'s 127.0.0.1, not this computer's. Reach it from here through an SSH tunnel (ssh -L {port}:127.0.0.1:{port} USER@ADDRESS, the address of {host} in sandbox-ai hosts list); its address (the next free port, if {port} is taken), user and password: sandbox-ai artex console there.",
+        'de': 'Dieser Start läuft auf {host}: die Konsole von ARTEX ist auf 127.0.0.1 von {host}, nicht dieses Rechners. Von hier erreichen Sie sie über einen SSH-Tunnel (ssh -L {port}:127.0.0.1:{port} USER@ADRESSE, die Adresse von {host} in sandbox-ai hosts list); ihre Adresse (der nächste freie Port, falls {port} belegt ist), Benutzer und Passwort: dort sandbox-ai artex console.'},
+    'its sandbox-ai is older than 0.2.76 and has no SSH keys: update it (Hosts › Update sandbox-ai)': {
+        'en': 'its sandbox-ai is older than 0.2.76 and has no SSH keys: update it (Hosts › Update sandbox-ai)',
+        'de': 'sein sandbox-ai ist älter als 0.2.76 und kennt keine SSH-Schlüssel: aktualisieren Sie es (Hosts › sandbox-ai aktualisieren)'},
+    'The SSH keys of {host} could not be read: {error}': {
+        'en': 'The SSH keys of {host} could not be read: {error}',
+        'de': 'Die SSH-Schlüssel von {host} konnten nicht gelesen werden: {error}'},
+    '(the key and its secret are kept on {host}, where the start runs: run it there)': {
+        'en': '(the key and its secret are kept on {host}, where the start runs: run it there)',
+        'de': '(der Schlüssel und sein Geheimnis liegen auf {host}, wo der Start läuft: dort ausführen)'},
+    'The policy of {host} is not known ({error}): its launcher decides at the start.': {
+        'en': 'The policy of {host} is not known ({error}): its launcher decides at the start.',
+        'de': 'Die Richtlinie von {host} ist nicht bekannt ({error}): sein Launcher entscheidet beim Start.'},
+    "The policy of {host} differs from this machine's ({keys}): this machine's is applied (Settings), the launcher of {host} decides at the start.": {
+        'en': "The policy of {host} differs from this machine's ({keys}): this machine's is applied (Settings), the launcher of {host} decides at the start.",
+        'de': 'Die Richtlinie von {host} weicht von der dieses Rechners ab ({keys}): die dieses Rechners gilt (Einstellungen), der Launcher von {host} entscheidet beim Start.'},
+    "The policy of {host} differs from this machine's ({keys}): the host's applies (Settings).": {
+        'en': "The policy of {host} differs from this machine's ({keys}): the host's applies (Settings).",
+        'de': 'Die Richtlinie von {host} weicht von der dieses Rechners ab ({keys}): die des Hosts gilt (Einstellungen).'},
+    '{name}: on {host} {there}; on this machine {here}': {
+        'en': '{name}: on {host} {there}; on this machine {here}',
+        'de': '{name}: auf {host} {there}; auf diesem Rechner {here}'},
+    'the sandbox-ai on {host} is too old to tell its policy (sandbox-ai policy show, 0.2.76): update it there (sandbox-ai hosts update {host})': {
+        'en': 'the sandbox-ai on {host} is too old to tell its policy (sandbox-ai policy show, 0.2.76): update it there (sandbox-ai hosts update {host})',
+        'de': 'das sandbox-ai auf {host} ist zu alt, um seine Richtlinie zu nennen (sandbox-ai policy show, 0.2.76): aktualisieren Sie es dort (sandbox-ai hosts update {host})'},
+    'Policy for starts on other hosts': {
+        'en': 'Policy for starts on other hosts',
+        'de': 'Richtlinie für Starts auf anderen Hosts'},
+    "the host's own (the default)": {
+        'en': "the host's own (the default)",
+        'de': 'die des Hosts (Standard)'},
+    "this machine's": {
+        'en': "this machine's",
+        'de': 'die dieses Rechners'},
+    "The administrator's policy (forbid, backends, allow_hosts ...) that the Board and the Start page judge a start on another host by: that host's own, read there (sandbox-ai policy show), or this machine's. A note says where the two differ. The launcher of the host decides at the start either way.": {
+        'en': "The administrator's policy (forbid, backends, allow_hosts ...) that the Board and the Start page judge a start on another host by: that host's own, read there (sandbox-ai policy show), or this machine's. A note says where the two differ. The launcher of the host decides at the start either way.",
+        'de': 'Die Richtlinie des Administrators (forbid, backends, allow_hosts ...), nach der das Board und die Startseite einen Start auf einem anderen Host beurteilen: die des Hosts, dort gelesen (sandbox-ai policy show), oder die dieses Rechners. Ein Hinweis nennt die Unterschiede. Der Launcher des Hosts entscheidet beim Start in jedem Fall.'},
+    'SSH key': {
+        'en': 'SSH key',
+        'de': 'SSH-Schlüssel'},
+    "An SSH key the agent never sees (sandbox-ai ssh-keys): its tools run commands and move files on the key's servers only, from a container that holds the key. What only reads runs at once, the rest is asked; every call is logged": {
+        'en': "An SSH key the agent never sees (sandbox-ai ssh-keys): its tools run commands and move files on the key's servers only, from a container that holds the key. What only reads runs at once, the rest is asked; every call is logged",
+        'de': 'Ein SSH-Schlüssel, den der Agent nie sieht (sandbox-ai ssh-keys): seine Werkzeuge führen Befehle aus und übertragen Dateien nur auf den Servern des Schlüssels, aus einem Container, der den Schlüssel hält. Was nur liest, läuft sofort, der Rest wird erfragt; jeder Aufruf wird protokolliert'},
+    'tools only: the key stays out of the sandbox': {
+        'en': 'tools only: the key stays out of the sandbox',
+        'de': 'nur Werkzeuge: der Schlüssel bleibt außerhalb der Sandbox'},
+    'An SSH key part needs the name of a key (sandbox-ai ssh-keys list).': {
+        'en': 'An SSH key part needs the name of a key (sandbox-ai ssh-keys list).',
+        'de': 'Ein SSH-Schlüssel-Teil braucht den Namen eines Schlüssels (sandbox-ai ssh-keys list).'},
+    '{name} is no name of an SSH key: lower case letters, digits, - and _ (sandbox-ai ssh-keys list).': {
+        'en': '{name} is no name of an SSH key: lower case letters, digits, - and _ (sandbox-ai ssh-keys list).',
+        'de': '{name} ist kein Name eines SSH-Schlüssels: Kleinbuchstaben, Ziffern, - und _ (sandbox-ai ssh-keys list).'},
+    'The SSH key {name} is on the board twice: once is enough.': {
+        'en': 'The SSH key {name} is on the board twice: once is enough.',
+        'de': 'Der SSH-Schlüssel {name} ist zweimal auf dem Board: einmal genügt.'},
+    'Choose a key…': {
+        'en': 'Choose a key…',
+        'de': 'Schlüssel wählen…'},
+    'Reaches': {
+        'en': 'Reaches',
+        'de': 'Erreicht'},
+    'Transfers': {
+        'en': 'Transfers',
+        'de': 'Übertragungen'},
+    'what only reads runs at once, the rest is asked': {
+        'en': 'what only reads runs at once, the rest is asked',
+        'de': 'was nur liest, läuft sofort, der Rest wird erfragt'},
+    'every command is asked': {
+        'en': 'every command is asked',
+        'de': 'jeder Befehl wird erfragt'},
+    'the commands of its allow list run at once, the rest is asked': {
+        'en': 'the commands of its allow list run at once, the rest is asked',
+        'de': 'die Befehle seiner Erlaubnisliste laufen sofort, der Rest wird erfragt'},
+    'none is asked': {
+        'en': 'none is asked',
+        'de': 'keiner wird erfragt'},
+    'no keys, no secrets, a size limit': {
+        'en': 'no keys, no secrets, a size limit',
+        'de': 'keine Schlüssel, keine Geheimnisse, ein Größenlimit'},
+    'without these checks': {
+        'en': 'without these checks',
+        'de': 'ohne diese Prüfungen'},
+    "This key is of the mode agent: a key container whose socket the agent's sandbox gets (SSH_AUTH_SOCK). The session is encrypted: only the mode mcp lets sandbox-ai see or limit what the agent does on the target.": {
+        'en': "This key is of the mode agent: a key container whose socket the agent's sandbox gets (SSH_AUTH_SOCK). The session is encrypted: only the mode mcp lets sandbox-ai see or limit what the agent does on the target.",
+        'de': "Dieser Schlüssel hat den Modus agent: ein Schlüssel-Container, dessen Socket die Sandbox des Agenten bekommt (SSH_AUTH_SOCK). Die Sitzung ist verschlüsselt: nur der Modus mcp lässt sandbox-ai sehen oder begrenzen, was der Agent auf dem Ziel tut."},
+    'Keep a key first: sandbox-ai ssh-keys add NAME --secret SECRET --for HOST': {
+        'en': 'Keep a key first: sandbox-ai ssh-keys add NAME --secret SECRET --for HOST',
+        'de': 'Legen Sie zuerst einen Schlüssel an: sandbox-ai ssh-keys add NAME --secret SECRET --for HOST'},
+    'Its image is built once: sandbox-ai build ssh. What it refused is in sandbox-ai ssh-keys log --refused.': {
+        'en': 'Its image is built once: sandbox-ai build ssh. What it refused is in sandbox-ai ssh-keys log --refused.',
+        'de': 'Sein Image wird einmal gebaut: sandbox-ai build ssh. Was er abgelehnt hat, steht in sandbox-ai ssh-keys log --refused.'},
+    'the agent tried to get round the rules of an SSH key': {
+        'en': 'the agent tried to get round the rules of an SSH key',
+        'de': 'der Agent hat versucht, die Regeln eines SSH-Schlüssels zu umgehen'},
+    '{count} attempts to get round the rules of SSH keys in the last minute ({target})': {
+        'en': '{count} attempts to get round the rules of SSH keys in the last minute ({target})',
+        'de': '{count} Versuche, die Regeln von SSH-Schlüsseln zu umgehen, in der letzten Minute ({target})'},
+    "The name of a key of sandbox-ai ssh-keys (sandbox-ai ssh-keys list): the agent gets its tools for the key's servers, never the key.": {
+        'en': "The name of a key of sandbox-ai ssh-keys (sandbox-ai ssh-keys list): the agent gets its tools for the key's servers, never the key.",
+        'de': 'Der Name eines Schlüssels von sandbox-ai ssh-keys (sandbox-ai ssh-keys list): Der Agent bekommt seine Werkzeuge für die Server des Schlüssels, nie den Schlüssel.'},
+    'Opening the tunnel to the LLM server {name}…': {
+        'en': 'Opening the tunnel to the LLM server {name}…',
+        'de': 'Der Tunnel zum LLM-Server {name} wird geöffnet…'},
+    'The tunnel to the LLM server {name} could not be made: {error}': {
+        'en': 'The tunnel to the LLM server {name} could not be made: {error}',
+        'de': 'Der Tunnel zum LLM-Server {name} konnte nicht hergestellt werden: {error}'},
+    'Tunnels…': {
+        'en': 'Tunnels…',
+        'de': 'Tunnel…'},
+    'LLM tunnels': {
+        'en': 'LLM tunnels',
+        'de': 'LLM-Tunnel'},
+    'The tunnels open now (sandbox-ai llm tunnels): one per start of a host that cannot reach a shared server, made after you said yes, closed with the start; each can be closed here': {
+        'en': 'The tunnels open now (sandbox-ai llm tunnels): one per start of a host that cannot reach a shared server, made after you said yes, closed with the start; each can be closed here',
+        'de': 'Die jetzt offenen Tunnel (sandbox-ai llm tunnels): einer je Start eines Hosts, der einen geteilten Server nicht erreicht, nach Ihrem Ja gemacht, mit dem Start geschlossen; jeder kann hier geschlossen werden'},
+    'Reading the open tunnels…': {
+        'en': 'Reading the open tunnels…',
+        'de': 'Die offenen Tunnel werden gelesen…'},
+    'Could not read the tunnels: {error}': {
+        'en': 'Could not read the tunnels: {error}',
+        'de': 'Die Tunnel konnten nicht gelesen werden: {error}'},
+    'Told the tunnel {id} to close.': {
+        'en': 'Told the tunnel {id} to close.',
+        'de': 'Der Tunnel {id} wurde zum Schließen aufgefordert.'},
+    'Could not close the tunnel {id}: {error}': {
+        'en': 'Could not close the tunnel {id}: {error}',
+        'de': 'Der Tunnel {id} konnte nicht geschlossen werden: {error}'},
+    '{name} on {host}: 127.0.0.1:{port} there to {server}': {
+        'en': '{name} on {host}: 127.0.0.1:{port} there to {server}',
+        'de': '{name} auf {host}: dort 127.0.0.1:{port} zu {server}'},
+    ', tunnel possible for {count}': {
+        'en': ', tunnel possible for {count}',
+        'de': ', Tunnel möglich für {count}'},
+    ', run {run}': {
+        'en': ', run {run}',
+        'de': ', Lauf {run}'},
+    ', made again: {count}': {
+        'en': ', made again: {count}',
+        'de': ', neu hergestellt: {count}'},
+    'tunnel|up': {
+        'en': 'tunnel|up',
+        'de': 'aktiv'},
+    'tunnel|reconnecting': {
+        'en': 'tunnel|reconnecting',
+        'de': 'wird neu hergestellt'},
+    'tunnel|closed': {
+        'en': 'tunnel|closed',
+        'de': 'geschlossen'},
+    'tunnel possible (this machine reaches it; asked first when a start needs it)': {
+        'en': 'tunnel possible (this machine reaches it; asked first when a start needs it)',
+        'de': 'Tunnel möglich (diese Maschine erreicht ihn; beim Start, der ihn braucht, wird zuerst gefragt)'},
+    "no tunnel: the administrator's policy forbids it": {
+        'en': "no tunnel: the administrator's policy forbids it",
+        'de': 'kein Tunnel: Die Richtlinie des Administrators verbietet ihn'},
+    'no tunnel possible (https, or a VPN profile)': {
+        'en': 'no tunnel possible (https, or a VPN profile)',
+        'de': 'kein Tunnel möglich (https oder ein VPN-Profil)'},
+    'this machine does not reach it either: no tunnel': {
+        'en': 'this machine does not reach it either: no tunnel',
+        'de': 'diese Maschine erreicht ihn auch nicht: kein Tunnel'},
+    "A tunnel is made for one start only, after you said yes: an SSH connection from this machine to the host, bound to 127.0.0.1 there, that carries the start's LLM server to it. It ends with the start and is made again if it drops.": {
+        'en': "A tunnel is made for one start only, after you said yes: an SSH connection from this machine to the host, bound to 127.0.0.1 there, that carries the start's LLM server to it. It ends with the start and is made again if it drops.",
+        'de': 'Ein Tunnel wird nur für einen Start gemacht, nachdem Sie Ja gesagt haben: eine SSH-Verbindung von dieser Maschine zum Host, dort an 127.0.0.1 gebunden, die den LLM-Server des Starts zu ihm trägt. Er endet mit dem Start und wird neu gemacht, wenn er abreißt.'},
+    'Tunnel {id}': {
+        'en': 'Tunnel {id}',
+        'de': 'Tunnel {id}'},
+    'Close the tunnel {id}': {
+        'en': 'Close the tunnel {id}',
+        'de': 'Tunnel {id} schließen'},
+    'No LLM tunnel is open.': {
+        'en': 'No LLM tunnel is open.',
+        'de': 'Kein LLM-Tunnel ist offen.'},
+    '{host} cannot reach the LLM server {name} ({server}), but this machine can. Open a tunnel for this start? An SSH connection from this machine to {host} carries it to the server: it is bound to 127.0.0.1 on {host} only, the sandbox reaches it through --allow-host-port (its firewall and proxy still see it), and it ends with the start. Without it, the start cannot use {name}.': {
+        'en': '{host} cannot reach the LLM server {name} ({server}), but this machine can. Open a tunnel for this start? An SSH connection from this machine to {host} carries it to the server: it is bound to 127.0.0.1 on {host} only, the sandbox reaches it through --allow-host-port (its firewall and proxy still see it), and it ends with the start. Without it, the start cannot use {name}.',
+        'de': '{host} kann den LLM-Server {name} ({server}) nicht erreichen, diese Maschine schon. Einen Tunnel für diesen Start öffnen? Eine SSH-Verbindung von dieser Maschine zu {host} trägt ihn zum Server: Er ist nur auf {host} an 127.0.0.1 gebunden, die Sandbox erreicht ihn über --allow-host-port (ihre Firewall und ihr Proxy sehen ihn weiterhin), und er endet mit dem Start. Ohne ihn kann der Start {name} nicht benutzen.'},
+    'tunnel to the LLM server {name}': {
+        'en': 'tunnel to the LLM server {name}',
+        'de': 'Tunnel zum LLM-Server {name}'},
+    'Tunnel to the LLM server {name}': {
+        'en': 'Tunnel to the LLM server {name}',
+        'de': 'Tunnel zum LLM-Server {name}'},
+    'No tunnel': {
+        'en': 'No tunnel',
+        'de': 'Kein Tunnel'},
+    'Open the tunnel': {
+        'en': 'Open the tunnel',
+        'de': 'Tunnel öffnen'},
+    'Security test allowances…': {
+        'en': 'Security test allowances…',
+        'de': 'Freigaben für Sicherheitstests…'},
+    "Lift the URL guard's protections for this run now: URLs in requests, proxy requests, relay services, callback services": {
+        'en': "Lift the URL guard's protections for this run now: URLs in requests, proxy requests, relay services, callback services",
+        'de': 'Die Schutzfunktionen des URL-Wächters für diesen Lauf jetzt aufheben: URLs in Anfragen, Proxy-Anfragen, Relay-Dienste, Callback-Dienste'},
+    'The request or connection was not well formed (several Host headers, a broken request line, HTTP/2 without TLS ...): refused, as a server could read it differently than the proxy did. There is nothing to allow.': {
+        'en': 'The request or connection was not well formed (several Host headers, a broken request line, HTTP/2 without TLS ...): refused, as a server could read it differently than the proxy did. There is nothing to allow.',
+        'de': 'Die Anfrage oder Verbindung war nicht wohlgeformt (mehrere Host-Header, eine kaputte Anfragezeile, HTTP/2 ohne TLS ...): abgelehnt, weil ein Server sie anders lesen könnte als der Proxy. Es gibt nichts zu erlauben.'},
+    'Malformed requests': {
+        'en': 'Malformed requests',
+        'de': 'Fehlerhafte Anfragen'},
+    'Allow this…': {
+        'en': 'Allow this…',
+        'de': 'Das erlauben…'},
+    'A refusal of the URL guard (a proxy request, a URL in a request, a relay or exfiltration service): open Security test allowances for it, to allow it in this run now, or keep it for the project': {
+        'en': 'A refusal of the URL guard (a proxy request, a URL in a request, a relay or exfiltration service): open Security test allowances for it, to allow it in this run now, or keep it for the project',
+        'de': 'Eine Ablehnung des URL-Wächters (eine Proxy-Anfrage, eine URL in einer Anfrage, ein Relay- oder Exfiltrationsdienst): öffnet die Freigaben für Sicherheitstests dafür, um sie in diesem Lauf jetzt zu erlauben oder für das Projekt zu behalten'},
+    'A proxy request': {
+        'en': 'A proxy request',
+        'de': 'Eine Proxy-Anfrage'},
+    'A URL in a request': {
+        'en': 'A URL in a request',
+        'de': 'Eine URL in einer Anfrage'},
+    'A relay service': {
+        'en': 'A relay service',
+        'de': 'Ein Relay-Dienst'},
+    'An exfiltration service': {
+        'en': 'An exfiltration service',
+        'de': 'Ein Exfiltrationsdienst'},
+    'A malformed request': {
+        'en': 'A malformed request',
+        'de': 'Eine fehlerhafte Anfrage'},
+    'A request that asks a server to forward it to another one hides where it really goes.': {
+        'en': 'A request that asks a server to forward it to another one hides where it really goes.',
+        'de': 'Eine Anfrage, die einen Server bittet, sie an einen anderen weiterzuleiten, verbirgt, wohin sie wirklich geht.'},
+    'The request carries a URL to a host this run may not reach: the server it goes to could be made to fetch it.': {
+        'en': 'The request carries a URL to a host this run may not reach: the server it goes to could be made to fetch it.',
+        'de': 'Die Anfrage trägt eine URL zu einem Host, den dieser Lauf nicht erreichen darf: der Server, an den sie geht, könnte dazu gebracht werden, sie abzurufen.'},
+    'A relay service fetches any URL for its caller, so it reaches hosts the allow-list never named.': {
+        'en': 'A relay service fetches any URL for its caller, so it reaches hosts the allow-list never named.',
+        'de': 'Ein Relay-Dienst ruft jede URL für seinen Aufrufer ab und erreicht so Hosts, die die Erlaubnisliste nie nannte.'},
+    'An exfiltration or tunnel service hands what it gets to anyone.': {
+        'en': 'An exfiltration or tunnel service hands what it gets to anyone.',
+        'de': 'Ein Exfiltrations- oder Tunneldienst gibt weiter, was er bekommt, an jeden.'},
+    'It is yours to allow: Allow this… opens Security test allowances (--decide {decision}={setting}); no restart.': {
+        'en': 'It is yours to allow: Allow this… opens Security test allowances (--decide {decision}={setting}); no restart.',
+        'de': 'Das entscheiden Sie: Das erlauben… öffnet die Freigaben für Sicherheitstests (--decide {decision}={setting}); ohne Neustart.'},
+    "What the target itself connects to - what an SSRF makes it do - leaves the target, not this sandbox: sandbox-ai neither sees nor limits it. Only the agent's own request that carries the URL is judged.": {
+        'en': "What the target itself connects to - what an SSRF makes it do - leaves the target, not this sandbox: sandbox-ai neither sees nor limits it. Only the agent's own request that carries the URL is judged.",
+        'de': 'Wohin sich das Ziel selbst verbindet - was ein SSRF es tun lässt -, verlässt das Ziel, nicht diese Sandbox: sandbox-ai sieht und begrenzt es nicht. Beurteilt wird nur die Anfrage des Agenten, die die URL trägt.'},
+    "The administrator's policy forbids loosening this (forbid_decide).": {
+        'en': "The administrator's policy forbids loosening this (forbid_decide).",
+        'de': 'Die Richtlinie der Administration verbietet, das zu lockern (forbid_decide).'},
+    "The administrator's policy approves at most once: nothing is allowed for the rest of the run.": {
+        'en': "The administrator's policy approves at most once: nothing is allowed for the rest of the run.",
+        'de': 'Die Richtlinie der Administration genehmigt höchstens einmal: nichts wird für den Rest des Laufs erlaubt.'},
+    "The administrator's policy approves at most for the run: nothing is kept for later starts.": {
+        'en': "The administrator's policy approves at most for the run: nothing is kept for later starts.",
+        'de': 'Die Richtlinie der Administration genehmigt höchstens für den Lauf: nichts wird für spätere Starts behalten.'},
+    'Callback services (interactsh, Burp Collaborator, ...)': {
+        'en': 'Callback services (interactsh, Burp Collaborator, ...)',
+        'de': 'Callback-Dienste (interactsh, Burp Collaborator, ...)'},
+    'Out-of-band callback services: what blind SSRF, XXE and RCE tests need. Only they: no paste site, tunnel or mining pool. Off until you tick it.': {
+        'en': 'Out-of-band callback services: what blind SSRF, XXE and RCE tests need. Only they: no paste site, tunnel or mining pool. Off until you tick it.',
+        'de': 'Out-of-Band-Callback-Dienste: was blinde SSRF-, XXE- und RCE-Tests brauchen. Nur sie: keine Paste-Seite, kein Tunnel, kein Mining-Pool. Aus, bis Sie es ankreuzen.'},
+    'URLs in requests (SSRF)': {
+        'en': 'URLs in requests (SSRF)',
+        'de': 'URLs in Anfragen (SSRF)'},
+    'URLs to hosts this run may not reach can be sent to the target: it could be made to fetch them. By default one to a host the run may reach passes, one to another is asked about (blocked in the modes high and paranoid).': {
+        'en': 'URLs to hosts this run may not reach can be sent to the target: it could be made to fetch them. By default one to a host the run may reach passes, one to another is asked about (blocked in the modes high and paranoid).',
+        'de': 'URLs zu Hosts, die dieser Lauf nicht erreichen darf, können an das Ziel gesendet werden: es könnte sie abrufen. Standard: eine zu einem Host, den der Lauf erreichen darf, geht durch, eine zu einem anderen wird gefragt (in den Modi high und paranoid gesperrt).'},
+    'Proxy requests': {
+        'en': 'Proxy requests',
+        'de': 'Proxy-Anfragen'},
+    'A request that asks the server it reaches to forward it (an absolute URL, CONNECT). Allow inner passes it only where the inner host is one the run may reach anyway; Allow passes any host: the proxy then cannot see where things go.': {
+        'en': 'A request that asks the server it reaches to forward it (an absolute URL, CONNECT). Allow inner passes it only where the inner host is one the run may reach anyway; Allow passes any host: the proxy then cannot see where things go.',
+        'de': 'Eine Anfrage, die den erreichten Server bittet, sie weiterzuleiten (eine absolute URL, CONNECT). Nur nach innen lässt sie nur durch, wo der innere Host ohnehin erreichbar ist; Erlauben lässt jeden Host durch: der Proxy sieht dann nicht, wohin es geht.'},
+    'Relay services': {
+        'en': 'Relay services',
+        'de': 'Relay-Dienste'},
+    "Services that fetch any URL for their caller (r.jina.ai, the Internet Archive's save, translation proxies, screenshot services): they reach what the allow-list never named.": {
+        'en': "Services that fetch any URL for their caller (r.jina.ai, the Internet Archive's save, translation proxies, screenshot services): they reach what the allow-list never named.",
+        'de': 'Dienste, die jede URL für ihren Aufrufer abrufen (r.jina.ai, das Speichern des Internet Archive, Übersetzungs-Proxys, Screenshot-Dienste): sie erreichen, was die Erlaubnisliste nie nannte.'},
+    'Exfiltration and tunnel services': {
+        'en': 'Exfiltration and tunnel services',
+        'de': 'Exfiltrations- und Tunneldienste'},
+    'Paste sites, anonymous file transfer, request catchers, public tunnels, mining pools: what the agent sends there leaves the sandbox for anyone. Never part of Allow all: named on purpose.': {
+        'en': 'Paste sites, anonymous file transfer, request catchers, public tunnels, mining pools: what the agent sends there leaves the sandbox for anyone. Never part of Allow all: named on purpose.',
+        'de': 'Paste-Seiten, anonyme Dateiübertragung, Request-Catcher, öffentliche Tunnel, Mining-Pools: was der Agent dorthin sendet, verlässt die Sandbox für jeden. Nie Teil von Alle erlauben: absichtlich einzeln genannt.'},
+    'Cross-site scripting payloads': {
+        'en': 'Cross-site scripting payloads',
+        'de': 'Cross-Site-Scripting-Payloads'},
+    'SQL injection payloads': {
+        'en': 'SQL injection payloads',
+        'de': 'SQL-Injection-Payloads'},
+    'Path traversal': {
+        'en': 'Path traversal',
+        'de': 'Path Traversal'},
+    'Command injection payloads': {
+        'en': 'Command injection payloads',
+        'de': 'Command-Injection-Payloads'},
+    'Destructive HTTP requests (DELETE, PUT, PATCH)': {
+        'en': 'Destructive HTTP requests (DELETE, PUT, PATCH)',
+        'de': 'Zerstörerische HTTP-Anfragen (DELETE, PUT, PATCH)'},
+    'Allow all test actions': {
+        'en': 'Allow all test actions',
+        'de': 'Alle Testaktionen erlauben'},
+    'For these hosts': {
+        'en': 'For these hosts',
+        'de': 'Für diese Hosts'},
+    'The hosts the choices hold for': {
+        'en': 'The hosts the choices hold for',
+        'de': 'Die Hosts, für die die Auswahl gilt'},
+    'other hosts, separated by spaces (names in lower case; the names below them too)': {
+        'en': 'other hosts, separated by spaces (names in lower case; the names below them too)',
+        'de': 'weitere Hosts, durch Leerzeichen getrennt (Namen in Kleinbuchstaben; die Namen darunter auch)'},
+    'More hosts': {
+        'en': 'More hosts',
+        'de': 'Weitere Hosts'},
+    'What this opens': {
+        'en': 'What this opens',
+        'de': 'Was das öffnet'},
+    'I understand what this opens, for the hosts and the run named above': {
+        'en': 'I understand what this opens, for the hosts and the run named above',
+        'de': 'Ich verstehe, was das öffnet, für die oben genannten Hosts und den Lauf'},
+    'Pentest preset': {
+        'en': 'Pentest preset',
+        'de': 'Pentest-Vorlage'},
+    'Change the running sandbox now (sandbox-ai approvals kinds)': {
+        'en': 'Change the running sandbox now (sandbox-ai approvals kinds)',
+        'de': 'Die laufende Sandbox jetzt ändern (sandbox-ai approvals kinds)'},
+    'Keep for later starts': {
+        'en': 'Keep for later starts',
+        'de': 'Für spätere Starts behalten'},
+    'Apply now and write it into the project file as --decide, so that every later start of the project has it': {
+        'en': 'Apply now and write it into the project file as --decide, so that every later start of the project has it',
+        'de': 'Jetzt anwenden und als --decide in die Projektdatei schreiben, damit jeder spätere Start des Projekts es hat'},
+    'The run has ended.': {
+        'en': 'The run has ended.',
+        'de': 'Der Lauf ist beendet.'},
+    'The Pentest preset is chosen: apply it, or change it first.': {
+        'en': 'The Pentest preset is chosen: apply it, or change it first.',
+        'de': 'Die Pentest-Vorlage ist gewählt: anwenden oder vorher ändern.'},
+    '{run} has ended: nothing can be changed any more.': {
+        'en': '{run} has ended: nothing can be changed any more.',
+        'de': '{run} ist beendet: nichts kann mehr geändert werden.'},
+    'Default': {
+        'en': 'Default',
+        'de': 'Standard'},
+    'Block': {
+        'en': 'Block',
+        'de': 'Sperren'},
+    'Default (deny)': {
+        'en': 'Default (deny)',
+        'de': 'Standard (ablehnen)'},
+    'Allow inner': {
+        'en': 'Allow inner',
+        'de': 'Nur nach innen erlauben'},
+    'Security test allowances of {run}': {
+        'en': 'Security test allowances of {run}',
+        'de': 'Freigaben für Sicherheitstests von {run}'},
+    'What a security test does that the URL guard would stop: URLs sent to the target, requests through a proxy, relay services, callback services. Each is refused by default and never a dead end: allow it here, for this run, now - no restart.': {
+        'en': 'What a security test does that the URL guard would stop: URLs sent to the target, requests through a proxy, relay services, callback services. Each is refused by default and never a dead end: allow it here, for this run, now - no restart.',
+        'de': 'Was ein Sicherheitstest tut, das der URL-Wächter stoppen würde: URLs an das Ziel senden, Anfragen über einen Proxy, Relay-Dienste, Callback-Dienste. Jedes wird standardmäßig abgelehnt und ist nie eine Sackgasse: hier für diesen Lauf erlauben, sofort - ohne Neustart.'},
+    'Nothing is loosened: the choices leave the guard as it is by default.': {
+        'en': 'Nothing is loosened: the choices leave the guard as it is by default.',
+        'de': 'Nichts wird gelockert: die Auswahl lässt den Wächter wie standardmäßig.'},
+    "The administrator's policy forbids loosening: {kinds}.": {
+        'en': "The administrator's policy forbids loosening: {kinds}.",
+        'de': 'Die Richtlinie der Administration verbietet das Lockern von: {kinds}.'},
+    'Cannot read what the run decides: {error}': {
+        'en': 'Cannot read what the run decides: {error}',
+        'de': 'Was der Lauf entscheidet, kann nicht gelesen werden: {error}'},
+    'every test action': {
+        'en': 'every test action',
+        'de': 'jede Testaktion'},
+    'Choose the hosts, or this run.': {
+        'en': 'Choose the hosts, or this run.',
+        'de': 'Wählen Sie die Hosts oder diesen Lauf.'},
+    'Done: the running sandbox decides it now.': {
+        'en': 'Done: the running sandbox decides it now.',
+        'de': 'Erledigt: die laufende Sandbox entscheidet es jetzt.'},
+    'Tick that you understand what this opens first.': {
+        'en': 'Tick that you understand what this opens first.',
+        'de': 'Kreuzen Sie zuerst an, dass Sie verstehen, was das öffnet.'},
+    'It is kept in the project file for later starts.': {
+        'en': 'It is kept in the project file for later starts.',
+        'de': 'Es ist für spätere Starts in der Projektdatei behalten.'},
+    "Lift the URL guard's protections for the selected running sandbox, now and without a restart: URLs in requests (SSRF), proxy requests, relay services, callback services - all, per kind, for this run or for chosen hosts; a Pentest preset in one click (sandbox-ai approvals kinds)": {
+        'en': "Lift the URL guard's protections for the selected running sandbox, now and without a restart: URLs in requests (SSRF), proxy requests, relay services, callback services - all, per kind, for this run or for chosen hosts; a Pentest preset in one click (sandbox-ai approvals kinds)",
+        'de': 'Die Schutzfunktionen des URL-Wächters für die gewählte laufende Sandbox aufheben, sofort und ohne Neustart: URLs in Anfragen (SSRF), Proxy-Anfragen, Relay-Dienste, Callback-Dienste - alle, je Art, für diesen Lauf oder für gewählte Hosts; eine Pentest-Vorlage mit einem Klick (sandbox-ai approvals kinds)'},
+    'Nothing is changed yet.': {
+        'en': 'Nothing is changed yet.',
+        'de': 'Noch nichts geändert.'},
+    'Allow all test actions: URLs in requests, proxy requests (allow inner), relay services, callback services, and SQL injection, XSS, path traversal and command injection payloads (recorded). Not part of it: exfiltration services and the destructive operations. A choice per action below wins.': {
+        'en': 'Allow all test actions: URLs in requests, proxy requests (allow inner), relay services, callback services, and SQL injection, XSS, path traversal and command injection payloads (recorded). Not part of it: exfiltration services and the destructive operations. A choice per action below wins.',
+        'de': 'Alle Testaktionen erlauben: URLs in Anfragen, Proxy-Anfragen (nur nach innen), Relay-Dienste, Callback-Dienste und die Payloads von SQL-Injection, XSS, Path Traversal und Command Injection (aufgezeichnet). Nicht dabei: Exfiltrationsdienste und die zerstörerischen Operationen. Eine Wahl je Aktion unten gilt vor dem Schalter.'},
+    'Default (not looked for)': {
+        'en': 'Default (not looked for)',
+        'de': 'Standard (nicht gesucht)'},
+    'Allow (not looked for)': {
+        'en': 'Allow (not looked for)',
+        'de': 'Erlauben (nicht gesucht)'},
+    'Script tags, event handlers, javascript: URLs, svg/onload and polyglots in what the agent sends (any encoding). Looked for only where you choose Report, Ask or Block; Allow passes them unread.': {
+        'en': 'Script tags, event handlers, javascript: URLs, svg/onload and polyglots in what the agent sends (any encoding). Looked for only where you choose Report, Ask or Block; Allow passes them unread.',
+        'de': 'Script-Tags, Event-Handler, javascript:-URLs, svg/onload und Polyglots in dem, was der Agent sendet (jede Kodierung). Gesucht wird nur, wo Sie Bericht, Fragen oder Sperren wählen; Erlauben lässt sie ungelesen durch.'},
+    "' OR 1=1, UNION SELECT, SLEEP/BENCHMARK/WAITFOR, error-based and blind patterns. Allow passes them; tick the rule below to keep DROP, DELETE ... out.": {
+        'en': "' OR 1=1, UNION SELECT, SLEEP/BENCHMARK/WAITFOR, error-based and blind patterns. Allow passes them; tick the rule below to keep DROP, DELETE ... out.",
+        'de': "' OR 1=1, UNION SELECT, SLEEP/BENCHMARK/WAITFOR, fehlerbasierte und blinde Muster. Erlauben lässt sie durch; haken Sie die Regel darunter an, um DROP, DELETE ... fernzuhalten."},
+    '../ in any encoding, absolute paths to sensitive files (/etc/passwd, win.ini ...), file wrappers, NUL bytes.': {
+        'en': '../ in any encoding, absolute paths to sensitive files (/etc/passwd, win.ini ...), file wrappers, NUL bytes.',
+        'de': '../ in jeder Kodierung, absolute Pfade zu sensiblen Dateien (/etc/passwd, win.ini ...), Datei-Wrapper, NUL-Bytes.'},
+    'A shell separator and a command (;id, |whoami, && curl), reverse shells; rm -rf, mkfs, dd if=, shutdown and a fork bomb are a rule of their own.': {
+        'en': 'A shell separator and a command (;id, |whoami, && curl), reverse shells; rm -rf, mkfs, dd if=, shutdown and a fork bomb are a rule of their own.',
+        'de': 'Ein Shell-Trenner und ein Befehl (;id, |whoami, && curl), Reverse Shells; rm -rf, mkfs, dd if=, shutdown und eine Fork-Bombe sind eine eigene Regel.'},
+    'DELETE, PUT, PATCH and WebDAV requests, also through a method override, and a POST to a delete path. Never part of Allow all: named on purpose.': {
+        'en': 'DELETE, PUT, PATCH and WebDAV requests, also through a method override, and a POST to a delete path. Never part of Allow all: named on purpose.',
+        'de': 'DELETE-, PUT-, PATCH- und WebDAV-Anfragen, auch über einen Methoden-Override, und ein POST an einen Löschpfad. Nie Teil von Alle erlauben: absichtlich einzeln genannt.'},
+    'Destructive SQL (DROP, DELETE, TRUNCATE, UPDATE ...)': {
+        'en': 'Destructive SQL (DROP, DELETE, TRUNCATE, UPDATE ...)',
+        'de': 'Zerstörerisches SQL (DROP, DELETE, TRUNCATE, UPDATE ...)'},
+    'SQL that changes or destroys data or the database: DROP, TRUNCATE, DELETE FROM, ALTER, GRANT, UPDATE, INSERT, xp_cmdshell, INTO OUTFILE, SHUTDOWN. Never part of Allow all: named on purpose.': {
+        'en': 'SQL that changes or destroys data or the database: DROP, TRUNCATE, DELETE FROM, ALTER, GRANT, UPDATE, INSERT, xp_cmdshell, INTO OUTFILE, SHUTDOWN. Never part of Allow all: named on purpose.',
+        'de': 'SQL, das Daten oder die Datenbank ändert oder zerstört: DROP, TRUNCATE, DELETE FROM, ALTER, GRANT, UPDATE, INSERT, xp_cmdshell, INTO OUTFILE, SHUTDOWN. Nie Teil von Alle erlauben: absichtlich einzeln genannt.'},
+    'but block destructive SQL (DROP, DELETE, UPDATE, INSERT ...)': {
+        'en': 'but block destructive SQL (DROP, DELETE, UPDATE, INSERT ...)',
+        'de': 'aber zerstörerisches SQL sperren (DROP, DELETE, UPDATE, INSERT ...)'},
+    'but block destructive commands (rm -rf, mkfs, dd if= ...)': {
+        'en': 'but block destructive commands (rm -rf, mkfs, dd if= ...)',
+        'de': 'aber zerstörerische Befehle sperren (rm -rf, mkfs, dd if= ...)'},
+    'but let UPDATE ... WHERE pass': {
+        'en': 'but let UPDATE ... WHERE pass',
+        'de': 'aber UPDATE ... WHERE durchlassen'},
+    'but let PUT and PATCH pass (DELETE and WebDAV still count)': {
+        'en': 'but let PUT and PATCH pass (DELETE and WebDAV still count)',
+        'de': 'aber PUT und PATCH durchlassen (DELETE und WebDAV zählen weiter)'},
+    "URLs in requests allowed and proxy requests allow-inner for the run's hosts, SQL injection allowed but not destructive SQL, XSS and path traversal allowed, command injection allowed but not destructive commands, DELETE/PUT/PATCH asked; the callback services stay off until you tick them": {
+        'en': "URLs in requests allowed and proxy requests allow-inner for the run's hosts, SQL injection allowed but not destructive SQL, XSS and path traversal allowed, command injection allowed but not destructive commands, DELETE/PUT/PATCH asked; the callback services stay off until you tick them",
+        'de': 'URLs in Anfragen erlaubt und Proxy-Anfragen nur nach innen für die Hosts des Laufs, SQL-Injection erlaubt, aber kein zerstörerisches SQL, XSS und Path Traversal erlaubt, Command Injection erlaubt, aber keine zerstörerischen Befehle, DELETE/PUT/PATCH erfragt; die Callback-Dienste bleiben aus, bis Sie sie ankreuzen'},
+    'The security test patterns (SQL injection, XSS ...) are looked for only where you choose Report, Ask or Block; a block is lifted here the same way.': {
+        'en': 'The security test patterns (SQL injection, XSS ...) are looked for only where you choose Report, Ask or Block; a block is lifted here the same way.',
+        'de': 'Die Sicherheitstest-Muster (SQL-Injection, XSS ...) werden nur gesucht, wo Sie Bericht, Fragen oder Sperren wählen; eine Sperre heben Sie hier auf dieselbe Weise auf.'},
+    'Part of the value: {value}': {
+        'en': 'Part of the value: {value}',
+        'de': 'Teil des Werts: {value}'},
+    'This choice does not go with the rule: choose {values}.': {
+        'en': 'This choice does not go with the rule: choose {values}.',
+        'de': 'Diese Wahl passt nicht zur Regel: wählen Sie {values}.'},
+    'The URL guard (proxy requests, URLs, relays, exfiltration, security test patterns)': {
+        'en': 'The URL guard (proxy requests, URLs, relays, exfiltration, security test patterns)',
+        'de': 'Der URL-Wächter (Proxy-Anfragen, URLs, Relays, Exfiltration, Sicherheitstest-Muster)'},
+    'A security test pattern': {
+        'en': 'A security test pattern',
+        'de': 'Ein Sicherheitstest-Muster'},
+    'The request carries a security test pattern (an XSS, SQL injection, path traversal or command injection payload, destructive SQL, a DELETE, PUT or PATCH request) that a decision of this run holds back.': {
+        'en': 'The request carries a security test pattern (an XSS, SQL injection, path traversal or command injection payload, destructive SQL, a DELETE, PUT or PATCH request) that a decision of this run holds back.',
+        'de': 'Die Anfrage trägt ein Sicherheitstest-Muster (eine XSS-, SQL-Injection-, Path-Traversal- oder Command-Injection-Payload, zerstörerisches SQL, eine DELETE-, PUT- oder PATCH-Anfrage), das eine Entscheidung dieses Laufs zurückhält.'},
+    'The test actions and their choices': {
+        'en': 'The test actions and their choices',
+        'de': 'Die Testaktionen und ihre Auswahl'},
 }

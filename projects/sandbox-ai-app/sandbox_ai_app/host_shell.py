@@ -1,7 +1,7 @@
 """A shell OUTSIDE a sandbox: on the host where it runs, in the folder its process is in (user 2026-12-05: "start a
 shell outside - on the host - as a window, but in the directory of the sandbox's process; docked and undocked").
 
-From a terminal's right click (and its tab's menu): "Shell on the host here". Where the sandbox's process is - the
+From a terminal's right click (and its tab's menu): "Session HOST Shell". Where the sandbox's process is - the
 current directory of the agent's tmux pane, read by `sandbox-ai shell -n NAME -- tmux display-message ...` (under the
 agent's own rules, in the background) - is mapped to the folder of the host through the run's workspaces (`sandbox-ai
 workspace list RUN --json`: /work is its first workspace's folder, /workspaces/NAME the others', and the sub folders
@@ -190,14 +190,27 @@ def remote_argv(hosts, host, where):
     return [*hosts.ssh_base(entry, tty=True), line]
 
 
-def title_of(where):
-    """The title of the tab and the window: it says what this is."""
-    return tr("Host shell (not sandboxed): {path}", path=printable(where.shown()))
+def host_name(host):
+    """The name a host shell's titles begin with, so that the machine it runs on is told at once (user 2026-12-10):
+    a host of sandbox-ai hosts by its name, this machine by its own host name."""
+    if host and host != LOCAL:
+        return printable(host)
+    import socket
+    try:
+        return printable(socket.gethostname() or "localhost")
+    except OSError:
+        return "localhost"
 
 
-def tab_title(where):
-    """The tab's short title: the folder's name."""
-    return tr("Host shell: {name}", name=printable(posixpath.basename((where.host_dir or "~").rstrip("/")) or "/"))
+def title_of(where, host=LOCAL):
+    """The title of the tab and the window: the machine first, then what this is."""
+    return tr("{host}: Host shell (not sandboxed): {path}", host=host_name(host), path=printable(where.shown()))
+
+
+def tab_title(where, host=LOCAL):
+    """The tab's short title: the machine and the folder's name."""
+    return tr("{host}: Host shell: {name}", host=host_name(host),
+              name=printable(posixpath.basename((where.host_dir or "~").rstrip("/")) or "/"))
 
 
 # -- what the shell is, as the tab and the window know it --
@@ -209,7 +222,7 @@ class HostShell:
         self.host, self.where, self.name = host, where, name
 
     def title(self):
-        return title_of(self.where)
+        return title_of(self.where, self.host)
 
 
 def of(view):
@@ -324,9 +337,9 @@ class HostShells:
     # -- the menu entries --
 
     def entry(self, instance, view=None):
-        """(text, enabled, why, callback) of "Shell on the host here" for the tab VIEW of INSTANCE (a Sessions
+        """(text, enabled, why, callback) of "Session HOST Shell" for the tab VIEW of INSTANCE (a Sessions
         start)."""
-        text = tr("Shell on the host here")
+        text = tr("Session HOST Shell")  # (user 2026-12-10: was "Shell on the host here")
         why = None
         if instance is None or getattr(instance, "kind", None) != "session":
             why = tr("Not a session the app knows (yet): see Sessions")
@@ -423,7 +436,7 @@ class HostShells:
                     self.page.in_terminal(words, shell.title(), embedded=False)
                 return
             self.adopt(view, shell)
-        self.page.open(argv, tab_title(where), cwd, done=opened, plain=True)
+        self.page.open(argv, tab_title(where, host), cwd, done=opened, plain=True)
 
     def adopt(self, view, shell):
         """The terminal tab VIEW made for SHELL: marked as outside the sandbox, its header on top, its end watched."""

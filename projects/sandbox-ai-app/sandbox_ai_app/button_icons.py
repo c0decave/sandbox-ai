@@ -93,6 +93,8 @@ SVGS = {
     "allow": _svg(GLOBE, PLUS),
     "revoke": _svg(GLOBE, MINUS),
     "allowed": _svg('<path d="M3.5 7l2 2 3.5-3.5M3.5 15.5l2 2 3.5-3.5"/><path d="M12 7.5h8.5M12 16h8.5"/>'),
+    # (the list of what it may reach, one entry taken away: Remove… › Network allowances…)
+    "allowances": _svg('<path d="M3.5 7l2 2 3.5-3.5M3.5 15.5l2 2 3.5-3.5"/><path d="M12 7.5h5.5M12 16h8.5"/>', MINUS),
     "log": _svg('<path d="M3.5 7.5h15M15 4l3.5 3.5L15 11"/><path d="M20.5 16.5h-15M9 13l-3.5 3.5L9 20"/>'),
     "add-device": _svg(CHIP, PLUS),
     "remove-device": _svg(CHIP, MINUS),
@@ -116,6 +118,9 @@ SVGS = {
                    '<circle cx="15" cy="6" r="2.2"/><circle cx="9" cy="12" r="2.2"/><circle cx="17" cy="18" r="2.2"/>'),
     "rules": _svg('<path d="M19.5 10A8 8 0 0 0 5.5 7.5"/><path d="M4.5 3.5v4.5H9"/><path d="M4.5 14a8 8 0 0 0 14 2.5"/>',
                   '<path d="M19.5 20.5V16H15"/><path d="M9 12h6"/>'),
+    # Security test allowances…: a shield, opened (the URL guard's protections lifted for a test)
+    "test-actions": _svg('<path d="M12 3l7 3v5.5c0 4.2-2.9 7.6-7 9.5-4.1-1.9-7-5.3-7-9.5V6z"/>',
+                         '<path d="M9.2 12.2l2.2 2.2 3.8-4.2"/>'),
     "browser": _svg('<rect x="2.5" y="3.5" width="19" height="17" rx="2"/><path d="M2.5 8.5h19"/>',
                     _DOT.format(x=5.5, y=6), _DOT.format(x=8.5, y=6), '<circle cx="12" cy="14.5" r="3.5"/>'),
     "credentials": _svg('<circle cx="7.5" cy="15.5" r="4"/><path d="M10.5 12.5l9-9M16 7l3 3M13.5 9.5l2 2"/>'),

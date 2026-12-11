@@ -58,6 +58,7 @@ def fake_run(argv, **kwargs):
     words = argv[3:] if argv[:2] == [sys.executable, "-I"] else argv
     answers = {("mcp", "catalog", "--json"): CATALOG, ("mcp", "list", "--json"): [{"name": "duckduckgo"}],
                ("toolchain", "catalog", "--json"): TOOLCHAINS, ("presets", "list", "--json"): PRESETS,
+               ("packages", "status", "--json"): {"present": False, "problem": None},
                ("podman", "images", "--format", "json"): IMAGES}
     return SimpleNamespace(returncode=0, stdout=json.dumps(answers[tuple(words)]), stderr="")
 
@@ -163,6 +164,10 @@ def test_the_image_names_are_the_launchers(found):
     vpn = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(vpn)
     assert (I.OTHER_IMAGES["vpn"][0], I.OTHER_IMAGES["tor"][0]) == (vpn.VPN_IMAGE, vpn.TOR_IMAGE)
+    ssh = importlib.util.spec_from_file_location("sandbox_ssh_keys_for_install_test", ROOT / "sandbox" / "ssh_keys.py")
+    ssh_keys = importlib.util.module_from_spec(ssh)
+    ssh.loader.exec_module(ssh_keys)
+    assert I.OTHER_IMAGES["ssh"][0] == ssh_keys.IMAGE_TAG
     images = importlib.util.spec_from_file_location("sandbox_images_for_install_test", ROOT / "sandbox" / "images.py")
     module = importlib.util.module_from_spec(images)
     images.loader.exec_module(module)
@@ -210,3 +215,19 @@ def test_the_web_lists_there_and_starts_it_in_a_terminal():
     source = (ROOT / "sandbox" / "webui.py").read_text()
     assert 'H + r"/install-items", self.install_list' in source
     assert '["install", "--list", "--json"]' in source
+
+
+def test_the_package_guards_copy_is_an_item_and_comes_first_in_all(found):
+    rows = by_id(found)
+    row = rows["data:malicious-packages"]
+    assert row["kind"] == "data" and row["installed"] is False and row["all"] is True
+    assert row["command"] == ["packages", "update"]
+    steps, skipped, unknown = I.plan(found, [], every=True)
+    assert steps[0] == ("data:malicious-packages", ["packages", "update"]) and unknown == []
+    steps, _, _ = I.plan(found, ["data:malicious-packages", "image:codex"])
+    assert [name for name, _ in steps] == ["data:malicious-packages", "image:codex"]
+    # with a copy there, it is skipped as installed
+    rows["data:malicious-packages"]["installed"] = True
+    steps, skipped, _ = I.plan(found, [], every=True)
+    assert "data:malicious-packages" not in [name for name, _ in steps]
+    assert ("data:malicious-packages", "installed already") in skipped

@@ -110,6 +110,8 @@ def test_providers_are_listed_as_text_and_json():
     assert found["openrouter"]["credits_error"] == {"status": 402, "type": None}
     assert found["melious"]["credits_error"] == {"status": 429, "type": "billing_error"}
     assert found["openrouter"]["key_prefix"] == "sk-or-" and found["melious"]["key_prefix"] == "sk-mel-"
+    # review A of 0.2.72 (ae3b4bdc2): a provider's claim about where it runs is its own statement, never said as a fact here
+    assert "says it runs open-weight models on EU infrastructure (its own statement" in found["melious"]["data"]
 
 
 @pytest.mark.parametrize("provider", ["openrouter", "mistral", "melious"])
@@ -812,3 +814,7 @@ def test_a_server_that_lists_more_than_500_models_keeps_them_all():
     llm = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(llm)
     assert llm.MODELS_KEPT >= 1500 and llm.OFFER_LIMIT >= llm.MODELS_KEPT
+    # ... and the record really keeps them (the constants alone do not say that remember_models uses them)
+    assert run("add", "big", "--provider", "openrouter", "--model", "anthropic/claude-sonnet-4.5")[0] == 0
+    llm.remember_models("big", [f"vendor/model-{index}" for index in range(1800)])
+    assert len(llm.endpoint("big")["models"]) == 1800

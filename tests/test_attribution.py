@@ -26,6 +26,15 @@ ROOT = Path(__file__).resolve().parents[1]
 rt = tp.rt
 
 
+@pytest.fixture(autouse=True)
+def _records_redacted():
+    """These tests are of the records as redacted: the setting redact_activity on (it is off by default; the tests of
+    the default are in test_redact_activity.py)."""
+    rt.set_activity_redaction(True)
+    yield
+    rt.set_activity_redaction(False)
+
+
 def load(name, file):
     spec = importlib.util.spec_from_file_location(name, ROOT / "sandbox" / file)
     module = importlib.util.module_from_spec(spec)

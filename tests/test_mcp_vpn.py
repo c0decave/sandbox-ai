@@ -1332,6 +1332,27 @@ def nft_syntax_errors(rules):
     return [line for line in done.stderr.splitlines() if "syntax error" in line]
 
 
+NFT_STATEMENT_WORDS = {"redirect", "reject", "drop", "accept", "return", "jump", "goto", "queue", "log", "counter",
+                       "masquerade", "snat", "dnat", "tproxy", "notrack", "continue", "limit", "reset", "flow", "fwd",
+                       "dup", "meta", "ct", "tcp", "udp", "icmp", "icmpv6", "ip", "ip6", "table", "chain", "type",
+                       "hook", "policy", "priority", "set", "map", "add", "delete", "flush", "insert", "replace"}
+
+
+def test_no_chain_of_the_vpn_rules_is_named_like_an_nft_keyword():
+    """Regression (3a21e85b2, 2026-11-13; the nft parser of the CI image refused it while a newer nft here accepts it,
+    so the parse test below cannot catch it everywhere): the chains of mcp_dns_rules were called redirect and refuse,
+    "redirect" is an nft statement, `nft -f` failed with "syntax error, unexpected meta" and no MCP server behind a VPN
+    ever started. A chain name that is a keyword of nft's statements is refused wherever the rules are written."""
+    found = set()
+    for name in ("vpn_runtime.py", "runtime.py"):
+        found |= set(re.findall(r"\bchain ([A-Za-z_][A-Za-z0-9_]*) \{", (SANDBOX / name).read_text()))
+    assert {"dns_redirect", "dns_refuse", "output", "input", "forward"} <= found, found
+    assert not found & NFT_STATEMENT_WORDS, found & NFT_STATEMENT_WORDS
+    rules = rt.mcp_dns_rules("10.66.0.1", "wg0")
+    assert set(re.findall(r"\bchain (\w+) \{", rules)) >= {"dns_redirect", "dns_refuse"}
+    assert not set(re.findall(r"\bchain (\w+) \{", rules)) & NFT_STATEMENT_WORDS
+
+
 def test_the_rules_an_mcp_vpn_container_loads_parse():
     """The chains of mcp_dns_rules were called redirect and refuse - nft keywords: every VPN container of an MCP
     server failed at nft -f ("syntax error, unexpected meta"), so no MCP server behind a VPN started (CI's killswitch

@@ -29,6 +29,16 @@ SPEC = importlib.util.spec_from_file_location("sandbox_runtime_proxy", ROOT / "s
 rt = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(rt)
 
+
+@pytest.fixture(autouse=True)
+def _records_redacted():
+    """These tests are of the records as redacted: the setting redact_activity on (it is off by default; the tests of
+    the default are in test_redact_activity.py)."""
+    rt.set_activity_redaction(True)
+    yield
+    rt.set_activity_redaction(False)
+
+
 pytestmark = pytest.mark.skipif(not shutil.which("openssl") or not shutil.which("git"),
                                 reason="needs openssl and git")
 TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
@@ -630,7 +640,7 @@ def test_ambiguous_requests_and_tunnels_never_reach_the_server(tmp_path, pki, he
                 while chunk := client.recv(1000):
                     answer += chunk
         assert seen == [] or seen == [b""], seen
-        assert not answer or answer.startswith(b"HTTP/1.1 405")
+        assert not answer or answer.startswith((b"HTTP/1.1 405", b"HTTP/1.1 403"))  # (a proxy request: proxy-requests, default deny)
         assert any(r.get("event") in ("error", "denied") for r in proxy.records())
     finally:
         proxy.close()
@@ -731,7 +741,7 @@ def test_absolute_urls_are_refused(tmp_path, pki):
         with socket.create_connection(("127.0.0.1", proxy.port)) as client:
             client.sendall(b"POST http://intranet/repo.git/git-receive-pack HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n")
             client.settimeout(10)
-            assert client.recv(100).startswith(b"HTTP/1.1 400")
+            assert client.recv(100).startswith(b"HTTP/1.1 403")
     finally:
         proxy.close()
         upstream.shutdown()

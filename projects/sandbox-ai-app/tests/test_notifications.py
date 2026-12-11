@@ -217,12 +217,22 @@ def test_an_action_that_outlives_its_toast_raises_nothing(qapp):
         ran.append(True)
         toast.deleteLater()  # (as if its time ran out while the answer's question was open)
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    import sys
     toast = notifications.Toast("warning", "sandbox-ai asks", "x.example", 15, action=[("Allow", answer)])
     toast.show()
-    toast.actions[0].click()
-    for _ in range(5):
-        qapp.processEvents()
+    raised = []
+    previous = sys.excepthook
+    # (PySide hands an exception of a slot to sys.excepthook, it never reaches the click(): count them there)
+    sys.excepthook = lambda kind, value, trace: raised.append(value)
+    try:
+        toast.actions[0].click()
+        assert ran == [] and not toast.isVisible(), "the toast closes first, the answer runs from the event loop"
+        for _ in range(5):
+            qapp.processEvents()
+    finally:
+        sys.excepthook = previous
     assert ran == [True]
+    assert raised == [], raised
 
 
 def test_a_toast_shows_no_window_of_its_own_but_itself(qapp, notifier):

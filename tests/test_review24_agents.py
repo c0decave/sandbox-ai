@@ -13,6 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_agents_live import al, attached, m, running, s, sandbox, team  # noqa: E402,F401  (fixtures, modules)
+from docs_text import guide_files  # noqa: E402
 from test_multi_agent_matrix import lead_isolated  # noqa: E402,F401
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -387,7 +388,7 @@ def test_the_help_says_enter_answers_with_the_main_button_not_the_first():
     one where it stands; Enter answers with that main one (pages.shortcut: Allow for this run on a connection or a
     lookup), which is the second button there. The Help (four languages), the Approvals tips and both READMEs said
     "Enter answers with the first button" - Allow once, as the buttons stand now."""
-    places = [ROOT / "README.md", ROOT / "README_DE.md", *sorted((ROOT / "projects" / "sandbox-ai-app" /
+    places = [ROOT / "README.md", ROOT / "README_DE.md", *guide_files("en"), *guide_files("de"), *sorted((ROOT / "projects" / "sandbox-ai-app" /
                                                                   "sandbox_ai_app").glob("help_*.py")),
               *sorted((ROOT / "projects" / "sandbox-ai-app" / "sandbox_ai_app" / "lang").glob("*_help.py")),
               *sorted((ROOT / "projects" / "sandbox-ai-app" / "sandbox_ai_app" / "lang").glob("*_tips.py")),

@@ -17,6 +17,8 @@ import ast
 from pathlib import Path
 import re
 
+from docs_text import guide_files
+
 ROOT = Path(__file__).resolve().parents[1]
 NEGATIVE = re.compile(r"\bnot tested\b|\buntested\b|\btested yet\b|nicht getestet|ungetestet|\bnot live-tested\b",
                       re.I)
@@ -36,6 +38,7 @@ IDS = {"not tested", "untested"}  # the data's ids (model_usecases' status, mode
 def texts():
     """The files of shipped text, read line by line."""
     files = [ROOT / name for name in TOP if (ROOT / name).is_file()]
+    files += [*guide_files("en"), *guide_files("de")]
     files += [path for path in sorted((ROOT / "docs").glob("*.md"))
               if not path.name.endswith("_REVIEW.md") and path.name != "AGENT_CANDIDATES.md"]
     files += [path for path in sorted((ROOT / "scripts" / "skill_source").rglob("*")) if path.is_file()]

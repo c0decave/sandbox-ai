@@ -62,6 +62,9 @@ def isolated(tmp_path, monkeypatch, mcp_key):
         monkeypatch.setenv(variable, str(tmp_path / folder))
     monkeypatch.setattr(m, "PROC", tmp_path / "proc")
     (tmp_path / "proc").mkdir()
+    # (the room of the machine's /tmp is not what these tests are about: with less than 1.3 GiB free there, every update
+    # was refused "not enough room to pull its image"; check_pull_room has its own tests)
+    monkeypatch.setattr(m, "check_pull_room", lambda local, entry: None)
     monkeypatch.setitem(m.release_keys().MCP, "signers", mcp_key / "signers")
 
 

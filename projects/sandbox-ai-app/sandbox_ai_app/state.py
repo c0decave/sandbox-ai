@@ -110,7 +110,7 @@ class State(QObject):
         self.writes = 0
         # The writer: the file is written (and synced to the disk) in a thread of its own, never on the GUI thread;
         # the text it writes is made on the GUI thread (a consistent snapshot). Only the newest text waits.
-        self.pending, self.writing, self.last_ok = None, False, True
+        self.pending, self.writing, self.last_ok, self.too_large = None, False, True, False
         self.written = threading.Condition()
         _current = self
 
@@ -184,6 +184,14 @@ class State(QObject):
             text = json.dumps(self.data, separators=(",", ":"))
         except (TypeError, ValueError):
             return False
+        if len(text) > LIMIT:  # (ASCII: characters are bytes) the next start would not read it: moved aside as damaged
+            if not self.too_large:  # said once: the last good file stays, and what it holds is what the next start has
+                self.too_large = True
+                applog.log("WARNING", "state", f"{self.path}: not written, {len(text)} bytes are more than the "
+                           f"{LIMIT} the next start reads: the file there stays as it was (drafts of boards, tabs "
+                           "and window values since are not kept until it is smaller)")
+            return False
+        self.too_large = False
         with self.written:
             self.pending = text
             if not self.writing:
@@ -293,6 +301,18 @@ class State(QObject):
             box.setChecked(value)
         box.toggled.connect(lambda on: self.section("checks").__setitem__(key, bool(on)) or self.schedule())
         return box
+
+    def choice(self, key, combo):
+        """Keep which entry of COMBO (a QComboBox whose entries have string data) is chosen, by its data, under
+        "choices"; chosen again at the next start (an entry that is gone: the first stays)."""
+        value = self.section("choices").get(key)
+        if isinstance(value, str):
+            index = combo.findData(value)
+            if index >= 0:
+                combo.setCurrentIndex(index)
+        combo.currentIndexChanged.connect(lambda _=0: isinstance(combo.currentData(), str) and (
+            self.section("choices").__setitem__(key, combo.currentData()) or self.schedule()))
+        return combo
 
     def tab(self, key, tabs):
         """Keep which tab of TABS (a QTabWidget) is shown, by its index, under "tabs-shown" (not "tabs": the

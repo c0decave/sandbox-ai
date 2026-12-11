@@ -79,6 +79,23 @@ def test_the_project_file_and_a_preset_can_decide_too(m):
     assert s.MODES.project_marks(s.launcher_namespace(), {"options": ["--decide=pushes=deny", "-dk", "pushes=ask"]}) == []
 
 
+@pytest.mark.parametrize("value", ["exfil=allow-oob", "proxy-requests=ask", "proxy-requests=allow-inner", "relays=ask",
+                                   "embedded-urls=report", "test-actions=all", "test-actions=ssrf,proxy-requests",
+                                   "sqli@app.example.org=allow+except=destructive-sql", "xss=report", "destructive-http=ask",
+                                   "command-injection=block+allow=reverse-shell"])
+def test_a_project_file_that_loosens_a_url_guard_kind_is_marked_as_a_weakening_too(value):
+    # (review 2026-12-11: only a value ending in "=allow" was marked, so the trust question showed
+    # `--decide test-actions=all` or `exfil=allow-oob` as an option like any other)
+    marks = s.MODES.project_marks(s.launcher_namespace(), {"options": ["--decide", value]})
+    assert [(mark["why"], mark.get("option"), mark.get("value")) for mark in marks] == [("option", "--decide", value)]
+
+
+@pytest.mark.parametrize("value", ["exfil=deny", "proxy-requests=deny", "relays=deny", "sqli=block",
+                                   "test-actions=none", "embedded-urls=block", "destructive-sql=block", "pushes=ask"])
+def test_a_project_file_that_keeps_or_tightens_a_url_guard_kind_is_no_weakening(value):
+    assert s.MODES.project_marks(s.launcher_namespace(), {"options": ["--decide", value]}) == []
+
+
 def test_the_notes_say_what_stays_stricter(m):
     # a strict mode that would ask: allowed, never refused, said
     for mode in ("high", "paranoid"):

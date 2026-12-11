@@ -54,6 +54,7 @@ TITLES = {
     "privacy-publish": N_("publishing stopped by the privacy check"),
     "privacy-probe": N_("the agent probed the privacy rules"),
     "privacy-pause": N_("the agent's writes are paused by the privacy check"),
+    "ssh-circumvention": N_("the agent tried to get round the rules of an SSH key"),
     "dns-list": N_("name on a DNS blocklist"),
 }
 # The grouped popup of each kind: {count} in the last minute, {target} where.
@@ -75,6 +76,7 @@ GROUPED = {
     "privacy-publish": N_("{count} texts to {target} stopped or flagged by the privacy check in the last minute"),
     "privacy-probe": N_("the agent asked the privacy pre-check {count} times in the last minute"),
     "privacy-pause": N_("the agent's writes were paused {count} times by the privacy check in the last minute"),
+    "ssh-circumvention": N_("{count} attempts to get round the rules of SSH keys in the last minute ({target})"),
     "dns-list": N_("{count} refusals by a DNS blocklist ({target}) in the last minute"),
 }
 

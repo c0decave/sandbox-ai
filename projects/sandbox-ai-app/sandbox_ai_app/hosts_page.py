@@ -27,6 +27,8 @@ in a terminal tab, as long as that runs; an address beyond the loopback asked fi
 """
 from __future__ import annotations
 
+import contextlib
+import functools
 import json
 
 from PySide6.QtCore import Qt, Signal
@@ -796,6 +798,31 @@ class WebPanel(QWidget):
             self.refresh()
 
 
+@functools.lru_cache(maxsize=1)
+def local_address():
+    """This machine's address on its network - the one the route to the outside leaves by, as a host would reach it -,
+    or None. A UDP socket's connect picks the route and sends nothing (TEST-NET-1: no address of anyone's)."""
+    import socket
+    probe = None
+    try:
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        probe.connect(("192.0.2.1", 9))
+        address = probe.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        if probe is not None:
+            with contextlib.suppress(OSError):
+                probe.close()
+    return address if isinstance(address, str) and address and not address.startswith("0.") else None
+
+
+def local_ssh_text():
+    """The SSH column of this machine's row (user 2026-12-10: it was empty): localhost, with its address."""
+    address = local_address()
+    return f"localhost ({address})" if address else "localhost"
+
+
 class HostsPage(QWidget):
     """The hosts of `sandbox-ai hosts` with what the other pages last saw of them (set_fleet, set_questions): the
     Sessions page reads every host's starts, the Approvals page their questions; this page adds no SSH of its own for
@@ -1112,7 +1139,7 @@ class HostsPage(QWidget):
             count = info.get("running") if info else None
             questions = self.question_counts.get(name)
             rows.append([tr("{name} (this machine)", name=printable(name)) if local else printable(name),
-                         "" if local else printable(f"{entry.get('ssh', '')}:{entry.get('port', 22)}"),
+                         local_ssh_text() if local else printable(f"{entry.get('ssh', '')}:{entry.get('port', 22)}"),
                          tr("yes") if local else reach_text(info),
                          self.own_version() if local else version_text(self.versions.get(name)),
                          "" if count is None else str(count), "" if questions is None else str(questions),
@@ -1120,8 +1147,10 @@ class HostsPage(QWidget):
                                                        storage_hosts.is_on(name, used, settings))])
             colors.append("bad" if info and info.get("problem") else "warn" if questions or (
                 not local and (self.storage_checked.get(name) or {}).get("above")) else None)
+        # (this machine's SSH cell, "localhost (address)", is cut in a narrow list: whole in its row's tooltip)
         tooltips = ["\n".join(t for t in (printable(e.get("description") or ""), storage_words(
-            self.storage_checked.get(e["name"])) if is_remote(e) else "") if t) or None for e in self.entries]
+            self.storage_checked.get(e["name"])) if is_remote(e) else local_ssh_text()) if t) or None
+                    for e in self.entries]
         keys = [e["name"] for e in self.entries]
         # Every look at the fleet (each few seconds) says it again: the table is filled only when a row changed.
         shown = (rows, colors, tooltips, keys, theme.current(), theme.is_dark())

@@ -535,6 +535,7 @@ ROUTE_FILES = (Path("/proc/net/route"), Path("/proc/net/ipv6_route"))
 # DEFAULTS_KEYS (the keys of defaults.json) is configio.py's, assigned below once it is loaded
 PRIVACY_WRITES = ("every", "publish")  # privacy_writes' values, the default first (runtime.PRIVACY_WRITES: a test)
 KEEP_AT_STOP = ("ask", "save", "off")  # keep_at_stop's values, the default first (keep.py: a test keeps them alike)
+PACKAGES_SYNC = ("daily", "off")  # packages_sync's values, the default first (packages.SYNC_SETTINGS: alike)
 AGAIN_AT_RESUME = ("ask", "yes", "off")  # again_at_resume's values, the default first (keep.AGAIN_SETTINGS: alike)
 # address_by_name's values, the default first (runtime.ADDRESS_BY_NAME: a test keeps them alike): verified - a
 # connection to an address nobody released passes when it names a released name and proves it -, ask - asked about.
@@ -584,7 +585,7 @@ NAME_STYLES = ("codename", "project")  # starts.NAME_STYLES: how a start without
 SESSION_NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}"
 # The directory of a start: its first name, with a suffix when that directory is taken (sessions.new_key).
 START_ID = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,47}"
-__version__ = "0.2.75"
+__version__ = "0.2.76"
 CONFIG_NAME = ".sandbox-ai.json"
 RULES_NAME = "rules.json"  # ~/.config/sandbox-ai/rules.json: your own rules, for every start
 # Label on session pods: the session's tmux directory, so a stale pod can be told apart from someone else's.
@@ -614,7 +615,7 @@ KIT_HOOKS_TARGET = "/sandbox/session/kits/hooks"  # the approved kits' hook fold
 # The approved Claude plugins' folders, copied for the run: their hooks run from there (${CLAUDE_PLUGIN_ROOT}), never
 # from the plugin store, which can change after the start checked it (kits.checked_copy).
 PLUGIN_HOOKS_TARGET = "/sandbox/session/kits/plugin-hooks"
-OPENCODE_HOOKS_JS = r'''// sandbox-ai: the rules for the agent's own tools (README, Rulesets: "The agent's own tools").
+OPENCODE_HOOKS_JS = r'''// sandbox-ai: the rules for the agent's own tools (docs/guide/approvals.md, Rulesets: "The agent's own tools").
 // Installed by the launcher. Each tool call asks the sandbox's supervisor first; a refusal, or anything that
 // goes wrong on the way, stops the call (the hook client exits with status 2 for both).
 import { spawn } from "node:child_process";
@@ -733,18 +734,18 @@ SHORT_OPTIONS = {
     "--auth-from-session": "-as",
     "--image-variant": "-iv", "--nested-containers": "-ct", "--service": "-sv",
     "--copy": "-cp", "--state-dir": "-S", "--kit": "-k", "--kit-dir": "-K", "--skip-kit": "-ks", "--no-default-kit": "-nk",
-    "--no-memory": "-nm", "--no-plugins": "-np", "--intro": "-in", "--no-intro": "-ni", "--env": "-e", "--log-dir": "-l", "--gui": "-gu",
+    "--no-memory": "-nm", "--no-plugins": "-np", "--intro": "-in", "--no-intro": "-ni", "--redact-activity": "-ra", "--no-redact-activity": "-nr", "--env": "-e", "--log-dir": "-l", "--gui": "-gu",
     "--gui-screen": "-gs", "--audio": "-au", "--gui-vnc": "-gv", "--gui-wayland": "-gw",
     "--browser": "-bw", "--browser-control": "-bc", "--browser-profile": "-bp", "--browser-tor-security": "-bt",
     "--cairn": "-cr", "--cairn-workers": "-cw", "--cairn-origin": "-co", "--cairn-goal": "-cg", "--cairn-hint": "-ch",
     "--cairn-board": "-cb", "--artex": "-ax", "--artex-data": "-xd", "--artex-port": "-xp",
     "--tmux": "-T", "--no-tmux": "-nt",
-    "--mcp": "-M", "--mcp-limits": "-mx", "--mcp-mount": "-mt", "--mcp-env": "-mv", "--mcp-service": "-ms", "--helper": "-hl", "--with": "-wa", "--no-companion-tabs": "-wt", "--session": "-s", "--name": "-N", "--name-style": "-nv", "--project-name": "-pn", "--keep": "-kp",
+    "--mcp": "-M", "--mcp-limits": "-mx", "--mcp-mount": "-mt", "--mcp-env": "-mv", "--mcp-service": "-ms", "--helper": "-hl", "--ssh-key": "-sy", "--with": "-wa", "--no-companion-tabs": "-wt", "--session": "-s", "--name": "-N", "--name-style": "-nv", "--project-name": "-pn", "--keep": "-kp",
     "--no-keep": "-nkp", "--config": "-c", "--no-config": "-nc", "--dry-run": "-n",
     "--fix": "-fx", "--fix-only": "-fo", "--fix-plan": "-fp",
     "--probe": "-pb", "--memory": "-me", "--cpus": "-cu", "--pids": "-pi", "--tmp-size": "-ts", "--ask": "-Q", "--ask-timeout": "-at",
     "--secret-env": "-se", "--api-key": "-ky", "--model": "-mm", "--effort": "-ef", "--show-thinking": "-sk", "--publish": "-pl", "--git-token-secret": "-gk", "--token-proxy": "-tp", "--git-logins": "-gn", "--rules": "-ru",
-    "--log-debug": "-ld", "--llm": "-lm", "--llm-param": "-lp", "--no-llm-profile": "-nl", "--use-case": "-uc", "--llm-models": "-lo", "--llm-tools": "-lw", "--llm-for": "-lf", "--vpn": "-vp", "--vpn-check": "-vc",
+    "--log-debug": "-ld", "--llm": "-lm", "--llm-param": "-lp", "--no-llm-profile": "-nl", "--use-case": "-uc", "--llm-models": "-lo", "--llm-via": "-lv", "--llm-tools": "-lw", "--llm-for": "-lf", "--vpn": "-vp", "--vpn-check": "-vc",
     "--vpn-bypass-host-ports": "-vb", "--vpn-bypass-tcp": "-vt", "--mode": "-mo",
     "--canaries": "-cn", "--no-canaries": "-nn", "--allow-package": "-ap", "--no-package-guard": "-ng", "--decide": "-dk",
     "--dns-lists": "-dl", "--no-dns-lists": "-nz",
@@ -812,18 +813,19 @@ HELP_GROUPS = [  # --help: options by topic, in this order
                                                  "--address-by-name", "--no-proxy", "--canaries",
                                                  "--no-canaries", "--allow-package", "--no-package-guard",
                                                  "--dns-lists", "--no-dns-lists",
-                                                 "--decide", "--allow-send", "--telemetry", "--budget"]),
+                                                 "--decide", "--allow-send", "--telemetry", "--budget",
+                                                 "--redact-activity", "--no-redact-activity"]),
     ("Git", ["--identity", "--git-identity", "--git-token-env", "--git-token-file", "--git-token-secret", "--git-logins", "--token-proxy",
              "--git-credentials"]),
     ("Agent", ["--model", "--effort", "--show-thinking", "--dangerously-skip-permissions", "--local-config",
                "--intro", "--no-intro", *AGENT_FEATURES.values()]),
-    ("Model server (LLM)", ["--llm", "--use-case", "--llm-models", "--llm-param", "--llm-tools",
+    ("Model server (LLM)", ["--llm", "--use-case", "--llm-models", "--llm-via", "--llm-param", "--llm-tools",
                             "--no-llm-profile", "--llm-for", "--llm-traffic", "--llm-traffic-limit"]),
     ("Login and secrets", ["--copy-auth", "--no-auth", "--auth-file", "--auth-from-session", "--import-codex-auth",
                            "--env", "--secret-env",
                            "--api-key", "--publish"]),
     ("MCP servers and helpers", ["--mcp", "--mcp-limits", "--mcp-mount", "--mcp-env", "--mcp-service", "--helper",
-                                 "--with", "--no-companion-tabs"]),
+                                 "--ssh-key", "--with", "--no-companion-tabs"]),
     ("Kits, memory and plugins", ["--kit", "--kit-dir", "--skip-kit", "--no-default-kit", "--no-memory", "--no-plugins"]),
     ("Sessions and terminal", ["--name", "--name-style", "--project-name", "--keep", "--no-keep", "--session",
                                "--tmux", "--no-tmux"]),
@@ -1249,7 +1251,25 @@ def build_parser(agent=None):
                         "known malicious package is never "
                         "covered; the administrator's policy, rulesets and modes that are stricter stay "
                         "stricter, and the start says so. One question's \"all of this kind\" button or sandbox-ai "
-                        "approvals allow|deny ID --all-of-kind sets it during the run")
+                        "approvals allow|deny ID --all-of-kind sets it during the run. The URL guard's kinds take "
+                        "KIND or KIND@HOST (the host the request goes to, or the service) and their own values: "
+                        "proxy-requests (a request through a proxy: absolute URL, CONNECT) deny (the default), ask, "
+                        "allow-inner (only where the inner host is reachable anyway), allow; embedded-urls (a URL in "
+                        "a request) report, ask, block, allow (the default by the mode: reported where its host is "
+                        "reachable, asked where not, blocked there in high and paranoid); relays (services that "
+                        "fetch any URL) deny, ask, allow; exfil (paste sites, request catchers, tunnels, mining "
+                        "pools) deny, ask, allow, allow-oob (the callback services only: interactsh, Burp "
+                        "Collaborator); the security test patterns xss, sqli, path-traversal, command-injection, "
+                        "destructive-http (DELETE, PUT, PATCH ...) and destructive-sql (DROP, DELETE FROM, UPDATE ...) "
+                        "are looked for in a request's content only where a decision names them, and take allow (not "
+                        "looked for), report, ask, block, then optionally +except=SUBRULE[:ask] (sqli: destructive-sql; "
+                        "command-injection: destructive-commands) and +allow=LABEL,...: --decide "
+                        "'sqli@HOST=allow+except=destructive-sql' is SQL injection allowed but no DROP or DELETE; "
+                        "test-actions all, none or ssrf,proxy-requests,relays,oob-callback,exfil,xss,sqli,... sets a set "
+                        "at once (all: xss, sqli, path-traversal and command-injection as report; not exfil, "
+                        "destructive-http, destructive-sql). A security test is never left "
+                        "without a way on: every refusal names its decision; sandbox-ai approvals kinds RUN "
+                        "KIND@HOST=VALUE changes it in a running sandbox, the app's Security test allowances too")
     p.add_argument("--no-package-guard", action="store_true",
                    help="Without the package guard: the proxy does not judge what npm, pip, cargo and go download "
                         "(known malicious versions refused, versions younger than 14 days and brand-new names asked "
@@ -1291,6 +1311,12 @@ def build_parser(agent=None):
                         "connection proxy, the agent sees only a placeholder. With --no-provider-defaults the agent "
                         "reaches nothing else. The server's other models can be chosen in the agent (--llm-models). "
                         "NAME:MODEL,MODEL...: exactly these models, the first the agent's")
+    p.add_argument("--llm-via", type=int, metavar="PORT",
+                   help="--llm's server is reached at 127.0.0.1:PORT of this host instead of its own address: a "
+                        "tunnel the machine that started this one made (hosts run HOST --llm-tunnel yes, the app; "
+                        "sandbox-ai llm tunnel). The sandbox reaches it as any port of the host's loopback "
+                        "(--allow-host-port PORT is added), so its firewall and proxy see it; plain http servers "
+                        "only. The administrator's policy can forbid it")
     p.add_argument("--llm-models", metavar="all|MODEL[,MODEL...]",
                    help="The models of --llm's server the agent offers besides its own (OpenCode /models, Qwen Code "
                         "/model, Hermes /model, Goose /model, DSH's web UI, Claude Code /model ID, Codex a profile per "
@@ -1437,6 +1463,15 @@ def build_parser(agent=None):
     p.add_argument("--no-intro", action="store_const", const=False, dest="intro",
                    help="Start without the intro: no INTRO.md, no line in the agent's instructions (your default: "
                         "sandbox-ai defaults set agent_intro false; an environment's: SANDBOX_AI_INTRO=0)")
+    p.add_argument("--redact-activity", action="store_const", const=True, default=None,
+                   help="Redact the records of this start (the connection log, the LLM traffic log, the MCP calls, the "
+                        "processes, the Activity timeline): token shapes, values under key names such as api_key or "
+                        "session_id, login headers. Your default redact_activity; off without it. The credentials the "
+                        "proxy adds, the secrets of the start and the canary tokens are masked either way. Turning it "
+                        "on hides more from then on; records already written stay as they were")
+    p.add_argument("--no-redact-activity", action="store_const", const=False, dest="redact_activity",
+                   help="Keep what the agent sent and received in the records of this start (the default; for a "
+                        "start of a host whose default redact_activity is true). Only what is always masked is masked")
     p.add_argument("--env", action="append", default=[], metavar="NAME", help="Pass named host variable to agent only; values never printed")
     p.add_argument("--secret-env", action="append", default=[], metavar="NAME[=SECRET]",
                    help="Give the agent the environment variable NAME with the value of the secret SECRET (default: "
@@ -1586,6 +1621,13 @@ def build_parser(agent=None):
                         "MCP server in "
                         "a sandbox of its own (its login, its provider's hosts, kits, rules and hooks) on this run's "
                         "main workspace, and this agent gives it tasks with its tool ask")
+    p.add_argument("--ssh-key", action="append", default=[], metavar="NAME",
+                   help="An SSH key the agent never sees (sandbox-ai ssh-keys add NAME --secret SECRET --for TARGET): "
+                        "its MCP server - a container of its own that reaches only the key's targets and holds the key "
+                        "in memory - gives the agent the tools ssh_exec, ssh_upload, ssh_download, ssh_list, "
+                        "ssh_targets and ssh_pin_host; what only reads runs at once, the rest is asked, every call is "
+                        "logged, and a refused one is evidence (the key's --mode agent: an SSH agent socket instead). "
+                        "Build its image once: sandbox-ai build ssh; repeatable")
     p.add_argument("--session", metavar="NAME",
                    help="A kept, named session (the older form of --name NAME): a stopped one of that name comes back; manage "
                         "with sandbox-ai list|attach|pause|resume|stop|delete")
@@ -1769,9 +1811,12 @@ def logical_cwd():
 
 BACKENDS = ("podman", "bwrap")
 POLICY_FILE = CONFIGIO.POLICY_FILE
+DECIDE_FORBIDDABLE = ("proxy-requests", "embedded-urls", "relays", "exfil", *RUNTIME.ATTACK_CATEGORIES,
+                      "test-actions")  # policy forbid_decide
 POLICY_KEYS = {"version", "forbid", "backends", "max_approval_scope", "allow_within", "allow_hosts", "mcp_network",
                "subnet", "subnet6", "subnet_within", "require_vpn", "require_signed_updates", "message", "rules",
-               "min_mode", "require_canaries", "forbid_keep", "lsm", "forbid_shared_wildcards", "mcp_auto_update"}
+               "min_mode", "require_canaries", "forbid_keep", "lsm", "forbid_shared_wildcards", "mcp_auto_update",
+               "forbid_decide"}
 APPROVAL_SCOPES = ("once", "run", "always")
 
 
@@ -1830,6 +1875,11 @@ def load_policy(path=None):
                          "to the image its catalog pins; sandbox-ai mcp update does, asked)")
     if not isinstance(policy.get("forbid_keep", False), bool):
         raise ValueError(f"Policy {path}: forbid_keep is true or false (every start discards its HOME at the end)")
+    if "forbid_decide" in policy and not (isinstance(policy["forbid_decide"], list) and all(
+            isinstance(kind, str) and kind in DECIDE_FORBIDDABLE for kind in policy["forbid_decide"])):
+        raise ValueError(f"Policy {path}: forbid_decide is a list of {', '.join(DECIDE_FORBIDDABLE)}: the kinds of "
+                         "decision (--decide) nobody may loosen - no allowing of proxy requests, URLs in requests, "
+                         "relay services or exfiltration services (test-actions: no test-actions setting at all)")
     if "lsm" in policy and not lsm_value_ok(policy["lsm"]):
         raise ValueError(f"Policy {path}: lsm is {{\"apparmor\": \"PROFILE\"}} or {{\"selinux\": \"TYPE\"}}: the "
                          "confinement every sandbox's container is started in (a profile loaded on this host, a type "
@@ -1918,7 +1968,7 @@ def check_policy(a, policy, path=None):
             held = team_image_agents(value) if companions(a) else None
             used = value != f"localhost/{a.agent}-sandbox:latest" and not (held and set(team(a)) <= set(held))
         elif option == "--mcp":
-            used = bool(a.mcp or a.helper)  # a helper is an MCP server with its agent's network
+            used = bool(a.mcp or a.helper or a.ssh_key)  # a helper is an MCP server with its agent's network, an SSH key's too
         elif action.nargs == 0 and isinstance(value, list):
             # --allow-pypi, --allow-github ...: one shared list, each option adds its own value.
             used = action.const in value
@@ -1939,7 +1989,12 @@ def check_policy(a, policy, path=None):
         raise ValueError(f"The backend {a.backend} is not allowed by the administrator's policy ({where}){note}")
     if policy.get("require_vpn"):
         load_vpn_module().check_policy(a, policy, f" ({where}){note}")
-    a.policy = {key: policy[key] for key in ("forbid", "allow_within", "allow_hosts") if key in policy}
+    a.policy = {key: policy[key] for key in ("forbid", "allow_within", "allow_hosts", "forbid_decide") if key in policy}
+    for key, value in (getattr(a, "decide_settings", None) or {}).items():  # --decide that loosens what the policy holds
+        held = RUNTIME.decide_forbidden(policy.get("forbid_decide", []), key, value)
+        if held:
+            raise ValueError(f"--decide {key}={value} is not allowed by the administrator's policy ({where}){note}: "
+                             f"forbid_decide holds back loosening {held} (a stricter value is still yours)")
     if policy.get("forbid_shared_wildcards") is True or "--allow-shared-wildcard" in policy.get("forbid", []):
         # Every way to one: --allow-shared-wildcard, --allow-host '*.DOMAIN' with its question or --yes, a project
         # file, and `sandbox-ai net allow` (the supervisor holds it as the forbidden --allow-shared-wildcard).
@@ -3160,6 +3215,8 @@ def parse_args(argv, parser=None):
         llm.network_options(a, loopback_reachable(a))
         a.llm_vpn_note = llm.apply_vpn(a)
         before = note_opened(a, "llm", before)
+    if getattr(a, "ssh_key", None):  # ssh key agent: the addresses among the targets of a key container's key
+        load_ssh_key_agent_module().network_options(a)  # (their source in reach(): "ssh key NAME")
     # --AGENT-enable: each feature's hosts (and secrets) for the run's agent, or for one --with: they are the run's.
     if "hermes" in team(a):
         load_hermes_module().network_options(agent_view(a, "hermes"))
@@ -3184,6 +3241,8 @@ def settle_network(a, hosts, resolve_names):
     and opened on that port alone, and no address lies inside the sandbox's own network."""
     try:
         a.llm_pins = load_llm_module().resolved_network(a, hosts, resolve_names) if a.llm else {}
+        if getattr(a, "ssh_key", None):  # ssh key agent: the names among a key container's targets, pinned like --llm's
+            a.llm_pins = {**a.llm_pins, **load_ssh_key_agent_module().resolved_network(a, hosts, resolve_names)}
     except Unresolved as exc:  # the --llm server's name: the start cannot work without it
         raise ValueError(required_refusal(a, exc, sorted(exc.failed))) from None
     check_subnets(a, [addr for values in hosts.values() for addr in values])
@@ -3744,6 +3803,10 @@ def load_user_defaults(a):
     if "again_at_resume" in document and document["again_at_resume"] not in AGAIN_AT_RESUME:
         raise ValueError(f"{path}: again_at_resume is one of {', '.join(AGAIN_AT_RESUME)} (at a resume: ask whether "
                          "to release again what the last run released for the run, release it unasked, or neither)")
+    if "packages_sync" in document and document["packages_sync"] not in PACKAGES_SYNC:
+        raise ValueError(f"{path}: packages_sync is one of {', '.join(PACKAGES_SYNC)} (the copy of the known "
+                         "malicious packages: built at the installation and refreshed once a day by the update "
+                         "timer, or left alone)")
     if "file_reads" in document and document["file_reads"] not in RUNTIME.FILE_READS:
         raise ValueError(f"{path}: file_reads is one of {', '.join(RUNTIME.FILE_READS)} (how the file log of --log-dir "
                          "keeps reads: summed per folder, each file, none)")
@@ -3815,6 +3878,13 @@ def load_user_defaults(a):
         # (intro.py: /sandbox/session/INTRO.md and the line that names it in the agent's instructions)
         raise ValueError(f"{path}: agent_intro is true or false (false: a start tells its agent nothing about what its "
                          "sandbox has - no INTRO.md, no line in its instructions; --intro turns it on for one start)")
+    if "redact_activity" in document and not isinstance(document["redact_activity"], bool):
+        # (runtime.record_text: the records of the connection log, the LLM traffic log, the MCP calls, the processes, the
+        # Activity timeline)
+        raise ValueError(f"{path}: redact_activity is true or false (true: the records are redacted - token shapes, "
+                         "values under key names like api_key, login headers; false, the default: they keep what the "
+                         "agent sent and received; what the proxy adds and the secrets of the start are masked "
+                         "either way; applies from the next start)")
     if "hide_secrets" in document and not isinstance(document["hide_secrets"], bool):
         # (session_inspect.py: true leaves logins and keys out of the file views; false or none: listed and marked)
         raise ValueError(f"{path}: hide_secrets is true or false (true: files that look like logins or keys are left "
@@ -4403,7 +4473,7 @@ def git_environment(a):
         # A helper works in the lead's /work: what the lead writes into /work/.git must not run in the helper's
         # sandbox when its agent runs git (Claude Code and Codex run git status at once). Command-line settings
         # win over the repository's: no fsmonitor, no repository hooks, no .gitattributes filters (GIT_ATTR_SOURCE,
-        # Git 2.42 and newer). Not every Git setting can be switched off this way (README: helpers, limits).
+        # Git 2.42 and newer). Not every Git setting can be switched off this way (docs/guide/mcp.md: helpers, limits).
         entries.append(("core.fsmonitor", "false"))
         if not privacy_hooks_apply(a):
             entries.append(("core.hooksPath", "/dev/null"))
@@ -5533,11 +5603,76 @@ def helper_name(agent, workspace):
     return f"{HELPER_PREFIX}{agent}-{hashlib.sha256(str(workspace).encode()).hexdigest()[:8]}"
 
 
+_ssh_keys_module = None
+
+
+def load_ssh_keys_module():
+    """ssh_keys.py (sandbox-ai ssh-keys: the record of a key, the rules of its MCP server, its definition), loaded once."""
+    global _ssh_keys_module
+    if _ssh_keys_module is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ssh_keys", HERE / "ssh_keys.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _ssh_keys_module = module
+    return _ssh_keys_module
+
+
+def add_ssh_keys(a):
+    """--ssh-key NAME: each key becomes an MCP server of this run (ssh-NAME in a.mcp), defined here (a.helper_definitions,
+    as a helper's is): a container of its own that holds the key and reaches only the key's targets, with the key's policy
+    as its own rules (ssh_keys.definition). The agent gets its tools, never the key. a.ssh_key_servers: {key: server}.
+    A key of --mode agent (variant 1: a key container with an SSH agent socket) has no MCP server (ssh_keys.server_for
+    answers None): it is checked here (its targets pinned, a Linux host) and started by ssh_key_agent.start_agent_keys
+    once the run's control directory exists; a.ssh_agent_names are those keys."""
+    a.ssh_key_servers = {}
+    a.ssh_agent_names = []
+    names = list(dict.fromkeys(getattr(a, "ssh_key", None) or []))
+    if not names:
+        return
+    if a.mcp_socket_dir or a.probe:
+        raise ValueError("--ssh-key is for an agent's start, not for MCP servers or probes")
+    module = load_ssh_keys_module()
+    try:
+        keys = module.load()
+    except ValueError as exc:
+        raise ValueError(f"--ssh-key: {exc}") from None
+    if not isinstance(getattr(a, "helper_definitions", None), dict):
+        a.helper_definitions = {}
+    for name in names:
+        try:
+            key = module.find(name, keys)
+        except ValueError as exc:
+            raise ValueError(f"--ssh-key {name}: {exc}") from None
+        server = module.server_name(name)
+        image = getattr(a, "ssh_image", None)
+        if image is None and key["mode"] != "agent":  # (the SSH image is the MCP servers': a key container uses the agent's)
+            image = a.ssh_image = module.image_reference()
+            if image[2]:  # (said once per start)
+                print("agent-sandbox: the SSH image was built from other files than this sandbox-ai's (its server may "
+                      "differ from the rules made here): sandbox-ai build ssh builds it again", file=sys.stderr)
+        try:
+            definition = module.server_for(key, image[0] if image else None)  # (by the key's mode)
+            if definition is None:  # (mode agent: no server; its key container is started with the run)
+                module.agent_module().check_record(key)
+        except ValueError as exc:
+            raise ValueError(f"--ssh-key {name}: {exc}") from None
+        if definition is None:
+            a.ssh_agent_names.append(name)
+            continue
+        a.helper_definitions[server] = definition
+        a.ssh_key_servers[name] = server
+        if server not in a.mcp:
+            a.mcp.append(server)
+    a.rulesets = None  # (read again: the servers' own rules, server_own_rules, are among them now)
+
+
 def add_helpers(a):
     """--helper AGENT: each helper becomes an MCP server of this run (a.mcp), defined here (a.helper_definitions):
     the agent in a sandbox of its own on the main workspace, with this run's --rules and project rules for its own
-    tools, and --dangerously-skip-permissions if this run has it."""
+    tools, and --dangerously-skip-permissions if this run has it. The servers of --ssh-key are defined here too
+    (add_ssh_keys)."""
     a.helper_definitions = {}
+    add_ssh_keys(a)
     if not a.helper:
         return
     if a.mcp_socket_dir or a.probe:
@@ -7056,7 +7191,7 @@ def device_notes(a):
             nodes = [node for node in nodes if not node.is_symlink() and stat.S_ISCHR(device_mode(node))]
             if nodes and not any(device_access(node) for node in nodes):
                 notes.append(f"warning: your user cannot open any device in {path} without supplementary "
-                             "groups, so the agent cannot either; see the README (Hardware) for a udev rule")
+                             "groups, so the agent cannot either; see docs/guide/environment.md (Hardware) for a udev rule")
         else:
             usb = usb_device_dir(path)
             if usb is not None and usb_class_bluetooth(usb):
@@ -7072,7 +7207,7 @@ def device_notes(a):
                              "supplementary groups, so the agent cannot either. "
                              + (f"Give your user the device with a udev rule in /etc/udev/rules.d/70-sandbox-ai.rules: "
                                 f"{rule} (then: sudo udevadm control --reload && sudo udevadm trigger, and replug)"
-                                if rule else "See the README (Hardware) for a udev rule"))
+                                if rule else "See docs/guide/environment.md (Hardware) for a udev rule"))
     return notes
 
 
@@ -7422,6 +7557,8 @@ def validate(a):
         raise ValueError("--llm-param sets a parameter of --llm's model; add --llm NAME[:MODEL]")
     elif getattr(a, "llm_models", None):
         raise ValueError("--llm-models names models of --llm's server; add --llm NAME[:MODEL]")
+    elif getattr(a, "llm_via", None) is not None:
+        raise ValueError("--llm-via is the tunnel to --llm's server; add --llm NAME[:MODEL]")
     elif getattr(a, "llm_tools", None) is not None:
         raise ValueError("--llm-tools chooses Claude Code's tools for --llm's model; add --llm NAME[:MODEL]")
     elif getattr(a, "use_case", None):
@@ -11250,6 +11387,22 @@ def load_secret_store_module():
     return module
 
 
+# -- ssh key agent (docs/design/ssh-keys.md, variant 1: --ssh-key NAME of a key with mode agent) ----------------------
+def load_ssh_key_agent_module():
+    spec = importlib.util.spec_from_file_location("sandbox_ssh_key_agent", HERE / "ssh_key_agent.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def ssh_key_secret(name):
+    """The private key kept as the secret NAME (never in a log, whatever line it reaches)."""
+    value = load_secret_store_module().get(name)
+    if value is not None:
+        LOG.secret(value)
+    return value
+
+
 def secret_environment(a):
     """{NAME: value} of --secret-env NAME[=SECRET], read from sandbox-ai secrets; values never printed. Read once per
     start (the secret guard registers the same values with the proxy: secret_guard_values)."""
@@ -11577,6 +11730,16 @@ INTRO_VARIABLE = "SANDBOX_AI_INTRO"  # =0: no start of this environment tells it
 #                                      sandbox-ai's own tests start with =0, the intro's tests without it)
 
 
+def redact_activity(a):
+    """The records of this start are redacted (runtime.record_text): --redact-activity or --no-redact-activity, else
+    your default redact_activity; off without either. What the proxy adds, the start's secrets and the canary tokens
+    are masked in every record either way."""
+    chosen = getattr(a, "redact_activity", None)
+    if chosen is not None:
+        return chosen is True
+    return getattr(a, "redact_activity_default", None) is True
+
+
 def intro_on(a):
     """The agent is told what its sandbox has (intro.py): an agent the sandbox runs itself (no probe, no MCP server's
     sandbox), unless --no-intro - or the environment's SANDBOX_AI_INTRO=0, or your default agent_intro false, each
@@ -11718,16 +11881,25 @@ def decide_option(value):
     category, equals, setting = str(value).partition("=")
     category, setting = category.strip().lower(), setting.strip().lower()
     bad = None
-    if equals and setting in RUNTIME.DECIDE_VALUES:
+    if equals:
         try:
-            RUNTIME.decide_split(category)
+            kind = RUNTIME.decide_split(category)[0]
+            if not RUNTIME.decide_value_ok(kind, setting):
+                bad = f" ({kind} takes {', '.join(RUNTIME.decide_values(kind))})"
         except ValueError as exc:
-            bad = f" ({exc})" if "@" in category else ""
-    if not equals or setting not in RUNTIME.DECIDE_VALUES or bad is not None:
+            bad = f" ({exc})"
+    if not equals or bad is not None:
         raise argparse.ArgumentTypeError(
             f"--decide takes CATEGORY=VALUE: CATEGORY one of {', '.join(RUNTIME.DECIDE_CATEGORIES)} (pushes also "
-            f"pushes@HOST: the pushes to one host and the names below it, such as pushes@github.com), VALUE one of "
-            f"{', '.join(RUNTIME.DECIDE_VALUES)} (young-packages=allow); not {printable(value)}{bad or ''}")
+            f"pushes@HOST: the pushes to one host and the names below it, such as pushes@github.com; the URL guard's "
+            f"kinds, the attack patterns and test-actions take KIND@HOST too), VALUE one "
+            f"of {', '.join(RUNTIME.DECIDE_VALUES)} (young-packages, new-packages, pushes), "
+            + "; ".join(f"{kind}: {', '.join(values)}" for kind, values in RUNTIME.GUARD_VALUES.items()
+                        if kind not in RUNTIME.ATTACK_CATEGORIES)
+            + f"; {', '.join(RUNTIME.ATTACK_CATEGORIES)}: {', '.join(RUNTIME.ATTACK_BASES)}, then optionally "
+              "+except=SUBRULE[:ask] (sqli: destructive-sql; command-injection: destructive-commands) or +allow=LABEL,..."
+            + f"; test-actions: all, none or ids ({', '.join(RUNTIME.TEST_ACTION_KIND)}); not {printable(value)}"
+            f"{bad or ''}")
     return f"{category}={setting}"
 
 
@@ -11740,13 +11912,35 @@ def decide_given(a, user_defaults=None):
     base = (user_defaults or {}).get("decide")
     if isinstance(base, dict):
         for category, setting in base.items():
-            if RUNTIME.decide_known(category) and setting in RUNTIME.DECIDE_VALUES:
+            if RUNTIME.decide_known(category) and RUNTIME.decide_value_ok(RUNTIME.decide_split(category)[0], setting):
                 settings[category], origins[category] = setting, "your defaults (decide)"
     for item in getattr(a, "decide", None) or []:
         category, _, setting = str(item).partition("=")
-        if RUNTIME.decide_known(category) and setting in RUNTIME.DECIDE_VALUES:
+        if RUNTIME.decide_known(category) and RUNTIME.decide_value_ok(RUNTIME.decide_split(category)[0], setting):
             settings[category], origins[category] = setting, "--decide"
     return settings, origins
+
+
+GUARD_OPENS = {  # what a loosened decision of the URL guard opens, said at the start (the "*" is any other value)
+    "proxy-requests": {"allow-inner": "requests that ask a server to forward them (absolute URLs, CONNECT) pass where "
+                                      "the inner host is one the run may reach anyway",
+                       "*": "requests that ask a server to forward them pass to any host: the proxy cannot see where "
+                            "things go then (ask: each is asked about)"},
+    "embedded-urls": {"allow": "URLs in a request are not looked at for the hosts named",
+                      "report": "URLs to hosts the run may not reach pass, recorded",
+                      "*": "a URL to a host the run may not reach is asked about"},
+    "relays": {"*": "relay services (they fetch any URL for the caller) are not refused for the hosts named"},
+    "exfil": {"allow-oob": "out-of-band callback services (interactsh, Burp Collaborator ...) are not refused",
+              "*": "paste sites, request catchers, tunnels and the like are not refused for the hosts named: what "
+                   "the agent sends there leaves the sandbox for anyone"},
+    **{category: {"*": text} for category, text in {
+        "xss": "cross-site scripting payloads in requests are not stopped (report: recorded)",
+        "sqli": "SQL injection payloads in requests are not stopped (report: recorded; +except= holds a sub-rule back)",
+        "path-traversal": "path traversal payloads in requests are not stopped (report: recorded)",
+        "command-injection": "command injection payloads in requests are not stopped (report: recorded; +except= holds "
+                             "the destructive commands back)",
+        "destructive-http": "DELETE, PUT, PATCH and WebDAV requests are not stopped (ask: each is asked about)",
+        "destructive-sql": "SQL that changes or destroys data is not stopped (ask: each is asked about)"}.items()}}
 
 
 def decide_notes(a):
@@ -11758,7 +11952,8 @@ def decide_notes(a):
     settings, origins = getattr(a, "decide_settings", None) or {}, getattr(a, "decide_origins", None) or {}
     effective, notes = dict(settings), []
     a.decide_effective = effective
-    chosen = {category: value for category, value in settings.items() if value != "ask"}
+    chosen = {category: value for category, value in settings.items()
+              if value != RUNTIME.GUARD_DEFAULTS.get(RUNTIME.decide_split(category)[0], "ask")}
     if not chosen:
         return notes
     named = {category: f"--decide {category}={value}" + (f" ({origins[category]})"
@@ -11767,19 +11962,38 @@ def decide_notes(a):
     if not proxy_enabled(a):
         return [("note", f"{', '.join(named.values())} do nothing here: without the connection proxy (--no-proxy, "
                          "--offline) nothing is asked about")]
-    allows = [category for category, value in chosen.items() if value == "allow"]
+    allows = [category for category, value in chosen.items()
+              if RUNTIME.decide_split(category)[0] not in RUNTIME.ATTACK_CATEGORIES  # (nothing is looked for by default)
+              and RUNTIME.decide_lax(RUNTIME.decide_split(category)[0], value)]
     if allows and getattr(a, "policy_approval_scope", "always") == "once":
         for category in allows:
-            effective[category] = "ask"
+            kind = RUNTIME.decide_split(category)[0]
+            effective[category] = RUNTIME.GUARD_DEFAULTS.get(kind, "ask")
             notes.append(("warning", f"{named[category]} is not applied: the administrator's policy approves at most "
-                                     f"once (max_approval_scope), so {category} stay asked about one by one"))
-        chosen = {category: value for category, value in chosen.items() if effective[category] != "ask"}
-        allows = [category for category in allows if effective[category] != "ask"]
+                                     f"once (max_approval_scope), so {kind} stay asked about one by one"))
+        chosen = {category: value for category, value in chosen.items() if category not in allows}
+        allows = []
     mode = getattr(a, "mode", None)
     if allows and mode in MODES.STRICT:
-        notes.append(("warning", f"{' and '.join(f'--decide {c}=allow' for c in allows)} in the security mode {mode}: "
-                                 "this run passes without a question what that mode would have you answer one by "
-                                 "one (what it refuses stays refused; every pass is recorded and listed at the end)"))
+        notes.append(("warning", f"{' and '.join(f'--decide {c}={chosen[c]}' for c in allows)} in the security mode "
+                                 f"{mode}: this run passes without a question what that mode would have you answer one "
+                                 "by one (what it refuses stays refused; every pass is recorded and listed at the end)"))
+    for key, value in chosen.items():
+        kind = RUNTIME.decide_split(key)[0]
+        if kind in RUNTIME.GUARD_VALUES and RUNTIME.decide_lax(kind, value):
+            notes.append(("note", f"{named[key]}: " + GUARD_OPENS[kind].get(value, GUARD_OPENS[kind]["*"])))
+        elif kind == "test-actions":
+            ids = RUNTIME.test_actions_spec(value)
+            future = [item for item in ids if item in RUNTIME.TEST_ACTION_FUTURE]
+            if future:
+                notes.append(("note", f"{named[key]}: {', '.join(future)} - no detection yet, so nothing is held back "
+                                      "or opened for it (it is known so that the settings need no change when it comes)"))
+            if ids and set(ids) - set(future):
+                notes.append(("note", f"{named[key]} loosens: " + ", ".join(
+                    f"{item} ({RUNTIME.TEST_ACTION_KIND[item]}={RUNTIME.TEST_ACTION_VALUE[item]})"
+                    for item in ids if item in RUNTIME.TEST_ACTION_KIND)
+                              + ". What the target does after it got a URL leaves the target, not this sandbox: "
+                                "sandbox-ai neither sees nor limits it"))
     pushing = [key for key in chosen if RUNTIME.decide_split(key)[0] == "pushes"]  # (pushes, pushes@HOST)
     packages = chosen.keys() & {"young-packages", "new-packages"}
     if packages and not package_guard(a):
@@ -11825,10 +12039,11 @@ def decide_config(a):
     if effective is None:
         decide_notes(a)
         effective = a.decide_effective
-    config = {category: value for category, value in effective.items() if value in ("allow", "deny")}
+    config = {category: value for category, value in effective.items()
+              if value in ("allow", "deny") or RUNTIME.decide_split(category)[0] in (*RUNTIME.GUARD_VALUES, "test-actions")}
     # (an ask for a host takes it out of a wider allow or deny - pushes=allow, pushes@github.com=ask: kept)
     for key, value in effective.items():
-        if value == "ask" and "@" in key:
+        if value == "ask" and "@" in key and RUNTIME.decide_split(key)[0] not in (*RUNTIME.GUARD_VALUES, "test-actions"):
             kind, host = RUNTIME.decide_split(key)
             if RUNTIME.decide_scope({k: v for k, v in config.items() if k != key}, kind, host)[1] != "ask":
                 config[key] = value
@@ -11840,7 +12055,7 @@ def decide_plan(a):
     {CATEGORY: where}, "effective": {CATEGORY: VALUE}, "warnings": [text], "notes": [text]}; None where none was
     chosen."""
     settings = getattr(a, "decide_settings", None) or {}
-    if not any(value != "ask" for value in settings.values()):
+    if not any(value != RUNTIME.GUARD_DEFAULTS.get(RUNTIME.decide_split(key)[0], "ask") for key, value in settings.items()):
         return None
     notes = decide_notes(a)
     return {"settings": dict(settings), "origins": dict(getattr(a, "decide_origins", None) or {}),
@@ -12080,7 +12295,7 @@ def builtin_ruleset_names():
 
 
 def rules_file(value):
-    """--rules VALUE as the file it names: builtin:NAME is sandbox-ai's own ruleset NAME (README, Rulesets: ready-made
+    """--rules VALUE as the file it names: builtin:NAME is sandbox-ai's own ruleset NAME (docs/guide/approvals.md, Rulesets: ready-made
     rulesets), anything else the path given."""
     text = str(value)
     if text.startswith("builtin:"):
@@ -12231,7 +12446,10 @@ def mcp_gateway(a, name, approvals=None):
                             "defaults": {"mcp": source["defaults"]["mcp"]}, "mcp": rules})
     if not sources:
         return None
-    config = {"server": name, "rules": sources}
+    config = {"server": name, "rules": sources, "redact_activity": redact_activity(a)}
+    held = (getattr(a, "helper_definitions", None) or {}).get(name)
+    if isinstance(held, dict) and isinstance(held.get("ssh_key"), dict):
+        config["ssh"] = {"key": held["ssh_key"].get("name")}  # (runtime.McpGateway: its refused calls are counted)
     if approvals and RUNTIME.Ruleset(sources).mcp_asks():
         config["approvals"] = str(approvals)
         config["timeout"] = ask_timeout(a)  # (its own questions wait as long as the run's)
@@ -12244,6 +12462,33 @@ def host_matches_any(host, pattern):
     bare = lambda value: value[2:] if value.startswith("*.") else value  # noqa: E731
     return host == pattern or bare(host).endswith("." + bare(pattern)) or bare(pattern).endswith("." + bare(host)) \
         or bare(host) == bare(pattern)
+
+
+GUARD_LISTS = {"relays": "relay_hosts.json", "exfil": "exfil_hosts.json"}  # sandbox/NAME: the URL guard's data files
+_guard_lists = {}
+
+
+def guard_list(kind):
+    """The entries of the URL guard's list KIND (relays: sandbox/relay_hosts.json, exfil: sandbox/exfil_hosts.json), as
+    runtime.guard_entries checks them; ValueError names a damaged file (a start never goes on without its list)."""
+    if kind not in _guard_lists:
+        path = HERE / GUARD_LISTS[kind]
+        try:
+            document = json.loads(path.read_text())
+            _guard_lists[kind] = RUNTIME.guard_entries(document["entries"])
+        except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
+            raise ValueError(f"{path}: {exc}") from None
+    return _guard_lists[kind]
+
+
+def url_guard_config(a, hosts):
+    """proxy.json's "url_guard" (runtime.ProxyServer.guard_settings): the relay and exfiltration lists, the names this
+    run may reach (for the URLs it finds in a request: "a host the run may reach anyway"), and whether the security mode
+    blocks an embedded URL to another host instead of asking."""
+    names = sorted({*hosts, *(host for host in a.allow_host if not host.startswith("*."))})
+    return {"relays": guard_list("relays"), "exfil": guard_list("exfil"), "names": names,
+            "wildcards": host_wildcards(a), "strict": getattr(a, "mode", None) in MODES.STRICT,
+            "forbid": list((getattr(a, "policy", None) or {}).get("forbid_decide", []))}  # (said in a refusal)
 
 
 def proxy_config(a, hosts, log_name):
@@ -12275,6 +12520,8 @@ def proxy_config(a, hosts, log_name):
             "debug": a.log_debug,
             # binary answers by their digest and first bytes (runtime.binary_answer), or "all": whole up to the limit
             "connection_bodies": getattr(a, "connection_bodies", None) or "text",
+            # the records redacted (runtime.record_text, record_headers, llm_redacted), or as the agent sent them
+            "redact_activity": redact_activity(a),
             # The agent's own provider: never a source of untrusted content, never held by a rule for tainted runs.
             "providers": provider_hosts(a),
             # --token-proxy: the tokens live here, in the proxy's directory, which the agent cannot read.
@@ -12300,6 +12547,8 @@ def proxy_config(a, hosts, log_name):
             **({"packages": package_guard_config(a)} if package_guard(a) else {}),
             # The decisions per kind of question (--decide): what the run passes or refuses without a question.
             **({"decide": decide_config(a)} if decide_config(a) else {}),
+            # The URL guard: the relay and exfiltration lists, the names the run may reach, whether the mode blocks.
+            "url_guard": url_guard_config(a, hosts),
             # The human's DNS blocklists: a name or address on one is refused before anything is asked.
             **({"dns_lists": dns_lists_plan(a)["settings"]} if dns_lists_plan(a)["settings"] else {}),
             # The secret guard: the secrets this run is handed, in every form a request may carry them, the token
@@ -12546,14 +12795,15 @@ def package_guard_notes(a):
     if not package_guard(a) or not reachable:
         return []
     notes = []
-    info = load_packages_module().status()
+    packages = load_packages_module()
+    info = packages.status()
     if not info["present"]:
         notes.append("note: the package guard has no copy of the known malicious packages on this machine (it checks "
-                     "release age and new names only): sandbox-ai packages sync")
+                     "release age and new names only): " + packages.no_copy_hint(info))
     elif info["stale"] or info["problem"]:
         notes.append(f"note: the package guard's copy of the known malicious packages is "
                      + (f"damaged ({info['problem']})" if info["problem"] else f"{info['age_days']} days old")
-                     + ": sandbox-ai packages sync")
+                     + ": " + packages.no_copy_hint(info, "refreshes"))
     unopened = [host for host in registries if any(host_matches_any(host, value) for value in a.no_inspect)]
     if unopened:
         notes.append(f"note: the package guard does not see downloads from {', '.join(unopened)}: its TLS passes "
@@ -12951,7 +13201,7 @@ def agent_hook_files(a, agent, groups, companion=False):
         settings = {"allowManagedHooksOnly": True, "hooks": groups}
         return {"claude-code/managed-settings.json": json.dumps(settings, indent=2) + "\n"}
     if agent == "codex":
-        lines = ["# sandbox-ai: the agent's hooks (README, Rulesets: \"The agent's own tools\"; Kits: hooks)"]
+        lines = ["# sandbox-ai: the agent's hooks (docs/guide/approvals.md, Rulesets: \"The agent's own tools\"; Kits: hooks)"]
         if companion or groups or managed_hooks(a):  # not for a run that has only the kits' plugins' requirements
             lines += ["allow_managed_hooks_only = true", "", "[features]", "hooks = true"]
         for event, entries in groups.items():
@@ -12982,7 +13232,7 @@ def codex_plugin_requirements(a):
     given = getattr(a, "codex_plugins", None) or []
     if not given:
         return []
-    lines = ["", "# sandbox-ai: the kits' plugins (README, Kits: plugins for Codex)", "[marketplaces]",
+    lines = ["", "# sandbox-ai: the kits' plugins (docs/guide/workspace.md, Kits: plugins for Codex)", "[marketplaces]",
              "restrict_to_allowed_sources = true"]
     for name in dict.fromkeys(item["marketplace"] for item in given):
         lines += ["", f"[marketplaces.allowed_sources.{toml_string(name)}]", 'source = "local"',
@@ -13049,7 +13299,7 @@ def mcp_relay_config(a, name):
                      and ("*" in entry["server"] or name in entry["server"])]
         if rules or untrusted:
             sources.append({"name": source["name"], "version": 1, **audit_mode(source), "mcp": rules, "untrusted": untrusted})
-    if name in (getattr(a, "helper_definitions", None) or {}):
+    if "helper" in ((getattr(a, "helper_definitions", None) or {}).get(name) or {}):
         # A helper's run has a taint of its own (its sandbox's supervisor): a lead that untrusted content tainted
         # would hand it, unasked, what the rules for tainted runs hold for the lead itself. Its task is asked then.
         sources.append({"name": "helper", "version": 1, "mcp": [HELPER_TAINT_RULE], "untrusted": []})
@@ -13067,8 +13317,12 @@ def mcp_relay_config(a, name):
     if a.workspaces:
         with contextlib.suppress(OSError, ValueError):
             remembered = load_approvals_module().requests_for(Path(a.workspaces[0]).expanduser(), name)
+    held = (getattr(a, "helper_definitions", None) or {}).get(name)
+    ssh = {"ssh": {"key": held["ssh_key"].get("name")}} if isinstance(held, dict) and isinstance(held.get("ssh_key"), dict) \
+        else {}  # (an SSH key's server: this run's relay counts what was refused - and tells the human - for this run)
     return {"server": name, "rules": sources, "server_requests": "ask", "request_rules": requests,
-            "remembered_requests": remembered, **({"network": True} if mcp_reaches_on_its_own(a, name) else {}),
+            "redact_activity": redact_activity(a),
+            "remembered_requests": remembered, **ssh, **({"network": True} if mcp_reaches_on_its_own(a, name) else {}),
             **({"tools_pin": mcp_tools_pin(a, name)} if kits_apply(a) and a.workspaces else {})}
 
 
@@ -14457,6 +14711,7 @@ def agent_environment(a):
     env.update(api_key_environment(a))
     env.update(git_environment(a))
     env.update(publish_environment(a))
+    env.update(getattr(a, "ssh_agent_env", None) or {})  # ssh key agent: SSH_AUTH_SOCK of a key container's socket
     if a.local_config:
         env.update({"OPENCODE_CONFIG": "/root/.config/opencode/opencode.jsonc",
                     "OPENCODE_DISABLE_PROJECT_CONFIG": "1", "OPENCODE_DISABLE_MODELS_FETCH": "1",
@@ -17008,6 +17263,18 @@ def load_activity_module():
     return module
 
 
+def canary_token_values(a):
+    """The tokens of this run's canaries (canary.py: its record, written when they were planted): masked in the
+    timeline whatever redact_activity says. [] without canaries; never fails."""
+    try:
+        canary = load_canary_module()
+        record = canary.read_json(canary.run_state(a.run_id)) or {}
+        return [token for entry in record.get("canaries", []) if isinstance(entry, dict)
+                for token in (entry.get("tokens") or {}).values() if isinstance(token, str)]
+    except Exception:  # noqa: BLE001 - the timeline goes on without them
+        return []
+
+
 def start_activity(a, home, log_name, cfg):
     """The timeline of this run (activity.py) while the agent works, or None: for agent sandboxes with a log
     directory. Never fails the launch."""
@@ -17017,7 +17284,8 @@ def start_activity(a, home, log_name, cfg):
         return load_activity_module().start(a, home, log_name, cfg["env"], cfg["secret_names"],
                                             [{"host": str(src), "sandbox": str(dest)}
                                              for src, dest in workspace_targets(a)],
-                                            learn=LOG.secret)  # (a secret given as a variable while it runs)
+                                            learn=LOG.secret,  # (a secret given as a variable while it runs)
+                                            redact=redact_activity(a), masked=canary_token_values(a))
     except Exception as exc:  # noqa: BLE001 - the sandbox runs without a timeline
         print(f"agent-sandbox: activity: not recorded: {printable(exc)}", file=sys.stderr)
         return None
@@ -18724,6 +18992,7 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                                                           user_defaults.get("llm_traffic_limit"))
     a.name_style_default = user_defaults.get("name_style")  # name_start(): after --name-style
     a.intro_default = user_defaults.get("agent_intro")  # intro_on(): after --intro and --no-intro
+    a.redact_activity_default = user_defaults.get("redact_activity")  # redact_activity(): after the options
     a.mcp_auto_update_default = user_defaults.get("mcp_auto_update")  # mcp_auto_update_on(): false keeps the images
     a.budget_default = user_defaults.get("budget")  # run_budget(): after --budget (and the project file's)
     a.file_reads = user_defaults.get("file_reads") or "folders"  # the file log's reads (runtime.FileReads)
@@ -19219,6 +19488,9 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
         a.killswitch = killswitch_config(a, hosts)
         a.control_dir = register_run(a, a.run_id, session)
         note_run_start(a, cleanup)  # its facts, for `sandbox-ai why` after an end nobody recorded
+        if getattr(a, "ssh_key", None) and not a.probe:  # ssh key agent: the key containers of the keys of mode agent
+            load_ssh_key_agent_module().start_agent_keys(a, cleanup, log_name, secret=ssh_key_secret,
+                                                         throttle=RUNTIME.SshThrottle)
         if toolchain_entries(a):  # the run's registry (toolchain list --run, detach) and its toolchains.jsonl
             load_toolchains_module().record_start(a.control_dir, a.toolchain_plan, a.log_dir, a.run_id)
         if a.killswitch is not None:
@@ -19280,6 +19552,9 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                # Not the telemetry opt-outs set over them (their values are sandbox-ai's: "1", "none").
                "secret_names": sorted((set(a.env) | {v.partition("=")[0] for v in a.secret_env})
                                       - set(telemetry_environment(a))),
+               # The run's canary tokens: masked in the supervisor's records (the process log, the MCP calls, the hooks)
+               # as in the connection log and the timeline, whatever redact_activity says (runtime.masked_values).
+               "masked_values": canary_token_values(a),
                "tmux": "detached" if a.tmux_socket_dir else a.tmux,
                # The agents --with in terminals of their own beside the agent's (runtime.tmux_command).
                "companion_tabs": companion_tabs(a),
@@ -19316,6 +19591,8 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                "shared_wildcards": sorted(shared_wildcards(a)), "watch": [*(dest for _, dest in workspace_targets(a)), "/root", "/tmp",
                          *(parse_mount(m)[1] for m in a.mount)] if a.log_explicit else [],
                "file_reads": getattr(a, "file_reads", None) or "folders",
+               # the supervisor's records (processes, MCP calls) redacted or as they were (runtime.record_text)
+               "redact_activity": redact_activity(a),
                # macOS: the sandbox runs in podman machine's VM (runtime.VM_CONTROL_DIR, PortRelay's upstream).
                **({"machine": {"host": machine_host(), "browser": browser_requests(a)}} if on_machine(a) else {}),
                # --nested-containers: the agent's own user namespace, without these IDs (runtime.nested_setup).

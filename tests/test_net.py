@@ -407,6 +407,10 @@ def test_allow_dns_opens_port_53_of_the_nameservers_only(sandbox):
     allow = json.loads(sandbox["allow"].read_text())
     assert ["1.1.1.1", 53] not in allow["tcp"], "the agent's own DNS over TCP goes past the stub: not through the proxy"
     assert "--dns" in lines[-1] and "DNS (port 53)" in "\n".join(lines)
+    # Said to the human (the app, the web interface, a phone show this output): lookups only, the next step follows.
+    said = "\n".join(lines)
+    assert "real DNS lookups only" in said and "addresses they give stay closed" in said
+    assert "--allow-host NAME" in said and "approvals list" in said
     status, lines = run_net(["show", "--json"])
     assert json.loads("\n".join(lines))["dns"] == sorted(net.launcher().DEFAULT_NAMESERVERS)
     assert run_net(["allow", "--nameserver", "9.9.9.9", "--nameserver", "2620:fe::fe"])[0] == 0
@@ -516,7 +520,7 @@ def test_the_dns_stub_forwards_what_was_allowed_and_logs_it(tmp_path, monkeypatc
         logged = [json.loads(line) for line in (tmp_path / "dns.jsonl").read_text().splitlines()]
         assert [(r["host"], r["forwarded"]) for r in logged] == [("example.org", "127.0.0.1")]
         servers[:] = ["127.0.0.2"]  # nobody answers there (the stand-in listens on 127.0.0.1 only)
-        assert ask_stub("second.example")[3] & 0x0F == 3, "no nameserver answered: NXDOMAIN"
+        assert ask_stub("second.example")[3] & 0x0F == 2, "no nameserver answered: SERVFAIL, not 'no such name'"
         assert json.loads((tmp_path / "dns.jsonl").read_text().splitlines()[-1])["error"] == "no nameserver answered"
     finally:
         stop.set()

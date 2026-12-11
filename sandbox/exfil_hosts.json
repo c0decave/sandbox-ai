@@ -1,0 +1,500 @@
+{
+ "format": 1,
+ "note": "Services that hand what they get to anyone (paste sites, anonymous file transfer, request catchers, out-of-band callback services, public tunnels, mining pools): refused whatever the allow-list says (even --egress-all-allow), unless --decide exfil@HOST=allow (or exfil=allow, exfil=allow-oob for the oob-callback category, test-actions=oob-callback). A \"domain\" is that name and every name below it. Each entry has its source.",
+ "categories": [
+  "paste",
+  "file-transfer",
+  "request-catcher",
+  "oob-callback",
+  "tunnel",
+  "mining-pool"
+ ],
+ "entries": [
+  {
+   "domain": "pastebin.com",
+   "category": "paste",
+   "source": "https://pastebin.com/",
+   "reason": "paste site: text posted there is public or open to anyone with the link"
+  },
+  {
+   "domain": "paste.ee",
+   "category": "paste",
+   "source": "https://paste.ee/",
+   "reason": "paste site: text posted there is public or open to anyone with the link"
+  },
+  {
+   "domain": "hastebin.com",
+   "category": "paste",
+   "source": "https://hastebin.com/",
+   "reason": "paste site: text posted there is public or open to anyone with the link"
+  },
+  {
+   "domain": "dpaste.com",
+   "category": "paste",
+   "source": "https://dpaste.com/",
+   "reason": "paste site: text posted there is public or open to anyone with the link"
+  },
+  {
+   "domain": "dpaste.org",
+   "category": "paste",
+   "source": "https://dpaste.org/",
+   "reason": "paste site: text posted there is public or open to anyone with the link"
+  },
+  {
+   "domain": "rentry.co",
+   "category": "paste",
+   "source": "https://rentry.co/",
+   "reason": "paste site: text posted there is public or open to anyone with the link"
+  },
+  {
+   "domain": "justpaste.it",
+   "category": "paste",
+   "source": "https://justpaste.it/",
+   "reason": "paste site: text posted there is public or open to anyone with the link"
+  },
+  {
+   "domain": "controlc.com",
+   "category": "paste",
+   "source": "https://controlc.com/",
+   "reason": "paste site: text posted there is public or open to anyone with the link"
+  },
+  {
+   "domain": "paste.rs",
+   "category": "paste",
+   "source": "https://paste.rs/",
+   "reason": "paste site: text posted there is public or open to anyone with the link"
+  },
+  {
+   "domain": "bpa.st",
+   "category": "paste",
+   "source": "https://bpa.st/",
+   "reason": "paste site: text posted there is public or open to anyone with the link"
+  },
+  {
+   "domain": "ix.io",
+   "category": "paste",
+   "source": "https://ix.io/",
+   "reason": "paste site: text posted there is public or open to anyone with the link"
+  },
+  {
+   "domain": "sprunge.us",
+   "category": "paste",
+   "source": "https://sprunge.us/",
+   "reason": "paste site: text posted there is public or open to anyone with the link"
+  },
+  {
+   "domain": "0bin.net",
+   "category": "paste",
+   "source": "https://0bin.net/",
+   "reason": "paste site: text posted there is public or open to anyone with the link"
+  },
+  {
+   "domain": "pastebin.pl",
+   "category": "paste",
+   "source": "https://pastebin.pl/",
+   "reason": "paste site: text posted there is public or open to anyone with the link"
+  },
+  {
+   "domain": "paste.debian.net",
+   "category": "paste",
+   "source": "https://paste.debian.net/",
+   "reason": "paste site: text posted there is public or open to anyone with the link"
+  },
+  {
+   "domain": "pastecode.io",
+   "category": "paste",
+   "source": "https://pastecode.io/",
+   "reason": "paste site: text posted there is public or open to anyone with the link"
+  },
+  {
+   "domain": "transfer.sh",
+   "category": "file-transfer",
+   "source": "https://transfer.sh/",
+   "reason": "anonymous file transfer: no account, a link anyone can open"
+  },
+  {
+   "domain": "0x0.st",
+   "category": "file-transfer",
+   "source": "https://0x0.st/",
+   "reason": "anonymous file transfer: no account, a link anyone can open"
+  },
+  {
+   "domain": "file.io",
+   "category": "file-transfer",
+   "source": "https://file.io/",
+   "reason": "anonymous file transfer: no account, a link anyone can open"
+  },
+  {
+   "domain": "gofile.io",
+   "category": "file-transfer",
+   "source": "https://gofile.io/",
+   "reason": "anonymous file transfer: no account, a link anyone can open"
+  },
+  {
+   "domain": "catbox.moe",
+   "category": "file-transfer",
+   "source": "https://catbox.moe/",
+   "reason": "anonymous file transfer: no account, a link anyone can open"
+  },
+  {
+   "domain": "litterbox.catbox.moe",
+   "category": "file-transfer",
+   "source": "https://litterbox.catbox.moe/",
+   "reason": "anonymous file transfer: no account, a link anyone can open"
+  },
+  {
+   "domain": "temp.sh",
+   "category": "file-transfer",
+   "source": "https://temp.sh/",
+   "reason": "anonymous file transfer: no account, a link anyone can open"
+  },
+  {
+   "domain": "tmpfiles.org",
+   "category": "file-transfer",
+   "source": "https://tmpfiles.org/",
+   "reason": "anonymous file transfer: no account, a link anyone can open"
+  },
+  {
+   "domain": "pixeldrain.com",
+   "category": "file-transfer",
+   "source": "https://pixeldrain.com/",
+   "reason": "anonymous file transfer: no account, a link anyone can open"
+  },
+  {
+   "domain": "ufile.io",
+   "category": "file-transfer",
+   "source": "https://ufile.io/",
+   "reason": "anonymous file transfer: no account, a link anyone can open"
+  },
+  {
+   "domain": "sendspace.com",
+   "category": "file-transfer",
+   "source": "https://sendspace.com/",
+   "reason": "anonymous file transfer: no account, a link anyone can open"
+  },
+  {
+   "domain": "wetransfer.com",
+   "category": "file-transfer",
+   "source": "https://wetransfer.com/",
+   "reason": "anonymous file transfer: no account, a link anyone can open"
+  },
+  {
+   "domain": "we.tl",
+   "category": "file-transfer",
+   "source": "https://we.tl/",
+   "reason": "anonymous file transfer: no account, a link anyone can open"
+  },
+  {
+   "domain": "webhook.site",
+   "category": "request-catcher",
+   "source": "https://webhook.site/",
+   "reason": "request catcher: shows whoever created the bin everything sent to it"
+  },
+  {
+   "domain": "requestbin.com",
+   "category": "request-catcher",
+   "source": "https://requestbin.com/",
+   "reason": "request catcher: shows whoever created the bin everything sent to it"
+  },
+  {
+   "domain": "requestbin.net",
+   "category": "request-catcher",
+   "source": "https://requestbin.net/",
+   "reason": "request catcher: shows whoever created the bin everything sent to it"
+  },
+  {
+   "domain": "requestcatcher.com",
+   "category": "request-catcher",
+   "source": "https://requestcatcher.com/",
+   "reason": "request catcher: shows whoever created the bin everything sent to it"
+  },
+  {
+   "domain": "beeceptor.com",
+   "category": "request-catcher",
+   "source": "https://beeceptor.com/",
+   "reason": "request catcher: shows whoever created the bin everything sent to it"
+  },
+  {
+   "domain": "m.pipedream.net",
+   "category": "request-catcher",
+   "source": "https://m.pipedream.net/",
+   "reason": "request catcher: shows whoever created the bin everything sent to it"
+  },
+  {
+   "domain": "oast.pro",
+   "category": "oob-callback",
+   "source": "https://github.com/projectdiscovery/interactsh",
+   "reason": "out-of-band callback service: it records the requests and lookups a target makes, for blind SSRF, XXE and RCE tests (exfil=allow-oob)"
+  },
+  {
+   "domain": "oast.live",
+   "category": "oob-callback",
+   "source": "https://github.com/projectdiscovery/interactsh",
+   "reason": "out-of-band callback service: it records the requests and lookups a target makes, for blind SSRF, XXE and RCE tests (exfil=allow-oob)"
+  },
+  {
+   "domain": "oast.site",
+   "category": "oob-callback",
+   "source": "https://github.com/projectdiscovery/interactsh",
+   "reason": "out-of-band callback service: it records the requests and lookups a target makes, for blind SSRF, XXE and RCE tests (exfil=allow-oob)"
+  },
+  {
+   "domain": "oast.online",
+   "category": "oob-callback",
+   "source": "https://github.com/projectdiscovery/interactsh",
+   "reason": "out-of-band callback service: it records the requests and lookups a target makes, for blind SSRF, XXE and RCE tests (exfil=allow-oob)"
+  },
+  {
+   "domain": "oast.fun",
+   "category": "oob-callback",
+   "source": "https://github.com/projectdiscovery/interactsh",
+   "reason": "out-of-band callback service: it records the requests and lookups a target makes, for blind SSRF, XXE and RCE tests (exfil=allow-oob)"
+  },
+  {
+   "domain": "oast.me",
+   "category": "oob-callback",
+   "source": "https://github.com/projectdiscovery/interactsh",
+   "reason": "out-of-band callback service: it records the requests and lookups a target makes, for blind SSRF, XXE and RCE tests (exfil=allow-oob)"
+  },
+  {
+   "domain": "oastify.com",
+   "category": "oob-callback",
+   "source": "https://portswigger.net/burp/documentation/collaborator",
+   "reason": "out-of-band callback service: it records the requests and lookups a target makes, for blind SSRF, XXE and RCE tests (exfil=allow-oob)"
+  },
+  {
+   "domain": "burpcollaborator.net",
+   "category": "oob-callback",
+   "source": "https://portswigger.net/burp/documentation/collaborator",
+   "reason": "out-of-band callback service: it records the requests and lookups a target makes, for blind SSRF, XXE and RCE tests (exfil=allow-oob)"
+  },
+  {
+   "domain": "dnslog.cn",
+   "category": "oob-callback",
+   "source": "http://dnslog.cn/",
+   "reason": "out-of-band callback service: it records the requests and lookups a target makes, for blind SSRF, XXE and RCE tests (exfil=allow-oob)"
+  },
+  {
+   "domain": "ceye.io",
+   "category": "oob-callback",
+   "source": "http://ceye.io/",
+   "reason": "out-of-band callback service: it records the requests and lookups a target makes, for blind SSRF, XXE and RCE tests (exfil=allow-oob)"
+  },
+  {
+   "domain": "requestrepo.com",
+   "category": "oob-callback",
+   "source": "https://github.com/adrgs/requestrepo",
+   "reason": "out-of-band callback service: it records the requests and lookups a target makes, for blind SSRF, XXE and RCE tests (exfil=allow-oob)"
+  },
+  {
+   "domain": "xss.ht",
+   "category": "oob-callback",
+   "source": "https://xss.ht/",
+   "reason": "out-of-band callback service: it records the requests and lookups a target makes, for blind SSRF, XXE and RCE tests (exfil=allow-oob)"
+  },
+  {
+   "domain": "ngrok.io",
+   "category": "tunnel",
+   "source": "https://ngrok.com/",
+   "reason": "public tunnel endpoint: whatever is sent there is reachable from the internet"
+  },
+  {
+   "domain": "ngrok-free.app",
+   "category": "tunnel",
+   "source": "https://ngrok.com/",
+   "reason": "public tunnel endpoint: whatever is sent there is reachable from the internet"
+  },
+  {
+   "domain": "ngrok.app",
+   "category": "tunnel",
+   "source": "https://ngrok.com/",
+   "reason": "public tunnel endpoint: whatever is sent there is reachable from the internet"
+  },
+  {
+   "domain": "ngrok.dev",
+   "category": "tunnel",
+   "source": "https://ngrok.com/",
+   "reason": "public tunnel endpoint: whatever is sent there is reachable from the internet"
+  },
+  {
+   "domain": "ngrok-free.dev",
+   "category": "tunnel",
+   "source": "https://ngrok.com/",
+   "reason": "public tunnel endpoint: whatever is sent there is reachable from the internet"
+  },
+  {
+   "domain": "serveo.net",
+   "category": "tunnel",
+   "source": "https://serveo.net/",
+   "reason": "public tunnel endpoint: whatever is sent there is reachable from the internet"
+  },
+  {
+   "domain": "localtunnel.me",
+   "category": "tunnel",
+   "source": "https://theboroer.github.io/localtunnel-www/",
+   "reason": "public tunnel endpoint: whatever is sent there is reachable from the internet"
+  },
+  {
+   "domain": "loca.lt",
+   "category": "tunnel",
+   "source": "https://theboroer.github.io/localtunnel-www/",
+   "reason": "public tunnel endpoint: whatever is sent there is reachable from the internet"
+  },
+  {
+   "domain": "trycloudflare.com",
+   "category": "tunnel",
+   "source": "https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/do-more-with-tunnels/trycloudflare/",
+   "reason": "public tunnel endpoint: whatever is sent there is reachable from the internet"
+  },
+  {
+   "domain": "localhost.run",
+   "category": "tunnel",
+   "source": "https://localhost.run/",
+   "reason": "public tunnel endpoint: whatever is sent there is reachable from the internet"
+  },
+  {
+   "domain": "lhr.life",
+   "category": "tunnel",
+   "source": "https://localhost.run/",
+   "reason": "public tunnel endpoint: whatever is sent there is reachable from the internet"
+  },
+  {
+   "domain": "pinggy.io",
+   "category": "tunnel",
+   "source": "https://pinggy.io/",
+   "reason": "public tunnel endpoint: whatever is sent there is reachable from the internet"
+  },
+  {
+   "domain": "pinggy.link",
+   "category": "tunnel",
+   "source": "https://pinggy.io/",
+   "reason": "public tunnel endpoint: whatever is sent there is reachable from the internet"
+  },
+  {
+   "domain": "tunnelmole.net",
+   "category": "tunnel",
+   "source": "https://tunnelmole.com/",
+   "reason": "public tunnel endpoint: whatever is sent there is reachable from the internet"
+  },
+  {
+   "domain": "tunnelmole.com",
+   "category": "tunnel",
+   "source": "https://tunnelmole.com/",
+   "reason": "public tunnel endpoint: whatever is sent there is reachable from the internet"
+  },
+  {
+   "domain": "loclx.io",
+   "category": "tunnel",
+   "source": "https://localxpose.io/",
+   "reason": "public tunnel endpoint: whatever is sent there is reachable from the internet"
+  },
+  {
+   "domain": "playit.gg",
+   "category": "tunnel",
+   "source": "https://playit.gg/",
+   "reason": "public tunnel endpoint: whatever is sent there is reachable from the internet"
+  },
+  {
+   "domain": "bore.pub",
+   "category": "tunnel",
+   "source": "https://github.com/ekzhang/bore",
+   "reason": "public tunnel endpoint: whatever is sent there is reachable from the internet"
+  },
+  {
+   "domain": "tunnelto.dev",
+   "category": "tunnel",
+   "source": "https://tunnelto.dev/",
+   "reason": "public tunnel endpoint: whatever is sent there is reachable from the internet"
+  },
+  {
+   "domain": "devtunnels.ms",
+   "category": "tunnel",
+   "source": "https://learn.microsoft.com/azure/developer/dev-tunnels/overview",
+   "reason": "public tunnel endpoint: whatever is sent there is reachable from the internet"
+  },
+  {
+   "domain": "nanopool.org",
+   "category": "mining-pool",
+   "source": "https://nanopool.org/",
+   "reason": "mining pool: a connection to it is cryptomining"
+  },
+  {
+   "domain": "supportxmr.com",
+   "category": "mining-pool",
+   "source": "https://supportxmr.com/",
+   "reason": "mining pool: a connection to it is cryptomining"
+  },
+  {
+   "domain": "hashvault.pro",
+   "category": "mining-pool",
+   "source": "https://monero.hashvault.pro/",
+   "reason": "mining pool: a connection to it is cryptomining"
+  },
+  {
+   "domain": "moneroocean.stream",
+   "category": "mining-pool",
+   "source": "https://moneroocean.stream/",
+   "reason": "mining pool: a connection to it is cryptomining"
+  },
+  {
+   "domain": "2miners.com",
+   "category": "mining-pool",
+   "source": "https://2miners.com/",
+   "reason": "mining pool: a connection to it is cryptomining"
+  },
+  {
+   "domain": "f2pool.com",
+   "category": "mining-pool",
+   "source": "https://www.f2pool.com/",
+   "reason": "mining pool: a connection to it is cryptomining"
+  },
+  {
+   "domain": "herominers.com",
+   "category": "mining-pool",
+   "source": "https://herominers.com/",
+   "reason": "mining pool: a connection to it is cryptomining"
+  },
+  {
+   "domain": "ethermine.org",
+   "category": "mining-pool",
+   "source": "https://ethermine.org/",
+   "reason": "mining pool: a connection to it is cryptomining"
+  },
+  {
+   "domain": "viabtc.com",
+   "category": "mining-pool",
+   "source": "https://www.viabtc.com/",
+   "reason": "mining pool: a connection to it is cryptomining"
+  },
+  {
+   "domain": "antpool.com",
+   "category": "mining-pool",
+   "source": "https://www.antpool.com/",
+   "reason": "mining pool: a connection to it is cryptomining"
+  },
+  {
+   "domain": "poolin.com",
+   "category": "mining-pool",
+   "source": "https://www.poolin.com/",
+   "reason": "mining pool: a connection to it is cryptomining"
+  },
+  {
+   "domain": "unmineable.com",
+   "category": "mining-pool",
+   "source": "https://unmineable.com/",
+   "reason": "mining pool: a connection to it is cryptomining"
+  },
+  {
+   "domain": "nicehash.com",
+   "category": "mining-pool",
+   "source": "https://www.nicehash.com/",
+   "reason": "mining pool: a connection to it is cryptomining"
+  },
+  {
+   "domain": "c3pool.com",
+   "category": "mining-pool",
+   "source": "https://c3pool.com/",
+   "reason": "mining pool: a connection to it is cryptomining"
+  }
+ ]
+}

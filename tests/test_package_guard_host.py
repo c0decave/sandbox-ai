@@ -56,7 +56,7 @@ def dump(tmp_path):
 def test_doctor_shows_the_copys_age_and_warns_without_one_or_with_an_old_one(home, dump):
     status, title, detail, hint = doctor.check_packages()
     assert (status, title) == ("warn", "Package guard") and "no copy of the known malicious packages" in detail
-    assert "release age and new names are still checked" in detail and hint.startswith("sandbox-ai packages sync")
+    assert "release age and new names are still checked" in detail and hint.startswith("sandbox-ai packages update")
     doctor.packages_module().sync_osv([dump], out=lambda line: None)
     status, _, detail, hint = doctor.check_packages()
     assert status == "ok" and hint == ""
@@ -65,7 +65,7 @@ def test_doctor_shows_the_copys_age_and_warns_without_one_or_with_an_old_one(hom
     info = doctor.packages_module().status()
     status, _, detail, hint = doctor.check_packages({**info, "age_days": 20, "stale": True, "signed": True})
     assert status == "warn" and "20 days old" in detail and "signed by a release key" in detail
-    assert "new malware is missing" in detail and "sandbox-ai packages sync" in hint
+    assert "new malware is missing" in detail and "sandbox-ai packages update" in hint
     assert doctor.check_packages({**info, "age_days": 1})[2].count("1 day old") == 1
     assert doctor.check_packages({**info, "problem": "missing: go.list"})[0] == "warn"
     assert doctor.check_packages({"present": False, "problem": "not a copy"})[2].startswith("its copy")
@@ -82,7 +82,7 @@ def test_doctor_json_through_the_real_command(home):
                           env={**os.environ, "XDG_DATA_HOME": str(home / "data"),
                                "XDG_CONFIG_HOME": str(home / "config"), "XDG_STATE_HOME": str(home / "state")})
     entry = next(e for e in json.loads(done.stdout) if e["check"] == "Package guard")
-    assert entry["status"] == "warn" and entry["group"] == "System" and "sandbox-ai packages sync" in entry["hint"]
+    assert entry["status"] == "warn" and entry["group"] == "System" and "sandbox-ai packages update" in entry["hint"]
 
 
 # --- the sync that goes along with an update -----------------------------------------------------------------------
@@ -124,7 +124,9 @@ def test_an_update_syncs_the_copy_along_and_never_fails_for_it(tmp_path, home, d
 
 def test_the_update_command_syncs_along_once_a_day_and_its_functions_fetch_nothing(home, monkeypatch):
     """The sync is the command's (main.py), after the update went through: updates.py's own functions - which
-    programs and tests call with sources of their own - never fetch anything else."""
+    programs and tests call with sources of their own - never fetch anything else. (With packages_sync off: the
+    signed copy only, as before the daily refresh; tests/test_packages_daily.py has the refresh.)"""
+    updates.save_settings({"packages_sync": "off"})
     calls = []
     monkeypatch.setattr(updates, "sync_packages", lambda source=None, out=print: calls.append(source))
     at = [1795000000.0]

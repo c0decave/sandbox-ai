@@ -66,3 +66,180 @@ def test_no_widget_of_the_app_is_shown_before_it_has_a_parent():
     problems = [f"{path.name}: {problem}" for path in sorted(APP.glob("*.py"))
                 for problem in shown_early(path.read_text())]
     assert not problems, "\n".join(problems)
+
+
+# -- the rules of flicker review 3 (2026-12-10: a code audit of every call that can move, resize, show, hide or lay out
+# a window again). Static, over the app's code: a call that is fine where it is made, and a flicker when a timer or an
+# answer repeats it, must be one of the few reviewed ones named here (with why), so that the next one is looked at.
+
+def parent_links(tree):
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            child.parent = node
+
+
+def enclosing_function(node):
+    while hasattr(node, "parent"):
+        node = node.parent
+        if isinstance(node, ast.FunctionDef):
+            return node
+
+
+# Where a widget is made, its sheet is set once: the constructors and the helpers that build one; set_sheet compares;
+# mark_drop changes it only when the drop target changes (a property check before it).
+MADE_AT_CONSTRUCTION = {"__init__", "set_sheet", "wrapping_text", "section_heading", "steady_room", "mark_drop"}
+
+
+def unguarded_style_sheets(source):
+    """setStyleSheet calls on a widget that are none of: where a widget is made (MADE_AT_CONSTRUCTION), through
+    widgets.set_sheet (it compares), under an `if` that compares the sheet that is there (styleSheet()), on the
+    application (app: a theme change)."""
+    tree = ast.parse(source)
+    parent_links(tree)
+    found = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "setStyleSheet"):
+            continue
+        if isinstance(node.func.value, ast.Name) and node.func.value.id == "app":
+            continue
+        function = enclosing_function(node)
+        if function is not None and function.name in MADE_AT_CONSTRUCTION:
+            continue
+        guarded, up = False, node
+        while hasattr(up, "parent") and not isinstance(up, ast.FunctionDef):
+            up = up.parent
+            if isinstance(up, ast.If) and "styleSheet" in ast.unparse(up.test):
+                guarded = True
+        if not guarded:
+            found.append(f"{function.name if function else '<module>'}:{node.lineno}")
+    return found
+
+
+# Timer callbacks (QTimer.timeout, singleShot) that call, directly or through one method of the class, what changes a
+# window's or a widget's place, size, hints or sheet - each looked at (flicker review 3) and found to do nothing when
+# nothing changed, or to be a one-off:
+REVIEWED_TIMER_CALLS = {
+    "BoardPage.inspect": "builds the rows of one part's properties (setMaximumHeight on a new row's field), once per selection",
+    "DockFold.apply": "setMaximumSize of a panel: Qt does nothing for the size it has; guarded against re-entry (applying)",
+    "FloatPlacement.place": "setGeometry only `if placed != dock.geometry()`",
+    "Toast.restyle": "setStyleSheet only `if self.styleSheet() != sheet`",
+    "Spotlight.place": "setGeometry/raise_ of the tour's frame, once per step (tests/test_flicker_fixes.py)",
+    "MainWindow.fit_nav_width": "setFixedWidth of the navigation: the width its titles need, the same until the theme or language changes",
+}
+WINDOW_CALLS = {"setWindowFlags", "setWindowFlag", "setWindowState", "setParent", "adjustSize", "resize", "move",
+                "setGeometry", "setMinimumSize", "setMinimumWidth", "setMinimumHeight", "setMaximumSize",
+                "setMaximumWidth", "setMaximumHeight", "setFixedSize", "setFixedWidth", "setFixedHeight", "raise_",
+                "activateWindow", "showNormal", "showMaximized", "showMinimized", "createWinId", "winId", "setStyleSheet"}
+
+
+def self_method(node):
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "self":
+        return node.attr
+
+
+def timer_callbacks_that_change_windows(source):
+    """"Class.method" of every timer callback (connected to a timeout, or the target of QTimer.singleShot) that calls
+    one of WINDOW_CALLS itself or through one method of its class."""
+    found = []
+    for cls in (n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.ClassDef)):
+        methods = {n.name: n for n in cls.body if isinstance(n, ast.FunctionDef)}
+        callbacks = set()
+        for method in methods.values():
+            for node in ast.walk(method):
+                if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+                    continue
+                if node.func.attr == "connect" and isinstance(node.func.value, ast.Attribute) \
+                        and node.func.value.attr == "timeout":
+                    targets = node.args[:1]
+                elif node.func.attr == "singleShot" and len(node.args) >= 2:
+                    targets = node.args[1:]
+                else:
+                    continue
+                for target in targets:
+                    for part in ast.walk(target):
+                        if self_method(part) in methods:
+                            callbacks.add(self_method(part))
+        for name in sorted(callbacks):
+            seen, todo, hit = set(), [(name, 0)], False
+            while todo and not hit:
+                current, depth = todo.pop()
+                if current in seen or current not in methods:
+                    continue
+                seen.add(current)
+                for node in ast.walk(methods[current]):
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                        hit = hit or node.func.attr in WINDOW_CALLS
+                        if self_method(node.func) and depth < 1:
+                            todo.append((self_method(node.func), depth + 1))
+            if hit:
+                found.append(f"{cls.name}.{name}")
+    return found
+
+
+def test_the_checks_of_the_audit_find_what_they_are_for():
+    assert unguarded_style_sheets("def f(w, c):\n    w.setStyleSheet('x')\n")
+    assert not unguarded_style_sheets("def f(w, c):\n    if w.styleSheet() != c:\n        w.setStyleSheet(c)\n")
+    assert not unguarded_style_sheets("class A:\n    def __init__(self):\n        self.setStyleSheet('x')\n")
+    assert not unguarded_style_sheets("def f(app):\n    app.setStyleSheet('x')\n")
+    timer = ("class A:\n    def start(self):\n        self.t.timeout.connect(self.tick)\n"
+             "    def tick(self):\n        self.look()\n    def look(self):\n        self.window().resize(1, 2)\n")
+    assert timer_callbacks_that_change_windows(timer) == ["A.tick"]
+    assert not timer_callbacks_that_change_windows(timer.replace("resize(1, 2)", "update()"))
+
+
+def test_no_style_sheet_is_set_again_and_again():
+    """setStyleSheet styles the widget and everything in it anew, and asks for their layout, also for the sheet it has:
+    through widgets.set_sheet, or under a comparison with styleSheet(), or where the widget is made."""
+    problems = [f"{path.name}: {problem}" for path in sorted(APP.glob("*.py"))
+                for problem in unguarded_style_sheets(path.read_text())]
+    assert not problems, "\n".join(problems)
+
+
+def test_a_timer_callback_that_changes_a_window_is_one_that_was_looked_at():
+    found = {name for path in sorted(APP.glob("*.py")) for name in timer_callbacks_that_change_windows(path.read_text())}
+    new = sorted(found - set(REVIEWED_TIMER_CALLS))
+    assert not new, ("a timer callback that moves, sizes, restyles, reparents or raises something: is it a no-op when "
+                     "nothing changed, and can it feed back into its own layout? Review it, then name it in "
+                     f"REVIEWED_TIMER_CALLS: {new}")
+    gone = sorted(set(REVIEWED_TIMER_CALLS) - found)
+    assert not gone, f"reviewed, and no longer a timer callback that changes a window: drop from the list: {gone}"
+
+
+# A window's least or fixed size is told to the window system (WM_NORMAL_HINTS); a tiling window manager keeps to it and
+# never makes the window smaller again. So a window (a class of QDialog, QMainWindow, QWizard or a *Window / *Dialog)
+# sets it where it is made (__init__), never in a method that runs again - but these, the dialogs that fit their size to
+# what they show once (tests/test_dialog_changes.py and test_dialog_wm_fight.py measure each of them under a stand-in of
+# the window manager):
+REVIEWED_WINDOW_MINIMUMS = {
+    "GiveDialog.reserve_room": "the room the dialog needs for its longest row, once, as it is opened (credentials_page)",
+    "SettingsDialog.fit": "the tab titles' width and the screen's height, once, as the dialog is made (settings)",
+}
+HINT_SETTERS = {"setMinimumSize", "setMinimumWidth", "setMinimumHeight", "setMaximumSize", "setMaximumWidth",
+                "setMaximumHeight", "setFixedSize", "setFixedWidth", "setFixedHeight"}
+
+
+def window_hints_set_later(source):
+    found = []
+    for cls in (n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.ClassDef)):
+        bases = [ast.unparse(base) for base in cls.bases]
+        if not (any(kind in base for base in bases for kind in ("QDialog", "QMainWindow", "QWizard", "QMessageBox"))
+                or cls.name.endswith(("Window", "Dialog"))):
+            continue
+        for method in (n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name != "__init__"):
+            for node in ast.walk(method):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                        and node.func.attr in HINT_SETTERS and ast.unparse(node.func.value) == "self":
+                    found.append(f"{cls.name}.{method.name}")
+    return sorted(set(found))
+
+
+def test_a_window_sets_its_least_size_where_it_is_made():
+    assert window_hints_set_later("class A(QDialog):\n    def go(self):\n        self.setMinimumSize(1, 2)\n") == ["A.go"]
+    assert not window_hints_set_later("class A(QDialog):\n    def __init__(self):\n        self.setMinimumSize(1, 2)\n")
+    assert not window_hints_set_later("class A(QWidget):\n    def go(self):\n        self.setMinimumSize(1, 2)\n")
+    found = {name for path in sorted(APP.glob("*.py")) for name in window_hints_set_later(path.read_text())}
+    new = sorted(found - set(REVIEWED_WINDOW_MINIMUMS))
+    assert not new, f"a window changes its least or fixed size after it is made (the window manager is told): {new}"
+    gone = sorted(set(REVIEWED_WINDOW_MINIMUMS) - found)
+    assert not gone, f"no longer so: drop from REVIEWED_WINDOW_MINIMUMS: {gone}"

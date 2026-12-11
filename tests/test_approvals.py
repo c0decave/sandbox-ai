@@ -17,6 +17,7 @@ SPEC.loader.exec_module(ap)
 @pytest.fixture
 def run(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setattr(ap, "PIN_WAIT", 0.05)  # (no supervisor here unless a test starts one: its .done is not awaited)
     session = tmp_path / "session"
     session.mkdir()
     (session / "hosts").write_text("127.0.0.1 localhost\n")

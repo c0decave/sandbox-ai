@@ -6,6 +6,9 @@ packages you allow.
   sandbox-ai packages sync [--source URL | --from DIR] [--sha256 HEX] [--json]
                                                      fetch the signed copy and check it; replaces the one here
   sandbox-ai packages sync --osv [--from DIR]        build the copy here from OSV's own dumps (not signed: said)
+  sandbox-ai packages update [--source URL] [--json] build or refresh the copy now, as the installation and the daily
+                                                     update do: the signed copy if the release source publishes a
+                                                     newer one, else OSV's dumps (--if-missing, --if-due: their steps)
   sandbox-ai packages check SPEC... [--json]         is this package on the list? Looked up here, nothing is sent
   sandbox-ai packages allow SPEC... [--project DIR]  allow a package in every run of the project
   sandbox-ai packages forget SPEC... [--project DIR] take that back
@@ -31,6 +34,22 @@ the one here is refused. A copy of your own making that no release key signed (a
 say that it is not signed. `sandbox-ai update` syncs it along. `sync --osv` instead downloads OSV's dumps of whole
 ecosystems (osv-vulnerabilities.storage.googleapis.com/ECOSYSTEM/all.zip: every advisory, no package of yours is
 named) and builds the lists here; nobody signs those, and status and doctor say so.
+
+The copy is there without your doing (packages_sync, defaults.json: daily, the default, or off): the installation
+builds it when there is none (install.sh, and sandbox-ai install: data:malicious-packages) - the signed copy when the
+release source publishes one (every sandbox-ai release publishes it: scripts/publish_osv.py), else OSV's dumps, with
+their progress on the terminal; offline, it says so in one line and goes on - and the update timer (sandbox-ai update
+mode: a systemd user timer or a LaunchAgent, every 15 minutes, which the installation makes) refreshes it at most once a
+day, whatever the update mode is, even in mode off (which asks nothing else of the network): sandbox-ai update --scheduled
+runs `packages update` when it is due. The signed copy is taken only when it is newer than the one here; else OSV's dumps
+are built (never under a policy that demands signatures). A try that fails - offline, a damaged dump, a full disk - is
+recorded (osv-malicious-sync.json beside the copy's folder: the last try, the last success, the last error) and tried
+again an hour later; status and doctor show the age, the last try and its error. The dumps are read one at a time and
+deleted after (the disk holds the largest, about 2 GiB must be free); the copy that was there stays until the new one
+is built and checked, and is replaced in one step (renameat2 with RENAME_EXCHANGE on Linux, renamex_np on macOS, else
+two renames): a start sees the old copy or the new one. A sandbox that runs keeps the lists its proxy mapped at its
+start (their files live on until it ends): a new copy is seen by the next start. SANDBOX_AI_OSV_DUMPS names a mirror
+of OSV's dumps of your own (https, or http to this machine).
 
 The allow-list (~/.config/sandbox-ai/packages.json, per project; --allow-package for one start) lets a package pass
 the age check and the new-name check. It never covers a version on the malicious list: that one is allowed by your
@@ -65,6 +84,7 @@ MANIFEST, SIGNATURE = "osv-malicious.json", "osv-malicious.json.sig"
 STATE = "state.json"                      # beside the copy: when it was synced, from where, who signed it
 RELEASE_TAG = "osv-malicious"             # SOURCE/releases/download/osv-malicious/FILE
 OSV_DUMPS = "https://osv-vulnerabilities.storage.googleapis.com"
+OSV_DUMPS_ENV = "SANDBOX_AI_OSV_DUMPS"    # a mirror of OSV's dumps of your own (https, or http to this machine)
 OSV_NAMES = {"npm": "npm", "pypi": "PyPI", "crates": "crates.io", "go": "Go"}  # ours: OSV's ecosystem (and folder)
 ECOSYSTEMS = tuple(OSV_NAMES)             # runtime.PACKAGE_ECOSYSTEMS (a test keeps them the same)
 MANIFEST_LIMIT = 1 << 20
@@ -74,6 +94,11 @@ ENTRY_LIMIT = 8 << 20                     # bytes of one advisory in a dump
 VERSIONS_LIMIT = 500                      # versions listed for one advisory; more: every version
 STALE_DAYS = 14                           # doctor and status warn about a copy older than this
 SYNC_EVERY = 86400                        # `sandbox-ai update` syncs at most this often by itself
+RETRY_AFTER = 3600                        # the daily refresh tries again this long after a failure
+SYNC_SETTING = "packages_sync"            # in defaults.json: daily (the default) or off
+SYNC_SETTINGS = ("daily", "off")
+SYNC_RECORD = "osv-malicious-sync.json"   # beside the copy's folder: the last try, the last success, the last error
+MIN_FREE = 2 << 30                        # bytes free the build from OSV's dumps asks for (one dump at a time is kept)
 FETCH_TIMEOUT = 60
 UPDATE_TIMEOUT = 15                       # the sync that goes along with an update never holds it up for long
 
@@ -128,6 +153,25 @@ def data_dir():
 
 def allow_file():
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "sandbox-ai" / "packages.json"
+
+
+def osv_dumps():
+    """Where OSV's dumps are fetched from: OSV's own bucket, or the mirror SANDBOX_AI_OSV_DUMPS names (https, or http
+    to this machine: a mirror in your network, the tests)."""
+    chosen = os.environ.get(OSV_DUMPS_ENV)
+    return check_url(chosen) if chosen else OSV_DUMPS
+
+
+def sync_setting(path=None):
+    """packages_sync of defaults.json: "daily" (the default - a copy is built at the installation and refreshed once a
+    day) or "off". Anything else, or a file that cannot be read: the default. SANDBOX_AI_NO_PACKAGES=1 in the
+    environment counts as "off" (tests, a host that builds the copy some other way)."""
+    if os.environ.get("SANDBOX_AI_NO_PACKAGES") == "1":
+        return "off"
+    path = Path(path) if path else Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "sandbox-ai" \
+        / "defaults.json"
+    document = read_json(path, 1 << 20) or {}
+    return document[SYNC_SETTING] if document.get(SYNC_SETTING) in SYNC_SETTINGS else SYNC_SETTINGS[0]
 
 
 # --- the lists ----------------------------------------------------------------------------------------------------
@@ -249,13 +293,9 @@ def read_dump(path, into):
     return count
 
 
-def build(sources, generated=None, source="OSV (osv.dev)"):
-    """(manifest, {file name: list bytes}) of a copy made from the OSV dumps SOURCES (read_dump)."""
+def make_copy(entries, generated=None, source="OSV (osv.dev)"):
+    """(manifest, {file name: list bytes}) of the ENTRIES ({ecosystem: [(name, advisory, versions)]}, read_dump's)."""
     rt = runtime()
-    entries = {}
-    read = sum(read_dump(path, entries) for path in sources)
-    if not read:
-        raise ValueError("no OSV advisory found in " + ", ".join(str(path) for path in sources))
     files, listed = {}, {}
     for ecosystem in rt.PACKAGE_ECOSYSTEMS:
         data = merge_lines(entries.get(ecosystem, []))
@@ -263,6 +303,15 @@ def build(sources, generated=None, source="OSV (osv.dev)"):
         listed[f"{ecosystem}.list"] = {"sha256": hashlib.sha256(data).hexdigest(), "entries": check_list(data),
                                        "bytes": len(data)}
     return {"format": FORMAT, "generated": generated or stamp(), "source": source, "files": listed}, files
+
+
+def build(sources, generated=None, source="OSV (osv.dev)"):
+    """(manifest, {file name: list bytes}) of a copy made from the OSV dumps SOURCES (read_dump)."""
+    entries = {}
+    read = sum(read_dump(path, entries) for path in sources)
+    if not read:
+        raise ValueError("no OSV advisory found in " + ", ".join(str(path) for path in sources))
+    return make_copy(entries, generated, source)
 
 
 def manifest_bytes(manifest):
@@ -291,6 +340,10 @@ class NotPublished(ValueError):
     """The source has no copy at all (no osv-malicious.json there): nothing to check, nothing refused."""
 
 
+class Older(ValueError):
+    """The published copy is not newer than the one on this machine."""
+
+
 def check_url(url):
     """URL as a source: https, or http to this machine itself (a mirror of your own, the tests)."""
     parsed = urllib.parse.urlsplit(url)
@@ -302,13 +355,37 @@ def check_url(url):
     return url.rstrip("/")
 
 
-def fetch(url, limit, into=None, timeout=None):
-    """The bytes at URL (at most LIMIT; ValueError beyond), or - INTO, a file open for writing - written there."""
+def https_only_redirect():
+    """The redirect handler of a download: it follows a redirect only to an address check_url takes (https, or http to this
+    machine itself) - never to plain http, ftp or another scheme, never to one with a login in it: what OSV's dumps have
+    to vouch for them is TLS, and a redirect off it would take that away. A refusal is an HTTPError that says so."""
+    import urllib.error
+    import urllib.request
+
+    class HttpsOnly(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            try:
+                check_url(urllib.parse.urljoin(req.full_url, newurl))
+            except ValueError:
+                raise urllib.error.HTTPError(req.full_url, code, f"a redirect to {printable(newurl, 80)} (not https) is "
+                                             "not followed", headers, fp) from None
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+    return HttpsOnly()
+
+
+def fetch(url, limit, into=None, timeout=None, progress=None):
+    """The bytes at URL (at most LIMIT; ValueError beyond), or - INTO, a file open for writing - written there.
+    PROGRESS(done, total) is called as the bytes come (total: None when the server does not say)."""
     import urllib.error
     import urllib.request
     request = urllib.request.Request(url, headers={"User-Agent": "sandbox-ai-packages", "Accept": "*/*"})
     try:
-        with urllib.request.urlopen(request, timeout=timeout or FETCH_TIMEOUT) as answer:  # noqa: S310 - check_url
+        opener = urllib.request.build_opener(https_only_redirect())
+        with opener.open(request, timeout=timeout or FETCH_TIMEOUT) as answer:  # noqa: S310 - check_url
+            try:
+                total = int(answer.headers.get("Content-Length") or 0) or None
+            except (ValueError, AttributeError):
+                total = None
             chunks, size = [], 0
             while True:
                 chunk = answer.read(1 << 16)
@@ -318,10 +395,14 @@ def fetch(url, limit, into=None, timeout=None):
                 if size > limit:
                     raise ValueError(f"{printable(url)}: larger than {limit >> 20} MiB")
                 (into.write if into is not None else chunks.append)(chunk)
+                if progress:
+                    progress(size, total)
             return b"".join(chunks)
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             raise NotPublished(f"{printable(url)}: not there (HTTP 404)") from None
+        if 300 <= exc.code < 400:
+            raise ValueError(f"{printable(url)}: {exc.msg}") from None
         raise ValueError(f"{printable(url)}: HTTP {exc.code}") from None
     except (urllib.error.URLError, OSError) as exc:
         raise ValueError(f"{printable(url)}: {printable(getattr(exc, 'reason', None) or exc)}") from None
@@ -395,15 +476,31 @@ def checked_manifest(data, where):
     return manifest
 
 
+def sync_info(directory):
+    """The daily refresh in DIRECTORY's status: {"setting" (packages_sync), "last_attempt", "last_ok" (stamps, None:
+    never), "error" (of the last try, None when it worked), "via" (signed or osv, the last that worked), "next" (when
+    the next try is due, None: as soon as the job runs; not under "off")}."""
+    record = read_record(directory)
+    state = read_json(Path(directory) / STATE) or {}
+    ok = max([value for value in (record["ok"], stamp_seconds(state.get("synced"))) if value is not None],
+             default=None)
+    setting = sync_setting()
+    when = next_try(directory) if setting == "daily" else None
+    failed = record["attempt"] is not None and (ok is None or record["attempt"] > ok)
+    return {"setting": setting, "last_attempt": None if record["attempt"] is None else stamp(record["attempt"]),
+            "last_ok": None if ok is None else stamp(ok), "error": record["error"] if failed else None,
+            "via": record["via"], "next": None if when is None else stamp(when)}
+
+
 def status(directory=None, now=None):
     """What `packages status` and doctor say of the copy in DIRECTORY (data_dir): {"present", "directory",
     "generated", "age_days", "stale", "signed", "signer", "synced", "source", "entries": {ecosystem: n}, "total",
-    "problem"}. Reads the manifest and the state only - never the lists (they may be large)."""
+    "problem", "sync": sync_info()}. Reads the manifest and the state only - never the lists (they may be large)."""
     directory = Path(directory) if directory is not None else data_dir()
     result = {"present": False, "directory": str(directory), "generated": None, "age_days": None, "stale": False,
               "signed": False, "signer": None, "unsigned": None, "synced": None, "source": None, "entries": {},
               "total": 0,
-              "problem": None}
+              "problem": None, "sync": sync_info(directory)}
     manifest_path = directory / MANIFEST
     if not manifest_path.is_file():
         return result
@@ -436,9 +533,32 @@ def mount_dir(directory=None):
     return directory if (directory / MANIFEST).is_file() else None
 
 
+def exchange(first, second):
+    """Swap two folders in one step (renameat2 with RENAME_EXCHANGE on Linux, renamex_np with RENAME_SWAP on macOS):
+    no moment where either is missing. False where the system cannot (a file system without it, another system, a
+    name that is not there): nothing moved then."""
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        names = os.fsencode(first), os.fsencode(second)
+        if sys.platform == "darwin":
+            call = libc.renamex_np
+            call.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+            return call(*names, 2) == 0  # RENAME_SWAP
+        if sys.platform.startswith("linux"):
+            call = libc.renameat2
+            call.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+            return call(-100, names[0], -100, names[1], 2) == 0  # AT_FDCWD, RENAME_EXCHANGE
+    except (OSError, AttributeError, ImportError, ValueError):
+        pass
+    return False
+
+
 def install(directory, manifest, files, state):
-    """Put the copy (MANIFEST, FILES {name: bytes}, its STATE) in DIRECTORY, whole or not at all: written beside it
-    and swapped in. A proxy that runs keeps the lists it mapped."""
+    """Put the copy (MANIFEST, FILES {name: bytes}, its STATE) in DIRECTORY, whole or not at all: written beside it,
+    then swapped in - in one step where the system has one (exchange), else by two renames. The copy that was there
+    is removed afterwards; a proxy that runs keeps the lists it mapped (their files stay until it lets go), and a
+    start sees the old copy or the new one, never a half-written one."""
     directory = Path(directory)
     directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fresh = Path(tempfile.mkdtemp(prefix=".osv-malicious-", dir=directory.parent))
@@ -452,6 +572,8 @@ def install(directory, manifest, files, state):
         for path in fresh.iterdir():  # the proxy of a sandbox reads them as another user: world-readable, not secret
             path.chmod(0o644)
         fresh.chmod(0o755)
+        if directory.is_dir() and not directory.is_symlink() and exchange(fresh, directory):
+            return  # (fresh holds the old copy now: removed below)
         old = directory.with_name(f".{directory.name}.old-{os.getpid()}")
         if directory.exists():
             os.rename(directory, old)
@@ -466,11 +588,11 @@ def install(directory, manifest, files, state):
         shutil.rmtree(fresh, ignore_errors=True)
 
 
-def sync(source=None, directory=None, keys=None, out=print, timeout=None, checksum=None):
+def sync(source=None, directory=None, keys=None, out=print, timeout=None, checksum=None, newer_only=False, at=None):
     """Fetch the published copy from SOURCE (a folder or an https:// address; default_source()), check it and put it
     in DIRECTORY: its manifest must be signed by one of KEYS (the release keys) - or, CHECKSUM given (the SHA-256 of
     its osv-malicious.json, which the human names: a copy of their own making), have exactly that checksum - and must
-    not be older than the copy here, every list must match the manifest's SHA-256 and be a sorted list. Returns the
+    not be older than the copy here (NEWER_ONLY: not the same age either), every list must match the manifest's SHA-256 and be a sorted list. Returns the
     new status; ValueError says what was refused - the copy here then stays as it was."""
     release_keys = module("release_keys")
     directory = Path(directory) if directory is not None else data_dir()
@@ -502,10 +624,11 @@ def sync(source=None, directory=None, keys=None, out=print, timeout=None, checks
             raise ValueError(f"{where}: {detail} - not taken")
     manifest = checked_manifest(data, where)
     have = status(directory)
-    if have["present"] and not have["problem"] and \
-            stamp_seconds(manifest["generated"]) < stamp_seconds(have["generated"]):
-        raise ValueError(f"{where}: its copy is older ({manifest['generated']}) than the one here "
-                         f"({have['generated']}) - not taken")
+    if have["present"] and not have["problem"]:
+        made, ours = stamp_seconds(manifest["generated"]), stamp_seconds(have["generated"])
+        if made < ours or (newer_only and made == ours):
+            raise Older(f"{where}: its copy is {'older' if made < ours else 'no newer'} ({manifest['generated']}) than "
+                        f"the one here ({have['generated']}) - not taken")
     files = {}
     for name, entry in sorted(manifest["files"].items()):
         packed = read(f"osv-malicious-{name}.gz", LIST_LIMIT)
@@ -520,49 +643,84 @@ def sync(source=None, directory=None, keys=None, out=print, timeout=None, checks
         check_list(content, name)
         files[name] = content
         out(f"{name}: {content.count(bytes([10]))} entries")
-    install(directory, manifest, files, {"synced": stamp(), "source": where, "signed": signature is not None,
+    install(directory, manifest, files, {"synced": stamp(at), "source": where, "signed": signature is not None,
                                          "signer": detail, **({"signature": signature} if signature else {}),
                                          **({"checksum": hashlib.sha256(data).hexdigest()} if checksum else {})})
     return status(directory)
 
 
-def sync_osv(sources=None, directory=None, out=print, download=fetch):
+def progress_lines(label, out, clock=time.monotonic, every=2.0):
+    """A progress(done, total) that says `  label: 12.5 MiB of 310.0 MiB (4%)` through OUT, at most once every EVERY
+    seconds, and once more when the download is whole."""
+    last = [None]
+
+    def mib(count):
+        return f"{count / 1048576:.1f} MiB" if count >= 1048576 else f"{count / 1024:.0f} KiB"
+
+    def progress(done, total):
+        now = clock()
+        whole = bool(total) and done >= total
+        if last[0] is not None and now - last[0] < every and not whole:
+            return
+        last[0] = now
+        out(f"  {label}: {mib(done)}" + (f" of {mib(total)} ({done * 100 // total}%)" if total else ""))
+    return progress
+
+
+def sync_osv(sources=None, directory=None, out=print, download=None, progress=False, free=MIN_FREE, at=None):
     """Build the copy in DIRECTORY from OSV's own dumps: SOURCES (folders, .zip files) or, without, each ecosystem's
-    dump downloaded whole from OSV_DUMPS. Nobody signed those: the state says so."""
+    dump downloaded from osv_dumps() - one at a time, read, and deleted before the next (the disk holds the largest
+    one, not all), PROGRESS: with its lines through OUT. The old copy stays until the new one is built and checked.
+    Nobody signed those dumps: the state says so."""
     directory = Path(directory) if directory is not None else data_dir()
-    with contextlib.ExitStack() as stack:
-        if not sources:
-            directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            scratch = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=".osv-dumps-", dir=directory.parent)))
-            sources = []
+    download = download or fetch
+    entries, read = {}, 0
+    if not sources:
+        directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        left = shutil.disk_usage(directory.parent).free
+        if left < free:
+            raise ValueError(f"not enough free disk space for the build ({left >> 20} MiB free in {directory.parent}; "
+                             f"OSV's dumps need about {free >> 20} MiB while they are read, and are deleted after)")
+        base = osv_dumps()
+        with tempfile.TemporaryDirectory(prefix=".osv-dumps-", dir=directory.parent) as scratch:
             for ours, theirs in OSV_NAMES.items():
-                url = f"{OSV_DUMPS}/{urllib.parse.quote(theirs)}/all.zip"
+                url = f"{base}/{urllib.parse.quote(theirs)}/all.zip"
                 out(f"fetching {url} (every advisory of {theirs}: no package of yours is named)")
-                with open(scratch / f"{ours}.zip", "wb") as stream:
-                    download(url, DUMP_LIMIT, stream)
-                sources.append(scratch / f"{ours}.zip")
-            where = f"{OSV_DUMPS} (OSV's dumps, built here)"
-        else:
-            where = "OSV dumps in " + ", ".join(str(path) for path in sources) + " (built here)"
-        manifest, files = build(sources, source="OSV (osv.dev), built on this machine")
+                dump = Path(scratch) / f"{ours}.zip"
+                with open(dump, "wb") as stream:
+                    if progress:
+                        download(url, DUMP_LIMIT, stream, progress=progress_lines(ours, out))
+                    else:
+                        download(url, DUMP_LIMIT, stream)
+                read += read_dump(dump, entries)
+                dump.unlink()
+        where = f"{base} (OSV's dumps, built here)"
+    else:
+        read = sum(read_dump(path, entries) for path in sources)
+        where = "OSV dumps in " + ", ".join(str(path) for path in sources) + " (built here)"
+    if not read:
+        raise ValueError("no OSV advisory found in the dumps")
+    manifest, files = make_copy(entries, stamp(at), "OSV (osv.dev), built on this machine")
     for name, entry in manifest["files"].items():
         out(f"{name}: {entry['entries']} entries")
-    install(directory, manifest, files, {"synced": stamp(), "source": where, "signed": False, "signer": None})
+    install(directory, manifest, files, {"synced": stamp(at), "source": where, "signed": False, "signer": None})
     return status(directory)
 
 
 def sync_due(directory=None, now=None):
-    """`sandbox-ai update` syncs along: not when the copy here was synced within SYNC_EVERY."""
+    """`sandbox-ai update` with packages_sync off syncs the signed copy: not when the copy here was synced within
+    SYNC_EVERY."""
     state = read_json((Path(directory) if directory is not None else data_dir()) / STATE) or {}
     synced = stamp_seconds(state.get("synced"))
     return synced is None or (time.time() if now is None else now) - synced >= SYNC_EVERY
 
 
 def sync_with_update(out=print, directory=None, source=None, base=None):
-    """What `sandbox-ai update` does for the copy: the signed sync from the release source (BASE: the one the update
-    uses), at most once a day. A source that publishes no copy is passed over without a word (doctor says that there
-    is none here); any other failure - a copy that is not signed, older, damaged - is said in one line and fails
-    nothing: the update itself went through. Returns the new status, or None when nothing was taken."""
+    """What `sandbox-ai update` does for the copy with packages_sync off: the signed sync from the release source
+    (BASE: the one the update uses), at most once a day. A source that publishes no copy is passed over without a
+    word (doctor says that there is none here); any other failure - a copy that is not signed, older, damaged - is
+    said in one line and fails nothing: the update itself went through. Returns the new status, or None when nothing
+    was taken."""
     if not sync_due(directory):
         return None
     try:
@@ -576,6 +734,158 @@ def sync_with_update(out=print, directory=None, source=None, base=None):
         return None
     out(f"sandbox-ai: synced the known malicious packages: {result['total']} entries, made {result['generated']}")
     return result
+
+
+# --- the daily refresh ------------------------------------------------------------------------------------------------
+
+def record_file(directory=None):
+    """The record of the refresh's tries, beside the copy's folder (the swap of the folder never touches it)."""
+    directory = Path(directory) if directory is not None else data_dir()
+    return directory.parent / SYNC_RECORD
+
+
+def read_record(directory=None):
+    """{"attempt", "ok", "error", "via", "wait"} of the last tries (seconds since the epoch), each None when unknown."""
+    document = read_json(record_file(directory)) or {}
+
+    def number(key):
+        value = document.get(key)
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    error = document.get("error")
+    return {"attempt": number("attempt"), "ok": number("ok"), "wait": number("wait") or RETRY_AFTER,
+            "error": printable(error, 600) if isinstance(error, str) and error else None,
+            "via": document.get("via") if document.get("via") in ("signed", "osv") else None}
+
+
+def write_record(directory, record):
+    path = record_file(directory)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{os.getpid()}-{os.urandom(4).hex()}")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            json.dump(record, stream, indent=1)
+        os.replace(temporary, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        raise
+
+
+def damaged(directory):
+    """Whether the copy in DIRECTORY is there but not whole (an unreadable manifest, a list missing)."""
+    try:
+        manifest = checked_manifest((Path(directory) / MANIFEST).read_bytes()[:MANIFEST_LIMIT], str(directory))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+    return any(not (Path(directory) / name).is_file() for name in manifest["files"])
+
+
+def next_try(directory=None, now=None):
+    """When the daily refresh may run again (seconds since the epoch), None: as soon as it is asked. After a failure:
+    RETRY_AFTER (or the wait the record names) after it; else a day after the last success - the refresh's own, or
+    the copy's (a copy you synced by hand counts); a copy that is damaged is due at once."""
+    directory = Path(directory) if directory is not None else data_dir()
+    record = read_record(directory)
+    state = read_json(directory / STATE) or {}
+    synced = stamp_seconds(state.get("synced"))
+    ok = max([value for value in (record["ok"], synced) if value is not None], default=None)
+    if record["error"] and record["attempt"] is not None and (ok is None or record["attempt"] > ok):
+        return record["attempt"] + record["wait"]
+    if ok is None or damaged(directory):
+        return None
+    return ok + SYNC_EVERY
+
+
+def refresh_due(directory=None, now=None):
+    """Whether the daily refresh runs now: its next try has come - or the clock was set back by more than the wait."""
+    now = time.time() if now is None else now
+    when = next_try(directory, now)
+    if when is None or now >= when:
+        return True
+    return when - now > SYNC_EVERY + RETRY_AFTER
+
+
+@contextlib.contextmanager
+def refresh_lock(directory=None):
+    """The lock of a refresh (flock, not waited for): True while it is held - the install, the timer and a command of
+    yours never build the copy at the same time (the dumps are large)."""
+    directory = Path(directory) if directory is not None else data_dir()
+    directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(directory.parent / ".osv-malicious-sync.lock", os.O_RDWR | os.O_CREAT | getattr(os, "O_CLOEXEC", 0),
+                 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+        else:
+            yield True
+    finally:
+        os.close(fd)
+
+
+def wait_text(seconds):
+    return "one hour" if seconds == RETRY_AFTER else "a day" if seconds == SYNC_EVERY else f"{round(seconds / 60)} minutes"
+
+
+def refresh(directory=None, out=print, source=None, base=None, now=None, download=None, progress=False,
+            report=True):
+    """The copy as the installation and the daily job make it: the signed copy of the release source (SOURCE, else
+    BASE's: the update's) when it publishes one that is newer than the one here, else OSV's dumps built here (not
+    signed; never under a policy that demands signatures). Never raises: {"ok": True, "via": "signed"|"osv",
+    "status"}, or {"ok": False, "error"} - the copy here then stays as it was, and the try is recorded (a failed
+    one is tried again after RETRY_AFTER). {"ok": None}: another refresh is under way (nothing done)."""
+    directory = Path(directory) if directory is not None else data_dir()
+    clock = time.time if now is None else (lambda: now)
+    with refresh_lock(directory) as got:
+        if not got:
+            out("sandbox-ai: the copy of the known malicious packages is being built already (another run): nothing "
+                "done here")
+            return {"ok": None, "via": None, "error": None, "status": None}
+        record = read_record(directory)
+        started = clock()
+        via, error, wait, result, note = None, None, RETRY_AFTER, None, None
+        try:
+            try:
+                result = sync(source if source is not None else default_source(base), directory,
+                              out=lambda line: None, timeout=UPDATE_TIMEOUT, newer_only=True, at=now)
+                via = "signed"
+            except (NotPublished, Older):
+                pass
+            except (ValueError, OSError, RuntimeError) as exc:
+                note = printable(exc, 300)  # (a copy that is damaged or not signed: said if OSV's does not work either)
+            if via is None:
+                if signatures_required():
+                    error = ("the administrator's policy requires signatures (require_signed_updates): nothing is "
+                             "built from OSV's dumps, and the release source publishes no newer signed copy"
+                             + (f" ({note})" if note else ""))
+                    wait = SYNC_EVERY
+                else:
+                    try:
+                        result = sync_osv(directory=directory, out=out, download=download, progress=progress, at=now)
+                        via = "osv"
+                    except (ValueError, OSError, RuntimeError) as exc:
+                        error = printable(exc, 400) + (f" (the signed copy: {note})" if note else "")
+        except Exception as exc:  # noqa: BLE001 - never a failure of whoever asked: it is recorded
+            error = printable(f"{type(exc).__name__}: {exc}", 400)
+        finished = clock()
+        with contextlib.suppress(OSError):
+            write_record(directory, {"attempt": started, "ok": finished if via else record["ok"],
+                                     "via": via or record["via"], "error": None if via else error or "nothing made",
+                                     "wait": wait})
+    if via == "signed":
+        out(f"sandbox-ai: the known malicious packages: {result['total']} entries, made {result['generated']}, "
+            "signed by a release key")
+    elif via == "osv":
+        out(f"sandbox-ai: the known malicious packages: {result['total']} entries, built from OSV's dumps (not "
+            "signed; sandbox-ai packages status says so)")
+    elif report:
+        out(f"sandbox-ai: the copy of the known malicious packages was not refreshed: {error} (tried again after "
+            f"{wait_text(wait)}; sandbox-ai packages update tries now)")
+    return {"ok": via is not None, "via": via, "error": None if via else error, "status": result}
 
 
 def lookup(spec, directory=None, whole=False):
@@ -723,12 +1033,53 @@ def proxy_settings(rulesets, mode=None, mode_name=None, allow=(), min_age_days=N
 
 # --- the command ------------------------------------------------------------------------------------------------------
 
+def when_text(stamped):
+    """A stamp as a line says it (2026-12-10 14:30 UTC), or "soon" for None: the job's next run."""
+    return "soon (at the next run of the update timer)" if not stamped else stamped.replace("T", " ")[:16] + " UTC"
+
+
+def no_copy_hint(info, verb="builds"):
+    """What a start, doctor and the report say besides "no copy": when it is built (VERB: builds, refreshes), or how
+    to build it now."""
+    sync = info.get("sync") or {}
+    if sync.get("setting") == "off":
+        return "packages_sync is off: build it now with sandbox-ai packages update"
+    where = f"the daily update {verb} it"
+    if sync.get("error"):
+        return (f"{where} (the last try, {sync['last_attempt']}, failed: {printable(sync['error'], 160)}; next try "
+                f"{when_text(sync.get('next'))}); build it now: sandbox-ai packages update")
+    return f"{where} (next try {when_text(sync.get('next'))}); build it now: sandbox-ai packages update"
+
+
+def sync_lines(info):
+    """The lines of `packages status` about the daily refresh."""
+    sync = info.get("sync") or {}
+    if sync.get("setting") == "off":
+        lines = ["  update:  packages_sync is off: sandbox-ai packages update builds the copy now "
+                 "(sandbox-ai defaults set packages_sync daily: once a day, by the update timer)"]
+    else:
+        lines = [f"  update:  daily, by the update timer (sandbox-ai update mode); next try "
+                 f"{when_text(sync.get('next'))}"]
+    if sync.get("last_attempt"):
+        lines.append(f"  last try: {when_text(sync['last_attempt'])}, " + (
+            f"failed: {printable(sync['error'], 300)} - tries again after the wait of a failure (an hour)"
+            if sync.get("error") else "worked (" + ("the signed copy" if sync.get("via") == "signed" else
+                                                    "built from OSV's dumps") + ")"))
+    return lines
+
+
 def status_lines(info, colour=None):
     """`packages status` as lines."""
     t = module("textout")
     if not info["present"]:
+        if (info.get("sync") or {}).get("setting") == "off":
+            fetch_text = "Build it: sandbox-ai packages update (the signed copy if the release source publishes one, " \
+                         "else OSV's dumps), or sandbox-ai packages sync"
+        else:
+            fetch_text = "It is built from OSV's dumps by the daily update (or the signed copy, when the release " \
+                         "source publishes one); build it now: sandbox-ai packages update"
         return [t.style("no copy of the known malicious packages on this machine", "warn", colour) +
-                ": the guard checks release age and new names only.", "Fetch it: sandbox-ai packages sync"]
+                ": the guard checks release age and new names only.", fetch_text, *sync_lines(info)]
     signed = f"signed by a release key ({info['signer']})" if info["signed"] else \
         t.style("not signed", "warn", colour) + f" ({info['unsigned']})"
     age = f"{info['age_days']} day{'' if info['age_days'] == 1 else 's'} old"
@@ -736,11 +1087,12 @@ def status_lines(info, colour=None):
              + (t.style(age, "warn", colour) if info["stale"] else age) + f", {signed}",
              f"  entries: {info['total']} (" + ", ".join(f"{name} {count}" for name, count in
                                                          sorted(info["entries"].items())) + ")",
-             f"  synced:  {info['synced'] or '?'} from {info['source'] or '?'}", f"  folder:  {info['directory']}"]
+             f"  synced:  {info['synced'] or '?'} from {info['source'] or '?'}", f"  folder:  {info['directory']}",
+             *sync_lines(info)]
     if info["problem"]:
-        lines.append(t.style(f"  problem: {info['problem']}", "bad", colour) + " - sandbox-ai packages sync")
+        lines.append(t.style(f"  problem: {info['problem']}", "bad", colour) + " - sandbox-ai packages update")
     elif info["stale"]:
-        lines.append(f"  older than {STALE_DAYS} days: sandbox-ai packages sync (new malware is missing; the age "
+        lines.append(f"  older than {STALE_DAYS} days: sandbox-ai packages update (new malware is missing; the age "
                      "check covers part of the gap)")
     return lines
 
@@ -763,6 +1115,13 @@ def parser():
     fetched.add_argument("--osv", action="store_true",
                          help="Build the copy here from OSV's own dumps (whole ecosystems; not signed)")
     fetched.add_argument("--json", action="store_true", help="The new status as JSON")
+    updated = sub.add_parser("update", help="Build or refresh the copy now: the signed copy, else OSV's dumps")
+    updated.add_argument("--source", metavar="URL", help="The release source to ask for the signed copy first")
+    updated.add_argument("--if-missing", action="store_true",
+                         help="Only when there is no copy (the installation's step); a failure is one line, exit 0")
+    updated.add_argument("--if-due", action="store_true",
+                         help="Only when the daily refresh is due (the timer's step); a failure is one line, exit 0")
+    updated.add_argument("--json", action="store_true", help="The new status as JSON")
     checked = sub.add_parser("check", help="Is a package on the list? Looked up here, nothing is sent")
     checked.add_argument("spec", nargs="+", metavar="SPEC")
     checked.add_argument("--json", action="store_true", help="As JSON")
@@ -784,6 +1143,35 @@ def parser():
     made.add_argument("--sign", metavar="KEY", help="Sign with this release key (a private key file, or the .pub of "
                                                     "one in ssh-agent)")
     return p
+
+
+def update_command(a, out=print):
+    """`packages update`: refresh() with its lines, progress and all. --if-missing and --if-due are the steps of the
+    installation and of the timer: they do nothing when the copy is there or not due (or packages_sync is off), and
+    never fail - what went wrong is one line, and the daily job tries again; by hand it ends 1 when nothing was
+    made. The installation's step also makes sure the update timer is there to do the daily refresh."""
+    say = (lambda line: None) if a.json else out
+    lenient = a.if_missing or a.if_due
+    if lenient and sync_setting() == "off":
+        if a.if_missing:
+            say("sandbox-ai: packages_sync is off: no copy of the known malicious packages is built here "
+                "(sandbox-ai packages update builds it)")
+        return 0
+    if a.if_missing:
+        with contextlib.suppress(Exception):
+            module("updates").keep_timer(out=say)
+        info = status()
+        if info["present"] and not info["problem"]:
+            return 0
+    if a.if_due and not refresh_due():
+        return 0
+    done = refresh(out=say, source=a.source, progress=not a.if_due, report=not a.if_missing)
+    if a.if_missing and done["ok"] is False:
+        say(f"sandbox-ai: no copy of the known malicious packages yet ({printable(done['error'], 300)}): the daily "
+            "update builds it as soon as it can (the update timer; sandbox-ai packages update builds it now)")
+    if a.json:
+        out(json.dumps(status(), indent=2))
+    return 0 if done["ok"] or done["ok"] is None or lenient else 1
 
 
 def main(argv=None, out=print):
@@ -810,12 +1198,18 @@ def main(argv=None, out=print):
             if a.osv:
                 say("Building the copy from OSV's dumps: nobody signed them (TLS to their host is all that vouches "
                     "for them); sandbox-ai packages status and doctor will say so.")
-                info = sync_osv(a.origin, out=say)
+                with refresh_lock() as got:  # (the daily refresh builds the same copy: not both at once)
+                    if not got:
+                        raise ValueError("the copy is being built by another run (the daily refresh, the installation): "
+                                         "wait for it, sandbox-ai packages status shows the result")
+                    info = sync_osv(a.origin, out=say, progress=not a.origin)
             else:
                 info = sync(a.origin[0] if a.origin else a.source, out=say, checksum=a.sha256)
             for line in [json.dumps(info, indent=2)] if a.json else status_lines(info):
                 out(line)
             return 0
+        if a.command == "update":
+            return update_command(a, out)
         if a.command == "check":
             found = [lookup(spec) for spec in a.spec]
             if a.json:

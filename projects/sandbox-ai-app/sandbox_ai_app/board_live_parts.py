@@ -49,7 +49,7 @@ def node_keys(node, local=True):
     kind = node.kind
     if kind == "workspace":
         return {LP.key_of("--workspace", node.props.get("path"), local)}
-    if kind == "mcp":
+    if kind in ("mcp", "ssh"):
         return {str(node.props.get("name") or "")}
     if kind == "service":
         return {str(node.props.get("name") or "")}

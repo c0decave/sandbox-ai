@@ -32,8 +32,11 @@ The timer (`update mode` makes and removes it; sandbox-ai uninstall removes it t
 LaunchAgent beside the schedules' one (the same machinery, schedule.py), every 15 minutes, as the user who set the
 mode - never root for a user's installation. It runs `sandbox-ai update --scheduled`, which asks the release source
 (update_source, else SANDBOX_AI_SOURCE, else install.sh's own) at most once a day and nothing else - the command
-fetches the package guard's copy of the known malicious packages from that same source along with it, signed too
-and also once a day at most (sync_packages_along; sandbox-ai packages); an update only
+also refreshes the package guard's copy of the known malicious packages once a day (sync_packages_along; sandbox-ai
+packages): the signed copy of that same source if it publishes a newer one, else OSV's dumps built here (an hour after
+a failure it tries again). That refresh follows packages_sync (daily, the default, or off), not the update mode: in
+mode off the timer stays for it and asks the network nothing else; the installation makes the timer (packages update
+--if-missing), `defaults set packages_sync off` with mode off takes it away. An update only
 takes the signed path (install.sh --fetch, then install.sh --from BUNDLE --verify; a package: package_update.py's
 download, checked twice the same way), never code from a workspace.
 Without a timer (notify, never set) the check runs when sandbox-ai is used on a terminal or the app
@@ -780,15 +783,49 @@ def set_mode(mode, window=None, source=None, info=None, out=print, run=subproces
     out(f"update mode: {mode}" + (f", window {settings()['window']}" if mode == "auto" else ""))
     if mode not in SELF_MODES:
         drop_pending(info)
-    if mode == "off":
+    if mode == "off" and packages_sync() == "off":
         timer_off(run, out)
         return 0
+    if mode == "off":
+        out("  the timer stays, for the copy of the known malicious packages it refreshes once a day, and asks "
+            "nothing else of the network (sandbox-ai defaults set packages_sync off: no timer at all in mode off)")
     try:
         timer_on(run, out, info)
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         out(f"  note: no timer ({printable(exc)}); the check runs when sandbox-ai is used on a terminal or the app "
             "starts")
     return 0
+
+
+def timer_kinds():
+    """The installations whose update timer is made by themselves: a user's own (install.sh) and the packages."""
+    return ("user", "package")
+
+
+def keep_timer(info=None, run=subprocess.run, out=print, ensure=True):
+    """The update timer as the daily refresh of the known malicious packages needs it (packages_sync daily: the timer
+    runs whatever the update mode is) - or no longer needs it (packages_sync off, update mode off: removed). ENSURE:
+    made when it is missing (the installation's step); not: only taken away when nothing wants it (the command that
+    changed packages_sync). Where no timer can be made it says so; the refresh then runs with `sandbox-ai update` and
+    when sandbox-ai is used on a terminal."""
+    info = info or installation()
+    if os.environ.get("SANDBOX_AI_NO_TIMER") == "1":  # (tests, and a host that runs its timers some other way)
+        return False
+    wanted = packages_sync() == "daily" or settings()["mode"] != "off"
+    try:
+        have = timer_state(run)["installed"]
+        if not wanted:
+            if have:
+                timer_off(run, out)
+            return False
+        if have or not ensure or info["kind"] not in timer_kinds():
+            return have
+        timer_on(run, out, info)
+        return True
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        out(f"  note: no update timer ({printable(exc)}); the daily refresh of the known malicious packages runs "
+            "with sandbox-ai update and when sandbox-ai is used on a terminal")
+        return False
 
 
 def fetch(info, version, source, runner=subprocess.run):
@@ -844,6 +881,7 @@ def apply(info=None, scheduled=False, runner=subprocess.run, busy=busy_reasons, 
     command = [find_bash(), str(installer(info)), "--from", pending["bundle"], "--verify", *install_args(info)]
     if scheduled:
         command.append("--no-app-deps")  # (nothing from PyPI unasked: the app's environment stays as it is)
+        command.append("--no-packages")  # (the daily refresh of the malicious packages is the timer's, after it)
     done = runner(command, capture_output=scheduled, text=True, timeout=1800, stdin=subprocess.DEVNULL)
     after = tree_version(Path(info["data"]) / "current")
     if done.returncode != 0 or after != pending["version"]:
@@ -1010,13 +1048,39 @@ def sync_packages(source=None, out=print):
         return None
 
 
+def packages_sync():
+    """packages_sync of defaults.json: "daily" (the default) or "off" - the copy of the known malicious packages is
+    refreshed once a day by the timer's run, whatever the update mode is."""
+    try:
+        return load_module("packages").sync_setting(defaults_path())
+    except Exception:  # noqa: BLE001 - the update is what runs: the default then
+        return "daily"
+
+
+def refresh_packages(source=None, out=print, at=None):
+    """The daily refresh of the copy (packages.refresh: the signed copy of the release source SOURCE when it publishes
+    a newer one, else OSV's dumps built here), when it is due: once a day, an hour after a failure. It never fails
+    what runs it: whatever goes wrong is one line."""
+    try:
+        packages = load_module("packages")
+        if not packages.refresh_due(now=at):
+            return None
+        return packages.refresh(out=out, base=source, now=at, progress=sys.stdout.isatty())
+    except Exception as exc:  # noqa: BLE001
+        out(f"sandbox-ai: the copy of the known malicious packages was not refreshed: {printable(exc)}")
+        return None
+
+
 def sync_packages_along(words=(), source=None, out=print, clock=now):
     """What the command `sandbox-ai update` does for that copy once its own work is done (main.py calls this, for
     WORDS, its options; never a function of this module: an update asked for in a program or a test fetches nothing
-    else): one try a day at most - the state's "packages_sync", so a source without a copy is not asked again at
-    every tick of the timer - from the update's own source (SOURCE, else update_source). Not in mode off, where
-    the timer's run (--scheduled) asks nothing of the network."""
+    else). packages_sync daily (the default): the daily refresh (refresh_packages) - also from the timer's run in
+    update mode off, which asks nothing else of the network. packages_sync off: the signed copy of the update's own
+    source (SOURCE, else update_source) once a day at most - the state's "packages_sync", so a source without a copy
+    is not asked again at every tick of the timer - and not in the timer's run in mode off."""
     chosen = settings()
+    if packages_sync() == "daily":
+        return refresh_packages(source or chosen["source"], out, clock())
     if "--scheduled" in words and chosen["mode"] == "off":
         return None
     at = clock()
@@ -1134,14 +1198,12 @@ def cli_hint(command, argv, stream=None, clock=now, interactive=None, start=spaw
     if not interactive:
         return None
     chosen = settings()
-    if chosen["mode"] == "off":
-        return None
     at = clock()
     state = load_state()
     line = None
     result = state.get("result") or {}
     installed = own_version()
-    if result.get("signature") == "good" and newer(result.get("available"), installed):
+    if chosen["mode"] != "off" and result.get("signature") == "good" and newer(result.get("available"), installed):
         last = state.get("hinted")
         if not isinstance(last, (int, float)) or at - last >= HINT_EVERY or at < last:
             info = installation()
@@ -1153,11 +1215,17 @@ def cli_hint(command, argv, stream=None, clock=now, interactive=None, start=spaw
             save_state(state)
     claimed = state.get("claimed")
     # Only notify's check: download and auto have a timer (update mode makes it), and an install never starts from a
-    # command that may be a start itself.
-    if chosen["mode"] == "notify" and check_due(state, at) and not (isinstance(claimed, (int, float)) and 0 <= at - claimed < RETRY_EVERY) and \
-            not any(path.is_file() for path in (defaults_path().parent.parent / "systemd" / "user" /
-                                                f"{TIMER_NAME}.timer",
-                                                Path.home() / "Library" / "LaunchAgents" / f"{LAUNCHD_LABEL}.plist")):
+    # command that may be a start itself. The daily refresh of the known malicious packages follows packages_sync, not
+    # the mode: it is started here too (in the background) when it is due and there is no timer to do it.
+    check_wanted = chosen["mode"] == "notify" and check_due(state, at)
+    packages_wanted = False
+    if not check_wanted and packages_sync() == "daily":
+        with contextlib.suppress(Exception):
+            packages_wanted = load_module("packages").refresh_due(now=at)
+    if (check_wanted or packages_wanted) and not (isinstance(claimed, (int, float)) and 0 <= at - claimed < RETRY_EVERY) \
+            and not any(path.is_file() for path in (defaults_path().parent.parent / "systemd" / "user" /
+                                                    f"{TIMER_NAME}.timer",
+                                                    Path.home() / "Library" / "LaunchAgents" / f"{LAUNCHD_LABEL}.plist")):
         state["claimed"] = at  # (one background check at a time; it records its own result)
         save_state(state)
         with contextlib.suppress(OSError):
@@ -1192,7 +1260,8 @@ the AppImage, the macOS app or a pip installation in a folder you may write. The
 system installation, a copy you cannot write) get notify, which says how to update them.
 
 The timer: a systemd user timer or a LaunchAgent (sandbox-ai-update), every 15 minutes, runs
-sandbox-ai update --scheduled as you; mode off removes it.
+sandbox-ai update --scheduled as you; mode off removes it - unless packages_sync is daily (the default): the timer then
+stays, refreshing the copy of the known malicious packages once a day and asking the network nothing else.
 
 Examples:
   sandbox-ai update mode                       the mode and the last check

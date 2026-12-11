@@ -46,6 +46,11 @@ Installs the newest sandbox-ai release, or updates an existing installation.
   --bin-dir DIR     Link the commands into DIR only
   --no-modify-rc    Leave ~/.bashrc and ~/.zshrc alone (default for a user install:
                     a marked block there puts the command directory on PATH)
+  --no-packages     Do not build the package guard's copy of the known malicious packages (a
+                    user install builds it as you, when there is none: the signed copy of the
+                    release source if it publishes one, else OSV's dumps - a download of some
+                    hundred MB that is deleted after; offline: one line, and the daily update
+                    does it; also SANDBOX_AI_NO_PACKAGES=1, or packages_sync off)
   --force           Reinstall the same version; replace foreign files in bin directories
   --check           Show the installed and the newest version and its signature, change nothing
   --fetch DIR       Download the newest release (or --version) into DIR and check it fully - SHA256SUMS
@@ -111,7 +116,8 @@ note() { case "$*" in warning:*) say warning "$*" ;; *) say note "$*" ;; esac; }
 source_url=${SANDBOX_AI_SOURCE:-$DEFAULT_SOURCE}
 want_version="" from="" fetch_dir="" mode="" prefix=/usr/local bin_override="" force=0 action=install dry_run=0
 prefix_given=0
-app=1 app_deps=auto app_terminal=1 allow_downgrade=0 allow_unsigned=0 verify=0 modify_rc=1
+app=1 app_deps=auto app_terminal=1 allow_downgrade=0 allow_unsigned=0 verify=0 modify_rc=1 packages=1
+[[ "${SANDBOX_AI_NO_PACKAGES:-}" != 1 ]] || packages=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --source) [[ $# -ge 2 ]] || die "--source needs a URL"; source_url=$2; shift 2 ;;
@@ -130,6 +136,7 @@ while [[ $# -gt 0 ]]; do
     --uninstall) action=uninstall; shift ;;
     --dry-run) dry_run=1; shift ;;
     --no-modify-rc) modify_rc=0; shift ;;
+    --no-packages) packages=0; shift ;;
     --no-color|--color=never|--color=always|--color=auto) shift ;;  # (taken above)
     --app-deps) app_deps=yes; shift ;;
     --no-app-deps) app_deps=no; shift ;;
@@ -979,6 +986,24 @@ app_hint() {
     || note "sandbox-ai-app needs PySide6: sandbox-ai-update --force --app-deps (or pip install --user PySide6-Essentials)"
 }
 
+# The package guard's copy of the known malicious packages (sandbox-ai packages update --if-missing): built when there
+# is none, as the user - the signed copy of the release source when it publishes one, else OSV's dumps, with their
+# progress on this terminal; the update timer is made for its daily refresh. Offline or refused: one line, never a
+# failure of the installation (the daily update tries again). Not in a system installation (root's): each
+# user's own installation does it.
+packages_setup() {
+  local tree="$data_dir/current"
+  [[ $packages == 1 ]] || return 0
+  [[ -f "$tree/sandbox/main.py" ]] || return 0
+  if [[ $mode != user ]]; then
+    note "the copy of the known malicious packages is built per user: run sandbox-ai packages update as your user (the daily update does it too)"
+    return 0
+  fi
+  python3 -I "$tree/sandbox/main.py" packages update --if-missing </dev/null 1>&2 \
+    || note "the copy of the known malicious packages was not built (sandbox-ai packages update builds it; the daily update tries again)"
+  return 0
+}
+
 # The end of an installation: what may still keep the human on another version (2026-11-18: "I ran install.sh --from .
 # several times, but sandbox-ai-app says 0.1.97"): a command link left out for a foreign file (said again here, where
 # it is not missed), another installation that PATH finds first (a user installation: the PATH a new shell has),
@@ -1195,7 +1220,7 @@ running_shell_hint() {
 # shows them with their sizes before it asks, then runs --uninstall): the command links into this installation, its
 # own files in DATA (never the data sandbox-ai keeps beside them in a user install), the menu entry, the app's login
 # entry when it starts this installation, the PATH blocks and the Tab completion files.
-UNINSTALL_FILES=(versions current app-env release-state.json update-pending)
+UNINSTALL_FILES=(versions current app-env release-state.json update-pending osv-malicious osv-malicious-sync.json)
 uninstall_targets() {
   local dir cmd name file rc
   for dir in "${bin_dirs[@]}"; do
@@ -1206,7 +1231,7 @@ uninstall_targets() {
   for name in "${UNINSTALL_FILES[@]}"; do
     if [[ -e "$data_dir/$name" || -L "$data_dir/$name" ]]; then printf 'installation\t%s\n' "$data_dir/$name"; fi
   done
-  for file in "$data_dir"/.install-*; do
+  for file in "$data_dir"/.install-* "$data_dir"/.osv-dumps-* "$data_dir"/.osv-malicious-*; do
     if [[ -e "$file" || -L "$file" ]]; then printf 'installation\t%s\n' "$file"; fi
   done
   if [[ $mode == user ]]; then
@@ -1349,6 +1374,7 @@ if [[ "$current" == "$version" && $force == 0 && -z "$from" ]]; then
   note "sandbox-ai $version is already installed and up to date"
   shell_rc_setup  # (the block and the completion of this version again: one removed by hand, an older one)
   completion_setup
+  packages_setup
   end_notes
   running_shell_hint
   exit 0
@@ -1405,6 +1431,7 @@ app_desktop_entry
 if app_linked; then note "the app: sandbox-ai-app (in the desktop menu as \"sandbox-ai\")"; fi
 shell_rc_setup
 completion_setup
+packages_setup
 end_notes
 running_shell_hint
 command -v podman >/dev/null || note "Podman not found; install it (or Bubblewrap and Firejail), then build the images: sandbox-ai build all"

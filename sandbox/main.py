@@ -34,14 +34,14 @@ PYTHON_COMMANDS = {"claude": ("agent_sandbox.py", "claude"), "codex": ("agent_sa
                    "mcp": ("mcp.py",), "bridge": ("bridge.py",), "bridge-stub": ("bridge.py", "--stub"), "wizard": ("wizard.py",), "login": ("login.py",), "plugins": ("plugins.py",), "kits": ("kitctl.py",), "doctor": ("doctor.py",), "logs": ("logs.py",),
                    "activity": ("activity.py",),
                    "privacy-check": ("privacy.py", "check"), "net": ("net.py",), "notify": ("notify.py",),
-                   "approvals": ("approvals.py",), "packages": ("packages.py",), "dns-lists": ("dns_lists.py",), "secret-guard": ("secret_guard.py",), "canaries": ("canary.py",), "safeguards": ("safeguards.py",), "secrets": ("secret_store.py",), "llm": ("llm.py",), "vpn": ("vpn.py",), "hosts": ("hosts.py",), "web": ("webui.py",), "defaults": ("defaults_cmd.py",), "keep": ("keep.py",), "team": ("team.py",), "agents": ("agents_live.py",), "browser": ("browser_live.py",), "tor": ("tor_live.py",), "service": ("service_live.py",), "presets": ("presets.py",), "demo-device": ("demo_device.py",), "git-logins": ("git_logins.py",), "publish-logins": ("publish_logins.py",), "identities": ("identities.py",), "completion": ("completion.py",), "__complete": ("completion.py", "__complete"),
+                   "approvals": ("approvals.py",), "packages": ("packages.py",), "dns-lists": ("dns_lists.py",), "secret-guard": ("secret_guard.py",), "canaries": ("canary.py",), "safeguards": ("safeguards.py",), "secrets": ("secret_store.py",), "ssh-keys": ("ssh_keys.py",), "llm": ("llm.py",), "vpn": ("vpn.py",), "hosts": ("hosts.py",), "web": ("webui.py",), "defaults": ("defaults_cmd.py",), "keep": ("keep.py",), "team": ("team.py",), "agents": ("agents_live.py",), "browser": ("browser_live.py",), "tor": ("tor_live.py",), "service": ("service_live.py",), "presets": ("presets.py",), "demo-device": ("demo_device.py",), "git-logins": ("git_logins.py",), "publish-logins": ("publish_logins.py",), "identities": ("identities.py",), "completion": ("completion.py",), "__complete": ("completion.py", "__complete"),
                    "images": ("images.py",), "devices": ("devices.py",), "limits": ("devices.py", "--limits"),
                    "workspace": ("workspaces.py",), "toolchain": ("toolchains.py",), "usage": ("usage.py",),
                    "rules": ("rules_cmd.py",), "cairn": ("cairn_workers.py",), "mode": ("mode_cmd.py",),
                    "top": ("monitor.py", "top"), "stats": ("monitor.py", "stats"),
                    "report": ("report.py",), "scan": ("lint.py",), "schedule": ("schedule.py",), "spend": ("spend.py",), "supply-chain": ("supply_chain.py",), "models": ("cloud_models.py",), "artex": ("artex.py",),
                    "install": ("install.py",), "uninstall": ("uninstall.py",), "outdated": ("outdated.py",),
-                   "why": ("why.py",), "folder": ("folders.py",)}
+                   "why": ("why.py",), "folder": ("folders.py",), "policy": ("policy_cmd.py",)}
 
 
 # `sandbox-ai --help`: every command of the dispatcher once (tests/test_main_help.py checks it), in Docker's groups.
@@ -101,6 +101,7 @@ HELP = (
         ("notify", "Questions and alarms to your phone: ntfy, Telegram, WhatsApp"),
         ("dns-lists", "DNS blocklists you tick; the names they refused"),
         ("packages", "The package guard: known malicious packages, your allow-list"),
+        ("policy", "The administrator's policy of this host, as a start meets it"),
         ("presets", "Ready setups to start an agent with"),
         ("publish-logins", "Package registry logins, used by the proxy"),
         ("rules", "Check rulesets, show a start's, reload a running one's"),
@@ -110,6 +111,7 @@ HELP = (
         ("service", "A service beside a running start, now"),
         ("session", "Sessions: copy or move one; its memory and files, exported"),
         ("spend", "What the model requests cost; budgets that stop a run"),
+        ("ssh-keys", "SSH keys the agent never sees: their MCP server, the log"),
         ("stats", "What the runs used over time, by project, run or agent"),
         ("supply-chain", "Check a project's dependencies and CI for supply-chain risks"),
         ("team", "A team of agents, one sandbox each, with a task board"),
@@ -241,7 +243,7 @@ def help_text():
 
 # The commands with a `list` that run it when given alone (approvals does it itself: also with --json alone).
 LISTED_ALONE = {"mcp", "vpn", "llm", "secrets", "identities", "hosts", "presets", "devices", "canaries", "net",
-                "git-logins", "publish-logins"}
+                "git-logins", "publish-logins", "ssh-keys"}
 
 
 def version():
@@ -314,7 +316,15 @@ def run_script(path, args):
     script = new_module("__main__", path)
     sys.argv = [str(path), *args]
     sys.modules["__main__"] = script
-    script.__spec__.loader.exec_module(script)
+    try:
+        script.__spec__.loader.exec_module(script)
+    except SystemExit as exc:
+        # A command that failed because a secret was to be kept in files without a primary password (secrets set,
+        # vpn add ...): the exit status 3, which a program (the app) tells from every other failure.
+        shared = sys.modules.get("sandbox_ai_secret_keys")
+        if exc.code == 1 and shared is not None and getattr(shared, "refused_no_password", False):
+            raise SystemExit(3) from None
+        raise
     return 0
 
 
@@ -351,7 +361,7 @@ def launch_log():
 
 # Commands that only look (the app runs several every few seconds): their lines are DEBUG, and one that fails is said
 # once until it says something else (launchlog.changed). The first word after the command decides for the others.
-LOOKING_COMMANDS = {"why", "list", "ps", "logs", "activity", "usage", "top", "stats", "safeguards", "doctor", "completion", "__complete", "models",
+LOOKING_COMMANDS = {"why", "list", "ps", "logs", "activity", "usage", "top", "stats", "safeguards", "doctor", "completion", "__complete", "models", "policy",
                     "version", "--version", "-V"}
 LOOKING_WORDS = {"list", "ls", "show", "status", "--status", "catalog", "dirs", "history", "blocked", "decided",
                  "remembered", "kinds", "traffic", "explain", "help"}
@@ -574,9 +584,11 @@ Update mode (sandbox-ai update mode --help): off, notify (the default: a check o
 signed release announced), download (also fetched and checked: --apply installs it), auto (also
 installed in a window while nothing runs).
 
-The package guard's copy of the known malicious packages is synced along with an update (signed, at
-most once a day; sandbox-ai packages), and so are the DNS blocklists you ticked (downloaded from their
-projects, at most once a day; the update says so; sandbox-ai dns-lists).
+The package guard's copy of the known malicious packages is refreshed along with an update and by the
+update timer once a day (the signed copy of the release source if it publishes a newer one, else OSV's
+dumps built here; also in update mode off, unless packages_sync is off; sandbox-ai packages), and so are
+the DNS blocklists you ticked (downloaded from their projects, at most once a day; the update says so;
+sandbox-ai dns-lists).
 
 Other hosts: sandbox-ai hosts update NAME (their own signed update), or sandbox-ai hosts update NAME
 --from-here (this machine's copy, no release server needed); sandbox-ai hosts update NAME --mode MODE
@@ -671,7 +683,7 @@ def build_split(args):
     return options, None, []
 
 
-BUILD_PLAIN_TARGETS = ("team", "cairn", "artex", "browser", "torbrowser", "vpn", "tor")
+BUILD_PLAIN_TARGETS = ("team", "cairn", "artex", "browser", "torbrowser", "ssh", "vpn", "tor")
 # Built only when named (sandbox-ai build torbrowser, or among several), never by "all": Tor Browser comes from
 # archive.torproject.org, which a host without Tor users need not reach.
 BUILD_NOT_IN_ALL = ("torbrowser",)
@@ -679,7 +691,7 @@ BUILD_NOT_IN_ALL = ("torbrowser",)
 
 def build_several(args):
     """The targets of `sandbox-ai build claude codex team ...` when there are two or more (agents, team, cairn, artex,
-    browser, vpn, tor: each a build of its own, the README's way to rebuild some images), else None."""
+    browser, vpn, tor: each a build of its own, the guide's way to rebuild some images), else None."""
     options, target, extra = build_split(args)
     if target not in (*AGENT_IMAGES, *BUILD_PLAIN_TARGETS):
         return None
@@ -716,7 +728,7 @@ def build_all(args, run=None, out=None):
                "variant": {"--podman-url", "--extension-only"}}
     plan = [(agent, [agent], "agent") for agent in AGENT_IMAGES]
     plan += [("team", ["team"], "team"), ("cairn", ["cairn"], "plain"), ("artex", ["artex"], "plain"),
-             ("browser", ["browser"], "browser"), ("torbrowser", ["torbrowser"], "browser"),
+             ("browser", ["browser"], "browser"), ("torbrowser", ["torbrowser"], "browser"), ("ssh", ["ssh"], "browser"),
              ("vpn", ["vpn"], "plain"), ("tor", ["tor"], "plain")]
     if several:
         plan = [entry for name in several for entry in plan if entry[0] == name]
@@ -931,7 +943,9 @@ def update_then_packages(update, rest):
     they fetch nothing."""
     import contextlib
     status = update(rest)
-    if status == 0 and rest[:1] != ["mode"] and not {"--check", "--rollback"} & set(rest):
+    # The timer's run (--scheduled) refreshes the copy whatever came of the update itself (a download that failed, an
+    # install that waits: the daily refresh is not the update's); the others only when the update went through.
+    if (status == 0 or "--scheduled" in rest) and rest[:1] != ["mode"] and not {"--check", "--rollback"} & set(rest):
         with contextlib.suppress(Exception):
             module("updates").sync_packages_along(rest, source_option(rest), say)
         with contextlib.suppress(Exception):

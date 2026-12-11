@@ -1,0 +1,29 @@
+sandbox-ai's patch 7 of 11 to ARTEX v0.3.31: web/src (app/(main)/_components/main-content.tsx, app/(main)/system/settings/page.tsx)
+- no update UI: the top bar's update badge asked /api/update/check at every page load, and the settings page's
+  "version and update" card offered the one-click update; the routes are not in this build (patch 2), so neither
+  is shown
+
+diff --git a/web/src/app/(main)/_components/main-content.tsx b/web/src/app/(main)/_components/main-content.tsx
+--- a/web/src/app/(main)/_components/main-content.tsx
++++ b/web/src/app/(main)/_components/main-content.tsx
+@@ -88,7 +88,7 @@
+                 {t("common.version")} · {version}
+               </span>
+             )}
+-            <UpdateBadge />
++            {/* sandbox-ai: no self-update in this build, so no update badge (it asked /api/update/check on every page) */}
+             <LanguageSwitcher />
+             <LayoutControls />
+             <ThemeSwitcher />
+diff --git a/web/src/app/(main)/system/settings/page.tsx b/web/src/app/(main)/system/settings/page.tsx
+--- a/web/src/app/(main)/system/settings/page.tsx
++++ b/web/src/app/(main)/system/settings/page.tsx
+@@ -766,7 +766,7 @@
+           </div>
+ 
+           <div className="flex flex-col divide-y rounded-xl border bg-card/30 px-3 [&>[data-slot=card]]:mb-0 [&>[data-slot=card]]:rounded-none [&>[data-slot=card]]:bg-transparent [&>[data-slot=card]]:py-4 [&>[data-slot=card]]:ring-0">
+-            {isSettingVisible("system", "settings.keywords.update") ? <UpdateCard /> : null}
++            {/* sandbox-ai: no self-update in this build, so no update card (<UpdateCard />) */}
+             {isSettingVisible("system", "settings.keywords.backup") ? <BackupCard /> : null}
+             {isSettingVisible("system", "settings.keywords.basicAuth") ? <BasicAuthCard /> : null}
+             {isSettingVisible("system", "settings.keywords.mcpServer") ? <McpServerCard /> : null}

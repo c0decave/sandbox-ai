@@ -278,20 +278,21 @@ def test_a_second_hacker_look_has_turquoise_orange_yellow_and_two_greens():
 
 
 def test_the_word_of_an_icon_fits_its_room_in_any_font(qapp):
-    """The MCP icon's letters sit beside the server's boxes: in a wide font of the user's they shrink, never run
-    into it (the glyph's text primitive names its room)."""
+    """The MCP icon is a screen with MCP on it: in a wide font of the user's the letters shrink, never run over the
+    screen's frame (the glyph's text primitive names its room as a width)."""
     from PySide6.QtGui import QFont, QFontMetricsF
     shape = next(s for s in theme.GLYPHS["mcp"] if s[0] == "text")
     x, _y, pixels, text, room = shape[1]
+    sx, _sy, sw, _sh = next(s[1] for s in theme.GLYPHS["mcp"] if s[0] == "rect")
+    assert text == "MCP"
+    assert sx < x and x + room < sx + sw, "the word's room lies inside the screen"
     for family in ("DejaVu Serif", "DejaVu Sans Mono", "Liberation Sans Narrow", "Liberation Sans"):
         font = QFont(family)
         font.setBold(True)
         font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, -0.5)
         fitted = theme.fitted_pixels(font, text, pixels, room)
         font.setPixelSize(fitted)
-        assert fitted >= 4 and x + QFontMetricsF(font).horizontalAdvance(text) <= room + 0.01, family
-    rects = [s[1][0] for s in theme.GLYPHS["mcp"] if s[0] == "rect"]
-    assert x + room < min(rects), "the word ends before the server's boxes"
+        assert fitted >= 4 and QFontMetricsF(font).horizontalAdvance(text) <= room + 0.01, family
 
 
 def test_every_glyph_draws_at_every_size_in_every_theme(qapp):

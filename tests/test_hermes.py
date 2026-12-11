@@ -12,6 +12,7 @@ import subprocess
 import sys
 
 import pytest
+from docs_text import docs  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -405,7 +406,7 @@ def test_the_docs_say_telemetry_is_never_switchable():
     review = (ROOT / "docs/HERMES_REVIEW.md").read_text()
     assert "### Telemetry: always off, never switchable" in review
     for readme, words in (("README.md", "always off, with no switch"), ("README_DE.md", "immer aus, ohne Schalter")):
-        text = (ROOT / readme).read_text()
+        text = docs(readme)
         assert words in text and all(host in text for host in hermes.TELEMETRY_HOSTS), readme
         assert "CUA_DRIVER_RS_TELEMETRY_ENABLED=0" in text
     assert all(host in review for host in hermes.TELEMETRY_HOSTS)

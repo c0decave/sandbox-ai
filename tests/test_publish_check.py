@@ -484,6 +484,9 @@ def test_a_binary_release_asset_below_the_limit_passes_with_the_form_type_curl_g
     assert world.last()["privacy"]["findings"][0]["id"] == "codename-orca"
     assert "cannot be checked" in refused(world.send("api.github.com", "/repos/a/b/issues", asset, headers=(
         "Content-Type: application/x-www-form-urlencoded",)))
+    # nor is a release's own write (its JSON edited through the API): a binary body there stays unreadable
+    assert "cannot be checked" in refused(world.send("api.github.com", "/repos/a/b/releases/1", asset, headers=(
+        "Content-Type: application/x-www-form-urlencoded",)))
 
 
 def test_a_header_given_twice_is_never_the_reason_a_large_body_passes_unread(world, monkeypatch):

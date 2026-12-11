@@ -81,7 +81,12 @@ def test_output_the_core_already_escaped_is_resolved_too():
     """`sandbox-ai hosts install --json` hands the output over as sandbox/hosts.py printable() made it: the escape
     character as the text \\x1b, a carriage return as \\x0d - the app must resolve those, or the window shows the
     letter chaos the user reported."""
-    from sandbox import hosts
+    import importlib.util
+    from pathlib import Path
+    core = Path(__file__).resolve().parents[3] / "sandbox" / "hosts.py"  # (this checkout's core, alone or not)
+    spec = importlib.util.spec_from_file_location("core_hosts_for_details", core)
+    hosts = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hosts)
     sent = hosts.printable(OUTPUT)
     assert "\x1b" not in sent and "\\x1b[1;32m" in sent, "(the premise: what the core delivers)"
     assert widgets.screen_text(sent) == widgets.screen_text(OUTPUT)

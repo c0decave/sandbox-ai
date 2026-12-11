@@ -53,6 +53,7 @@ def prose(text):
     text = re.sub(r"`[^`]*`", " ", text)
     text = re.sub(r"(?<![\w-])--?[A-Za-z][\w-]*", " ", text)
     text = re.sub(r"\{[^}]*\}", " ", text)
+    text = text.replace("Session HOST Shell", " ")  # (a name, the same in every language - user 2026-12-10)
     return re.sub(r"\S*/\S*", " ", text)
 
 

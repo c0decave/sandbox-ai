@@ -6,6 +6,7 @@ launcher's values (young-packages=allow, ...): value() lists only what is not "a
 Start page's form and the Board's Approvals and rules part."""
 from __future__ import annotations
 
+import ipaddress
 import re
 
 from PySide6.QtCore import Qt, Signal
@@ -29,7 +30,34 @@ VALUE_TIPS = {"ask": N_("You are asked, as without this setting."),
 ALWAYS_ASKED = N_("A known malicious package is never covered: its own question, as always.")
 
 
-HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+# The URL guard's kinds (proxy requests, URLs in requests, relay services, exfiltration services) and test-actions: no
+# drop-down here (the window Security test allowances… sets them; a project file or a preset may hold them): the field keeps
+# their words as they are, like a decision for one host. KIND -> its values (runtime.GUARD_VALUES; a test keeps them alike).
+# The attack patterns (security test patterns: runtime.ATTACK_*; a test keeps them alike) take a base and, after a +,
+# `except=SUBRULE[:ask],...` or `allow=LABEL,...`.
+ATTACK_CATEGORIES = ("xss", "sqli", "path-traversal", "command-injection", "destructive-http", "destructive-sql")
+ATTACK_BASES = ("report", "ask", "block", "allow")
+ATTACK_EXCEPTIONS = {"sqli": ("destructive-sql",), "command-injection": ("destructive-commands",)}
+ATTACK_LABELS = {
+    "xss": ("script-tag", "event-handler", "svg-onload", "javascript-url", "html-injection", "js-call", "polyglot"),
+    "sqli": ("tautology", "comment-terminator", "union-select", "time-based", "error-based", "schema-probe",
+             "boolean-blind", "order-by-probe"),
+    "path-traversal": ("dot-dot", "sensitive-file", "wrapper", "null-byte"),
+    "command-injection": ("separator-command", "command-substitution", "reverse-shell", "shell-evasion",
+                          "destructive-commands"),
+    "destructive-http": ("delete", "put", "patch", "webdav", "post-paths"),
+    "destructive-sql": ("drop", "truncate", "delete", "alter", "user", "grant", "update", "update-with-where", "insert",
+                        "admin", "file", "shutdown")}
+GUARD_VALUES = {"proxy-requests": ("deny", "ask", "allow-inner", "allow"),
+                "embedded-urls": ("report", "ask", "block", "allow"),
+                "relays": ("deny", "ask", "allow"), "exfil": ("deny", "ask", "allow", "allow-oob"),
+                **{kind: ATTACK_BASES for kind in ATTACK_CATEGORIES}}
+GUARD_LAX = {"proxy-requests": ("ask", "allow-inner", "allow"), "embedded-urls": ("allow", "report"),
+             "relays": ("ask", "allow"), "exfil": ("ask", "allow", "allow-oob"),
+             **{kind: ("allow", "report", "ask") for kind in ATTACK_CATEGORIES}}
+TEST_ACTIONS = ("ssrf", "proxy-requests", "relays", "oob-callback", "exfil", "xss", "sqli", "path-traversal",
+                "command-injection", "destructive-http", "destructive-sql")
+HOST_LABEL = re.compile(r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?")  # (a compose service has an underscore)
 IPV4 = re.compile(r"(?:(?:25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])")
 
 
@@ -38,11 +66,42 @@ def hosted_key(category):
     it, which this field has no drop-down for and keeps as it is. HOST: a DNS name in lower case (its last label no
     number) or an IPv4 address, as the launcher's decide_host takes it; a start refuses anything else."""
     kind, at, host = category.partition("@")
-    if kind != "pushes" or not at or not 0 < len(host) <= 253:
+    if kind not in ("pushes", *GUARD_VALUES, "test-actions") or not at or not 0 < len(host) <= 253:
         return False
+    if ":" in host:  # (an IPv6 address in its short form: the launcher's decide_host)
+        try:
+            return str(ipaddress.IPv6Address(host)) == host
+        except ValueError:
+            return False
     labels = host.split(".")
     return all(HOST_LABEL.fullmatch(label) for label in labels) and (
         not labels[-1].isdigit() or IPV4.fullmatch(host) is not None)
+
+
+def attack_value(kind, value):
+    """(base, allows) of the attack KIND's VALUE (a base, then `+except=...` and `+allow=...` as the launcher takes them),
+    or None where it takes none: allows says whether labels pass."""
+    base, *modifiers = value.split("+")
+    if base not in ATTACK_BASES:
+        return None
+    seen, allows = set(), False
+    for modifier in modifiers:
+        word, _, items = modifier.partition("=")
+        names = [item for item in items.split(",") if item]
+        if not names or word in seen:
+            return None
+        seen.add(word)
+        if word == "except":
+            if any(name.partition(":")[0] not in ATTACK_EXCEPTIONS.get(kind, ()) or name.partition(":")[2] not in (
+                    "", "ask", "block") for name in names):
+                return None
+        elif word == "allow" and base != "allow":
+            if any(name not in ATTACK_LABELS[kind] for name in names):
+                return None
+            allows = True
+        else:
+            return None
+    return base, allows
 
 
 def read(word):
@@ -50,30 +109,54 @@ def read(word):
     the category is also pushes@HOST (hosted_key)."""
     category, equals, value = str(word).partition("=")
     category, value = category.strip().lower(), value.strip().lower()
+    kind = category.partition("@")[0]
+    if equals and kind in ATTACK_CATEGORIES and (category == kind or hosted_key(category)) and \
+            attack_value(kind, value) is not None:
+        return category, value
+    if equals and kind in GUARD_VALUES and (category == kind or hosted_key(category)) and value in GUARD_VALUES[kind]:
+        return category, value
+    if equals and kind == "test-actions" and (category == kind or hosted_key(category)) and (
+            value in ("all", "none") or (value.split(",") and all(item in TEST_ACTIONS for item in value.split(",")))):
+        return category, value
     if equals and (category in dict.fromkeys(kind[0] for kind in KINDS) or hosted_key(category)) and \
             value in dict(VALUES):
         return category, value
     return None
 
 
+def loosens(category, value):
+    """(CATEGORY, VALUE) - a decision as read() gives it - opens what a start would refuse or ask about: an allow, and
+    for the URL guard's kinds also ask or report where the default refuses; test-actions for any action but none."""
+    kind = category.partition("@")[0]
+    if kind == "test-actions":
+        return value != "none"
+    if kind in ATTACK_CATEGORIES:  # (allow, report and ask let pass what a block held; +allow= lets labels pass)
+        found = attack_value(kind, value)
+        return found is not None and (found[0] in GUARD_LAX[kind] or found[1])
+    if kind in GUARD_LAX:
+        return value in GUARD_LAX[kind]
+    return value == "allow"
+
+
 def parse(values):
     """{category: value} of the --decide VALUES ("category=value" words) the launcher takes for the three kinds; any
-    other word is left out (a host's: hosted), the later of one category wins."""
+    other word is left out (a host's: hosted; the URL guard's: hosted), the later of one category wins."""
     found = {}
     for word in values or []:
         one = read(word)
-        if one is not None and "@" not in one[0]:
+        if one is not None and "@" not in one[0] and one[0] in dict.fromkeys(kind[0] for kind in KINDS):
             found[one[0]] = one[1]
     return found
 
 
 def hosted(values):
-    """The --decide words of VALUES that are for one host (pushes@HOST=VALUE), in their normal form, the later of one
-    host winning, in the order first given: kept by the field as they are."""
+    """The --decide words of VALUES that are for one host (pushes@HOST=VALUE), or of the URL guard's kinds and
+    test-actions (no drop-down here), in their normal form, the later of one key winning, in the order first given:
+    kept by the field as they are."""
     found = {}
     for word in values or []:
         one = read(word)
-        if one is not None and "@" in one[0]:
+        if one is not None and ("@" in one[0] or one[0] not in dict.fromkeys(kind[0] for kind in KINDS)):
             found[one[0]] = one[1]
     return [f"{key}={value}" for key, value in found.items()]
 

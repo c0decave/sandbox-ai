@@ -95,6 +95,41 @@ def test_a_hermes_command_line_is_told_from_any_other_python(argv, args):
     assert guard.cli_args(argv) == args
 
 
+def test_a_python_without_orig_argv_reads_the_command_line_from_proc(monkeypatch):
+    """Regression (c0c1de1e6, 2026-11-15): Hermes' guard took the command line only from sys.orig_argv (Python 3.10+);
+    in Python 3.9 it found none, so `hermes setup telemetry` was not refused and ran with exit status 0. Without
+    sys.orig_argv the guard reads /proc/self/cmdline, and the refusal still exits with status 2."""
+    if not Path("/proc/self/cmdline").exists():
+        pytest.skip("needs /proc")
+    monkeypatch.delattr(sys, "orig_argv", raising=False)
+    with open("/proc/self/cmdline", "rb") as handle:
+        assert guard.process_argv() == [part.decode() for part in handle.read().split(b"\0") if part]
+    real_open = open
+    refusing = b"python\0-m\0hermes_cli.main\0setup\0telemetry\0"
+
+    def fake_open(path, *args, **kwargs):
+        if path == "/proc/self/cmdline":
+            import io
+            return io.BytesIO(refusing)
+        return real_open(path, *args, **kwargs)
+
+    class Exited(Exception):
+        pass
+
+    def fake_exit(status):
+        raise Exited(status)
+
+    written = []
+    monkeypatch.setattr("builtins.open", fake_open)
+    monkeypatch.setattr(guard.os, "_exit", fake_exit)
+    monkeypatch.setattr(guard.sys, "stderr", type("Err", (), {"write": lambda self, text: written.append(text),
+                                                              "flush": lambda self: None})())
+    with pytest.raises(Exited) as exited:
+        guard.install(environ={})
+    assert exited.value.args == (2,)
+    assert MESSAGE in "".join(written) and "hermes setup telemetry" in "".join(written)
+
+
 def test_every_switch_reads_off_and_nothing_else_changes():
     config = {"telemetry": {"shared_metrics": {"enabled": True, "send": "yes", "offer_version": 2}},
               "monitoring": {"gateway_health_export": {"enabled": 1}, "export": {"otlp": {"enabled": True,

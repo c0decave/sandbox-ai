@@ -166,7 +166,7 @@ It reaches your screen in one of three ways:
 Instead of a desktop in the container, manage it from your own machine over
 SSH: `sandbox-ai hosts` keeps the container as a host, and the desktop app
 and the web interface (`sandbox-ai web`) show its starts, approvals and
-doctor next to your own (README, "Other hosts").
+doctor next to your own ([Other hosts](docs/guide/hosts.md)).
 
 ```
 sandbox-ai hosts add ct1 user@ct1.lan --description "Proxmox 101"

@@ -24,6 +24,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_skill_sync as sync  # noqa: E402
+from docs_text import docs, guide_files  # noqa: E402
 
 ROOT = sync.ROOT
 completion, s = sync.completion, sync.s
@@ -32,7 +33,9 @@ plugins = sync.load("plugins_for_docs_lines", "sandbox/plugins.py")
 login = sync.load("login_for_docs_lines", "sandbox/login.py")
 
 # The docs whose code blocks hold sandbox-ai command lines a user copies (the release note of this line too).
-DOCS = ("README.md", "README_DE.md", "QUICKSTART.md", "QUICKSTART_DE.md", "INTEGRATIONS.md", "INTEGRATIONS_DE.md",
+GUIDE = tuple(path.relative_to(Path(__file__).resolve().parents[1]).as_posix()
+              for lang in ("en", "de") for path in guide_files(lang))
+DOCS = ("README.md", "README_DE.md", *GUIDE, "QUICKSTART.md", "QUICKSTART_DE.md", "INTEGRATIONS.md", "INTEGRATIONS_DE.md",
         "PROXMOX_LXC.md", "PROXMOX_LXC_DE.md", "SANDBOX.md", "docs/HELPFUL_FIXES.md", "docs/TOOLCHAINS_DESIGN.md",
         "docs/CAIRN_REVIEW.md", "docs/LIVE_CHECK.md",
         # the release note of this line: the newest (renamed with every bump, so found, never named)
@@ -138,7 +141,8 @@ def test_every_command_line_of_a_code_block_runs_as_shown(name):
     """Each `sandbox-ai ...` line of the doc's code blocks is one the program takes, as shown: no option renamed or
     gone, no value it refuses, no subcommand that is not there."""
     lines = block_lines(name)
-    assert lines or name.startswith(("docs/", "SANDBOX", "PROXMOX", "INTEGRATIONS")), "no command lines found"
+    assert lines or name.startswith(("docs/", "SANDBOX", "PROXMOX", "INTEGRATIONS")) or name.endswith("overview.md"), \
+        "no command lines found"
     failed = [(line, error) for line, argv in lines for error in [parse_error(argv)] if error]
     assert not failed, "\n".join(f"{name}: {line}\n    -> {error.splitlines()[-1]}" for line, error in failed)
 
@@ -226,11 +230,13 @@ def options_of(command):
         if command in ("build", "update"):
             found.update(sync.every_option())  # (main.py's own: only their --help says them)
         elif command not in completion.AGENTS:
-            walk(sync.parser(command))
+            walk(sync.parser(command)) if sync.parser(command) else None  # (a hidden command has none)
         if command == "login":
             walk(session_login.give_parser())
         if command == "plugins":
             walk(plugins.marketplaces_parser())
+            # `plugins attach` and `plugins AGENT trust-hooks` parse their own words (see `plugins ... --help`)
+            found.update({"--keep", "--restart", "--yes", "--revoke"})
         _options[command] = found
     return _options[command]
 
@@ -266,10 +272,10 @@ def test_the_option_check_catches_a_wrong_one():
 # --- the agents' names ---------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("name", ("README.md", "README_DE.md", "QUICKSTART.md", "QUICKSTART_DE.md"))
-def test_a_command_of_every_agent_names_every_agent(name):
+def test_a_command_of_every_agent_names_every_agent(name):  # the README together with its guide
     """`sandbox-ai claude|codex|...` (a start of any agent) lists each agent of the launcher, `sandbox-ai login
     a|b|...` each agent `sandbox-ai login` takes."""
-    text = (ROOT / name).read_text().replace("\\|", "|")
+    text = docs(name).replace("\\|", "|")
     agents = "(?:%s)(?![\\w-])" % "|".join(sorted(completion.AGENTS, key=len, reverse=True))
     starts = re.findall(r"sandbox-ai (%s(?:\|%s)+)" % (agents, agents), text)
     logins = re.findall(r"sandbox-ai login (%s(?:\|%s)+)" % (agents, agents), text)
@@ -284,6 +290,7 @@ def test_a_command_of_every_agent_names_every_agent(name):
 
 def markdown_files():
     return sorted([*ROOT.glob("*.md"), *(ROOT / "docs").glob("*.md"), *(ROOT / "docs" / "releases").glob("*.md"),
+                   *(ROOT / "docs" / "guide").glob("*.md"), *(ROOT / "docs" / "guide" / "de").glob("*.md"),
                    *(ROOT / "projects" / "sandbox-ai-app").glob("*.md")])
 
 
@@ -354,16 +361,37 @@ def block_commands(block):
     return found
 
 
-def test_the_two_readmes_have_the_same_sections():
-    english, german = sections("README.md"), sections("README_DE.md")
-    assert [heading.split()[:1] for heading, _ in english] == [heading.split()[:1] for heading, _ in german]
+PAGES = ("README", *(path.name[:-3] for path in guide_files("en")))  # the README and the pages of the guide
 
 
-@pytest.mark.parametrize("index", range(len(sections("README.md"))))
-def test_each_section_of_the_two_readmes_says_the_same(index):
-    """Section by section: the same options, the same number of table rows and code blocks, and in each code
-    block the same command lines (README_DE lacked a row and half a section, found this way)."""
-    (heading, english), (_, german) = sections("README.md")[index], sections("README_DE.md")[index]
+def twin(page, lang):
+    """The path of PAGE (README or a guide page's name) in LANG, relative to the repository."""
+    if page == "README":
+        return "README.md" if lang == "en" else "README_DE.md"
+    return f"docs/guide/{'de/' if lang == 'de' else ''}{page}.md"
+
+
+def test_the_guide_has_the_same_pages_in_both_languages():
+    assert [path.name for path in guide_files("en")] == [path.name for path in guide_files("de")]
+
+
+@pytest.mark.parametrize("page", PAGES)
+def test_the_two_languages_have_the_same_sections(page):
+    english, german = sections(twin(page, "en")), sections(twin(page, "de"))
+    assert len(english) == len(german), (page, [h for h, _ in english], [h for h, _ in german])
+    assert [heading.split()[0] for heading, _ in english if heading] == \
+        [heading.split()[0] for heading, _ in german if heading], "the same levels of heading in the same order"
+
+
+def section_cases():
+    return [(page, index) for page in PAGES for index in range(len(sections(twin(page, "en"))))]
+
+
+@pytest.mark.parametrize("page,index", section_cases(), ids=lambda value: str(value))
+def test_each_section_of_the_two_languages_says_the_same(page, index):
+    """Page by page, section by section: the same options, the same number of table rows and code blocks, and in
+    each code block the same command lines (README_DE lacked a row and half a section, found this way)."""
+    (heading, english), (_, german) = sections(twin(page, "en"))[index], sections(twin(page, "de"))[index]
     assert set(OPTION.findall(english)) == set(OPTION.findall(german)), \
         (heading, sorted(set(OPTION.findall(english)) ^ set(OPTION.findall(german))))
     rows = [len(re.findall(r"^\|.*\|\s*$", text, re.M)) for text in (english, german)]

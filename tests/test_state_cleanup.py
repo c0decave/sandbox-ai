@@ -703,6 +703,28 @@ def test_a_session_being_copied_keeps_its_caches_until_the_copy_ends(host, monke
     assert st.prune_at_end("after-one", "run-1") != [] and cached(after) == []
 
 
+def test_a_session_being_copied_keeps_its_transcripts_uncompacted_until_the_copy_ends(host):
+    """Release notes 0.2.73 (d1d6ffeb1): "`gc --pack`, the compaction of transcripts, a cache clean-up and a delete
+    leave a session being copied alone" - a copy reads the transcripts as they are; the compaction packed old ones
+    to .gz under it."""
+    home = kept_session(host, "copied-three", 40)
+    old, newest = home / ".claude/projects/zz/old.jsonl", home / ".claude/projects/zz/new.jsonl"
+    old.parent.mkdir(parents=True)
+    text = "".join(json.dumps({"type": "user", "message": {"role": "user", "content": f"message {i} " + "word " * 40}})
+                   + "\n" for i in range(300))
+    for path, age in ((old, 60), (newest, 1)):
+        path.write_text(text)
+        os.utime(path, (time.time() - age * 86400,) * 2)
+    guard = st.module("sessions").session_state().module("transfer_guard")
+    command = ("gc", "--only", "--compact-transcripts", "30", "--home", "copied-three", "--yes")
+    with guard.transfer_lock(home.parent, "copy to ct1"):
+        assert host.run(*command).returncode == 0
+        assert old.exists() and not old.with_name("old.jsonl.gz").exists(), "left alone while it is copied"
+    done = host.run(*command)
+    assert done.returncode == 0, done.stderr
+    assert not old.exists() and old.with_name("old.jsonl.gz").exists(), "compacted when no copy runs"
+
+
 def test_a_session_being_copied_keeps_its_build_output_and_toolchains_too(host):
     home = kept_session(host, "copied-two", 40)
     guard = st.module("sessions").session_state().module("transfer_guard")

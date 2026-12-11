@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 
 import pytest
+from docs_text import docs  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -343,7 +344,7 @@ def test_nothing_private_in_the_local_model_docs():
                              text, re.I), name
         assert "--llm studio:" in text and "sandbox-ai llm profiles" in text, name
     for readme in ("README.md", "README_DE.md"):
-        text = (ROOT / readme).read_text()
+        text = docs(readme)
         assert "docs/LOCAL_MODELS.md" in text and "docs/LOCAL_MODELS_CHEATSHEET.md" in text and \
             "--no-llm-profile" in text, readme
 

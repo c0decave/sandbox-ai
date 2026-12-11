@@ -67,6 +67,11 @@ def pytest_configure(config):
         os.environ.setdefault("SANDBOX_AI_INIT_BINARY", "/usr/libexec/podman/catatonit")
         # A start compacts no logs in the background (test_statedirs.py turns it on).
         os.environ.setdefault("SANDBOX_AI_AUTO_COMPACT", "0")
+        # The copy of the known malicious packages is built from OSV's dumps by the installation and the daily
+        # update: no test fetches them (a mirror that is not there; the tests of the build serve fakes of their own).
+        os.environ.setdefault("SANDBOX_AI_OSV_DUMPS", "http://127.0.0.1:9")
+        # No test makes a real systemd or launchd timer (the update timer, made for the daily refresh at an installation).
+        os.environ.setdefault("SANDBOX_AI_NO_TIMER", "1")
         # A start tells its agent nothing about its sandbox (no INTRO.md, no line in the agent's instructions): the
         # tests compare each harness's own configuration exactly. The intro's tests turn it on for every harness
         # (test_intro.py, test_resources_reach_agent.py); a user's start has it on.

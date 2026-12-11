@@ -1,0 +1,21 @@
+# The SSH key container of sandbox-ai (`sandbox-ai build ssh`): the MCP server of an SSH key the agent never sees
+# (`sandbox-ai ssh-keys`, a start's --ssh-key). Debian's own packages of the base image's release - the OpenSSH client
+# (ssh, ssh-keyscan) and python3 for the server (sandbox/ssh_mcp.py, copied in below) - and nothing else: no agent, no
+# shell tools beyond the base, no package manager left, no key (the key comes at each start, from your secrets, into the
+# memory of the container: a file of its tmpfs, mode 0400). It runs rootless with a read-only root, no capabilities and a
+# network that reaches only the key's targets (mcp.image_command, mcp_egress). `sandbox-ai build ssh` pins the base by its
+# digest (DEBIAN_IMAGE=docker.io/library/debian@sha256:...) and labels the image with it and with the hash of the files
+# it was built from (sandbox-ai.build-hash): a sandbox-ai whose ssh_mcp.py differs says to build it again.
+ARG DEBIAN_IMAGE=docker.io/library/debian:bookworm-slim
+
+FROM ${DEBIAN_IMAGE}
+ARG DEBIAN_IMAGE
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3 openssh-client ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+RUN ssh -V 2>&1 && command -v ssh-keyscan && python3 --version
+COPY ssh_mcp.py /opt/sandbox-ai/ssh_mcp.py
+RUN chmod 0444 /opt/sandbox-ai/ssh_mcp.py && python3 -I -c 'import ast, sys; ast.parse(open("/opt/sandbox-ai/ssh_mcp.py").read())'
+LABEL sandbox-ai.role=ssh
+LABEL sandbox-ai.base=${DEBIAN_IMAGE}
+ENTRYPOINT ["/usr/bin/python3", "-I", "/opt/sandbox-ai/ssh_mcp.py"]

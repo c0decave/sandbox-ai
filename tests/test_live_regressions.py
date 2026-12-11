@@ -528,7 +528,7 @@ def test_install_as_root_app_as_user(tmp_path):
     prefix.mkdir(mode=0o755)  # (as /usr/local is)
     prefix.chmod(0o755)
     env = {key: value for key, value in os.environ.items() if not key.startswith(("XDG_", "SANDBOX_AI_"))}
-    env.update(HOME=str(home), PATH="/usr/bin:/bin")
+    env.update(HOME=str(home), PATH="/usr/bin:/bin", SANDBOX_AI_NO_PACKAGES="1", SANDBOX_AI_NO_TIMER="1")
     result = subprocess.run(["bash", "-c", 'umask 077 && exec bash "$0" "$@"', str(ROOT / "install.sh"), "--from",
                              str(ROOT), "--system", "--prefix", str(prefix), "--no-app-deps", "--no-app-terminal",
                              "--no-modify-rc"], capture_output=True, text=True, env=env, timeout=300)

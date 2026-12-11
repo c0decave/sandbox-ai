@@ -177,7 +177,7 @@ TAINTED_TOOLS = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "apply_pa
 
 
 def taint_settings(name):
-    """What the mode does once untrusted content entered the run (README, Rulesets: the run's taint), as sections
+    """What the mode does once untrusted content entered the run (docs/guide/approvals.md, Rulesets: the run's taint), as sections
     of its ruleset: "untrusted" (the sources) and rules with "when": {"tainted": true}; {} without escalation.
     high: content from a host other than the provider taints, and then every MCP tool call asks (writes to such
     hosts ask anyway). paranoid: every MCP tool result and the agent's WebSearch and WebFetch taint as well
@@ -400,6 +400,9 @@ RULES = [
      "proxy, approvals) would run from its programs"),
     (("paranoid",), lambda a, l: _given(list(getattr(a, "service", None) or []), "--service"),
      "an image nobody reviewed would run beside the agent, on its network"),
+    # An SSH key's MCP server: the agent works on a server of yours with a key of yours, through tools that ask and log.
+    (("paranoid",), lambda a, l: _given(list(getattr(a, "ssh_key", None) or []), "--ssh-key"),
+     "an MCP server would reach a server of yours with a key of yours, for the agent"),
     # A link between an MCP server and a service of the start: a path between two things that were separate. In high
     # it is allowed (the user, 2026-11-27): the linked server reaches the link alone then (mcp.linked_network).
     (("paranoid",), lambda a, l: _given(list(getattr(a, "mcp_service", None) or []), "--mcp-service"),
@@ -545,7 +548,7 @@ def check(l, a, policy):
 
 
 def ruleset(l, a, name):
-    """The mode's own ruleset (version 1, see the README's Rulesets), or None. high asks before a write
+    """The mode's own ruleset (version 1, see Rulesets in docs/guide/approvals.md), or None. high asks before a write
     (POST, PUT, PATCH, DELETE) to a host other than the agent's provider; paranoid refuses every HTTP request but
     the provider's. Both escalate once the run is tainted (taint_settings)."""
     kind = MODES[name].get("rules")
@@ -679,6 +682,7 @@ WEAKENING_OPTIONS = frozenset({
     "--mcp-limits",  # an MCP server's limits raised (or none), as --memory raises the agent's
     "--mcp-env",  # --mcp-env: an MCP server's variable (ALLOW_PRIVATE_TARGETS=1 widens what it reaches) or secret
     "--mcp-service",  # --mcp-service: an MCP server reaches a port of a service of the start
+    "--ssh-key",  # an MCP server that reaches a server of yours with a key of yours (sandbox-ai ssh-keys)
     # logins, secrets and identities
     "--dangerously-skip-permissions", "--env", "--secret-env", "--api-key", "--publish", "--git-token-env",
     "--git-token-file", "--git-token-secret", "--git-credentials", "--git-identity", "--git-logins", "--identity",
@@ -689,6 +693,7 @@ WEAKENING_OPTIONS = frozenset({
     "--no-dns-lists", "--dns-lists",  # the DNS blocklists off, or other ones than those you ticked
     "--telemetry", "--llm-param",  # --llm-param loop_guard=off: the loop guard off
     "--llm-traffic", "--llm-traffic-limit",  # what the LLM traffic log keeps of the conversations
+    "--llm-via",  # --llm's server at a port of the host's loopback: a tunnel another machine made
     # what runs the sandbox, and its limits
     "--runtime", "--binary", "--image", "--image-variant", "--podman-url", "--backend", "--memory", "--cpus", "--pids",
     "--tmp-size", "--nested-containers", "--service",  # --service: an image nobody reviewed, beside the agent
@@ -742,7 +747,21 @@ def weakening_options(l, tokens):
     """[(long name, value or None)] of the options in TOKENS that weaken the sandbox (WEAKENING_OPTIONS; --decide only
     where it allows: ...=allow), however they are written (option_items)."""
     return [(name, value) for name, value in option_items(l, tokens)
-            if name in WEAKENING_OPTIONS or (name == "--decide" and str(value).strip().lower().endswith("=allow"))]
+            if name in WEAKENING_OPTIONS or (name == "--decide" and loosening_decision(l, value))]
+
+
+def loosening_decision(l, value):
+    """Whether the --decide VALUE (`KIND[@HOST]=SETTING`) loosens what the run does by default: an allow of any kind, and
+    the settings the URL guard's kinds and the test actions loosen with (the administrator's forbid_decide holds the
+    same back: runtime.decide_lax) - allow-oob, ask, report, all, `allow+except=...`; never a deny, a block, none."""
+    key, _, setting = str(value).partition("=")
+    setting = setting.strip()
+    if setting.lower() == "allow":
+        return True
+    try:
+        return bool(l.RUNTIME.decide_lax(l.RUNTIME.decide_split(key.strip())[0], setting))
+    except (ValueError, AttributeError, TypeError):
+        return False
 
 
 CANARY_DEFAULT = ("credentials",)  # the canaries a project file is measured against without the human's own choice

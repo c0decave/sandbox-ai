@@ -53,6 +53,7 @@ import importlib.util
 import io
 import json
 import os
+import platform
 from pathlib import Path, PurePosixPath
 import re
 import shutil
@@ -1429,7 +1430,7 @@ def write_archive(found, raw, include_secrets=False, extra=None, include_caches=
                   "bytes": exporter.bytes, "left_out": exporter.left_out, "include_secrets": bool(include_secrets)}
         exporter.add_bytes(f"{prefix}/export.json", json.dumps(report, indent=2).encode())
         manifest = {"schema": ARCHIVE_SCHEMA, "version": ARCHIVE_VERSION, "sandbox_ai": launcher_version(),
-                    "created": iso(time.time()), "prefix": prefix, **header(found),
+                    "created": iso(time.time()), "machine": processor(), "prefix": prefix, **header(found),
                     "workspace": found.get("workspace"), "include_secrets": bool(include_secrets),
                     "parts": parts, "members": exporter.members}
         data = json.dumps(manifest, indent=1).encode()
@@ -1497,6 +1498,16 @@ def export_stream(name, stream, include_secrets=False, extra=None, include_cache
                          "AGENT, a session) has one")
     exporter, parts = write_archive(found, stream, include_secrets, extra, include_caches, progress, light)
     return export_result(found, exporter, parts, include_secrets)
+
+
+PROCESSORS = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}
+
+
+def processor():
+    """The processor of THIS machine as an image names it (amd64, arm64); another one as platform says it; "" when
+    that is not known: what the programs in a HOME made here are for."""
+    said = platform.machine().lower()
+    return PROCESSORS.get(said, said)
 
 
 def launcher_version():

@@ -276,12 +276,12 @@ def texts_of(value):
 
 
 def test_the_readme_names_the_tours_and_the_start_pages_views_as_the_app_does():
-    """README "A look at the app" and its quick start: the Start page's two views by their titles on the switch and
+    """The guide's overview ("A look at the app", its first steps): the Start page's two views by their titles on the switch and
     its key, and Help → Tours with the task tours it walks through and F1 for the tour of a page."""
-    for name, language in (("README.md", "en"), ("README_DE.md", "de")):
+    for name, language in (("docs/guide/overview.md", "en"), ("docs/guide/de/overview.md", "de")):
         text = (ROOT / name).read_text(encoding="utf-8")
         start = text.index("## A look at the app" if language == "en" else "## Ein Blick in die App")
-        look = text[start:text.index("\n## ", start)]
+        look = text[start:]  # (the only chapter of the page)
         for key, title, _what in start_link.VIEWS:
             word = (i18n.TEXTS.get(title) or {}).get(language, title)
             assert f"**{word}**" in look or f"als {word}**" in look or f"as {word}**" in look, (name, word)

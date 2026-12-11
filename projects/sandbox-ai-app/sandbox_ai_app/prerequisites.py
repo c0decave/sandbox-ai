@@ -391,6 +391,22 @@ LOGIN_ELSEWHERE = frozenset({"--no-auth", "--copy-auth", "--auth-file", "--impor
 
 KEY_VARIABLE = re.compile(r"API_KEY|AUTH_TOKEN|OAUTH_TOKEN|ACCESS_TOKEN")  # a variable's name that holds a login
 
+# The start's --llm server, shared with the start's host (llm share), that the host cannot reach and this machine can:
+# a tunnel from this machine is possible (sandbox-ai llm tunnel). Read with the rest under this name in the needs
+# ({LLM_TUNNEL: [server]}) and asked about on its own - never part of "Fix all", the default No, like a license -;
+# only a yes opens it (board_view.run_start), one tunnel for that start.
+LLM_TUNNEL = "llm-tunnel"
+
+
+def llm_of_start(argv):
+    """The name of the server --llm of the start ARGV (its launcher options) names, or None."""
+    for index, token in enumerate(argv):
+        option, equals, value = str(token).partition("=")
+        if option in ("--llm", "-lm"):
+            value = value if equals else (str(argv[index + 1]) if index + 1 < len(argv) else "")
+            return value.partition(":")[0] or None
+    return None
+
 # The image of the start's agent (localhost/AGENT-sandbox:latest), when it is not built on the start's host: asked
 # about in the question with the rest under this name in the needs ({IMAGE: [agent]}) instead of by the start in its
 # terminal tab - by a check that costs no launcher run (this machine: `podman image exists`; another host: the list
@@ -582,6 +598,7 @@ def need_word(option, name, agent):
             "--vpn": tr("VPN profile {name}", name=name),
             "--mcp": tr("MCP server {name}", name=name),
             LOGIN: tr("login of {name}", name=name),
+            LLM_TUNNEL: tr("tunnel to the LLM server {name}", name=name),
             PLAN: tr("what sandbox-ai there says the start lacks")}.get(option, f"{option} {name}")
 
 
@@ -910,6 +927,10 @@ class Prerequisites:
                 needs = {**needs, LOGIN: logins}
         # ("fix": the Board's Fix… - what a start lacks is read, asked about and made; nothing starts, THEN is None)
         wanted = (why == "start" and then is not None) or why == "fix"
+        served = llm_of_start([str(token) for token in self.prerequisite_argv()])
+        if why == "start" and then is not None and host != LOCAL and served and \
+                callable(getattr(self.sai, "llm_tunnel_offer", None)):
+            needs = {**needs, LLM_TUNNEL: [served]}  # (shared with that host and not reached by it: asked below)
         if wanted and self.fix_questions_mode() is not None:
             own = self.agent_image_need(host)
             if own:
@@ -958,6 +979,8 @@ class Prerequisites:
         if self.prerequisite_loop(key, needs):
             return True
         busy.add(context)  # from the read on: a second Start meanwhile starts nothing twice
+        if LLM_TUNNEL in needs:
+            self.llm_tunnel_answers.clear()  # (a yes is for the start it was given for, never a later one)
         self.remember_start(context)  # (what a continuation compares with: an edit meanwhile, another board)
         self.prerequisite_reading = (host, needs)
         stages[context] = (time.monotonic(), f"reading on {host} whether it has {needs_text(needs)}")
@@ -1020,6 +1043,7 @@ class Prerequisites:
                        "--vpn": lambda: [e["profile"] for e in self.sai.host_vpn_profiles(host)],
                        "--mcp": lambda: [row[0] for row in self.sai.host_mcp_servers(host)],
                        LOGIN: lambda: self.sai.host_logged_in(host, needs[LOGIN], session),
+                       LLM_TUNNEL: lambda: self.read_tunnel_offers(host, needs[LLM_TUNNEL]),
                        IMAGE: lambda: self.agent_images_built(host, needs[IMAGE]),
                        PLAN: plan}
             have = {}
@@ -1028,7 +1052,7 @@ class Prerequisites:
                 try:
                     found = readers[option]()
                     have[option] = found if isinstance(found, dict) and option in (
-                        "--image-variant", "--service", PLAN, IMAGE) else set(found)
+                        "--image-variant", "--service", PLAN, IMAGE, LLM_TUNNEL) else set(found)
                     applog.log("DEBUG", "prerequisites", f"{option} on {host}: {len(have[option])} there, read in "
                                                          f"{applog.seconds(time.monotonic() - began)}")
                 except Exception as exc:  # noqa: BLE001 - not answered: the launcher says what is missing at the start
@@ -1091,6 +1115,10 @@ class Prerequisites:
                                               name=name), "why": tr("see the tab Preparing the start"),
                                 "commands": [], "command": f"sandbox-ai build {name}", "needed": True})
                         elif there.get(name) is False:
+                            missing.setdefault(option, []).append(name)
+                        continue
+                    if option == LLM_TUNNEL:  # a tunnel is possible and not asked about yet: asked on its own
+                        if there.get(name) == "possible" and (host, name) not in self.llm_tunnel_answers:
                             missing.setdefault(option, []).append(name)
                         continue
                     if option == "--service":  # sandbox-ai's own there, not built: built first
@@ -1554,6 +1582,8 @@ class Prerequisites:
                                         command=item.get("command") or item.get("title") or ""), []))
             self.plan_fixes = [item for item in fixes if ("fix", item["id"]) in chosen]
             yes = {*yes, "build", "mcp"}  # (asked just now: the questions below are not asked again)
+        for name in missing.get(LLM_TUNNEL, []):
+            self.llm_tunnel_answers[(host, name)] = self.ask_tunnel(host, name)
         if to_build and "build" not in yes and not confirm(self, tr("Image variant"), tr(
                 "This start needs the image variant {names}{made}. Build it now? It takes some minutes and room on "
                 "the disk; the output goes to the log window, and the start goes on when it is built.",
@@ -1692,6 +1722,38 @@ class Prerequisites:
         refuses without the option, and says so."""
         known = (self.__dict__.get("template_licenses") or {}).get(host) or {}  # (read with the start's check)
         return {name: known[name] for name in images if name in known}
+
+    @property
+    def llm_tunnel_answers(self):
+        """{(host, server): True|False} the human's answer to the tunnel question of the start now being prepared."""
+        return self.__dict__.setdefault("llm_tunnel_answers_", {})
+
+    def read_tunnel_offers(self, host, names):
+        """{server: state} of `sandbox-ai llm tunnel NAME HOST --check` for each of NAMES ("possible" when HOST cannot
+        reach the shared server and this machine can; "direct", "none" ... otherwise); the offers are kept for the
+        question (ask_tunnel)."""
+        found = {}
+        for name in names:
+            offer = self.sai.llm_tunnel_offer(host, name)
+            self.__dict__.setdefault("llm_tunnel_offers", {})[(host, name)] = offer
+            found[name] = offer.get("state")
+        return found
+
+    def ask_tunnel(self, host, name):
+        """Whether a tunnel from this machine to the LLM server NAME is opened for this start on HOST: asked on its own,
+        No the default (a tunnel opens a way into the host's loopback, which Fix all never does for you)."""
+        from .widgets import choose
+        offer = self.__dict__.get("llm_tunnel_offers", {}).get((host, name)) or {}
+        text = tr("{host} cannot reach the LLM server {name} ({server}), but this machine can. Open a tunnel for this "
+                  "start? An SSH connection from this machine to {host} carries it to the server: it is bound to "
+                  "127.0.0.1 on {host} only, the sandbox reaches it through --allow-host-port (its firewall and proxy "
+                  "still see it), and it ends with the start. Without it, the start cannot use {name}.",
+                  host=printable(host), name=printable(name), server=printable(offer.get("server") or "?"))
+        answer = choose(self, tr("Tunnel to the LLM server {name}", name=printable(name)), text,
+                        [("do", tr("Open the tunnel"))], cancel=tr("No tunnel")) == "do"
+        applog.log("INFO", "prerequisites", f"tunnel from this machine to {printable(name)} for the start on "
+                                            f"{printable(host)}: {'yes' if answer else 'no'}")
+        return answer
 
     def ask_start_choice(self, host, changes):
         """A choice between ways to start (CHANGES: the launcher's fixes with "options", the answers of one question

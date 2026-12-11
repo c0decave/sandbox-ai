@@ -1019,7 +1019,7 @@ def test_qts_libraries_are_ones_sandbox_ais_images_have(tmp_path):
                  "libgthread-2.0.so.0", "libEGL.so.1", "libGL.so.1", "libX11.so.6", "libfontconfig.so.1",
                  "libfreetype.so.6", "libxkbcommon.so.0", "libbrotlicommon.so.1", "libbrotlidec.so.1",
                  "libgssapi_krb5.so.2", "libdbus-1.so.3"]
-    assert len(libraries) == t.LIMITS["libraries"]
+    assert len(libraries) <= t.LIMITS["libraries"]
     item = t.validated(entry(tmp_path, needs={"glibc": "2.34", "libraries": libraries}))
     assert t.needs_problem(item, "podman") == (None, None)
     assert t.needs_problem({**item, "needs": {"glibc": "2.38", "libraries": libraries}}, "podman")[0] == \
@@ -1039,6 +1039,38 @@ def test_qts_libraries_are_ones_sandbox_ais_images_have(tmp_path):
         # --gui: Qt's xcb platform plugin loads these two beside libxcb-cursor0; Qt Multimedia loads libpulse
         assert {"libxcb-cursor0", "libxcb-icccm4", "libxcb-keysyms1", "libxkbcommon-x11-0", "libpulse0"} <= words, \
             path.name
+
+
+def test_chromes_libraries_are_ones_sandbox_ais_images_have(tmp_path):
+    """What chrome-headless-shell of the toolchain security loads (sandbox-ai-mcp measured them in Chrome for Testing
+    158 for x86_64 and aarch64: 23 libraries, more than Qt's 16): under Podman they are the agent images' own (the
+    runtime libraries of Playwright's Chromium, installed by every agent image), under Bubblewrap the host's."""
+    libraries = ["libX11.so.6", "libXcomposite.so.1", "libXdamage.so.1", "libXext.so.6", "libXfixes.so.3",
+                 "libXrandr.so.2", "libasound.so.2", "libatk-1.0.so.0", "libatk-bridge-2.0.so.0", "libatspi.so.0",
+                 "libdbus-1.so.3", "libexpat.so.1", "libgbm.so.1", "libgcc_s.so.1", "libgio-2.0.so.0",
+                 "libglib-2.0.so.0", "libgobject-2.0.so.0", "libnspr4.so", "libnss3.so", "libnssutil3.so",
+                 "libudev.so.1", "libxcb.so.1", "libxkbcommon.so.0"]
+    assert t.LIMITS["libraries"] >= len(libraries) > 16
+    item = t.validated(entry(tmp_path, needs={"glibc": "2.25", "libraries": libraries}))
+    assert item["needs"]["libraries"] == libraries
+    assert t.needs_problem(item, "podman") == (None, None)
+    with pytest.raises(ValueError, match="needs.libraries"):
+        t.validated(entry(tmp_path, needs={"glibc": "2.25", "libraries": [f"libx{n}.so.1" for n in range(33)]}))
+    problem, _ = t.needs_problem(item, "bwrap", glibc=lambda: (2, 39), has_library=lambda name: name != "libnss3.so")
+    assert problem.startswith("go 1.25.4 needs libnss3.so, which this host does not have")
+    # every one of them is installed by every agent image's Containerfile (Playwright's Chromium runtime libraries;
+    # libexpat1 comes with libfontconfig1 and libudev1 with util-linux and apt)
+    packages = {"libnss3", "libnspr4", "libatk1.0-0", "libatk-bridge2.0-0", "libatspi2.0-0", "libasound2", "libgbm1",
+                "libxcomposite1", "libxdamage1", "libxext6", "libxfixes3", "libxrandr2", "libxcb1", "libglib2.0-0",
+                "libdbus-1-3", "libx11-6", "libxkbcommon0", "libfontconfig1"}
+    seen = 0
+    for path in sorted((ROOT / "sandbox").glob("Containerfile.*")):
+        text = path.read_text()
+        if "node:lts-bookworm-slim" not in text or "xvfb" not in text:
+            continue  # (not an agent image: a service's, the browser's)
+        seen += 1
+        assert packages <= set(text.replace("\\\n", " ").split()), (path.name, sorted(packages - set(text.split())))
+    assert seen >= 10
 
 
 def test_the_catalogs_own_toolchains_set_none_of_them():

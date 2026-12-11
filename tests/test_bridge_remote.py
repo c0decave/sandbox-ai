@@ -236,6 +236,21 @@ def test_only_hosts_you_added_and_never_an_ssh_address(world, monkeypatch):  # n
     assert r.stub_main(["../x"]) == 2
 
 
+def test_bridge_stub_help_names_the_command_and_is_no_error(world, capsys):  # noqa: F811
+    """Bug 29888c088: `sandbox-ai bridge-stub --help` printed its usage to the error output with status 2, so the check
+    that every command names itself in its help failed. --help and -h print the usage (naming sandbox-ai
+    bridge-stub) to standard output with status 0; any other wrong call is still refused with status 2."""
+    r = b.remote()
+    for asked in (["--help"], ["-h"]):
+        assert r.stub_main(asked) == 0
+        shown = capsys.readouterr()
+        assert "sandbox-ai bridge-stub ID" in shown.out and shown.err == "", asked
+    for wrong in ([], ["--help", "x"], ["a", "b"]):
+        assert r.stub_main(wrong) == 2
+        shown = capsys.readouterr()
+        assert "usage: sandbox-ai bridge-stub ID" in shown.err and shown.out == "", wrong
+
+
 def test_an_older_sandbox_ai_on_the_host_is_refused(two, world):  # noqa: F811
     world.make("alpha")
     two.hosts.ask_version = lambda name, *args, **kwargs: ("0.1.95", (0, 1, 95))

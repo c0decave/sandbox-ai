@@ -69,10 +69,19 @@ def dump(tmp_path):
     return folder
 
 
+def _plenty_of_room(monkeypatch):
+    """The build from OSV's dumps asks for 2 GiB free (MIN_FREE): the room of the machine's /tmp is not what these
+    tests are about (with less there, they all failed "not enough free disk space"); the test of that check says its own."""
+    real = shutil.disk_usage
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(
+        real(path).total, real(path).used, max(real(path).free, 10 << 30)))
+
+
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    _plenty_of_room(monkeypatch)
     return tmp_path
 
 
@@ -208,7 +217,41 @@ def test_sync_over_http_fetches_whole_lists_and_names_no_package(tmp_path, home,
     assert pk.default_source().endswith("/releases/download/osv-malicious")
 
 
-def test_the_copy_can_be_built_here_from_osvs_dumps_and_says_it_is_unsigned(tmp_path, home, dump):
+@pytest.mark.parametrize("target", ["http://example.org/osv-malicious.json", "ftp://example.org/x", "file:///etc/passwd",
+                                    "https://user:pw@example.org/x"])
+def test_a_download_is_never_redirected_off_https(target):
+    # (review 2026-12-11: urlopen followed an https answer's redirect to plain http - the dumps of OSV have TLS and
+    # nothing else to vouch for them - and to ftp)
+    seen = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            seen.append(self.path)
+            self.send_response(302)
+            self.send_header("Location", target)
+            self.end_headers()
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with pytest.raises(ValueError, match="(?i)redirect"):
+            pk.fetch(f"http://127.0.0.1:{server.server_address[1]}/x", 1 << 20)
+    finally:
+        server.shutdown()
+    assert seen == ["/x"]
+
+
+def test_a_redirect_to_the_same_kind_of_address_is_followed():
+    handler = pk.https_only_redirect()
+    request = pk.urllib.request.Request("https://osv-vulnerabilities.storage.googleapis.com/PyPI/all.zip")
+    follow = handler.redirect_request(request, None, 302, "Found", {}, "https://example.org/other.zip")
+    assert follow is not None and follow.full_url == "https://example.org/other.zip"
+
+
+def test_the_copy_can_be_built_here_from_osvs_dumps_and_says_it_is_unsigned(tmp_path, home, dump, monkeypatch):
+    monkeypatch.delenv("SANDBOX_AI_OSV_DUMPS", raising=False)  # (conftest: a mirror that is not there; this one is faked)
     fetched = []
 
     def download(url, limit, into):
@@ -266,7 +309,7 @@ def test_the_status_needs_no_runtime(tmp_path, home, dump):
 
 def test_status_says_age_and_what_is_missing(tmp_path, home, dump):
     assert pk.status()["present"] is False and pk.mount_dir() is None
-    assert "sandbox-ai packages sync" in "\n".join(pk.status_lines(pk.status(), colour=False))
+    assert "sandbox-ai packages update" in "\n".join(pk.status_lines(pk.status(), colour=False))
     pk.sync_osv([dump], out=lambda line: None)
     made = rt.package_time(pk.status()["generated"])
     fresh, old = pk.status(now=made + 3 * 86400), pk.status(now=made + 20 * 86400)

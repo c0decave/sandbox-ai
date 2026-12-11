@@ -492,6 +492,8 @@ def test_a_signal_the_supervisor_did_not_get_is_said_to_come_from_the_sandbox_or
     assert found["ended_by"] == "signal"
     assert "its supervisor got no signal" in found["evidence"] and "kill" in found["evidence"]
     assert "podman stop" in found["evidence"]
+    # 0.2.64 (ed0a686a3): a shutdown can end the supervisor and the sandbox at once - said as "most likely", not as a fact
+    assert "most likely neither" in found["evidence"] and "can end both at once" in found["evidence"]
     # the supervisor's own signal is said as before
     assert E.at_end(None, SystemExit(128 + signal.SIGTERM))["evidence"] == "the supervisor got SIGTERM"
     assert E.help_for({"ended_by": "signal", "evidence": found["evidence"]}, "q1") != E.HELP["signal"].format(name="q1")
@@ -558,6 +560,25 @@ def test_e2e_why_names_the_agents_last_commands_after_a_signal_from_the_sandbox(
     assert "a kill, pkill or killall of its own" in shown.stdout
     data = json.loads(host.run("why", name, "--json").stdout)
     assert any("pkill -f node" in entry["command"] for entry in data["last_commands"])
+
+
+def test_e2e_why_masks_a_secret_at_the_cut_before_the_command_is_cut(host):
+    """0.2.64 (59e074d02), through `sandbox-ai why`: a token that straddles the 300th character of a command must be
+    masked whole before the line is cut - cut first, its first characters (too few for the masking to know a token)
+    showed in part. The unit test of the width only proves what agent_commands can do; why.last_commands has to ask
+    for it."""
+    name = started(host, 143)
+    token = "ghp_" + "abcdefghij0123456789" * 2
+    command = "echo " + "x" * 280 + " " + token + "; pkill -f node"
+    for directory in (d for d in (host.home / ".local/state/sandbox-ai/sessions").iterdir() if (d / "home").is_dir()):
+        claude = directory / "home" / ".claude" / "projects" / "-work"
+        claude.mkdir(parents=True, exist_ok=True)
+        (claude / "t.jsonl").write_text(claude_line(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), command) + "\n")
+    shown = host.run("why", name)
+    assert shown.returncode == 0, shown.stderr
+    assert "The agent's last commands" in shown.stdout and "echo xxxx" in shown.stdout
+    assert "ghp_" not in shown.stdout, "the token's first characters are not shown"
+    assert "ghp_" not in host.run("why", name, "--json").stdout
 
 
 # --- review 2026-12-03: the agent's HOME is the agent's own data ---

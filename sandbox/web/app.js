@@ -748,6 +748,7 @@ const SAFEGUARD_TITLES = {
   package: N_("package guard"),
   "secret-send": N_("a secret on its way to another host"), "secret-context": N_("a secret entered the model's context"),
   "privacy-publish": N_("publishing stopped by the privacy check"), "privacy-probe": N_("the agent probed the privacy rules"), "privacy-pause": N_("the agent's writes are paused by the privacy check"),
+  "ssh-circumvention": N_("the agent tried to get round the rules of an SSH key"),
 };
 const SAFEGUARD_GROUPED = {
   firewall: N_("{count} connections to {target} dropped by the firewall in the last minute"),
@@ -3796,6 +3797,10 @@ function cardDraft(key, inputs) {
 const REACH_SOURCES = { provider: N_("the agent's provider"), frontier: "--frontier", profile: N_("the profile"), project: N_("the project file"),
   option: N_("the start's own options"), approved: N_("approved always"), toolchain: N_("a toolchain's registries"), "git-login": N_("a Git login"),
   "api-key": N_("an API key"), publish: N_("a publish login"), llm: "--llm", feature: N_("an agent feature"), policy: N_("the administrator's policy") };
+// What a refusal of the Blocked list is (approvals blocked: its "kind"); the URL guard's kinds say what was refused.
+const BLOCKED_KIND_LABELS = { network: N_("network"), rule: N_("rule"), unanswered: N_("unanswered"), denied: N_("denied"), mode: N_("security mode"),
+  policy: N_("policy"), cut: N_("kill switch"), blocked: N_("blocked always"), taint: N_("tainted run"), "proxy-request": N_("proxy request"),
+  "embedded-url": N_("URL in a request"), "test-action": N_("security test pattern"), relay: N_("relay service"), exfil: N_("exfiltration service"), malformed: N_("malformed request"), other: N_("other") };
 const REACH_KINDS = { preset: "HTTPS (TCP/443)", https: "HTTPS (TCP/443)", wildcard: N_("Host wildcard"), tcp: "TCP", network: N_("All ports"),
   "host-port": N_("Port on the host"), dns: N_("Real DNS"), everything: N_("every destination (--egress-all-allow)"), nothing: N_("no network (--offline)") };
 
@@ -3929,7 +3934,7 @@ function networkCard(main, s, prefill) {
           t("Yes, allow it"), () => send("allow", Object.assign({ op: "allow", allow_host: [], allow_tcp: [], host_ports: [], dns: false }, request), true), { kind: "primary", trigger: button }) }, t("Allow…"));
         holder.append(button);
       }
-      return el("tr", {}, el("td", { class: "mono" }, String((b && b.time) || "").slice(0, 19).replace("T", " ")), el("td", {}, String((b && b.kind) || "")),
+      return el("tr", {}, el("td", { class: "mono" }, String((b && b.time) || "").slice(0, 19).replace("T", " ")), el("td", {}, BLOCKED_KIND_LABELS[b && b.kind] ? t(BLOCKED_KIND_LABELS[b.kind]) : String((b && b.kind) || "")),
         el("td", { class: "mono" }, String((b && b.what) || "")), el("td", { class: "hint" }, String((b && b.why) || "")), el("td", { class: "actions" }, holder));
     });
     clear(blockedList).append(table([t("Time"), t("Kind"), t("What"), t("Why"), ""], rows, t("Nothing was refused."), t("Refused during this run")));
@@ -5352,6 +5357,14 @@ function approvalRow(q, view) {
   // a push with warnings - the buttons the list gives (kind_choices); none for a known malicious package.
   const kindButtons = (Array.isArray(q.kind_choices) ? q.kind_choices : []).filter(c => c && ["allow", "deny"].includes(c.decision)).map(c => {
     const off = c.enabled === false;
+    // A question of the URL guard (a proxy request, a URL in a request, a relay, an exfiltration service): its buttons
+    // decide its host (KIND@HOST), for this run or kept in the project file; the server words them.
+    if (typeof c.category === "string" && /^(proxy-requests|embedded-urls|relays|exfil|xss|sqli|path-traversal|command-injection|destructive-http|destructive-sql)@/.test(c.category) && typeof c.host === "string") {
+      return el("button", { class: c.decision === "deny" ? "danger" : "", disabled: off, "data-all-of-kind-host": c.host, title: String(c.why || ""),
+        onclick: (event) => answer(c.decision, { scope: "run", all_of_kind: true, host: true, keep: c.keep === true }, c.keep === true
+          ? t("Allowed: kept in this project's file ({decision}); this run holds it too", { decision: c.category }) : t("Decided for this run: {decision}", { decision: c.category }))(event) },
+      String(c.label || c.category));
+    }
     // The third answer of a push (or a publishing write): allow it for its host without asking, kept in the project
     // (pushes@HOST: approvals allow ID --all-of-kind --host --keep).
     if (c.keep === true && typeof c.host === "string" && /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/.test(c.host)) {
@@ -8432,7 +8445,15 @@ pages.settings = async (main) => {
     const on = hideSecrets.checked;
     if (await save("hide_secrets", on ? true : null) !== true) hideSecrets.checked = !on;
   });
+  // the records (connection log, LLM traffic, MCP calls, processes, Activity): kept as the agent sent them by default; ticked, redacted
+  const redactActivity = el("input", { type: "checkbox", id: "redact-activity", checked: values.redact_activity === true });
+  redactActivity.addEventListener("change", async () => {
+    const on = redactActivity.checked;
+    if (await save("redact_activity", on ? true : null) !== true) redactActivity.checked = !on;
+  });
   main.append(status, el("div", { class: "card" }, el("div", { class: "form" },
+    el("label", { for: "redact-activity" }, t("Redact the activity records")),
+    el("div", {}, redactActivity, el("p", { class: "hint" }, t("Off (the default): the records of a start - the connection log, the LLM traffic, the MCP calls, the processes, the Activity - keep what the agent sent and received, so that a request to a model API reads as it was sent. On: token shapes, values under names such as api_key, session_id or signature, and login headers are replaced by [redacted]. The credentials the proxy adds, the secrets of the start and the canary tokens are masked either way. A change applies from the next start; records already written stay as they were."))),
     el("label", { for: "hide-secrets" }, t("Hide logins and keys in file views")),
     el("div", {}, hideSecrets, el("p", { class: "hint" }, t("Off (the default): files that look like logins or keys (~/.git-credentials, an agent's login, a private key) are listed in Memory and Session files and marked; their text is shown only when you ask. On: they are left out of those lists (hide_secrets). An export leaves them out either way unless you take them in."))),
     el("label", { for: "telemetry" }, t("Telemetry of the agents")), telemetry, el("span"), telemetryAsk,

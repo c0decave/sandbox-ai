@@ -227,6 +227,36 @@ def test_copy_for_a_bug_report_masks_hugging_face_google_npm_pypi_and_stripe_tok
         assert applog.looks_secret(token), token
 
 
+# --- a preset is built for the host the board starts on ---------------------------------------------------------------
+
+def test_a_preset_of_the_gallery_is_built_for_the_host_the_board_is_on(board_page, user, monkeypatch, qapp):
+    """0.2.76 (ede0f4220): "a preset's board is what the launcher's --preset starts (an absent /dev/kvm leaves the emulator
+    out)" - on THAT host's devices. presets.build takes the host; the Board and the gallery have to hand it over (the
+    board of another host was built as this machine's)."""
+    from sandbox_ai_app import preset_gallery
+    page = board_page
+    asked = []
+    real = PR.build
+
+    def recording(sai, preset, *args, **kwargs):
+        asked.append(kwargs.get("host"))
+        return real(sai, preset, *args, **kwargs)
+    monkeypatch.setattr(PR, "build", recording)
+    preset = PR.catalogue(page.sai).find("sandbox-ai:sai-database-services")
+    page.set_board(B.from_argv(page.sai, "claude", [], [], workspaces=[str(user.workspace)]), user.workspace)
+    monkeypatch.setattr(page, "host", lambda: "lab")
+    page.new_from_preset(preset, None)
+    assert asked == ["lab"], asked
+    del asked[:]
+    window = preset_gallery.PresetGallery(page.sai, str(user.workspace), "claude", {}, None, host="lab")
+    try:
+        window.build(preset)
+    finally:
+        window.close()
+        window.deleteLater()
+    assert asked and set(asked) == {"lab"}, asked  # (its cards' previews are built for the host too)
+
+
 # --- database-services: a service whose image is a value of the preset ----------------------------------------------
 
 @pytest.mark.parametrize("later", [False, True])

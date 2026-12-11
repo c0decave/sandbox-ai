@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import re
 
-from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox, QGridLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QGridLayout, QLabel, QPushButton,
+                               QVBoxLayout, QWidget)
 
 from .files import printable
-from .i18n import tr
+from .i18n import N_, tr
 from .widgets import explanation, plain_label, safe_tooltip
 
 HOST = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")  # a host of sandbox-ai hosts (hosts.NAME)
@@ -55,7 +56,9 @@ def share_cell(entry):
     if not shared["hosts"]:
         return tr("yes (no host yet)")
     synced = sum(1 for h in shared["hosts"] if h.get("in_sync") and h.get("reachable") is not False)
-    return tr("yes: {synced} of {count} hosts ready", synced=synced, count=len(shared["hosts"]))
+    text = tr("yes: {synced} of {count} hosts ready", synced=synced, count=len(shared["hosts"]))
+    tunnels = sum(1 for h in shared["hosts"] if h.get("reachable") is False and h.get("tunnel") == "possible")
+    return text + (tr(", tunnel possible for {count}", count=tunnels) if tunnels else "")
 
 
 def share_color(entry):
@@ -86,7 +89,19 @@ def host_text(found, names=()):
     elif found.get("reachable") is False:
         error = printable(found.get("reach_error") or "")[:300]
         parts.append(tr("NOT reachable from there: {error}", error=error) if error else tr("NOT reachable from there"))
+        tunnel = tunnel_text(found.get("tunnel"))
+        if tunnel:
+            parts.append(tunnel)
     return ", ".join(parts)
+
+
+def tunnel_text(state):
+    """What a host's "tunnel" (llm list --json) says, for a host that does not reach the server: a tunnel from this
+    machine is possible (asked first, at the start), or why not; None when nothing is known."""
+    return {"possible": tr("tunnel possible (this machine reaches it; asked first when a start needs it)"),
+            "forbidden": tr("no tunnel: the administrator's policy forbids it"),
+            "unsupported": tr("no tunnel possible (https, or a VPN profile)"),
+            "unreachable": tr("this machine does not reach it either: no tunnel")}.get(state)
 
 
 def share_tooltip(entry):
@@ -192,3 +207,66 @@ class ShareDialog(QDialog):
         """(shared, [the hosts ticked for the key]) as chosen."""
         shared = self.flag.isChecked()
         return shared, sorted(h for h, tick in self.ticks.items() if shared and self.names and tick.isChecked())
+
+
+# The states of a tunnel (sandbox-ai llm_tunnel.py: starting, up, reconnecting, failed, closed), said in the app's language.
+TUNNEL_STATES = {"starting": N_("starting"), "up": N_("tunnel|up"), "reconnecting": N_("tunnel|reconnecting"),
+                 "failed": N_("failed"), "closed": N_("tunnel|closed")}
+
+
+def tunnel_rows(tunnels):
+    """[(id, text)] of the tunnels open (llm tunnels --json): which server, to which host, on which port, for which run."""
+    rows = []
+    for entry in tunnels if isinstance(tunnels, list) else []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+            continue
+        again = entry.get("reconnects")
+        text = tr("{name} on {host}: 127.0.0.1:{port} there to {server}", name=printable(entry.get("name") or "?")[:64],
+                  host=printable(entry.get("host") or "?")[:64], port=printable(entry.get("port") or "?"),
+                  server=printable(entry.get("server") or "?")[:120])
+        text += tr(", run {run}", run=printable(entry["run"])[:64]) if entry.get("run") else ""
+        state = str(entry.get("state") or "")
+        text += ", " + (tr(TUNNEL_STATES[state]) if state in TUNNEL_STATES else printable(state)[:20])
+        text += tr(", made again: {count}", count=again) if isinstance(again, int) and again else ""
+        rows.append((entry["id"], text))
+    return rows
+
+
+class TunnelsDialog(QDialog):
+    """The tunnels open now (sandbox-ai llm tunnels): one per start of a host that cannot reach a shared server, made
+    after a question and closed with the start; each can be closed here. close_requested(ID) is called for the one
+    closed."""
+
+    def __init__(self, parent, tunnels, close_requested):
+        super().__init__(parent)
+        self.close_requested = close_requested
+        self.setWindowTitle(tr("LLM tunnels"))
+        layout = QVBoxLayout(self)
+        layout.addWidget(explanation(tr(
+            "A tunnel is made for one start only, after you said yes: an SSH connection from this machine to the host, "
+            "bound to 127.0.0.1 there, that carries the start's LLM server to it. It ends with the start and is made "
+            "again if it drops.")))
+        self.grid = QGridLayout()
+        box = QWidget()
+        box.setLayout(self.grid)
+        layout.addWidget(box)
+        self.buttons = {}
+        rows = tunnel_rows(tunnels)
+        for row, (ident, text) in enumerate(rows):
+            label = plain_label(text, role="secondary", selectable=True)
+            label.setAccessibleName(tr("Tunnel {id}", id=printable(ident)))
+            button = QPushButton(tr("Close"))
+            button.setAccessibleName(tr("Close the tunnel {id}", id=printable(ident)))
+            button.clicked.connect(lambda _=False, i=ident, b=button: self.close_one(i, b))
+            self.grid.addWidget(label, row, 0)
+            self.grid.addWidget(button, row, 1)
+            self.buttons[ident] = button
+        if not rows:
+            layout.addWidget(plain_label(tr("No LLM tunnel is open."), role="secondary"))
+        done = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        done.rejected.connect(self.reject)
+        layout.addWidget(done)
+
+    def close_one(self, ident, button):
+        button.setEnabled(False)
+        self.close_requested(ident)

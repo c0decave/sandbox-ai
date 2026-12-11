@@ -145,7 +145,14 @@ def test_allowing_the_name_for_the_run_pins_it_and_every_address_that_proves_it_
     record = run.record("http")
     assert record["by_name"] == {"name": NAME, "proof": "certificate", "answered": "run"}
     assert record["approval"]["name"] == NAME and record["approval"]["scope"] == "run"
-    assert f"{PUBLIC} {NAME}" in host["hosts"].read_text()  # pinned for the run, as --allow-host NAME
+    # pinned for the run, as --allow-host NAME - after the sandbox applied the answer (.done), so a moment after the
+    # connection that was waiting for it went on (network review 1: never pinned before its addresses are open)
+    deadline = time.monotonic() + 5
+    while not (f"{PUBLIC} {NAME}" in host["hosts"].read_text() and broker.names.released(NAME, 443)) \
+            and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert f"{PUBLIC} {NAME}" in host["hosts"].read_text()
+    broker.names.refresh()  # (the supervisor's watch, every 0.5 s, hands the pinned name to the proxy's allow file)
     assert PUBLIC in rt.HostsPins(host["hosts"])()[NAME], "the sandbox's DNS stub answers the name it pinned too"
     assert any("every other address of it passes" in str(line) for line in answered)
     # Another address of the name: passes by name, nobody is asked.

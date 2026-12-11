@@ -35,8 +35,8 @@ def test_the_dry_run_shows_artex_beside_the_agent_on_the_loopback(host):
     found, said = plan(host, "claude", "--artex", "--allow-tcp", "10.10.10.5:80")
     artex = found["artex"]
     assert artex["container"].endswith("-service-artex") and artex["image"] == ARTEX and artex["user"] == "1000:1000"
-    assert artex["commit"] == "a91b27feb7168c1486f827559bc48a589a920012"
-    assert artex["tree"] == "22083e0bb9db66b76b94814f368d0d1dc5c3adbb" and artex["licence"] == "AGPL-3.0"
+    assert artex["commit"] == "253a8eeac3b278cd4ff383674a31a0edcc34e143"
+    assert artex["tree"] == "025c3c32839ed2a54c07031d530b69ac395cafc9" and artex["licence"] == "AGPL-3.0"
     assert artex["listens"] == ["127.0.0.1:8787 (console and API)", "127.0.0.1:8788 (its recording proxy)"]
     assert artex["console"]["host"] == "http://127.0.0.1:8787" and artex["console"]["user"] == "ARTEX"
     assert "no port of the pod is published" in artex["console"]["how"]

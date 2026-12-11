@@ -41,6 +41,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import socket
 import sys
 import time
@@ -174,11 +175,14 @@ def lock(timeout=None):
 
 
 def origin_name(document):
-    """This machine's name as the copies on the hosts are marked with ("managed from ..."): its host name, kept in
-    the file at the first share (a host name that changes later leaves the copies this machine's)."""
+    """This machine's name as the copies on the hosts are marked with ("managed from ..."): its host name and six
+    random hex digits, made and kept in the file at the first share (a host name that changes later leaves the copies
+    this machine's). The host name alone is no identity: two containers both called "ubuntu" would replace and remove
+    each other's copies on a host."""
     if not document.get("origin"):
-        name = re.sub(r"[^A-Za-z0-9_.-]+", "-", socket.gethostname() or "").strip("-._")[:64]
-        document["origin"] = name if ORIGIN.fullmatch(name or "") else "sandbox-ai"
+        name = re.sub(r"[^A-Za-z0-9_.-]+", "-", socket.gethostname() or "").strip("-._")[:56]
+        name = name if ORIGIN.fullmatch(name or "") else "sandbox-ai"
+        document["origin"] = f"{name}-{secrets.token_hex(3)}"
     return document["origin"]
 
 
@@ -292,6 +296,18 @@ class Sync:
             log("INFO", f"share {name}: copied to {host}" + (" (changed)" if not first else ""))
         if self.keys(name, endpoint, share, host, state, state["keys"]):
             self.reached(state, self.answer(host, ["llm", "receive", "--from", self.origin, "--check", name]))
+        self.tunnel_hint(endpoint, state)
+
+    def tunnel_hint(self, endpoint, state):
+        """Where the host does not reach the server: whether this machine does (a tunnel from here is then possible,
+        llm tunnel); kept in STATE as "here" (True/False), dropped where the host reaches it."""
+        if state.get("reachable") is not False:
+            state.pop("here", None)
+            return
+        try:
+            state["here"] = bool(reach(endpoint, key_states(endpoint, self.secrets.get), self.secrets.get)[0])
+        except (OSError, ValueError):
+            state.pop("here", None)
 
     def reached(self, state, answer):
         keys = answer.get("keys") if isinstance(answer.get("keys"), dict) else {}
@@ -412,6 +428,13 @@ class Sync:
                 if only is not None and host not in only:
                     continue
                 state = share["hosts"].setdefault(host, {})
+                if state.get("address") not in (None, addresses.get(host)):
+                    # (the name stands for another machine now - hosts edit, a list restored from elsewhere: what was
+                    # copied and sent went to the one before, so this one is a new host to the share)
+                    log("WARNING", f"share {name}: {host} is {addresses.get(host)} now, not {state['address']}: "
+                                   "the copy goes there as to a new host")
+                    state.clear()
+                state["address"] = addresses.get(host)
                 if removing:
                     if not self.due(state, auto):
                         continue
@@ -656,6 +679,22 @@ def host_leaving(host, out=print):
 
 # --- what is shown -----------------------------------------------------------------------------------------------
 
+def tunnel_view(endpoint, state):
+    """For a host that does not reach the server: "possible" (this machine does, and a tunnel can be made: llm tunnel),
+    "forbidden" (the administrator's policy), "unsupported" (https, a VPN profile), "unreachable" (this machine does
+    not either) or "unknown" (not checked from here yet)."""
+    tunnel = tunnel_module()
+    stop, _ = tunnel.policy_forbids()
+    if stop:
+        return "forbidden"
+    try:
+        tunnel.server_target(endpoint)
+    except ValueError:
+        return "unsupported"
+    here = state.get("here")
+    return "possible" if here is True else "unreachable" if here is False else "unknown"
+
+
 def host_view(endpoint, entry, host, state):
     """One host's state of a shared server, as llm list --json and the app show it."""
     names = key_names(endpoint)
@@ -681,6 +720,7 @@ def host_view(endpoint, entry, host, state):
             "key": key, "key_allowed": host in entry.get("key_to", []), "keys_sent": list(sent),
             "keys_missing": [n for n in names if keys.get(n) == "missing"],
             "reachable": state.get("reachable") if copied else None, "http": state.get("http"),
+            "tunnel": tunnel_view(endpoint, state) if copied and state.get("reachable") is False else None,
             "reach_error": state.get("reach_error"), "error": state.get("error"),
             "offline": bool(state.get("offline")), "pending": state.get("pending"),
             "synced_at": state.get("synced_at"), "checked_at": state.get("checked_at"),
@@ -729,6 +769,13 @@ def host_text(found, names, name="NAME", key_to=()):
                                                if found.get("http") in (401, 403) and found["key"] == "missing" else ""))
     elif found["reachable"] is False:
         parts.append("NOT reachable from there" + (f": {found['reach_error']}" if found.get("reach_error") else ""))
+        tunnel = {"possible": f"a tunnel from this machine is possible (asked first: sandbox-ai hosts run {host} "
+                              f"--llm-tunnel ask -- AGENT --llm {name} ...)",
+                  "forbidden": "no tunnel: the administrator's policy forbids it",
+                  "unsupported": "no tunnel is possible for this server (https or a VPN profile)",
+                  "unreachable": "this machine does not reach it either: no tunnel"}.get(found.get("tunnel"))
+        if tunnel:
+            parts.append(tunnel)
     return f"{host}: " + ", ".join(parts)
 
 
@@ -816,18 +863,24 @@ def answer_of(endpoint, get):
     return {"keys": states, "reachable": reachable, "http": status, "reach_error": error}
 
 
-def receive(origin, remove=None, check=None, stdin=None, out=print, get=None):
-    """sandbox-ai llm receive --from ORIGIN [--remove NAME | --check NAME]: on this host, the copy of a server ORIGIN
-    shares (its entry on standard input, as JSON) kept in llm.json, marked as managed from ORIGIN - never in place of
-    an entry of this host's own -; or removed (REMOVE), or checked (CHECK). One JSON object answers."""
+def receive(origin, remove=None, check=None, stdin=None, out=print, get=None, via=None, free_port=False):
+    """sandbox-ai llm receive --from ORIGIN [--remove NAME | --check NAME [--via PORT] | --free-port]: on this host,
+    the copy of a server ORIGIN shares (its entry on standard input, as JSON) kept in llm.json, marked as managed from
+    ORIGIN - never in place of an entry of this host's own -; or removed (REMOVE), or checked (CHECK; VIA: as if the
+    server were at 127.0.0.1:VIA here - the end of a tunnel ORIGIN made), or a free port of this host's loopback named
+    (FREE_PORT: the tunnel's). One JSON object answers."""
     llm_ = llm()
     if not ORIGIN.fullmatch(origin or ""):
         raise ValueError("--from names the machine that shares the server")
+    if free_port:
+        return tunnel_module().free_port_answer(out)
     get = get or llm_.load_secret_store_module().get
 
     def said(result):
         out(json.dumps(result))
         return 0 if result.get("ok") else 1
+    if via is not None and check is None:
+        raise ValueError("--via goes with --check")
     name = remove or check
     if name is not None:
         if not llm_.NAME.fullmatch(name):
@@ -847,7 +900,10 @@ def receive(origin, remove=None, check=None, stdin=None, out=print, get=None):
                 (llm_.ca_dir() / f"{name}.pem").unlink(missing_ok=True)
                 log("INFO", f"{name}: the copy shared from {origin} removed")
                 return said({"ok": True, "present": False, "removed": True})
-        return said({"ok": True, "present": True, **answer_of(llm_.check_record(name, record), get)})
+        found = llm_.check_record(name, record)
+        if via is not None:
+            found = through_tunnel(llm_, found, via)
+        return said({"ok": True, "present": True, **answer_of(found, get)})
     data = (stdin or sys.stdin).read(LIMIT + 1)
     if len(data) > LIMIT:
         raise ValueError("the entry is larger than 1 MiB")
@@ -894,6 +950,21 @@ def receive(origin, remove=None, check=None, stdin=None, out=print, get=None):
     if changed_:
         log("INFO", f"{name}: copy shared from {origin} kept" + (" (changed)" if old else ""))
     return said({"ok": True, "changed": changed_, **answer_of(llm_.check_record(name, record), get)})
+
+
+def through_tunnel(llm_, endpoint, port):
+    """ENDPOINT as it is reached through a tunnel that ends at 127.0.0.1:PORT of this host (plain http only)."""
+    if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
+        raise ValueError("--via is a port of this host's loopback")
+    if endpoint["parsed"]["scheme"] != "http":
+        raise ValueError(f"{endpoint['name']} is reached with https: no tunnel ends at 127.0.0.1 for it")
+    url = f"http://127.0.0.1:{port}{endpoint['parsed']['prefix']}"
+    return dict(endpoint, url=url, parsed=llm_.parse_url(url), vpn=None)
+
+
+def tunnel_module():
+    """llm_tunnel.py (the tunnel of a server a host cannot reach), loaded by its path."""
+    return llm().tunnel_module()
 
 
 def old_ca(llm_, name):

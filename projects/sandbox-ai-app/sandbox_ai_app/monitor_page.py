@@ -19,7 +19,7 @@ import os
 import time
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QGroupBox, QHBoxLayout, QInputDialog, QProgressBar,
                                QPushButton, QSplitter, QStyledItemDelegate, QTabWidget, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
@@ -28,6 +28,7 @@ from . import l10n
 from . import applog, backend, monitor_charts as mc, stop_keep, theme, widgets
 from .files import printable, printable_text
 from .host_choice import LOCAL, HostChooser, host_label, on_host, valid_host
+from . import i18n
 from .i18n import N_, tr
 from .widgets import (ask_first, background, explanation, list_menu, outcome, plain_label, safe_tooltip, set_enabled,
                       table, fill)
@@ -422,6 +423,10 @@ class MonitorPage(QWidget):
         self.ring, self.history_points = mc.Ring(), {}
         self.spend, self.spend_asked = None, 0  # the chosen run's (sandbox-ai spend run), the read last asked for
         self.reading, self.history_reading, self.asked, self.seen = None, None, 0, set()
+        self.shown_warnings = None  # (the rows of the warnings table, as filled)
+        self.shown_runs = None  # (the runs the tree shows, as json: a look that says the same leaves the tree alone)
+        self.shown_shape, self.tree_items = None, []  # (the shape of the tree and its rows, depth first: show_runs)
+        self.run_items, self.group_items = {}, {}
         self.timer = QTimer(self)
         self.timer.setInterval(INTERVAL_MS)
         self.timer.timeout.connect(lambda: self.refresh())
@@ -438,10 +443,13 @@ class MonitorPage(QWidget):
         # with an old ticket and is dropped; the new host is read at once.
         self.reading, self.history_reading = None, None
         self.data, self.history, self.history_key, self.seen = None, None, None, set()
+        self.shown_runs = None
         self.ring.clear()
         self.history_points = {}
         self.tree.clear()
+        self.shown_shape, self.tree_items = None, []
         fill(self.warnings, [])
+        self.shown_warnings = None
         self.chart.set_points([], (tr("CPU"), tr("Memory")), "")
         self.show_charts()
         self.host_line.setText("")
@@ -559,55 +567,13 @@ class MonitorPage(QWidget):
         self.host_line.setText(tr("{host}: {values}", host=host_label(self.host()), values=", ".join(parts))
                                if parts else "")
         runs = [row for row in data.get("runs") or [] if isinstance(row, dict)]
-        selected = self.selected_key()
-        scrolled = self.tree.verticalScrollBar().value()
-        self.tree.blockSignals(True)  # (filling it anew folds and unfolds nothing the human chose)
-        self.tree.clear()
-        groups, items = {}, {}
-        for row in runs:
-            project = row.get("project") or ""
-            group = groups.get(project)
-            if group is None:
-                group = QTreeWidgetItem([os.path.basename(project) or tr("(no project)")])
-                group.setToolTip(0, safe_tooltip(project))
-                group.setData(0, ROW_ROLE, ("project", project))
-                font = QFont(group.font(0))
-                font.setBold(True)
-                group.setFont(0, font)
-                groups[project] = group
-                self.tree.addTopLevelItem(group)
-            parent = items.get(row.get("parent")) or group
-            item = QTreeWidgetItem(self.cells(row))
-            item.setData(0, ROW_ROLE, ("run", row.get("run")))
-            item.setData(7, SPARK_ROLE, [point for point in row.get("spark") or [] if isinstance(point, list)])
-            sample = row.get("sample") if isinstance(row.get("sample"), dict) else {}
-            item.setData(2, LIMIT_ROLE, number(sample.get("cpu_lim")))
-            item.setData(3, LIMIT_ROLE, number(sample.get("mem_lim")))
-            if row.get("warnings"):
-                item.setForeground(8, QColor(theme.color("bad" if any(w.get("level") == "error"
-                                                                      for w in row["warnings"]) else "warn")))
-            parent.addChild(item)
-            items.setdefault(row.get("name"), item)
-        for project, group in groups.items():
-            members = [row for row in runs if (row.get("project") or "") == project]
-            total = lambda key: sum(number((row.get("sample") or {}).get(key)) or 0 for row in members)  # noqa: E731
-            group.setText(2, l10n.decimal(total('cpu'), 2))
-            group.setText(3, gib(total("mem")) + " GiB")
-            group.setText(4, rate_text(total("rd") + total("wr")))
-            group.setText(5, rate_text(total("rx") + total("tx")))
-            group.setText(6, str(int(total("pids"))))
-        for item in self.tree.findItems("*", Qt.MatchFlag.MatchWildcard | Qt.MatchFlag.MatchRecursive):
-            item.setExpanded(item.data(0, ROW_ROLE) not in self.folded)
-        self.tree.blockSignals(False)
-        from . import tables
-        tables.fit_columns(self.tree)  # (with the runs below their projects: their texts too)
-        if self.tree.columnWidth(7) < 110:
-            self.tree.setColumnWidth(7, 110)  # the trend has no text to be measured by
-        self.select_key(selected)
-        if self.selected_key() != selected:
-            self.selection_changed()  # (the run chosen is gone: the host's history, the buttons for no run)
-        self.tree.doItemsLayout()  # (the scroll bar's range of the rows now, before the position is set)
-        self.tree.verticalScrollBar().setValue(scrolled)  # (where the human scrolled to, not the top)
+        # (what the tree shows: the runs' samples, each run's cost of the history, the colours of the theme, the language)
+        shown = json.dumps([runs, self.spend_runs(), theme.color("bad"), theme.color("warn"), i18n.language()],
+                           sort_keys=True,
+                           default=str)
+        if shown != self.shown_runs:
+            self.shown_runs = shown
+            self.show_runs(runs)  # (the same runs and samples as the look before: the tree stays as it is)
         if not runs:
             self.status.setText(on_host(self.host(), tr("No sandbox is running.")))
         else:
@@ -618,6 +584,158 @@ class MonitorPage(QWidget):
                                                         count=len(runs), seconds=seconds)))
         self.show_warnings(runs, host)
         self.show_charts()
+
+    def run_plan(self, runs):
+        """The tree RUNS make: [{"project", "group", "children": [node]}] a group a project (in the order the projects
+        come), each node {"row", "children": [node]} a run below the run it belongs to (its "parent") or its group."""
+        groups, nodes, order = {}, {}, []
+        for row in runs:
+            project = row.get("project") or ""
+            group = groups.get(project)
+            if group is None:
+                group = groups[project] = {"project": project, "children": []}
+                order.append(group)
+            node = {"row": row, "children": []}
+            (nodes.get(row.get("parent")) or group)["children"].append(node)
+            nodes.setdefault(row.get("name"), node)
+        return order
+
+    @staticmethod
+    def flat_plan(order):
+        """The nodes of a plan (run_plan) depth first, groups included: [(depth, node, the node it hangs below)]."""
+        found = []
+
+        def walk(nodes, depth, parent):
+            for node in nodes:
+                found.append((depth, node, parent))
+                walk(node["children"], depth + 1, node)
+        walk(order, 0, None)
+        return found
+
+    def show_runs(self, runs):
+        """The runs tree filled with RUNS (the human's selection, folds and scroll position kept). Every look has other
+        samples, and the runs are listed sorted by them: a tree emptied and built again at each look (every 10 s) hid and
+        showed its scroll bars and laid its header out again, and lost the tool tip of the row under the mouse (measured
+        with 30 runs: 33 Hide and 33 Show of its vertical scroll bar in 6 s). When the tree has the shape the runs make
+        (the same projects, the same runs below the same runs: counted, not named), its rows are set in place, one
+        after the other, only where a cell differs; the selection follows its run to the row it is in now."""
+        order = self.run_plan(runs)
+        flat = self.flat_plan(order)
+        shape = ([depth for depth, _, _ in flat], theme.color("bad"), theme.color("warn"), i18n.language())
+        selected = self.selected_key()
+        scrolled = self.tree.verticalScrollBar().value()
+        self.tree.blockSignals(True)  # (filling it anew folds and unfolds nothing the human chose)
+        try:
+            if shape == getattr(self, "shown_shape", None) and len(self.tree_items) == len(flat):
+                self.set_in_place(flat)
+            else:
+                self.shown_shape = shape
+                self.build_tree(flat)
+            self.set_group_totals(runs)
+            for item in self.tree_items:
+                if item.isExpanded() != (item.data(0, ROW_ROLE) not in self.folded):
+                    item.setExpanded(not item.isExpanded())
+        finally:
+            self.tree.blockSignals(False)
+        from . import tables
+        self.tree.fit_floors = self.floors()
+        tables.fit_columns(self.tree)  # (with the runs below their projects: their texts too)
+        self.select_key(selected)
+        if self.selected_key() != selected:
+            self.selection_changed()  # (the run chosen is gone: the host's history, the buttons for no run)
+        self.tree.doItemsLayout()  # (the scroll bar's range of the rows now, before the position is set)
+        self.tree.verticalScrollBar().setValue(scrolled)  # (where the human scrolled to, not the top)
+
+    def floors(self):
+        """The least widths of the columns (px): the trend has no text to be measured by (in the fit, not widened after
+        it); a column of numbers is as wide as the longest number it usually shows, as the view measures a cell (its font
+        and margins) - fitted to the first numbers ("12 B/s / 0 B/s") it was widened by a few pixels at every longer one
+        ("1.5 KiB/s / 400.0 KiB/s", "12.5 MiB/s") and every column beside it moved (measured: four widths of the I/O column
+        in 6 s). Measured once for the font and language (a row made for it, taken out again)."""
+        key = (self.tree.font().key(), i18n.language())
+        if getattr(self, "floor_key", None) != key:
+            rate = f"{l10n.decimal(999.9, 1)} KiB/s"
+            usual = {2: f"{l10n.decimal(99.99, 2)} (100 %)", 3: f"{gib(99.9 * GIB)} / {gib(99.9 * GIB)} GiB",
+                     4: f"{rate} / {rate}", 5: f"{rate} / {rate}", 6: "9999"}
+            item = QTreeWidgetItem([usual.get(column, "") for column in range(self.tree.columnCount())])
+            self.tree.blockSignals(True)
+            try:
+                self.tree.addTopLevelItem(item)
+                self.floor_widths = {column: self.tree.sizeHintForIndex(self.tree.indexFromItem(item, column)).width()
+                                     for column in usual}
+                self.tree.takeTopLevelItem(self.tree.indexOfTopLevelItem(item))
+            finally:
+                self.tree.blockSignals(False)
+            self.floor_key = key
+        return {7: 110, **self.floor_widths}
+
+    def build_tree(self, flat):
+        self.tree.clear()
+        self.tree_items = []
+        made = {}
+        for _, node, parent in flat:
+            item = QTreeWidgetItem()
+            if parent is None:
+                font = QFont(item.font(0))
+                font.setBold(True)
+                item.setFont(0, font)
+                self.tree.addTopLevelItem(item)
+            else:
+                made[id(parent)].addChild(item)
+            made[id(node)] = item
+            self.tree_items.append(item)
+        self.set_in_place(flat)
+
+    def set_in_place(self, flat):
+        """The rows of the tree, in the order of FLAT (flat_plan), set to what the nodes say."""
+        self.run_items, self.group_items = {}, {}
+        for item, (_, node, _parent) in zip(self.tree_items, flat):
+            if "project" in node:
+                self.set_group(item, node["project"])
+                self.group_items[node["project"]] = item
+            else:
+                self.set_run(item, node["row"])
+                self.run_items[node["row"].get("run")] = item
+
+    def set_group(self, item, project):
+        text = os.path.basename(project) or tr("(no project)")
+        if item.text(0) != text:
+            item.setText(0, text)
+        tip = safe_tooltip(project)
+        if item.toolTip(0) != tip:
+            item.setToolTip(0, tip)
+        if item.data(0, ROW_ROLE) != ("project", project):
+            item.setData(0, ROW_ROLE, ("project", project))
+
+    def set_run(self, item, row):
+        for column, text in enumerate(self.cells(row)):
+            if item.text(column) != text:
+                item.setText(column, text)
+        if item.data(0, ROW_ROLE) != ("run", row.get("run")):
+            item.setData(0, ROW_ROLE, ("run", row.get("run")))
+        spark = [point for point in row.get("spark") or [] if isinstance(point, list)]
+        if item.data(7, SPARK_ROLE) != spark:
+            item.setData(7, SPARK_ROLE, spark)
+        sample = row.get("sample") if isinstance(row.get("sample"), dict) else {}
+        for column, key in ((2, "cpu_lim"), (3, "mem_lim")):
+            if item.data(column, LIMIT_ROLE) != number(sample.get(key)):
+                item.setData(column, LIMIT_ROLE, number(sample.get(key)))
+        warnings = row.get("warnings")
+        wanted = QBrush(QColor(theme.color("bad" if any(w.get("level") == "error" for w in warnings) else "warn"))) \
+            if warnings else QBrush()
+        if item.foreground(8) != wanted:
+            item.setForeground(8, wanted)
+
+    def set_group_totals(self, runs):
+        """The sums in the rows of the projects (what is the same is not set again)."""
+        for project, group in self.group_items.items():
+            members = [row for row in runs if (row.get("project") or "") == project]
+            total = lambda key: sum(number((row.get("sample") or {}).get(key)) or 0 for row in members)  # noqa: E731
+            for column, text in ((2, l10n.decimal(total('cpu'), 2)), (3, gib(total("mem")) + " GiB"),
+                                 (4, rate_text(total("rd") + total("wr"))), (5, rate_text(total("rx") + total("tx"))),
+                                 (6, str(int(total("pids"))))):
+                if group.text(column) != text:
+                    group.setText(column, text)
 
     def cells(self, row):
         s = row.get("sample") if isinstance(row.get("sample"), dict) else {}
@@ -659,7 +777,10 @@ class MonitorPage(QWidget):
         if len(self.seen) > SEEN_KEPT:
             self.seen = {(row.get("run") if row else "host", warning.get("kind"), number(warning.get("since")))
                          for row, warning in entries}
-        fill(self.warnings, rows, keys=[(key['run'], key['warning'].get('kind')) for key in keys])
+        shown = (rows, [(key['run'], key['warning'].get('kind')) for key in keys])
+        if shown != self.shown_warnings:  # (the same rows again: the table is left alone, not emptied and filled)
+            self.shown_warnings = shown
+            fill(self.warnings, rows, keys=shown[1])
         self.warning_keys = keys
         if fresh and self.isVisible():
             from .short_notices import short_notice
@@ -1104,7 +1225,7 @@ class MonitorPage(QWidget):
         argv = [printable(word) for word in chosen["warning"].get("argv") or []]
         host, run, name = self.host(), chosen.get("run"), chosen.get("name") or chosen.get("run")
         if argv[:1] == ["stop"]:
-            self.stop_run((run, name))
+            self.stop_run((run, name), host=host)
             return
         if argv[:1] != ["limits"] or len(argv) < 4 or argv[2] not in ("--memory", "--cpus", "--pids"):
             return
@@ -1120,17 +1241,18 @@ class MonitorPage(QWidget):
                    source=self.apply_button, what=f"sandbox-ai limits {run} {option} {value}",
                    done=lambda result, error: self.acted(host, tr("Limit raised"), result, error))
 
-    def stop_run(self, chosen=None, found=None):
+    def stop_run(self, chosen=None, found=None, host=None):
         """Stop the chosen run, asked first with what it got during its run that its project file lacks (FOUND:
-        stop_keep.read_lists, read first in the background), saved before it stops."""
+        stop_keep.read_lists, read first in the background), saved before it stops. HOST: the host it was chosen on
+        (the chooser may show another one when the lists have been read)."""
         chosen = chosen or self.chosen_run()
         if chosen is None:
             return
         run, name = chosen
-        host = self.host()
+        host = host or self.host()
         target = name if backend.valid_run(name) else run
         if found is None:
-            stop_keep.with_lists(self, self.sai, [(host, target)], lambda lists: self.stop_run(chosen, lists),
+            stop_keep.with_lists(self, self.sai, [(host, target)], lambda lists: self.stop_run(chosen, lists, host),
                                  source=self.stop_button, runner=background)
             return
         answer = ask_first(self, "start-stop", tr("Stop"),

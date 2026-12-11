@@ -105,6 +105,8 @@ def test_the_page_follows_the_active_tab(env, qapp, page, wait):
     assert sections.run_for_tab({"kind": "session", "name": "night", "id": "x"}, page.last_runs) == "opencode-2"
     assert sections.run_for_tab({"kind": "project", "path": str(env / "alpha")}, page.last_runs) == "opencode-1"
     assert sections.run_for_tab({"kind": "project", "path": str(env / "gamma")}, page.last_runs) is None
+    # a project on a host (0.2.65) is a folder of that host: this machine's run of the same path is not its run
+    assert sections.run_for_tab({"kind": "project", "path": str(env / "alpha"), "host": "lab"}, page.last_runs) is None
     page.set_active_tab({"kind": "project", "path": str(env / "alpha")})
     settle(qapp, page, wait)
     assert page.header.run() == "opencode-1"

@@ -122,6 +122,20 @@ def test_script_as_the_container_runs_it():
                                                                                      "no_address", "failed")
 
 
+@pytest.mark.parametrize("argument", ["[" * 5000 + "]" * 5000, "{not json", '"a name"', '[1, "b"]'],
+                         ids=["nested-too-deep", "not-json", "not-a-list", "not-names"])
+def test_script_refuses_an_argument_that_is_no_list_of_names_in_a_line(argument):
+    """Regression (5ed332a4a, stability round 3): an argument nested deeper than Python reads (RecursionError, no
+    ValueError) ended the lookup container's script in a traceback; as any bad argument it is refused in one JSON line,
+    status 2."""
+    import sys
+    script = (ROOT / "sandbox" / "name_lookup.py").read_text()
+    done = subprocess.run([sys.executable, "-I", "-S", "-c", script, argument], capture_output=True, text=True,
+                          timeout=60)
+    assert done.returncode == 2 and "Traceback" not in done.stderr, done.stderr
+    assert "name_lookup:" in json.loads(done.stdout)["error"]
+
+
 # --- the launcher: resolve_pod_hosts, resolve_hosts, looked_up_together, the decision per kind of name ---------------
 
 s = load("agent_sandbox", "agent_sandbox.py")

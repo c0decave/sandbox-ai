@@ -13,13 +13,14 @@ import json
 import os
 import re
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLineEdit,
     QPushButton, QToolButton, QVBoxLayout, QWidget,
 )
 
 from .files import printable, printable_text
-from . import widgets
+from . import backend, widgets
 from .widgets import safe_tooltip
 from .credential_tab import NOT_WHILE_RUNNING, CredentialTab
 from .i18n import N_, tr
@@ -73,10 +74,17 @@ def words(text):
     return [part for part in re.split(r"[\s,]+", text or "") if part]
 
 
-def add_args(name, kind, fields):
-    """The arguments of `sandbox-ai vpn add` for a profile NAME of KIND with FIELDS (see VpnDialog.request), each
-    value checked as vpn.py checks it and passed as --option=VALUE (never read as an option). Keys and passwords are
-    not among them: a secret names where sandbox-ai keeps one. ValueError says what is wrong."""
+def host_file(value, host):
+    """The file VALUE as `vpn add` takes it: ~ is this machine's home for its own profile (HOST local); a host's home
+    is not this machine's, so a file there is given by its absolute path (a ~ stays: add_args refuses it)."""
+    value = str(value or "")
+    return os.path.expanduser(value) if host in (None, LOCAL) else value
+
+
+def add_args(name, kind, fields, host=LOCAL):
+    """The arguments of `sandbox-ai vpn add` for a profile NAME of KIND with FIELDS (see VpnDialog.request) on HOST,
+    each value checked as vpn.py checks it and passed as --option=VALUE (never read as an option). Keys and passwords
+    are not among them: a secret names where sandbox-ai keeps one. ValueError says what is wrong."""
     if not (isinstance(name, str) and NAME.fullmatch(name)):
         raise ValueError(tr("A profile name is 1-32 lower-case letters, digits, '_' or '-'."))
     if kind not in FIELDS:
@@ -87,7 +95,7 @@ def add_args(name, kind, fields):
         raise ValueError(tr("{option} does not fit this profile.", option=", ".join(sorted(unknown))))
     args = ["vpn", "add", name]
     if kind in ("wireguard", "openvpn"):
-        file = os.path.expanduser(fields.get("file") or "")
+        file = host_file(fields.get("file"), host)
         if not file.startswith("/") or "\0" in file or "\n" in file:
             raise ValueError(tr("Give the configuration as the absolute path of a file."))
         args.append(f"--{kind}={file}")
@@ -113,7 +121,7 @@ def add_args(name, kind, fields):
     if fields.get("bridges"):
         if fields.get("bridge_secret"):
             raise ValueError(tr("Bridges come from a file or from a secret, not both."))
-        path = os.path.expanduser(fields["bridges"])
+        path = host_file(fields["bridges"], host)
         if not path.startswith("/") or "\0" in path or "\n" in path:
             raise ValueError(tr("Give the bridge lines as the absolute path of a file (mode 0600)."))
         args.append(f"--bridges={path}")
@@ -258,10 +266,15 @@ class VpnDialog(QDialog):
             layout.addWidget(explanation(tr(
                 "Files are paths on that host (File… lists its folders); a key typed here is kept as a secret of "
                 "sandbox-ai there (standard input over SSH).")))
+        self.note = widgets.plain_label(selectable=True)  # what the last Add said (a key not kept: the dialog stays)
+        self.note.setAccessibleName(tr("Status"))
+        self.note.hide()
+        layout.addWidget(self.note)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        self.key_pending = None  # (host, name) of a profile that was added while its key was not kept
         self.kind.currentIndexChanged.connect(self.show_fields)
         self.show_fields()
         from . import drafts
@@ -329,34 +342,65 @@ def add_profile(parent, sai, done=None, host=LOCAL, host_label=""):
         dialog.value.clear()
         dialog.deleteLater()
         return
-    name, kind, value, fields = dialog.request()
-    # The typed key or password is passed on below and kept nowhere else: not in a hidden dialog that lives on as
-    # a child of the page until the window closes.
+    run(parent, sai, dialog, done, host, key)
+
+
+def release(dialog):
+    """The dialog is done with: the typed key is passed on and kept nowhere else (not in a hidden dialog that lives on
+    as a child of the page until the window closes)."""
     dialog.value.clear()
     dialog.deleteLater()
+
+
+def run(parent, sai, dialog, done, host, key):
+    """What follows OK of the VPN dialog (once, or again when the profile was added and only its key was not kept:
+    no primary password and nothing chosen - the dialog is shown again with everything typed, the key included, and
+    the next OK keeps the key only: `vpn add` does not run twice)."""
+    from . import drafts
+    name, kind, value, fields = dialog.request()
+    pending = bool(value) and getattr(dialog, "key_pending", None) == (host, name)
     try:
-        args = add_args(name, kind, fields)  # checked before anything is kept
+        args = add_args(name, kind, fields, host)  # checked before anything is kept
         if value and not fields.get("secret"):
             raise ValueError(tr("A typed key or password needs the name of the secret to keep it as."))
     except ValueError as exc:
         widgets.warn(parent, tr("New VPN profile"), printable_text(exc))
+        release(dialog)
         return
-    if fields.get("socks") and not ask_first(parent, "vpn-socks", tr("New VPN profile"), on_host(host, tr(
-            "A SOCKS port at 127.0.0.1:9050 in every sandbox with {name}: what goes through it bypasses the connection "
-            "proxy (no allow-list, no questions, no log of its requests). Add it?", name=name)), tr("Add")):
+    if not pending and fields.get("socks") and not ask_first(parent, "vpn-socks", tr("New VPN profile"), on_host(
+            host, tr("A SOCKS port at 127.0.0.1:9050 in every sandbox with {name}: what goes through it bypasses the "
+                     "connection proxy (no allow-list, no questions, no log of its requests). Add it?", name=name)),
+                                                           tr("Add")):
+        release(dialog)
         return
     # --force: a profile of that name changes the tunnel of every start that uses it - asked first (vpn-replace).
-    if fields.get("force") and not ask_first(parent, "vpn-replace", tr("New VPN profile"), on_host(host, tr(
-            "Replace the VPN profile {name} if there is one? Every start that uses it gets the new tunnel.",
-            name=name)), tr("Replace")):
+    if not pending and fields.get("force") and not ask_first(parent, "vpn-replace", tr("New VPN profile"), on_host(
+            host, tr("Replace the VPN profile {name} if there is one? Every start that uses it gets the new tunnel.",
+                     name=name)), tr("Replace")):
+        release(dialog)
         return
 
     def added(result, error):
-        result, problem = result if error is None else (None, None)
+        result, problem, refused = result if error is None else (None, None, False)
         status, out, err = outcome(result, error)
         # (a background job's outcome: shown without waiting for its OK - widgets.inform)
         if status == 0:
             drafts.drop(key)  # added: what was typed is done with
+        if status == 0 and problem is not None and refused:
+            # Nothing was chosen for the primary password: the profile is added, its key is not. The dialog opens
+            # again with everything typed; its next OK keeps the key only.
+            dialog.key_pending = (host, name)
+            dialog.note.setText(tr("{name} added, but its key was not kept: no primary password is set and nothing "
+                                   "was chosen. OK keeps the key only.", name=name))
+            dialog.note.show()
+            dialog.accepted.connect(lambda: run(parent, sai, dialog, done, host, key),
+                                    Qt.ConnectionType.SingleShotConnection)
+            dialog.rejected.connect(lambda: release(dialog), Qt.ConnectionType.SingleShotConnection)
+            dialog.open()
+            if done:
+                done(name)  # (the profile is there: the list shows it)
+            return
+        release(dialog)
         if status != 0:
             widgets.warn(parent, tr("New VPN profile"), printable_text((err or out).strip()[-1500:]))
         elif problem is not None:
@@ -372,12 +416,15 @@ def add_profile(parent, sai, done=None, host=LOCAL, host_label=""):
             """`sandbox-ai vpn add` first (it checks every field), then the typed key as its secret: a profile refused
             keeps no key. Only Mullvad reads its account number while it is added: that one is kept first, and removed
             again when the profile is refused and the secret was not there before (EXISTED False: no orphan secret)."""
-            first = bool(value) and kind == "mullvad"
+            first = bool(value) and kind == "mullvad" and not pending
             if first:
                 kept = sai.set_secret(fields["secret"], value, host=host)
                 if kept[0] != 0:
-                    return kept, None
-            status, out, err = sai.host_run(host, *args, timeout=ADD_SECONDS)
+                    return kept, None, False
+            if pending:
+                status, out, err = 0, "", ""
+            else:
+                status, out, err = sai.host_run(host, *args, timeout=ADD_SECONDS)
             if status != 0 and first and existed is False:
                 err = ((err or out).strip() + "\n" + sai.remove_orphan_secret(fields["secret"], host)).strip()
                 out = ""
@@ -392,13 +439,18 @@ def add_profile(parent, sai, done=None, host=LOCAL, host_label=""):
                     "be told.", name=printable(fields["secret"])))).strip()
                 out = ""
             if status != 0 or not value or first:
-                return (status, out, err), None
+                return (status, out, err), None, False
+            # (A store without a primary password: set_secret asks, in the dialog, and repeats only this store.)
             kept = sai.set_secret(fields["secret"], value, host=host)
-            return (status, out, err), None if kept[0] == 0 else (kept[2] or kept[1]).strip() or "?"
+            return ((status, out, err), None if kept[0] == 0 else (kept[2] or kept[1]).strip() or "?",
+                    kept[0] == backend.SandboxAI.NO_PASSWORD)
         background(work, owner=parent, work=True, timeout=ADD_SECONDS + 90, done=added)
 
     if not value:
         go()
+        return
+    if pending:  # (asked at the first OK)
+        go(True)
         return
     # A typed key replaces the value of a secret of that name (for everything that names it): asked first.
     secret = fields["secret"]
@@ -412,6 +464,8 @@ def add_profile(parent, sai, done=None, host=LOCAL, host_label=""):
         if ask_first(parent, "secret-replace", tr("New VPN profile"), on_host(host, text), tr("Replace"),
                      detail={"exists": exists}):
             go(exists)
+        else:
+            release(dialog)
     background(lambda: sai.secret_exists(secret, host), owner=parent, timeout=90, done=looked)
 
 

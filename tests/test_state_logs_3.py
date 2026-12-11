@@ -30,6 +30,15 @@ def load(name):
 
 
 rt = load("runtime")
+
+
+@pytest.fixture(autouse=True)
+def _records_redacted():
+    """These tests are of the records as redacted: the setting redact_activity on (it is off by default; the tests of
+    the default are in test_redact_activity.py)."""
+    rt.set_activity_redaction(True)
+    yield
+    rt.set_activity_redaction(False)
 sd = load("statedirs")
 traffic = load("llm_traffic")
 

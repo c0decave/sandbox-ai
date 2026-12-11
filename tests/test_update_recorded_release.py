@@ -87,7 +87,7 @@ def environment(tmp_path, github):
     env = {key: value for key, value in os.environ.items() if not key.startswith(("XDG_", "SANDBOX_AI_", "PYTHON"))}
     env = github.env(env)
     env.update(HOME=str(home), PATH=f"{stubs}:/usr/bin:/bin", TMPDIR=str(tmp_path), NO_COLOR="1",
-               DISPLAY=":0")
+               DISPLAY=":0", SANDBOX_AI_NO_PACKAGES="1", SANDBOX_AI_NO_TIMER="1")
     return env
 
 

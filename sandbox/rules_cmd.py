@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""sandbox-ai rules check|show|reload|builtin|audit: the rulesets of the starts (README "Rulesets").
+"""sandbox-ai rules check|show|reload|builtin|audit: the rulesets of the starts (docs/guide/approvals.md "Rulesets").
 
   sandbox-ai rules check [FILE ...] [--project DIR] [--json]
         check rulesets: the FILEs (as --rules reads them), else yours (~/.config/sandbox-ai/rules.json), the
@@ -533,7 +533,7 @@ def help_style(prog):
 
 
 def parser():
-    p = argparse.ArgumentParser(prog="sandbox-ai rules", description="The rulesets of the starts: check, show, reload, builtin, audit (README \"Rulesets\").",
+    p = argparse.ArgumentParser(prog="sandbox-ai rules", description="The rulesets of the starts: check, show, reload, builtin, audit (docs/guide/approvals.md \"Rulesets\").",
                                 formatter_class=help_style, allow_abbrev=False,
                                 epilog="\n\n".join(__doc__.split("\n\n")[1:]))
     commands = p.add_subparsers(dest="command", required=True)

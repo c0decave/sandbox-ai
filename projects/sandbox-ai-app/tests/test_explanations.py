@@ -300,9 +300,22 @@ KEPT = {
     # the operator window's pane that cannot show what it is for (operator_window.py): why it is empty
     "Only while it runs.": "why a pane is empty (its shell needs a running sandbox)",
     "The sandbox-ai on {host} is {version}: sandbox-ai shell needs": "why a pane is empty (a host to update)",
+    # the question of a secret kept where no primary password is set (secret_ask.SecretStrip): what must be read to answer it
+    "No system keyring on {host}, and no primary password": "the question itself (what is asked, and what the answer risks)",
+    "A primary password encrypts the secrets kept on {host}.": "what setting it means before it is set (cannot be recovered)",
+    "{name} will be a private file only your user can read": "the warning of storing it unencrypted (shown in the warning colour)",
+    # Security test allowances (test_actions_window.py): what the loosening does not cover - to be read before it is applied
+    "What the target itself connects to - what an SSRF makes it do": "what the loosening does not cover (safety note)",
     # empty lists and placeholders: what is (not) there
     "Nothing is waiting for an answer.": "empty list",
+    "No LLM tunnel is open.": "empty list",
     "No devices given to it.": "empty list",
+    "No LLM tunnel is open.": "empty list (the open tunnels' dialog)",
+    # the secret question (secret_ask.py): the state of the host's store and what each answer means - read before answering
+    "No system keyring on {host}, and no primary password": "the situation the question asks about (what is asked, and why)",
+    "A primary password encrypts the secrets kept on {host}.": "a warning: it cannot be recovered, a lost one loses the secrets",
+    "{name} will be a private file only your user can read": "a warning: what an unencrypted secret file exposes",
+    # the test actions window (test_actions_window.py): where a target's own connections stop being judged
     "No bridge between running sessions.": "empty list",
     "No kits yet: create one on the Kits": "empty list",
     "None yet: “Save the board as a preset": "empty list",

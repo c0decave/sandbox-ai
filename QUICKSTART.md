@@ -1,6 +1,6 @@
 # sandbox-ai quickstart tutorial
 
-[Deutsch](QUICKSTART_DE.md) · [Full documentation](README.md)
+[Deutsch](QUICKSTART_DE.md) · [Guide](docs/guide/README.md)
 
 In about fifteen minutes you build the images, verify the isolation, run an
 agent on a project, set the project up with the wizard, and work with a
@@ -10,7 +10,7 @@ Run every command as your ordinary user, never with `sudo`. The default
 backend needs working rootless Podman with `pasta`;
 `podman info --format '{{.Host.Security.Rootless}}'` should print `true`.
 On macOS the sandboxes run in a rootless `podman machine` that shares `/Users`
-(`sandbox-ai doctor` checks it; the README says what works there so far).
+(`sandbox-ai doctor` checks it; the [limits](docs/guide/troubleshooting.md#limits-and-remaining-work) say what works there so far).
 
 ## 0. Install
 
@@ -30,7 +30,7 @@ fish comes with it (`sandbox-ai completion install` sets it up again).
 No checkout needed: the [releases page](https://github.com/c0decave/sandbox-ai/releases)
 has `sandbox-ai.pyz` (one file, any Python 3.9 or newer), an AppImage for Linux
 (x86_64, aarch64) and `sandbox-ai.app` for macOS, ready to start
-([four ways to install](README.md#four-ways-to-install)). With the `.pyz`, run
+([four ways to install](docs/guide/install.md#four-ways-to-install)). With the `.pyz`, run
 the commands below as `./sandbox-ai.pyz build all` and so on.
 
 ## 1. Build the images
@@ -150,8 +150,7 @@ Start with: sandbox-ai claude --workspace /home/me/src/sandbox-demo
 Edit answers like in a shell (Backspace, arrow keys, Tab completes paths).
 The security mode comes first: Enter keeps `medium` (or the mode of your
 defaults), and the questions after it offer only what the mode allows (`high`
-and `paranoid` open nothing beyond the agent's provider; README, "Security
-modes"). `development` allows PyPI, GitHub and the OpenAI and Anthropic APIs.
+and `paranoid` open nothing beyond the agent's provider; [Security modes](docs/guide/security.md#security-modes)). `development` allows PyPI, GitHub and the OpenAI and Anthropic APIs.
 The three last blocks are optional; answer `n` to skip them. The Git block offers a token
 for your project's `origin` remote (answer `y`; the default is no, because the
 agent can change that remote). A token you type is not shown and goes to a
@@ -220,8 +219,7 @@ sandbox-ai llm check gpu --agent claude      # Claude needs Ollama 0.14 or later
 ./sandbox-ai claude --llm gpu:qwen2.5-coder:14b --no-provider-defaults
 ```
 
-The wizard offers registered servers too. Details: README, "LLM servers: local
-and remote".
+The wizard offers registered servers too. Details: [LLM servers](docs/guide/llm.md#llm-servers-local-and-remote).
 
 ## 7. Optional: GUI apps and browser tests
 
@@ -252,7 +250,7 @@ Watch the display meanwhile with `vncviewer ~/.local/state/sandbox-ai/vnc-demo/v
 
 The built-in `demo` server runs in a separate sandbox and answers with its
 version and environment; `list_directory` lists its own `/work`. Define real
-servers in `~/.config/sandbox-ai/mcp.json` (see the README).
+servers in `~/.config/sandbox-ai/mcp.json` (see [MCP servers](docs/guide/mcp.md)).
 
 ## 9. Optional: look at the logs
 
@@ -343,8 +341,8 @@ export SANDBOX_GIT_TOKEN=...   # Gitea: Settings -> Applications
   --git-token-env http://localhost:3080=SANDBOX_GIT_TOKEN --git-identity
 ```
 
-`./sandbox-ai claude --help` lists every option; the README's
-[option reference](README.md#option-reference) groups them all, together with
+`./sandbox-ai claude --help` lists every option; the
+[option reference](docs/guide/reference.md#option-reference) groups them all, together with
 `sandbox-ai list`, `sandbox-ai mcp`, `sandbox-ai wizard` and `sandbox-ai build`.
 
 ## Next
@@ -354,8 +352,8 @@ Something went wrong? `sandbox-ai doctor` checks the host;
 it decided and why it ended (`SANDBOX_AI_DEBUG=1` adds every Podman command);
 in the desktop app, *Copy for a bug report* in the log window puts the end of
 its `app.log` and of `launcher.log` on the clipboard, secrets masked
-([Troubleshooting](README.md#troubleshooting)).
+([Troubleshooting](docs/guide/troubleshooting.md#troubleshooting)).
 
-The [full documentation](README.md) explains every option: network modes,
+The [guide](docs/guide/README.md) explains every option: network modes,
 multiple workspaces, authentication and the Claude token sync, Bubblewrap,
 Wayland, and the test suites.

@@ -6,6 +6,7 @@
 
 addLanguage("fi", {
   // == web-01 ==
+  "proxy request": "välityspyyntö",
   "severity|Block": "Esto",
   "no checksum": "ei tarkistussummaa",
   "Supply chain of {path} on {host}": "Toimitusketju: {path} isännällä {host}",
@@ -438,6 +439,7 @@ addLanguage("fi", {
   "Reading what {provider} offers…": "Luetaan, mitä {provider} tarjoaa…",
   "Works": "Toimii",
   // == web-02 ==
+  "rule": "sääntö",
   "no lockfile": "ei lukitustiedostoa",
   "installed from a URL": "asennetaan URL-osoitteesta",
   "All findings": "Kaikki havainnot",
@@ -907,6 +909,12 @@ addLanguage("fi", {
   "Abilities": "Ominaisuudet",
   "{provider}: the credits are used up (the provider answered HTTP {status}; the agent was told so and the request was not repeated). Add credits or raise the key's limit at the provider, then go on.": "{provider}: saldo on loppu (palveluntarjoaja vastasi HTTP {status}; agentille kerrottiin siitä, eikä pyyntöä toistettu). Lisää saldoa tai nosta avaimen rajaa palveluntarjoajalla ja jatka sitten.",
   // == web-03 ==
+  "malformed request": "virheellinen pyyntö",
+  "relay service": "välityspalvelu",
+  "URL in a request": "URL-osoite pyynnössä",
+  "security test pattern": "tietoturvatestin kuvio",
+  "security mode": "suojaustila",
+  "unanswered": "vastaamatta",
   "young release": "nuori julkaisu",
   "Checked": "Tarkistettu",
   "Also for its later starts: written into the project's trusted .sandbox-ai.json (--allow-domain {domain}); Forget under Remembered answers takes it out again.": "Myös sen myöhemmille käynnistyksille: kirjoitetaan projektin luotettuun .sandbox-ai.json-tiedostoon (--allow-domain {domain}); Unohda kohdassa Muistetut vastaukset poistaa sen taas.",
@@ -1336,6 +1344,8 @@ addLanguage("fi", {
   "Chat Completions": "Chat Completions",
   "vision": "kuvasyöte (VL)",
   // == web-04 ==
+  "blocked always": "estetty aina",
+  "kill switch": "hätäkatkaisin",
   "not pinned": "ei kiinnitetty",
   "install script": "asennuskomentosarja",
   "Warnings only": "Vain varoitukset",
@@ -1772,6 +1782,10 @@ addLanguage("fi", {
   "Could not read the providers": "Palveluntarjoajia ei voitu lukea",
   "The cloud providers (OpenRouter, Mistral, Melious) need sandbox-ai 0.2.72 or newer: update it on the page Hosts.": "Pilvipalvelun tarjoajat (OpenRouter, Mistral, Melious) vaativat sandbox-ai 0.2.72:n tai uudemman: päivitä se Isännät-sivulla.",
   // == web-05 ==
+  "Decided for this run: {decision}": "Päätetty tälle ajolle: {decision}",
+  "Allowed: kept in this project's file ({decision}); this run holds it too": "Sallittu: säilytetty projektitiedostossa ({decision}); tämä ajo pitää sen myös",
+  "policy": "käytäntö",
+  "denied": "hylätty",
   "{block} blocking, {warn} warnings, {note} notes in {packages} packages of {files} files": "{block} estävää, {warn} varoitusta, {note} huomautusta {packages} paketissa {files} tiedostosta",
   "severity|Warning": "Varoitus",
   "severity|Note": "Huomautus",
@@ -2229,6 +2243,7 @@ addLanguage("fi", {
   "Last at {time}.": "Viimeksi {time}.",
   "no agent can use it": "mikään agentti ei voi käyttää sitä",
   // == web-06 ==
+  "tainted run": "ajo epäluotettavalla sisällöllä",
   "{shown} of {count} listed": "{shown} / {count} luettelossa",
   "the list is cut at {count} findings": "luettelo katkaistaan {count} havaintoon",
   "malicious package": "haitallinen paketti",
@@ -2249,6 +2264,7 @@ addLanguage("fi", {
   "Yes, release it": "Kyllä, salli",
   "Address and TCP port": "Osoite ja TCP-portti",
   "the agent's writes are paused by the privacy check": "tietosuojatarkistus on keskeyttänyt agentin kirjoitukset",
+  "the agent tried to get round the rules of an SSH key": "agentti yritti kiertää SSH-avaimen sääntöjä",
   "the agent probed the privacy rules": "agentti tiedusteli tietosuojasääntöjä",
   "Your privacy rules: a folder outside every workspace with global.rules.toml and PROJECT.rules.toml; pushes and what agents publish through an API are checked against it (empty: none)": "Omat tietosuojasääntösi: kaikkien työkansioiden ulkopuolinen kansio, jossa on global.rules.toml ja PROJECT.rules.toml; pushit ja se, mitä agentit julkaisevat API:n kautta, tarkistetaan sitä vasten (tyhjä: ei mitään)",
   "no record who opened it": "ei tietoa, kuka sen avasi",
@@ -2608,6 +2624,8 @@ addLanguage("fi", {
   "A page is opened once: nothing is kept for it.": "Sivu avataan kerran: siitä ei säilytetä mitään.",
   "It replaces the login the sandbox has now, of ANOTHER account (or one that cannot be told).": "Se korvaa hiekkalaatikon nykyisen kirjautumisen, joka kuuluu TOISELLE tilille (tai jota ei voi tunnistaa).",
   "Hide logins and keys in file views": "Piilota kirjautumiset ja avaimet tiedostonäkymissä",
+  "Redact the activity records": "Peitä toimintamerkinnät",
+  "Off (the default): the records of a start - the connection log, the LLM traffic, the MCP calls, the processes, the Activity - keep what the agent sent and received, so that a request to a model API reads as it was sent. On: token shapes, values under names such as api_key, session_id or signature, and login headers are replaced by [redacted]. The credentials the proxy adds, the secrets of the start and the canary tokens are masked either way. A change applies from the next start; records already written stay as they were.": "Pois (oletus): käynnistyksen merkinnät - yhteysloki, LLM-liikenne, MCP-kutsut, prosessit, Toiminta - säilyttävät sen, mitä agentti lähetti ja vastaanotti, joten malli-API:lle menevä pyyntö näkyy sellaisena kuin se lähetettiin. Päällä: tunnisteiden muodot, nimien kuten api_key, session_id tai signature alla olevat arvot ja kirjautumisotsikot korvataan merkinnällä [redacted]. Välityspalvelimen lisäämät tunnistetiedot, käynnistyksen salaisuudet ja canary-tunnisteet peitetään kummassakin tapauksessa. Muutos tulee voimaan seuraavasta käynnistyksestä; jo kirjoitetut merkinnät pysyvät entisellään.",
   "What Clean up… does (leftovers, logs compressed, expired starts)": "Mitä Siivoa… tekee (jäänteet, lokien pakkaus, vanhentuneet käynnistykset)",
   "Remove sandbox-ai's Podman images without a name": "Poista sandbox-ai:n nimettömät Podman-levykuvat",
   "{size} could be freed (the notice comes above {threshold}).": "{size} voitaisiin vapauttaa (ilmoitus tulee, kun määrä ylittää {threshold}).",
@@ -2647,6 +2665,8 @@ addLanguage("fi", {
   "no chat": "ei chattia",
   "It says: {text}": "Viesti: {text}",
   // == web-07 ==
+  "other": "muu",
+  "exfiltration service": "tiedon vuotopalvelu",
   "{count} findings": "{count} havaintoa",
   "online: registries and osv.dev asked": "verkossa: rekistereiltä ja osv.dev-palvelulta kysyttiin",
   "new package": "uusi paketti",

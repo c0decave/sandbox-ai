@@ -519,6 +519,43 @@ def check_ca(text, source):
         raise ValueError(f"--ca {source}: not a usable CA certificate: {printable(exc)}") from None
 
 
+def secret_trouble(endpoint, name, why=None):
+    """The words for a secret NAME of ENDPOINT that is not there ("no secret NAME; keep one with: ..." - the refusal's
+    shape that the fixes and the app offer to keep it from): on which host, where else it may be (the system keyring
+    that a start from here cannot reach; the host the server is shared from, whose key was never sent here)."""
+    import socket
+    named = f"LLM endpoint {endpoint['name']}: no secret {name}"
+    text = f"{named} for the header {why}; keep it with: " if why else f"{named}; keep one with: "
+    text += f"sandbox-ai secrets set {name}"
+    host = socket.gethostname()
+    text += f" (on this host, {host})" if host else " (on this host)"
+    origin = endpoint.get("shared_from")
+    if isinstance(origin, str) and origin:
+        text += (f"; this server is shared from {origin}, which sent its key here only if it was asked to: there, "
+                 f"sandbox-ai llm share {endpoint['name']} --key-to THIS_HOST (this host's name in sandbox-ai "
+                 f"hosts there), or sandbox-ai secrets send {name} THIS_HOST")
+    try:
+        text += getattr(load_secret_store_module(), "missing_text", lambda _name: "")(name)
+    except (OSError, ValueError, ImportError):
+        pass
+    return text
+
+
+def locked_trouble(endpoint, name):
+    return (f"LLM endpoint {endpoint['name']}: the secret {name} is kept in the encrypted private files, and they are "
+            "locked (nothing here holds the primary password's key): sandbox-ai secrets unlock")
+
+
+def read_secret(endpoint, get, name):
+    """The value of the secret NAME: None when it is not kept; ValueError (locked: its own words) else."""
+    try:
+        return get(name)
+    except ValueError as exc:
+        if type(exc).__name__ == "Locked":
+            raise ValueError(locked_trouble(endpoint, name)) from None
+        raise
+
+
 def secret_values(endpoint, get=None):
     """(key or None, [(header, value)]) from sandbox-ai secrets; values are checked to be one header line and are
     never part of an error message."""
@@ -526,10 +563,9 @@ def secret_values(endpoint, get=None):
     key = None
     if endpoint.get("api_key_secret"):
         name = endpoint["api_key_secret"]
-        key = get(name)
+        key = read_secret(endpoint, get, name)
         if key is None:
-            raise ValueError(f"LLM endpoint {endpoint['name']}: no secret {name}; keep the key with: "
-                             f"sandbox-ai secrets set {name}")
+            raise ValueError(secret_trouble(endpoint, name))
         key = key.strip()
         # One header value, no spaces: what API keys look like, and nothing that could add a header.
         if not re.fullmatch(r"[\x21-\x7e]{1,4096}", key):
@@ -537,10 +573,9 @@ def secret_values(endpoint, get=None):
                              "(one word of printable ASCII)")
     headers = []
     for header, name in sorted(endpoint.get("headers", {}).items()):
-        value = get(name)
+        value = read_secret(endpoint, get, name)
         if value is None:
-            raise ValueError(f"LLM endpoint {endpoint['name']}: no secret {name} for the header {header}; keep it "
-                             f"with: sandbox-ai secrets set {name}")
+            raise ValueError(secret_trouble(endpoint, name, header))
         value = value.strip()
         if not re.fullmatch(r"[\x21-\x7e](?:[\x20-\x7e]{0,4094}[\x21-\x7e])?", value):
             raise ValueError(f"LLM endpoint {endpoint['name']}: the secret {name} is not one line of printable ASCII")
@@ -3402,6 +3437,25 @@ def provider_id(endpoint):
     return "llm-" + endpoint["name"]
 
 
+def via_endpoint(found, port):
+    """The endpoint FOUND as --llm-via PORT has it: its server is at 127.0.0.1:PORT of this host, the end of a tunnel
+    the machine that started this one made (llm tunnel) - so it is a server on this host's loopback, reached with
+    --allow-host-port like any, the firewall and the proxy seeing it. Plain http only (a certificate names the
+    server's address, not 127.0.0.1), and none that needs its VPN profile."""
+    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+        raise ValueError(f"--llm-via expects a TCP port 1-65535: {printable(port)!r}")
+    if found["parsed"]["scheme"] != "http":
+        raise ValueError(f"--llm-via: {found['name']} is reached with https; a tunnel ends at 127.0.0.1, which its "
+                         "certificate does not name")
+    if found.get("vpn"):
+        raise ValueError(f"--llm-via: {found['name']} needs the VPN profile {found['vpn']}, which a tunnel does not "
+                         "bring up")
+    url = f"http://127.0.0.1:{port}{found['parsed']['prefix']}"
+    LOG.log("INFO", "llm", f"--llm {found['name']}: its server is reached through a tunnel at 127.0.0.1:{port} of this "
+                           f"host (--llm-via; its own address {found['url']} is not used)")
+    return dict(found, url=url, parsed=parse_url(url), via=port)
+
+
 def selection(a, path=None):
     """(endpoint, model) of --llm, read once per parsed argument set; ValueError says why there is none."""
     cached = getattr(a, "_llm", None)
@@ -3409,6 +3463,8 @@ def selection(a, path=None):
         return cached[1]
     name, model = parse_choice(a.llm)
     found = endpoint(name, path)
+    if getattr(a, "llm_via", None) is not None:
+        found = via_endpoint(found, a.llm_via)
     case = getattr(a, "use_case", None)
     report = None
     if case:  # --use-case: picks the model when --llm names none (yours wins), its settings go over the profile
@@ -3684,6 +3740,22 @@ def share_module():
     return _share
 
 
+_tunnel = None
+
+
+def tunnel_module():
+    """llm_tunnel.py (llm tunnel, llm tunnels: a shared server a host cannot reach, reached through a tunnel from this
+    machine), loaded once, with this module handed over."""
+    global _tunnel
+    if _tunnel is None:
+        spec = importlib.util.spec_from_file_location("sandbox_ai_llm_tunnel", HERE / "llm_tunnel.py")
+        loaded = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loaded)
+        loaded.bind(_Self())
+        _tunnel = loaded
+    return _tunnel
+
+
 def without_option(argv, option):
     """ARGV without OPTION and its value (OPTION VALUE or OPTION=VALUE)."""
     found, index = [], 0
@@ -3702,9 +3774,13 @@ def recommend(args, argv, out=print, get=None):
     the servers have now (llm models: what is loaded, what fits their memory) the best measured choice per use case of
     the local-model research, else the nearest, with why; --host H: on that host of sandbox-ai hosts (over SSH)."""
     if args.host and args.host != "local":
-        status, stdout, stderr = load_hosts_module().run(args.host, ["llm", "recommend",
-                                                                     *without_option(argv[1:], "--host")],
-                                                         timeout=120)
+        # What was asked, as the parser took it (not argv's own words: -H HOST, -HHOST, --hos HOST and --host=HOST
+        # all name the host, and a spelling left in would make that host look for HOST in its own list of hosts).
+        asked = [*([args.use_case_word] if getattr(args, "use_case_word", None) else []),
+                 *(["--use-case", args.use_case] if args.use_case else []),
+                 *(["--server", args.server] if args.server else []),
+                 *(["--agent", args.agent] if args.agent else []), *(["--json"] if args.json else [])]
+        status, stdout, stderr = load_hosts_module().run(args.host, ["llm", "recommend", *asked], timeout=120)
         if stdout:
             out(stdout.rstrip("\n"))
         if stderr:
@@ -5906,6 +5982,27 @@ def main(argv, out=print, get=None):
     target.add_argument("--remove", metavar="NAME", help="remove the copy NAME shared from MACHINE instead")
     target.add_argument("--check", metavar="NAME",
                         help="check whether the server of the copy NAME is reachable from this host instead")
+    target.add_argument("--free-port", action="store_true",
+                        help="name a free port of this host's loopback (for a tunnel) instead")
+    receiving.add_argument("--via", type=int, metavar="PORT",
+                           help="with --check: as if the server were at 127.0.0.1:PORT here (the end of a tunnel)")
+    tunnelling = commands.add_parser(
+        "tunnel", help="reach a shared server a host cannot reach through a tunnel from this machine",
+        description="A server shared with the hosts (llm share) that HOST cannot reach but this machine can: say so "
+                    "(--check), or open an SSH tunnel to it - after the question, or --yes - and hold it until "
+                    "SIGTERM, ^C or the end of the run RUN. It is bound to 127.0.0.1 on HOST; start there with "
+                    "--llm-via PORT (hosts run HOST --llm-tunnel yes does all of it).")
+    tunnelling.add_argument("name")
+    tunnelling.add_argument("host", help="a host of sandbox-ai hosts")
+    tunnelling.add_argument("--check", action="store_true", help="only say what is offered (direct, possible, ...)")
+    tunnelling.add_argument("-y", "--yes", action="store_true", help="answer the question: yes")
+    tunnelling.add_argument("--run", metavar="RUN", help="the start (its name) the tunnel is for: it ends with it")
+    tunnelling.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
+    tunnels = commands.add_parser("tunnels", help="the tunnels open now, and close them")
+    tunnels.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
+    closing = tunnels.add_mutually_exclusive_group()
+    closing.add_argument("--close", metavar="ID", help="close this tunnel")
+    closing.add_argument("--close-all", action="store_true", help="close every tunnel")
     models = commands.add_parser("models", help="the models the server offers now, each with its traffic light",
                                  description="The models the server offers now. SUPPORT is the traffic light of "
                                              "sandbox-ai's local-model research (model_profiles.json): green ✓ "
@@ -5971,7 +6068,13 @@ def main(argv, out=print, get=None):
         return traffic.main(argv[1:])
     try:
         if args.command == "receive":  # (on the host a server is shared with: never a sync of its own from here)
-            return share_module().receive(args.origin, remove=args.remove, check=args.check, out=out)
+            return share_module().receive(args.origin, remove=args.remove, check=args.check, out=out, via=args.via,
+                                          free_port=args.free_port)
+        if args.command == "tunnels":
+            return tunnel_module().tunnels(out, as_json=args.json, close_id=args.close, close_all=args.close_all)
+        if args.command == "tunnel":
+            return tunnel_module().command(args.name, args.host, check=args.check, yes=args.yes, run=args.run,
+                                           as_json=args.json, out=out)
         if args.command not in ("share", "unshare", "sync"):
             # A host that did not answer at the last copy (or a change not copied yet): tried again now when it is due.
             share_module().pending(out, err=(lambda line: print(line, file=sys.stderr))

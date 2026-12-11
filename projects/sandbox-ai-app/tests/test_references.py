@@ -84,7 +84,9 @@ def test_the_check_catches_a_missing_name(tmp_path):
 # SandboxAI methods that run a command, ask the keyring or read big logs (the window must keep polling the
 # approvals meanwhile, or questions are refused after a minute). Declared here; test_every_slow_backend_method_is_declared
 # finds every method of backend.py that runs a process, sleeps or calls one of these, and wants it here too.
-BLOCKING_SAI = {"local_list_json", "host_mcp_logs", "remove_orphan_secret", "host_receive_rules",  # (0.2.53: mcp logs NAME there; rules receive over SSH)
+BLOCKING_SAI = {"llm_tunnels", "llm_tunnel_close", "llm_tunnel_offer", "open_llm_tunnel",  # (0.2.76: the LLM tunnels: the page, the start's preparation)
+                "local_list_json", "host_policy",  # (0.2.76: `sandbox-ai policy show` on the board's host: BoardPolicy, in the background)
+                "host_mcp_logs", "remove_orphan_secret", "host_receive_rules",  # (0.2.53: mcp logs NAME there; rules receive over SSH)
                 "agents_swap_check",  # (0.2.53: agents swap --dry-run on the start's host)
                 "tor_status", "tor_new_identity",  # (0.2.53: `sandbox-ai tor status / new-identity` on the start's host: tor_view)
                 "agents_json", "agents_list", "agents_add", "agents_check", "agents_helper_check", "agents_remove",  # agents_live_view.py
@@ -94,7 +96,8 @@ BLOCKING_SAI = {"local_list_json", "host_mcp_logs", "remove_orphan_secret", "hos
                 "team_from_session", "team_add_member", "team_add_member_check", "team_remove_member",
                 "host_toolchains", "toolchains_of_run", "toolchain_add", "toolchain_attach", "toolchain_detach",
                 "host_fix_plan",  # `AGENT ... --fix-plan` on the start's host (the prerequisites' background read)
-                "keep_list", "keep_save", "keep_team_list", "again_list",  # `sandbox-ai keep` on a start's host (stop_keep)
+                "keep_list", "keep_save", "keep_team_list", "again_list", "keep_selection",  # `sandbox-ai keep` on a start's host (stop_keep, the allowances window)
+                "session_saved_options", "session_drop_options",  # `sandbox-ai session options` (the allowances window)
                 "call", "_call", "bridges", "bridge_json", "bridge_plan", "bridge_add", "bridge_show", "bridge_revoke",
                 "host_bridges", "bridge_resume", "answer", "dry_run", "doctor", "mcp_catalog", "statistics", "set_secret",
                 "mcp_tool_budget",  # mcp_budget.start_report: the profiles, the definitions, the pins read
@@ -135,7 +138,7 @@ BLOCKING_SAI = {"local_list_json", "host_mcp_logs", "remove_orphan_secret", "hos
                 "host_workspaces", "host_secrets", "secret_exists", "host_approvals_history", "session_ids",
                 "recent_folders", "host_install", "host_uninstall", "host_uninstall_plan",
                 # starts, MCP servers, net keep, the privacy check, version and demo device on a host (or here)
-                "host_launch_options", "host_dry_run", "host_mcp_servers", "host_mcp_list", "host_mcp_catalog", "host_mcp_targets",
+                "host_launch_options", "host_dry_run", "host_mcp_servers", "host_ssh_keys", "host_mcp_list", "host_mcp_catalog", "host_mcp_targets",
                 "host_mcp_attach", "net_keep", "privacy_check", "version_details", "host_doctor", "demo_device",
                 # MCP servers of another host copied to one (sandbox-ai mcp copy here, over SSH to both), and the
                 # servers of every other host it offers (mcp list --json on each)
@@ -183,7 +186,7 @@ BLOCKING_SAI = {"local_list_json", "host_mcp_logs", "remove_orphan_secret", "hos
                 # certificate, an answer sent there, MCP servers stopped or detached, starts stopped, secrets' backend,
                 # a login added, and the known-options check (`COMMAND --help` there) under each of them
                 "host_preset", "host_presets", "host_start_choices", "host_project_show", "host_project_trust",
-                "host_trust_defaults", "host_web_users", "host_web_user_remove", "host_web_cert", "host_answer",
+                "host_trust_defaults", "host_default_values", "host_web_users", "host_web_user_remove", "host_web_cert", "host_answer",
                 "host_answer_relaying",
                 "host_mcp_detach", "stop_mcp", "stop_run", "secrets_backend", "add_login", "checked",
                 # the primary password of a host's secrets: sandbox-ai secrets status|unlock|lock|password set there

@@ -78,6 +78,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import platform
 from pathlib import Path, PurePosixPath
 import re
 import secrets
@@ -1048,6 +1049,12 @@ def import_archive(s, source, new_name=None, maps=(), check=False, replace=False
         with_files = isinstance(parts.get("workspace"), dict) and (top / "workspace").is_dir() and not no_workspace
         will_have_files = bool(with_files or (expect.get("workspace_bytes") and not no_workspace))
         warnings = [f"cannot go along: {printable(p)}" for p in (parts.get("start") or {}).get("problems") or []]
+        made_for, here = manifest.get("machine"), si().processor()
+        if isinstance(made_for, str) and made_for and here and made_for != here:
+            # (the agent's own installs - uv's Pythons, ~/.cargo/bin, node's binaries - are programs of that processor)
+            warnings.append(f"its HOME was made on a machine of another processor ({printable(made_for)[:20]}, this "
+                            f"one is {printable(here)[:20]}): the programs the agent installed in it (uv's Pythons, "
+                            "~/.cargo/bin, ~/.local/bin, node's binaries) do not run here - install them again")
         # The folders it will use, looked at before anything is made: the one that stops it is named - not the bare
         # "[Errno 13] Permission denied: '/mnt/ext'" of a folder far above the one that was meant.
         stage = "looking at the folders it needs"
@@ -1397,6 +1404,7 @@ def transfer(s, name, host, new_name=None, maps=(), move=False, check=False, rep
     ends it through its clean-up: the connection, the partial files and the pause. CHECK: only the check there.
     PROGRESS: transfer_progress.Progress (phases checking, transferring, importing, starting, cleaning). The exit
     status."""
+    s.other_host(host)
     hosts = s.hosts()
     run = run or hosts.run
     run_file = run_file or hosts.run_with_file

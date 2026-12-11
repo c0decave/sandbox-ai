@@ -4386,6 +4386,35 @@ def test_a_default_decision_for_a_host_is_checked_by_name(logged_in):
     assert status == 200, out
 
 
+def test_a_default_decision_for_the_url_guard_asks_an_older_host_to_be_updated(logged_in):
+    """Review 3 of the test actions: the URL guard's decisions came with 0.2.76 (URL_GUARD_SINCE). A host that names an older
+    version is told to update - for the default decide that names one of them, and for approvals kinds - and not sent them
+    (the older launcher would answer "no decision"); the three older kinds still go (0.2.54), and 0.2.76 takes them all."""
+    hosts = w.module("hosts")
+    hosts.save({"ct1": hosts.check("ct1", {"ssh": "root@192.0.2.10"}), "ct2": hosts.check("ct2", {"ssh": "root@192.0.2.11"})})
+    hosts.save_statuses({"ct1": {"version": "0.2.75", "ssh": "root@192.0.2.10", "port": 22, "checked": 1},
+                         "ct2": {"version": "0.2.76", "ssh": "root@192.0.2.11", "port": 22, "checked": 1}})
+    assert w.URL_GUARD_SINCE == (0, 2, 76)
+    logged_in.runner.answers[("defaults", "show")] = (0, json.dumps({"values": {}}), "")
+    for value in ({"relays": "ask"}, {"sqli@app.example.org": "allow"}, {"pushes": "ask", "proxy-requests": "deny"},
+                  {"test-actions": "none"}, {"exfil": "ask"}):
+        status, out = logged_in("POST", "/api/hosts/ct1/defaults", {"key": "decide", "value": value})
+        assert status == 409 and out["code"] == "host-too-old", (value, out)
+        assert out["params"]["version"] == "0.2.75" and "update it on the page Hosts" in out["error"]
+    assert not [call for call in logged_in.runner.calls if call[1][:2] == ["defaults", "set"]], "nothing was sent"
+    assert logged_in("POST", "/api/hosts/ct1/defaults", {"key": "decide", "value": {"pushes": "deny"}})[0] == 200
+    assert logged_in("POST", "/api/hosts/ct2/defaults", {"key": "decide", "value": {"relays": "ask"}})[0] == 200
+    assert logged_in("POST", "/api/hosts/local/defaults", {"key": "decide", "value": {"relays": "ask"}})[0] == 200
+    # the live command the app and a script run: told the same way
+    for args in (["approvals", "kinds", "web", "relays@r.example.org=allow"], ["approvals", "kinds", "web", "--keep",
+                                                                              "xss=report"],
+                 ["approvals", "kinds", "web", "test-actions=all"]):
+        refused = w.newer_needed("ct1", args)
+        assert refused is not None and refused.code == "host-too-old", args
+        assert w.newer_needed("ct2", args) is None
+    assert w.newer_needed("ct1", ["approvals", "kinds", "web", "pushes=allow"]) is None  # (0.2.54 knows pushes)
+
+
 QUESTIONS_DRIVER = FAKE_DOM + r"""
 const rows = () => body.all().filter(n => n.attributes["data-id"]);
 const key = (r) => `${r.attributes["data-host"]} ${r.attributes["data-id"]}`;
@@ -7562,6 +7591,47 @@ def test_agent_intro_is_a_default_that_lowers_nothing(logged_in):
     status, out = logged_in("POST", "/api/hosts/ct1/defaults", {"key": "agent_intro", "value": None})
     assert status == 200 and logged_in.runner.calls[-1] == ("ct1", ["defaults", "unset", "agent_intro"])
     assert any(test(["defaults", "set", "agent_intro", "false"]) for _, _, test in w.NEWER), "an older host says so"
+
+
+def test_redact_activity_is_a_default_that_lowers_nothing(logged_in):
+    """Whether the records of a start are redacted (user 2026-12-10; off by default): true, or unset, without a question
+    (redacting protects; the default shows what the agent sent); anything else is refused before a host; an older host
+    is told to update."""
+    status, out = logged_in("POST", "/api/hosts/ct1/defaults", {"key": "redact_activity", "value": True})
+    assert status == 200, out
+    assert logged_in.runner.calls == [("ct1", ["defaults", "set", "redact_activity", "true"])]
+    status, out = logged_in("POST", "/api/hosts/ct1/defaults", {"key": "redact_activity", "value": "yes"})
+    assert status == 400 and "redact_activity is true or false" in out["error"]
+    status, out = logged_in("POST", "/api/hosts/ct1/defaults", {"key": "redact_activity", "value": None})
+    assert status == 200 and logged_in.runner.calls[-1] == ("ct1", ["defaults", "unset", "redact_activity"])
+    assert any(test(["defaults", "set", "redact_activity", "true"]) for _, _, test in w.NEWER), "an older host says so"
+    assert "redact_activity" in w.DEFAULT_KEYS and w.REDACT_ACTIVITY_SINCE == (0, 2, 76)
+    script = (WEB / "app.js").read_text()
+    assert 'save("redact_activity", on ? true : null)' in script and 'id: "redact-activity"' in script
+
+
+REDACT_DRIVER = FAKE_DOM + r"""
+(async () => {
+  const result = {};
+  vm.runInContext('state.me = { user: "admin", csrf: "c" }; state.host = "ct1";', context);
+  answer = (method, path) => (method === "GET" && path.endsWith("/defaults") ? { values: { redact_activity: true }, canary_categories: [] } : { output: "ok" });
+  vm.runInContext('state.page = "settings";', context);
+  await vm.runInContext("pages.settings(__main)", context); await settle();
+  const box = document.getElementById("redact-activity");
+  calls.length = 0;
+  box.checked = false; box.fire("change"); await settle();
+  box.checked = true; box.fire("change"); await settle();
+  result.saved = calls.filter(c => c.method === "POST").map(c => JSON.parse(c.body));
+  console.log(JSON.stringify(result));
+})().catch(e => { console.error(e.stack); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_the_web_settings_switch_saves_redact_activity(tmp_path):
+    """Defaults: Redact the activity records saves the host's setting (true, or unset), without a question."""
+    result = run_driver(tmp_path, REDACT_DRIVER, "redact")
+    assert result["saved"] == [{"key": "redact_activity", "value": None}, {"key": "redact_activity", "value": True}]
 
 
 def test_your_privacy_rules_folder_is_a_default_an_older_host_says_it_does_not_know(logged_in):

@@ -336,7 +336,7 @@ def test_a_locked_store_says_how_to_unlock_and_reads_nothing(tmp_path, capsys):
 
 def test_a_new_secret_needs_the_primary_password_first(tmp_path, capsys, monkeypatch):
     out = []
-    assert ss.main(["set", "GH_PAT"], stdin=io.StringIO(CANARY + "\n"), out=out.append) == 1
+    assert ss.main(["set", "GH_PAT"], stdin=io.StringIO(CANARY + "\n"), out=out.append) == 3
     err = capsys.readouterr().err
     assert "sandbox-ai secrets password set" in err and "--plain" in err and not directory(tmp_path).exists() or \
         not list(directory(tmp_path).glob("GH_PAT"))
@@ -793,6 +793,7 @@ def test_on_a_terminal_the_first_secret_asks_to_set_the_password(tmp_path, monke
         prompts.append(prompt)
         return next(typed)
     monkeypatch.setattr(ss, "ask_hidden", ask)
+    monkeypatch.setattr(ss, "ask_line", lambda prompt: "s")
     out = []
     ss.FileStore().set("GH_PAT", CANARY)
     assert CANARY.encode() not in tree_bytes(tmp_path / "data") and ss.get("GH_PAT") == CANARY
@@ -871,7 +872,7 @@ def test_e2e_no_password_and_no_value_in_arguments_environments_logs_or_files(ho
     grepped across the HOME (every file: the store, the logs, the state) and every process's command line and
     environment while the agent runs."""
     first = cli(home, "secrets", "set", "GH_PAT", input=CANARY + "\n")
-    assert first.returncode == 1 and "sandbox-ai secrets password set" in first.stderr
+    assert first.returncode == 3 and "sandbox-ai secrets password set" in first.stderr
     assert cli(home, "secrets", "set", "GH_PAT", "--plain", input=CANARY + "\n").returncode == 0
     warned = cli(home, "secrets", "backend")
     assert warned.stdout.startswith("file (not encrypted")
@@ -947,7 +948,7 @@ def test_e2e_on_a_terminal_the_first_secret_sets_the_password_and_a_start_asks_f
     env = cli_env(home)
     status, output = run_on_terminal(
         [str(ROOT / "sandbox-ai"), "secrets", "set", "GH_PAT"], env,
-        [("New primary password", PWCANARY), ("again", PWCANARY), ("value of GH_PAT", CANARY)])
+        [("[S/u/c]", "s"), ("New primary password", PWCANARY), ("again", PWCANARY), ("value of GH_PAT", CANARY)])
     assert status == 0, output
     assert "GH_PAT kept (file, encrypted)" in output and PWCANARY not in output and CANARY not in output, \
         "nothing typed is shown"
@@ -966,6 +967,129 @@ def test_e2e_on_a_terminal_the_first_secret_sets_the_password_and_a_start_asks_f
                                       ("again", "next-" + PWCANARY)])
     assert status == 0 and "changed" in output, output
     assert cli(home, "secrets", "unlock", "--password-stdin", input="next-" + PWCANARY + "\n").returncode == 0
+
+
+# --- no primary password: the marked refusal, and the three choices on a terminal ------------------------------------
+
+def test_without_a_terminal_the_refusal_is_marked_and_the_exit_status_is_3(tmp_path):
+    with pytest.raises(ss.NoPrimaryPassword, match="no primary password is set"):
+        ss.FileStore().set("GH_PAT", CANARY)
+    assert issubclass(ss.NoPrimaryPassword, ValueError), "what caught a ValueError before still does"
+    errors = io.StringIO()
+    assert ss.main(["set", "GH_PAT"], stdin=io.StringIO(CANARY + "\n"), out=lambda *a: None, err=errors) == 3
+    assert "no primary password is set" in errors.getvalue() and CANARY not in errors.getvalue()
+    assert ss.main(["set", "OTHER"], stdin=io.StringIO("x\n"), out=lambda *a: None) == 3
+    assert ss.EXIT_NO_PASSWORD == 3
+
+
+def test_the_json_of_a_refusal_and_of_a_kept_secret(tmp_path):
+    said = []
+    assert ss.main(["set", "GH_PAT", "--json"], stdin=io.StringIO(CANARY + "\n"), out=said.append) == 3
+    refusal = json.loads(said[0])
+    assert refusal["error"] == "no-primary-password" and "no primary password" in refusal["message"]
+    assert CANARY not in said[0]
+    said.clear()
+    assert ss.main(["set", "GH_PAT", "--plain", "--json"], stdin=io.StringIO(CANARY + "\n"), out=said.append) == 0
+    assert json.loads(said[0]) == {"name": "GH_PAT", "backend": "file", "encrypted": False}
+    other = []
+    assert ss.main(["set", "BAD NAME", "--json"], stdin=io.StringIO("a\n"), out=other.append) == 1
+    assert json.loads(other[0])["error"] == "failed", "every other failure: status 1, another error"
+
+
+def test_the_exit_status_through_the_launcher_script(home):
+    refused = cli(home, "secrets", "set", "GH_PAT", input=CANARY + "\n")
+    assert refused.returncode == 3, refused.stderr
+    assert "no primary password is set" in refused.stderr and CANARY not in refused.stderr + refused.stdout
+    again = cli(home, "secrets", "set", "GH_PAT", "--json", input=CANARY + "\n")
+    assert again.returncode == 3 and json.loads(again.stdout)["error"] == "no-primary-password"
+    other = cli(home, "secrets", "set", "bad name", input="x\n")
+    assert other.returncode == 1, "any other failure stays 1"
+    plain = cli(home, "secrets", "set", "GH_PAT", "--plain", input=CANARY + "\n")
+    assert plain.returncode == 0, plain.stderr
+
+
+def test_vpn_add_without_a_password_ends_with_the_marked_status(home, tmp_path):
+    conf = tmp_path / "wg.conf"
+    conf.write_text("[Interface]\nPrivateKey = " + base64.b64encode(os.urandom(32)).decode() + "\nAddress = 10.0.0.2/32\n"
+                    "[Peer]\nPublicKey = " + base64.b64encode(os.urandom(32)).decode() +
+                    "\nEndpoint = 192.0.2.1:51820\nAllowedIPs = 0.0.0.0/0\n")
+    refused = cli(home, "vpn", "add", "wg1", "--wireguard", str(conf))
+    assert refused.returncode == 3, (refused.stdout, refused.stderr)
+    assert "no primary password" in refused.stderr
+
+
+def test_the_password_over_stdin_sets_it_so_the_secret_is_kept_encrypted(home):
+    """What the app does on a host it cannot type on: `secrets password set --password-stdin`, then the store again."""
+    assert cli(home, "secrets", "set", "GH_PAT", input=CANARY + "\n").returncode == 3
+    done = cli(home, "secrets", "password", "set", "--password-stdin", input=PWCANARY + "\n")
+    assert done.returncode == 0, done.stderr
+    kept = cli(home, "secrets", "set", "GH_PAT", "--json", input=CANARY + "\n")
+    assert kept.returncode == 0, kept.stderr
+    assert json.loads(kept.stdout) == {"name": "GH_PAT", "backend": "file", "encrypted": True}
+    assert CANARY.encode() not in tree_bytes(home) and PWCANARY.encode() not in tree_bytes(home)
+
+
+def asking(monkeypatch, answers, password=PASSWORD):
+    """The terminal's three choices answered with ANSWERS in turn; its password prompts with PASSWORD."""
+    monkeypatch.setattr(ss, "terminal", lambda: True)
+    given = iter(answers)
+    prompts = []
+    monkeypatch.setattr(ss, "ask_line", lambda prompt: prompts.append(prompt) or next(given))
+    monkeypatch.setattr(ss, "ask_hidden", lambda prompt: password)
+    return prompts
+
+
+def test_on_a_terminal_the_choice_is_set_a_password_keep_it_unencrypted_or_cancel(tmp_path, monkeypatch, capsys):
+    prompts = asking(monkeypatch, ["u", "y"])
+    assert ss.FileStore().set("GH_PAT", CANARY) is False
+    err = capsys.readouterr().err
+    assert "[S]et a primary password" in prompts[0] and "unencrypted" in err and "mode 0600" in err
+    assert ss.read_header(ss.files_dir()) is None, "no password was set by it"
+    assert (ss.files_dir() / "GH_PAT").read_text().strip() == CANARY
+    # the same process keeps its other secrets plain too (a VPN profile's several): not asked again
+    assert ss.FileStore().set("GH_PAT2", CANARY) is False and len(prompts) == 2
+
+
+def test_the_unencrypted_choice_needs_a_yes(tmp_path, monkeypatch):
+    prompts = asking(monkeypatch, ["u", "n", "c"])
+    with pytest.raises(ValueError, match="cancelled") as raised:
+        ss.FileStore().set("GH_PAT", CANARY)
+    assert not isinstance(raised.value, ss.NoPrimaryPassword)
+    assert len(prompts) == 3 and not (ss.files_dir() / "GH_PAT").exists()
+
+
+def test_cancel_keeps_nothing_and_set_is_the_default(tmp_path, monkeypatch):
+    asking(monkeypatch, ["c"])
+    with pytest.raises(ValueError, match="cancelled"):
+        ss.FileStore().set("GH_PAT", CANARY)
+    assert not (ss.files_dir() / "GH_PAT").exists() and ss.read_header(ss.files_dir()) is None
+    asking(monkeypatch, [""])  # Enter alone: the first choice, as before
+    assert ss.FileStore().set("GH_PAT", CANARY) is True
+    assert ss.read_header(ss.files_dir()) is not None
+
+
+def test_a_terminal_asked_nonsense_asks_again_and_ends_cancelled(tmp_path, monkeypatch, capsys):
+    asking(monkeypatch, ["what", "?", "x"])
+    with pytest.raises(ValueError, match="cancelled"):
+        ss.FileStore().set("GH_PAT", CANARY)
+    assert "answer s, u or c" in capsys.readouterr().err
+
+
+def test_send_to_a_host_without_a_password_is_the_marked_refusal(tmp_path, monkeypatch):
+    class Hosts:
+        LOCAL = "local"
+
+        def load(self):
+            return {"ct1": {}}
+
+        def run(self, host, argv, input=None, timeout=0):
+            if argv[:2] == ["secrets", "list"]:
+                return 0, "no secrets\n", ""
+            assert argv == ["secrets", "set", "GH_PAT"] and input == CANARY + "\n"
+            return 3, "", "sandbox-ai secrets: no primary password is set: ..."
+    ss.FileStore().set("GH_PAT", CANARY, plain=True)
+    with pytest.raises(ss.NoPrimaryPassword, match="ct1 did not keep it: no primary password is set there"):
+        ss.send("GH_PAT", "ct1", lambda *a: None, yes=True, hosts=Hosts())
 
 
 # --- the doctor ---------------------------------------------------------------------------------------------------

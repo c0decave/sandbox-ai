@@ -27,6 +27,7 @@ import threading
 import types
 
 import pytest
+from docs_text import docs  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -266,7 +267,7 @@ def test_paranoid_refuses_a_link_and_high_allows_it(tmp_path):
 
 def test_the_option_is_documented_and_completed():
     for name in ("README.md", "README_DE.md"):
-        assert "--mcp-service" in (ROOT / name).read_text(), name
+        assert "--mcp-service" in docs(name), name
     assert "--mcp-service" in s.build_parser().format_help()
     assert s.SHORT_OPTIONS["--mcp-service"] == "-ms"
 

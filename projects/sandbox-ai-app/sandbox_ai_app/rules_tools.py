@@ -4,7 +4,7 @@ workspace, then added), Check (`sandbox-ai rules check`: their rules, or why eac
 is refused here, as the start refuses it) and All rules… (`sandbox-ai rules show`: every ruleset the start would have,
 in order, with where it comes from - the policy's, the mode's, yours, these files, the project's).
 
-A ruleset allows, asks or denies each HTTP request and MCP tool call (README, "Rulesets"). The launcher refuses a
+A ruleset allows, asks or denies each HTTP request and MCP tool call (docs/guide/approvals.md, "Rulesets"). The launcher refuses a
 ruleset inside a workspace (the agent could change its own rules), so the starter is written outside them."""
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from .i18n import N_, tr
 from .state import choose_save, current
 from .widgets import background, plain_label, safe_tooltip, show_text, warn
 
-# The README's example: --allow-github opens every request to api.github.com, these keep out gists and issue writes
+# The guide's example: --allow-github opens every request to api.github.com, these keep out gists and issue writes
 # and ask before a release; the MCP rules show the format for a server named "files" (they hold only when it runs).
 EXAMPLE = {
     "version": 1,

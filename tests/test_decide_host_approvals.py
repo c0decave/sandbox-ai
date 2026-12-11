@@ -40,7 +40,8 @@ def test_kinds_sets_and_lists_a_host_decision(sandbox):
     assert "pushes@github.com" in out and "allow" in out
     status, out, err = command("kinds", RUN, "--json")
     assert json.loads(out)["decide"] == {"young-packages": "ask", "new-packages": "ask", "pushes": "ask",
-                                         "pushes@github.com": "allow"}
+                                         "proxy-requests": "deny", "embedded-urls": "default", "relays": "deny",
+                                         "exfil": "deny", "xss": "off", "sqli": "off", "path-traversal": "off", "command-injection": "off", "destructive-http": "off", "destructive-sql": "off", "pushes@github.com": "allow"}
     status, out, err = command("kinds", "pushes@gitlab.com=deny")  # (the only run: no RUN word)
     assert status == 0, err
     assert rt.read_decisions(sandbox.proxy_run) == {"pushes@github.com": "allow", "pushes@gitlab.com": "deny"}

@@ -126,7 +126,7 @@ def test_a_start_that_opens_a_registry_says_when_there_is_no_copy(m):
     assert "package guard" not in m.run().err  # the provider only: no registry is open
     err = m.run("--allow-npm").err
     assert "note: the package guard has no copy of the known malicious packages" in err
-    assert "sandbox-ai packages sync" in err
+    assert "sandbox-ai packages update" in err and "the daily update builds it" in err
     copy_here(m)
     assert "package guard" not in m.run("--allow-npm").err
     err = m.run("--allow-pypi", "--no-inspect", "files.pythonhosted.org").err

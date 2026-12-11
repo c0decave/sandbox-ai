@@ -129,7 +129,7 @@ def notes(version, source=DEFAULT_SOURCE, root=ROOT):
               f"curl -fLO {download}/SHA256SUMS",
               "sha256sum --ignore-missing -c SHA256SUMS     # macOS: shasum -a 256 --ignore-missing -c SHA256SUMS",
               "```", "",
-              f"More: [README]({source}#readme) · [Quickstart]({source}/blob/v{version}/QUICKSTART.md) · "
+              f"More: [README]({source}#readme) · [Guide]({source}/blob/v{version}/docs/guide/README.md) · [Quickstart]({source}/blob/v{version}/QUICKSTART.md) · "
               f"[Learning video]({source}/blob/v{version}/docs/video/README.md) · "
               f"[Releasing]({source}/blob/v{version}/RELEASING.md)", ""]
     return "\n".join(parts)

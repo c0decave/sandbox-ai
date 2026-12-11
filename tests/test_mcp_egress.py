@@ -379,6 +379,28 @@ def guarded(fake, config, command, lookup=lambda name, port: ["93.184.216.34"]):
                     lookup=lookup, read=lambda path: "nameserver 169.254.1.1\n")
 
 
+def test_nsenter_and_nft_run_by_their_full_paths_where_your_path_does_not_name_sbin(monkeypatch):
+    """0.2.65 (19a766c41, user report 2026-12-03 "nft is not on this host"): found in /usr/sbin is not enough - `podman
+    unshare nsenter ... nft` runs with the user's PATH too, so the guard must hand podman the full paths (the rules'
+    load, their listing and the watch of the refused connections), and the bwrap load takes the nft it found."""
+    found = {"nsenter": "/usr/sbin/nsenter", "nft": "/opt/sbin/nft"}
+    monkeypatch.setattr(eg, "tool_path", lambda name, *a, **k: found.get(name))
+    fake, watched = FakePodman(), []
+    monkeypatch.setattr(eg.Watch, "started", classmethod(lambda cls, config, command, **options: watched.append(command)))
+    assert guarded(fake, {"kind": "internet", "log": "/s/egress-refused.jsonl"}, run_line()) == 0
+    unshares = [call for call in fake.calls if call[:1] == ["unshare"]]
+    assert len(unshares) == 2, fake.calls
+    for call in unshares:
+        assert call[1] == "/usr/sbin/nsenter", call
+    assert watched and watched[0][1:3] == ["unshare", "/usr/sbin/nsenter"], watched
+    loading, listing = unshares[0], unshares[1]
+    assert loading[3:] == ["/opt/sbin/nft", "-f", "-"] and listing[3:5] == ["/opt/sbin/nft", "list"], (loading, listing)
+    ran = []
+    eg.load_into_sandbox(1234, fake.loaded, "internet", run=lambda command, **options: ran.append(command) or
+                         subprocess.CompletedProcess(command, 0, fake.loaded, ""))
+    assert ran and all(command[0] == "/opt/sbin/nft" for command in ran), ran
+
+
 def test_each_connection_gets_the_rules_before_the_server_runs():
     fake = FakePodman()
     assert guarded(fake, {"kind": "internet"}, run_line()) == 0

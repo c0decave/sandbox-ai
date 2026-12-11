@@ -522,6 +522,8 @@ def with_beyond_the_trio(args):
 # The release `sandbox-ai browser start` and `service add` ship in (browser_live.py, service_live.py).
 LIVE_COMPONENTS_SINCE = (0, 2, 26)  # (the release browser start and service add came with)
 ADDRESS_BY_NAME_SINCE = (0, 2, 29)  # (the release address_by_name came with)
+REDACT_ACTIVITY_SINCE = (0, 2, 76)  # (the release the default redact_activity and the start option came with)
+PACKAGES_SYNC_SINCE = (0, 2, 76)  # (the release packages update and the default packages_sync came with)
 # The release a resume offers what the last run released for the run with (keep --last-run, resume --again ...,
 # again_at_resume) - set by the lead at the merge
 AGAIN_AT_RESUME_SINCE = (0, 2, 33)  # (the release again_at_resume and resume --again came with)
@@ -554,7 +556,31 @@ CLOUD_PROVIDERS_SINCE = (0, 2, 72)
 # The release the storage clean-up in depth (gc --report, --keep-per-project, --models, the default prune_caches) ships
 # in - set by the lead at the merge
 STORAGE_REPORT_SINCE = (0, 2, 73)
+# The release the URL guard's decisions (--decide proxy-requests, embedded-urls, relays, exfil, the attack patterns xss,
+# sqli, path-traversal, command-injection, destructive-http, destructive-sql, test-actions; approvals
+# kinds RUN KIND@HOST=VALUE) ship in - set by the lead at the merge
+URL_GUARD_SINCE = (0, 2, 76)
+URL_GUARD_KINDS = ("proxy-requests", "embedded-urls", "relays", "exfil", "test-actions", "xss", "sqli", "path-traversal",
+                   "command-injection", "destructive-http", "destructive-sql")
+
+
+def decide_names_url_guard(text):
+    """The JSON TEXT of a default decide ({KEY: VALUE}) names a decision of the URL guard (a kind of URL_GUARD_KINDS, with
+    or without @HOST): what a host older than URL_GUARD_SINCE would refuse as no decision."""
+    try:
+        found = json.loads(text)
+    except (TypeError, ValueError, RecursionError):
+        return False
+    return isinstance(found, dict) and any(isinstance(key, str) and key.partition("@")[0] in URL_GUARD_KINDS
+                                           for key in found)
+
+
 NEWER = (
+    (URL_GUARD_SINCE, "the URL guard's decisions (proxy requests, URLs in requests, relays, exfiltration services, "
+                      "test actions: approvals kinds RUN KIND@HOST=VALUE, the default decide)",
+     lambda a: (a[:2] == ["approvals", "kinds"] and any(x.partition("@")[0].partition("=")[0] in URL_GUARD_KINDS
+                                                         for x in a[2:]))
+     or (a[:3] == ["defaults", "set", "decide"] and len(a) > 3 and decide_names_url_guard(a[3]))),
     (STORAGE_REPORT_SINCE, "the storage report and the clean-up of old starts and caches (gc --report, "
                            "--keep-per-project, --models, the default prune_caches)",
      lambda a: (a[:1] == ["gc"] and any(x in ("--report", "--models") or x.startswith("--keep-per-project")
@@ -592,6 +618,10 @@ NEWER = (
                           "--again, --again-only, --no-again)",
      lambda a: a[:1] in (["mcp"], ["mode"]) and any(x in ("--again", "--no-again") or x.startswith("--again-only")
                                                     for x in a)),
+    (PACKAGES_SYNC_SINCE, "the copy of the known malicious packages built and refreshed daily (packages update, the "
+                          "default packages_sync)",
+     lambda a: a[:2] == ["packages", "update"]
+     or (a[:1] == ["defaults"] and a[1:3] in (["set", "packages_sync"], ["unset", "packages_sync"]))),
     (ADDRESS_BY_NAME_SINCE, "an address released because its name is (approvals allow --name, the default "
                             "address_by_name)",
      lambda a: (a[:1] == ["approvals"] and a[1:2] == ["allow"] and "--name" in a)
@@ -691,6 +721,8 @@ NEWER = (
         x in ("--check", "--only", "--compact-transcripts") for x in a)),
     ((0, 1, 151), "the storage check's defaults (storage_...)", lambda a: a[:1] == ["defaults"] and a[1:2] in (
         ["set"], ["unset"]) and a[2:3] and a[2].startswith("storage_")),
+    (REDACT_ACTIVITY_SINCE, "the default redact_activity", lambda a: a[:1] == ["defaults"] and a[1:3] in (
+        ["set", "redact_activity"], ["unset", "redact_activity"])),
     ((0, 1, 146), "the default hide_secrets", lambda a: a[:1] == ["defaults"] and a[1:3] in (["set", "hide_secrets"],
                                                                                             ["unset", "hide_secrets"])),
     ((0, 1, 78), "plugins --marketplaces-only", lambda a: a[:1] == ["plugins"] and "--marketplaces-only" in a),
@@ -805,7 +837,7 @@ DEVICE_PATH = re.compile(r"/dev/[A-Za-z0-9_+:.@-][A-Za-z0-9_+:.@/-]{0,250}")
 USB_SELECTOR = re.compile(r"usb:[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}(?::[!-~]{1,126})?")  # usb:VENDOR:PRODUCT[:SERIAL]
 DEVICE_ID = re.compile(r"[0-9]{1,9}")  # a grant's id, as devices list shows it
 # sandbox-ai install's items (install.ITEM): KIND:NAME, never an option.
-INSTALL_ITEM = re.compile(r"(image|mcp|toolchain|preset):[A-Za-z0-9][A-Za-z0-9_.@+:-]{0,127}")
+INSTALL_ITEM = re.compile(r"(image|mcp|toolchain|preset|data):[A-Za-z0-9][A-Za-z0-9_.@+:-]{0,127}")
 INSTALL_ITEMS_LIMIT = 200
 TOOLCHAIN = re.compile(r"(?!bin(?:@|$))[a-z][a-z0-9-]{0,31}(?:@[0-9A-Za-z][0-9A-Za-z.+_-]{0,63})?")  # toolchains.spec
 WORKSPACE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+@ -]{0,254}")  # the NAME of /workspaces/NAME
@@ -1571,7 +1603,7 @@ DEFAULT_KEYS = ("ask_timeout", "budget", "canaries", "checkpoint_count", "checkp
                 "desktop_notifications", "file_reads", "keep_days", "llm_traffic", "llm_traffic_limit", "log_days",
                 "loop_guard", "mode", "monitor_interval", "name_style", "preset_dirs", "safeguard_mute", "subnet",
                 "dns_lists",
-                "subnet6", "telemetry", "hide_secrets",
+                "subnet6", "telemetry", "hide_secrets", "redact_activity",
                 # the storage check and its automatic rules (storage.py checks each value)
                 "storage_check", "storage_threshold_gb", "storage_growth_gb", "storage_caches_days",
                 "storage_compact_days", "storage_pack_days", "storage_logs_days", "package_min_age_days",
@@ -1595,11 +1627,15 @@ DEFAULT_KEYS = ("ask_timeout", "budget", "canaries", "checkpoint_count", "checkp
                 # which writes the privacy check's warnings are asked about (every, publish: asked first)
                 "privacy_writes",
                 # an address released because its name is (verified, ask; back to verified: asked first)
-                "address_by_name")
+                "address_by_name",
+                # the copy of the known malicious packages: daily (built at the installation, refreshed once a day
+                # by the update timer) or off (asked first; it makes or removes the timer too)
+                "packages_sync")
 # (and the update mode's, changed by /update-mode: it makes the timer too)
 FIX_QUESTIONS = ("all", "each")  # fixes.QUESTIONS: fix_questions' values
 PRIVACY_WRITES = ("every", "publish")  # agent_sandbox.PRIVACY_WRITES: privacy_writes' values, the default first
 ADDRESS_BY_NAME = ("verified", "ask")  # agent_sandbox.ADDRESS_BY_NAME: address_by_name's values, the default first
+PACKAGES_SYNC = ("daily", "off")  # agent_sandbox.PACKAGES_SYNC: packages_sync's values, the default first
 KEEP_AT_STOP = ("ask", "save", "off")  # agent_sandbox.KEEP_AT_STOP: keep_at_stop's values, the default first
 AGAIN_AT_RESUME = ("ask", "yes", "off")  # agent_sandbox.AGAIN_AT_RESUME: again_at_resume's values, the default first
 KEEP_KINDS = ("host", "wildcard", "address", "network", "dns", "host-port", "device", "workspace", "mount", "mcp",
@@ -4741,12 +4777,20 @@ class Api:
         key, value = body.get("key"), body.get("value")
         if key not in DEFAULT_KEYS:
             raise Refused(400, f"no such key: the keys are {', '.join(DEFAULT_KEYS)}")
+        if key == "decide" and value is not None:  # (a host that cannot take it is told to update before anything is asked)
+            old = newer_needed(params["host"], ["defaults", "set", "decide", json.dumps(value)])
+            if old is not None:
+                raise old
         if key == "canaries" and value is not None and not (
                 value is False or isinstance(value, str)
                 or isinstance(value, list) and all(isinstance(item, str) for item in value)):
             raise Refused(400, "canaries is false, a list of categories, all or none")
         if key == "telemetry" and value is not None and value not in TELEMETRY_ORDER:
             raise Refused(400, "telemetry is off or strict: the agents' telemetry is always off (there is no on)")
+        if key == "redact_activity" and value is not None and not isinstance(value, bool):
+            raise Refused(400, "redact_activity is true or false (true: the records of the connection log, the LLM "
+                               "traffic, the MCP calls, the processes and the Activity are redacted; false, the "
+                               "default: they keep what the agent sent and received)")
         if key == "hide_secrets" and value is not None and not isinstance(value, bool):
             raise Refused(400, "hide_secrets is true or false (true: logins and keys are left out of the file views)")
         if key == "prune_caches" and value is not None and not isinstance(value, bool):
@@ -4777,6 +4821,8 @@ class Api:
             raise Refused(400, f"privacy_writes is {' or '.join(PRIVACY_WRITES)}")
         if key == "address_by_name" and value is not None and value not in ADDRESS_BY_NAME:
             raise Refused(400, f"address_by_name is {' or '.join(ADDRESS_BY_NAME)}")
+        if key == "packages_sync" and value is not None and value not in PACKAGES_SYNC:
+            raise Refused(400, f"packages_sync is {' or '.join(PACKAGES_SYNC)}")
         if key == "keep_at_stop" and value is not None and value not in KEEP_AT_STOP:
             raise Refused(400, f"keep_at_stop is {', '.join(KEEP_AT_STOP)}")
         if key == "again_at_resume" and value is not None and value not in AGAIN_AT_RESUME:
@@ -4821,7 +4867,8 @@ class Api:
         # (the storage settings: when the check runs, what it says, and its rules - each opt-in, each action of a
         # rule logged and said: no protection lowered)
         if body.get("confirm") is not True and key not in ("name_style", "safeguard_mute", "loop_guard",
-                                                           "hide_secrets", "agent_intro", "prune_caches") \
+                                                           "hide_secrets", "agent_intro", "prune_caches",
+                                                           "redact_activity") \
                 and not key.startswith("storage_"):
             weakest = {"mode": MODE_ORDER[0]}.get(key)
             if weakest is not None and value == weakest or key == "canaries" and no_canaries(value):
@@ -4905,6 +4952,12 @@ class Api:
             if not opened:
                 return None
             return ("decide allow: " + ", ".join(opened) + " pass without a question in every start (each recorded)")
+        if key == "packages_sync":
+            # off: the copy of the known malicious packages is no longer built or refreshed by itself - it ages
+            if value == "off" and before != "off":
+                return ("packages_sync off: the copy of the known malicious packages is no longer built at the "
+                        "installation nor refreshed once a day; it ages until sandbox-ai packages update")
+            return None
         if key == "address_by_name":
             # verified (the default) after ask: an address of a released name passes once proven, no more asked about
             if value in (None, "verified") and before == "ask":

@@ -188,7 +188,9 @@ def test_kinds_lists_and_sets_the_runs_decisions(sandbox):
     assert status == 0, err
     assert rt.read_decisions(sandbox.proxy_run) == {"young-packages": "allow", "pushes": "deny"}
     status, out, err = command("kinds", "codex-1234abcd", "--json")
-    assert json.loads(out)["decide"] == {"young-packages": "allow", "new-packages": "ask", "pushes": "deny"}
+    assert json.loads(out)["decide"] == {"young-packages": "allow", "new-packages": "ask", "pushes": "deny",
+                                         "proxy-requests": "deny", "embedded-urls": "default", "relays": "deny",
+                                         "exfil": "deny", "xss": "off", "sqli": "off", "path-traversal": "off", "command-injection": "off", "destructive-http": "off", "destructive-sql": "off"}
     status, out, err = command("kinds", "codex-1234abcd", "young-packages=ask")
     assert status == 0 and rt.read_decisions(sandbox.proxy_run) == {"young-packages": "ask", "pushes": "deny"}
     status, out, err = command("kinds", "codex-1234abcd", "young-packages=maybe")

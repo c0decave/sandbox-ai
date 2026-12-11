@@ -236,6 +236,10 @@ def test_another_address_of_the_same_name(tmp_path, monkeypatch, setting):
         deadline = time.monotonic() + 5
         while not box.proxy_allows(CDN4, 443) and time.monotonic() < deadline:
             time.sleep(0.05)
+        # (the name is pinned after the firewall opened its addresses - network review 1 -: the allow file's names, which
+        # the proxy asks the supervisor about, follow a moment later)
+        while not (box.allow_list().get("names") or {}).get("pinned") and time.monotonic() < deadline:
+            time.sleep(0.05)
         box.resolver = lambda name: [NEXT4] if name == "cdn.example.net" else []  # the CDN moved on
         result, asked = box.attempt(NEXT4, 443, host="cdn.example.net")
         if setting == "ask":

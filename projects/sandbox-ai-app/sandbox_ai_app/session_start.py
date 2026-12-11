@@ -47,6 +47,33 @@ class StartTab:
         return self.function(status, self.view)
 
 
+class TunnelEnd:
+    """ENDED of a start that has a tunnel to its LLM server (backend.LlmTunnel): when the start's terminal ends, the
+    tunnel is closed - except for a session (SESSION), whose terminal may end by a detach while it runs on: that one
+    ends with its run (the tunnel's own watch of the host's list) or when its start failed. Then WATCH's (a StartTab),
+    which the window notes the tab in."""
+
+    def __init__(self, tunnel, session, watch=None):
+        self.tunnel, self.session, self.watch = tunnel, session, watch
+        self.own_view = None
+
+    @property
+    def view(self):
+        return self.watch.view if self.watch is not None else self.own_view
+
+    @view.setter
+    def view(self, value):
+        if self.watch is not None:
+            self.watch.view = value
+        else:
+            self.own_view = value
+
+    def __call__(self, status):
+        if status or not self.session:
+            self.tunnel.close()
+        return self.watch(status) if self.watch is not None else None
+
+
 def on_host(host, text):
     """TEXT, with the host's name before it when it is not this machine."""
     return text if host == LOCAL else f"{printable(host)}: {text}"

@@ -276,7 +276,7 @@ def extension_config(a, servers=None, llm=None, hooks=None):
 EXTENSION_SCRIPT = r'''// sandbox-ai's extension for Pi (read-only; the image's pi command loads it with -e).
 // It registers what the launcher wrote for this start into /etc/pi/sandbox-ai.json: the --mcp servers (each the
 // launcher's stdio bridge), --llm's provider, the loop guard's instructions and turn limit, and the rules for Pi's own
-// tools (README, Rulesets: "The agent's own tools") with the approved kits' hooks.
+// tools (docs/guide/approvals.md, Rulesets: "The agent's own tools") with the approved kits' hooks.
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";

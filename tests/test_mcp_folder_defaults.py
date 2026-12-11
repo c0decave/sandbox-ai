@@ -16,6 +16,7 @@ import subprocess
 import sys
 
 import pytest
+from docs_text import docs  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -402,7 +403,7 @@ def test_attach_live_says_how_each_agent_sees_the_server_as_it_now_does(tmp_path
     assert "Codex and OpenCode: after a restart of the agent" not in shown, shown
     for readme, codex in (("README.md", "| Codex | the server's words for the command line of its restart inside "),
                           ("README_DE.md", "| Codex | die Wörter des Servers für die Kommandozeile seines Neustarts ")):
-        text = (ROOT / readme).read_text()
+        text = docs(readme)
         row = next(line for line in text.splitlines() if line.startswith(codex))
         assert "sandbox-ai kits restart-agent START" in row, row
 

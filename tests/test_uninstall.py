@@ -97,7 +97,8 @@ class World(live_fakes.Host):
             {"Id": "d" * 64, "Names": ["localhost/mine:latest"], "Labels": {"org.example": "x"}, "Size": 300,
              "Containers": 0}]))
         self.env.update(FAKE_SECRET_TOOL_STORE=str(self.keyring), DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent",
-                        FAKE_PODMAN_IMAGES=str(self.images_file), SANDBOX_AI_SECRETS="")
+                        FAKE_PODMAN_IMAGES=str(self.images_file), SANDBOX_AI_SECRETS="",
+                        SANDBOX_AI_NO_PACKAGES="1")  # (no copy of the malicious packages: these tests are about uninstalling)
         self.env.pop("SANDBOX_AI_RUN", None)
         self.store.mkdir(parents=True, exist_ok=True)
         (self.store / "fake-volumes.json").write_text(json.dumps([

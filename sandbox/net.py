@@ -2205,7 +2205,15 @@ def show(result, out=print, names=None, run=None, as_json=False, logins=(), wild
                                                                   for k, v in decide.items()), "warn"))
         if hints:
             out(t.style("  every one is recorded; change it: sandbox-ai approvals kinds "
-                        f"{printable(run) if run else '[RUN]'} CATEGORY=ask", "muted"))
+                        f"{printable(run) if run else '[RUN]'} CATEGORY=ask (proxy-requests, relays, exfil: =deny; "
+                        "embedded-urls: =report; test-actions: =none)", "muted"))
+            attack = ("xss", "sqli", "path-traversal", "command-injection", "destructive-http", "destructive-sql")
+            if any(str(k).partition("@")[0].partition(":")[0] in attack or (str(k).partition("@")[0] == "test-actions" and any(
+                    item in str(v).split(",") or v == "all" for item in attack)) for k, v in decide.items()):
+                out(t.style("  the security test patterns (xss, sqli, destructive-sql ...) named here are looked for in the "
+                            "agent's requests; sandbox-ai approvals kinds "
+                            f"{printable(run) if run else '[RUN]'} KIND=default stops that, KIND@HOST=allow lets it pass",
+                            "muted"))
         out("")
     if pause is not None:
         out(t.style(f"  writes paused by the privacy check until {printable(str(pause.get('until', '?')))}: writes "
@@ -3760,6 +3768,12 @@ def main(argv, out=print, resolver=resolve, brief=False, prog="net", command=Non
                  wildcards=run_wildcards(record), api_keys=added_api_keys(record), title=name)
         for note in notes:
             out(f"note: {launcher().printable(note)}")
+        if args.command == "allow" and (args.dns or args.nameserver):
+            # What the human believes after "allow DNS" (user 2026-12-10: "Auflösen freigeben", yet the agent said it
+            # did not work): names resolve, nothing else opens - the connection to an address is the next question.
+            out(f"{name}: real DNS lookups only: the agent's lookups are answered (each one logged), the addresses they "
+                "give stay closed - its connection to one is asked about as any other (sandbox-ai approvals list), or "
+                "release the name itself: sandbox-ai net allow --allow-host NAME (HTTPS, port 443)")
         if args.command == "allow":
             options = (" ".join(f"--allow-shared-wildcard {h}" if h in shared else f"--allow-host {h}"
                                 for h in args.allow_host if h not in args.domain_hosts)

@@ -145,6 +145,28 @@ def test_a_typed_key_goes_to_the_hosts_secrets_on_standard_input(qapp, sai, monk
     assert "tskey-auth-typed" not in json.dumps(add) and names == ["ts"]
 
 
+def test_a_vpn_file_typed_with_a_tilde_for_a_host_is_refused_not_sent_with_this_machines_home(qapp, sai, monkeypatch):
+    """0.2.76 (bbe1c646f), through the dialog: add_args(..., host=) alone was tested; the dialog's add has to hand it the
+    host, else the `~` of a file typed for another host is expanded to THIS machine's home and the host gets a path
+    of ours (it must be refused, with the absolute path asked for)."""
+    from PySide6.QtWidgets import QDialog
+    from sandbox_ai_app import vpn_page
+
+    def fill_dialog(dialog):
+        dialog.name.setText("w")
+        dialog.kind.setCurrentIndex(dialog.kind.findData("wireguard"))
+        dialog.file.setText("~/vpn/w.conf")
+        return QDialog.DialogCode.Accepted
+    monkeypatch.setattr(vpn_page.VpnDialog, "exec", fill_dialog)
+    monkeypatch.setenv("HOME", "/home/USER")
+    warned = []
+    monkeypatch.setattr(vpn_page.widgets, "warn", lambda parent, title, text: warned.append(text))
+    names = []
+    vpn_page.add_profile(QtWidgets.QWidget(), sai, names.append, host="ct1", host_label="ct1")
+    assert not [a for a in sai.asked if a[1][:2] == ("vpn", "add")], sai.asked
+    assert names == [] and warned and "absolute path" in warned[0], warned
+
+
 def test_vpn_arguments_are_checked(qapp):
     from sandbox_ai_app.vpn_page import add_args
     assert add_args("mv", "mullvad", {"secret": "MV", "location": "se-sto", "ipv6": "no-ipv6", "provider": "mullvad",

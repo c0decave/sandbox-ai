@@ -1355,7 +1355,8 @@ def dep_findings(scan, deps, lookup):
 def offline_findings(status):
     why = fix = None
     if not status.get("present"):
-        why = "no copy of the known malicious packages on this machine: nothing was looked up"
+        why = "no copy of the known malicious packages on this machine: nothing was looked up; " + \
+            module("packages").no_copy_hint(status)
     elif status.get("problem"):
         why = f"the copy of the known malicious packages is damaged ({printable(status['problem'])})"
     elif status.get("stale"):
@@ -1364,7 +1365,7 @@ def offline_findings(status):
     if why is None:
         return []
     return [{"severity": "note", "kind": "offline-copy", "ecosystem": "", "package": "", "version": None,
-             "file": "", "line": None, "why": why, "fix": "sandbox-ai packages sync"}]
+             "file": "", "line": None, "why": why, "fix": "sandbox-ai packages update"}]
 
 
 # --- --online -----------------------------------------------------------------------------------------------------------------

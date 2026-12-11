@@ -420,7 +420,8 @@ def test_the_launcher_hands_the_rules_to_the_proxy_and_the_relays(tmp_path, monk
     other = s.mcp_relay_config(a, "other")
     # What a server asks of the agent's side is judged in the run's relay (docs/design/mcp-protocol-2026.md): its
     # rules naming such methods (none here), the project's remembered entries (none), and the relay asks.
-    assert {k: v for k, v in other.items() if k != "tools_pin"} == {
+    assert other["redact_activity"] is False  # (0.2.76: the relay's records keep what is sent unless redact_activity is on)
+    assert {k: v for k, v in other.items() if k not in ("tools_pin", "redact_activity")} == {
         "server": "other", "rules": [], "server_requests": "ask", "request_rules": [], "remembered_requests": []}
     assert relay["server_requests"] == "ask" and relay["request_rules"] == [] and relay["remembered_requests"] == []
     assert other["tools_pin"]["pins"] is None  # nothing pinned yet for this project

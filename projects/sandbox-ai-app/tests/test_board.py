@@ -126,7 +126,9 @@ def test_problems_mirror_the_launcher(sai):
                for t in texts(["--token-proxy", "--git-credentials", "/tmp/c"]))
     assert any("Podman" in t for t in texts(["--backend", "bwrap", "-P", "3000"]))
     assert any("OpenCode" in t for t in texts(["--local-config", "/tmp/c.json"], agent="claude"))
-    assert any("tmux" in t for t in texts(["--tmux", "--no-tmux"]))
+    both = B.from_argv(sai, "claude", ["--tmux"])  # (a command line gives the last of the two: a state made by hand both)
+    both.first("session").props["--no-tmux"] = True
+    assert any("tmux" in p.text for p in B.problems(sai, both) if p.level == "error")
     assert any("IP address" in t for t in texts(["--nameserver", "dns.example"]))
     assert texts(["--profile", "development", "--token-proxy", "--git-identity"]) == []
     board = B.from_argv(sai, "claude", ["-m", "/data:/etc:rw"])

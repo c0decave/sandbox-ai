@@ -572,6 +572,11 @@ def git_login_urls():
     return quietly(lambda: sorted({entry["url"] for entry in module("git_logins").load() if entry.get("url")}))
 
 
+def ssh_key_names():
+    """The names of your SSH keys (sandbox-ai ssh-keys list): names only, never a key (nor its secret)."""
+    return quietly(lambda: [entry["name"] for entry in module("ssh_keys").load()])
+
+
 def web_users():
     return quietly(lambda: sorted(module("webui").load_users()))
 
@@ -650,7 +655,7 @@ NAMED = {
     ("canaries", "*", "run"): run_names, ("activity", None, "run"): run_names,
     ("safeguards", None, "run"): run_names, ("report", None, "name"): start_names_all,
     ("hosts", "*", "name"): host_names, ("mcp", "*", "name"): mcp_names, ("llm", "*", "name"): llm_names,
-    ("llm", "traffic", "run"): run_names, ("artex", "console", "run"): run_names,
+    ("llm", "traffic", "run"): run_names, ("artex", "console", "run"): run_names, ("llm", "tunnel", "host"): host_names,
     ("spend", "run", "name"): run_names, ("spend", "raise", "name"): run_names,
     ("spend", "remove", "model"): own_price_models,
     ("vpn", "*", "name"): vpn_names, ("kits", "*", "name"): kit_names,
@@ -692,6 +697,8 @@ NAMED = {
     **{("bridge", sub, "id"): lambda: bridge_ids() for sub in ("show", "revoke", "resume")},
     ("identities", "*", "identity"): lambda: identity_names(),
     **{("git-logins", sub, "url"): lambda: git_login_urls() for sub in ("remove", "give", "revoke", "check", "edit")},
+    **{("ssh-keys", sub, "name"): lambda: ssh_key_names() for sub in ("show", "remove", "attach")},
+    ("ssh-keys", "log", "run"): lambda: run_names(), ("ssh-keys", "attach", "run"): lambda: start_names(),
     ("git-logins", "give", "run"): lambda: run_names(), ("git-logins", "revoke", "run"): lambda: run_names(),
     ("publish-logins", "give", "run"): lambda: run_names(),
     ("secrets", "give", "run"): lambda: run_names(), ("secrets", "revoke", "run"): lambda: run_names(),
@@ -770,7 +777,10 @@ POSITIONS = {
 def decide_pairs():
     """CATEGORY=VALUE for every decision per kind of question (--decide, approvals kinds): the runtime's own lists."""
     runtime = module("runtime")
-    return [f"{category}={value}" for category in runtime.DECIDE_CATEGORIES for value in runtime.DECIDE_VALUES]
+    return [f"{category}={value}" for category in runtime.DECIDE_CATEGORIES if category != "test-actions"
+            for value in runtime.GUARD_VALUES.get(category, runtime.DECIDE_VALUES)] + [
+        "sqli=allow+except=destructive-sql", "command-injection=allow+except=destructive-commands",
+        "test-actions=all", "test-actions=none", "test-actions=ssrf,proxy-requests"]
 
 
 # The Git hosts pushes@HOST=VALUE is offered for (any DNS name is taken: a push and a publishing write to it, and the
@@ -810,7 +820,7 @@ FREE_TEXT = {
                      "--lines",
                      "--older-than", "--logs-older-than", "--transcripts", "--compact-transcripts", "--since",
                      "--until", "--watch", "--request",
-                     "--bootstrap-attempts", "--bootstrap-stall", "--bootstrap-timeout", "--port", "--artex-port",
+                     "--bootstrap-attempts", "--bootstrap-stall", "--bootstrap-timeout", "--port", "--artex-port", "--llm-via",
                      "--for", "--idle", "--password-fd", "--ask-timeout", "--rate", "--quiet", "--every", "--at",
                      "--cron", "--keep-starts", "--budget", "--expect", "--keep-per-project", "--min-age",
                      "--expect-bytes", "--expect-workspace-bytes",
@@ -867,6 +877,11 @@ FREE_TEXT = {
                      "--auth-key-secret", "--bridge-secret", "--token-secret", "--bot-token-secret",
                      "--webhook-secret", "--endpoint-token"), "a secret's name (not listed: the keyring)"),
     ("secrets", "*", "name"): "a secret's name (not listed: the keyring)",
+    # an SSH key: its name is yours; its targets, host keys and size are text (the key itself is a secret, never listed)
+    ("ssh-keys", "add", "name"): "the new key's name (lower case letters, digits, - and _)",
+    "--known-host": "a host key as ssh-keyscan prints it: \"HOST KEYTYPE KEY\"",
+    "--max-transfer": "a size: 50M, 1G or a number of bytes",
+    "--commands": "ask-all, read-free, free, or allowlist FILE (the file of command prefixes)",
     ("secrets", "rename", "old"): "a secret's name (not listed: the keyring)",
     ("secrets", "rename", "new"): "the secret's new name",
     # new names, texts and what runs elsewhere
@@ -891,6 +906,7 @@ FREE_TEXT = {
     ("notify", "link", "url"): "your web interface's public https URL",
     ("schedule", "add", "start"): "the start: AGENT [OPTIONS] [-- AGENT ARGS], as sandbox-ai AGENT takes it",
     ("schedule", "report", "run"): "a run of the schedule's history (sandbox-ai schedule history NAME)",
+    "--close": "the id of a tunnel llm tunnels lists (they are few, and short-lived)",
     ("llm", "load", "model"): "a model of that server (asked over the network: not on a Tab)",
     ("llm", "unload", "model"): "a model of that server (asked over the network: not on a Tab)",
 }
@@ -901,6 +917,7 @@ VALUES = {"--size": lambda: browser_sizes(),  # browser start: its display (any 
           "--hide": lambda: hide_globs(),  # the suggested globs (any other is yours)
           # a start's --decide: CATEGORY=VALUE (runtime.DECIDE_CATEGORIES and DECIDE_VALUES: the launcher's own lists)
           "--decide": lambda: [*decide_pairs(), *decide_host_pairs()],
+          "--ssh-key": lambda: ssh_key_names(),
           "--kit": kit_names, "--skip-kit": default_kit_names, "--mcp": mcp_names, "--llm": llm_names, "--vpn": vpn_names, "--preset": preset_names, "--dns-lists": dns_list_ids, "--in-list": dns_list_ids,
           "--board": lambda: board_names(),
           "--server": llm_names, "--use-case": use_case_names,  # llm recommend, a start's --use-case

@@ -148,3 +148,17 @@ def test_checker_ended(code, said):
             return code
     text = rt.checker_ended(Process())
     assert (text is None) if said is None else (said in text and "--restart" in text)
+
+
+def test_a_check_ends_on_sigterm_also_where_its_parent_ignored_the_signal(tmp_path, monkeypatch):
+    """Regression (dc0be91ac, CI 2026-12-02): an ignored SIGTERM is inherited across fork and exec, so the memory
+    limit's SIGTERM did not end the check's child; it went on and its push was answered "ok" instead of refused. The
+    child puts SIGTERM back to its default: the request whose check was sent the signal is refused, the next answered."""
+    dies_on_request(monkeypatch, lambda: os.kill(os.getpid(), signal.SIGTERM))
+    before = signal.signal(signal.SIGTERM, signal.SIG_IGN)  # (as a parent started under nohup or by a runner has it)
+    try:
+        first, second, third = serve_lines(tmp_path, [{"n": 1}, {"n": 2, "die": True}, {"n": 3}], apart=True)
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert first["ok"] and third["ok"] and third["n"] == 3
+    assert second["ok"] is False and "SIGTERM" in second["message"], "a check that was killed must never answer ok"

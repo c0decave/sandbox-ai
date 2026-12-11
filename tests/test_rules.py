@@ -753,7 +753,7 @@ def test_http_rules_cannot_be_bypassed(bypass, name):
     status = answer.split(b"\r\n", 1)[0]
     assert b" 2" not in status or name == "pipelined", answer[:300]
     if b"403" in status and b"/gists" in HTTP_ATTACKS[name].split(b"\r\n", 1)[0]:
-        assert b"gists can publish workspace data" in answer or b"not among the requests allowed" in answer
+        assert b"gists can publish workspace data" in answer or b"not among the requests allowed" in answer or b"proxy request refused" in answer
 
 
 def test_every_refusal_is_logged_with_its_rule(bypass):
@@ -761,7 +761,7 @@ def test_every_refusal_is_logged_with_its_rule(bypass):
     raw_exchange(bypass["port"], HTTP_ATTACKS["duplicate key"])
     raw_exchange(bypass["port"], HTTP_ATTACKS["path /x/..;/gists"])
     records = [json.loads(line) for line in bypass["log"].read_text().splitlines()]
-    denied = [r for r in records if r.get("event") == "denied" and r.get("rule")]
+    denied = [r for r in records if r.get("event") == "denied" and r.get("rule") and r.get("ruleset") != "url-guard"]
     assert {"(unlisted)", "no-gists"} <= {r["rule"] for r in denied}
     assert all(r["ruleset"] == "rules.json" and r["decision"] == "deny" for r in denied)
 
@@ -1182,7 +1182,7 @@ def test_an_mcp_server_starts_with_its_gateway(host, monkeypatch):
     serve = cmd[cmd.index("--internal-mcp-serve"):]
     gateway = json.loads(__import__("base64").urlsafe_b64decode(serve[serve.index("--gateway") + 1]))
     # (its questions wait as long as the start's: --ask-timeout, 60 s by default)
-    assert gateway == {"server": "demo", "approvals": "/sandbox/mcp-approvals", "timeout": 60, "rules": [
+    assert gateway == {"server": "demo", "redact_activity": False, "approvals": "/sandbox/mcp-approvals", "timeout": 60, "rules": [
         {"name": "rules.json", "version": 1, "defaults": {"mcp": "allow"},
          "mcp": [{"id": "deletes", "decision": "ask", "priority": 100, "server": ["demo"], "tool": ["delete_*"]}]}]}
     assert cmd[cmd.index("--mcp-approvals-dir") + 1] == str(m.state_dir("demo") / "approvals")

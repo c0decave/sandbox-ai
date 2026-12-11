@@ -117,7 +117,7 @@ class Host:
         self.env.update(HOME=str(local), PATH=f"{bin_dir}:/usr/bin:/bin", TMPDIR=str(tmp_path), NO_COLOR="1",
                         XDG_CONFIG_HOME=str(local / ".config"), XDG_CACHE_HOME=str(local / ".cache"),
                         XDG_STATE_HOME=str(local / ".local/state"), XDG_DATA_HOME=str(local / ".local/share"),
-                        SANDBOX_AI_SSH_MULTIPLEX="0")
+                        SANDBOX_AI_SSH_MULTIPLEX="0", SANDBOX_AI_NO_PACKAGES="1", SANDBOX_AI_NO_TIMER="1")
         assert self.sandbox_ai("hosts", "add", "ct1", "user@ct1").returncode == 0
 
     def write_config(self):

@@ -15,6 +15,8 @@ STILLS      scenes the generator saves as PNG stills with --stills.
 SERIES      series of short videos (pages: one per page of the desktop app), rendered with --series; see there.
 
 A text is T(english, german). Text in `backticks` is drawn in the monospace font (commands, options, paths).
+A caption of an "app" scene can point at parts of the picture: T(english, german, show=[P("launch.host", "box",
+("Host", "Host"))]) frames (or points an arrow at) the element while the caption is spoken; docs/video/README.md says how.
 
 Scene kinds
 -----------
@@ -31,9 +33,23 @@ app        "page": a page of the desktop app (a key of APP_PAGES). The generator
 """
 
 
-def T(en, de):
-    """A text in English and German."""
-    return {"en": en, "de": de}
+def T(en, de, show=None):
+    """A text in English and German. A caption (the narration of a scene) may name what it points at in the picture
+    with SHOW, a list of P(...): the part is framed or pointed at while the caption is spoken."""
+    text = {"en": en, "de": de}
+    if show:
+        text["show"] = show
+    return text
+
+
+def P(what, how="box", label=None):
+    """A highlight of a caption's show list: WHAT is the key of an element of the page (capture_app.ELEMENTS, which
+    finds it in the app and records where it is), HOW "box", "arrow" or "box+arrow", LABEL an optional short
+    (English, German) text in a pill beside it. Drawn by pointers.py."""
+    item = {"what": what, "how": how}
+    if label:
+        item["label"] = {"en": label[0], "de": label[1]}
+    return item
 
 
 LANGUAGES = ("en", "de")
@@ -1423,7 +1439,7 @@ SERIES = {
                             "Die Seite Board startet einen Agenten in einer Sandbox. Ihre Ansicht Experte zeigt jede Option als Feld und die ganze Befehlszeile; Board oder Experte über der Seite, oder F6, wechselt die Ansicht.")],
                 "scenes": [
                     {"kind": "app", "page": "launch", "heading": T("Who starts where", "Wer startet wo"),
-                     "focus": [0.16, 0.15, 0.92, 0.31],
+                     "focus": [0.16, 0.09, 0.99, 0.32],
                      "bullets": [
                          T("Host: this machine or one of `sandbox-ai hosts`", "Host: dieser Rechner oder einer aus `sandbox-ai hosts`"),
                          T("Agent: twelve, from Claude Code, Codex and OpenCode to Hermes, Goose, OpenHands, Letta Code and Pi", "Agent: zwölf, von Claude Code, Codex und OpenCode bis Hermes, Goose, OpenHands, Letta Code und Pi"),
@@ -1432,15 +1448,22 @@ SERIES = {
                          T("Preset with Gallery…; profiles keep a whole form", "Preset mit Galerie…; Profile merken ein ganzes Formular"),
                      ],
                      "captions": [
-                         T("The row at the top chooses the host, the agent and its model: the provider's, or a model server of your own from the page LLM servers.",
-                           "Die Zeile oben wählt den Host, den Agenten und sein Modell: das des Anbieters oder einen eigenen Modellserver von der Seite LLM-Server."),
+                         T("At the top right, above the page, a switch chooses the view: Board or Expert. This page is the Expert view.",
+                           "Oben rechts über der Seite wählt ein Schalter die Ansicht: Board oder Experte. Diese Seite zeigt die Ansicht Experte.",
+                           show=[P("launch.view-switch", "box+arrow", ("Board or Expert", "Board oder Experte"))]),
+                         T("In the row at the top you choose the host, the agent and its model: the provider's, or a model server of your own from the page LLM servers.",
+                           "In der Zeile oben wählen Sie den Host, den Agenten und sein Modell: das des Anbieters oder einen eigenen Modellserver von der Seite LLM-Server.",
+                           show=[P("launch.host", "box", ("Host", "Host")), P("launch.agent", "box", ("Agent", "Agent")),
+                                 P("launch.model", "box", ("Model", "Modell"))]),
                          T("There are twelve agents to choose from: Claude Code, Codex and OpenCode, and others such as Hermes, Qwen Code, Goose, OpenHands, Letta Code and Pi. They all start the same way.",
-                           "Zwölf Agenten stehen zur Wahl: Claude Code, Codex und OpenCode, und andere wie Hermes, Qwen Code, Goose, OpenHands, Letta Code und Pi. Sie starten alle auf dieselbe Weise."),
-                         T("A preset fills the form with a tested setup; the gallery shows each one as a picture of its board. A profile keeps a whole form under a name.",
-                           "Ein Preset füllt das Formular mit einem erprobten Setup; die Galerie zeigt jedes als Bild seines Boards. Ein Profil merkt sich ein ganzes Formular unter einem Namen."),
+                           "Zwölf Agenten stehen zur Wahl: Claude Code, Codex und OpenCode, und andere wie Hermes, Qwen Code, Goose, OpenHands, Letta Code und Pi. Sie starten alle auf dieselbe Weise.",
+                           show=[P("launch.agent", "box+arrow")]),
+                         T("Below that row, the field Preset and the button Gallery fill the form with a tested setup. A profile keeps a whole form under a name.",
+                           "Unter dieser Zeile füllen das Feld Vorlage und der Knopf Galerie das Formular mit einem erprobten Setup. Ein Profil merkt sich ein ganzes Formular unter einem Namen.",
+                           show=[P("launch.preset", "box+arrow", ("Preset", "Vorlage"))]),
                      ]},
                     {"kind": "app", "page": "launch", "shot": "launch-network", "heading": T("Every option, in groups", "Jede Option, in Gruppen"),
-                     "zoom": [0.16, 0.3, 0.99, 0.76],
+                     "zoom": [0.15, 0.3, 0.99, 0.76],
                      "bullets": [
                          T("Built from the launcher's own option parser", "Gebaut aus dem Optionsparser des Starters"),
                          T("Workspace, network, proxy, Git, agent, login, display, Cairn, ARTEX, hardware, limits, engine", "Arbeitsordner, Netzwerk, Proxy, Git, Agent, Anmeldung, Anzeige, Cairn, ARTEX, Hardware, Hardware-Limits, Engine"),
@@ -1449,9 +1472,11 @@ SERIES = {
                      ],
                      "captions": [
                          T("The tabs below hold every option of the launcher, built from its own option parser: a new option of sandbox-ai appears here without a new app.",
-                           "Die Reiter darunter enthalten jede Option des Starters, gebaut aus seinem eigenen Optionsparser: Eine neue Option von sandbox-ai erscheint hier ohne neue App."),
+                           "Die Reiter darunter enthalten jede Option des Starters, gebaut aus seinem eigenen Optionsparser: Eine neue Option von sandbox-ai erscheint hier ohne neue App.",
+                           show=[P("launch.tabs", "box")]),
                          T("On the Network tab you open exactly the destinations the task needs, such as GitHub or the Python package index. Everything else stays closed.",
-                           "Auf dem Reiter Netzwerk öffnen Sie genau die Ziele, die die Aufgabe braucht, etwa GitHub oder den Python-Paketindex. Alles andere bleibt zu."),
+                           "Auf dem Reiter Netzwerk öffnen Sie genau die Ziele, die die Aufgabe braucht, etwa GitHub oder den Python-Paketindex. Alles andere bleibt zu.",
+                           show=[P("launch.network-tab", "box+arrow")]),
                          T("A service, a database for example, runs beside the agent in the same pod and behind the same firewall; a local model gets its parameters per start.",
                            "Ein Service, etwa eine Datenbank, läuft neben dem Agenten im selben Pod und hinter derselben Firewall; ein lokales Modell bekommt seine Parameter je Start."),
                      ]},
@@ -1465,8 +1490,9 @@ SERIES = {
                          T("Save as project configuration… writes `.sandbox-ai.json`, asked first", "Als Projektkonfiguration speichern… schreibt `.sandbox-ai.json`, nach Rückfrage"),
                      ],
                      "captions": [
-                         T("Below the form is the exact command the app will run, and you can type into it: the fields and the Board follow. Dry run lets the launcher check everything, without starting anything.",
-                           "Unter dem Formular steht der genaue Befehl, den die App ausführt, und Sie können hineintippen: Felder und Board folgen. Der Probelauf lässt den Starter alles prüfen, ohne etwas zu starten."),
+                         T("Below the form is the exact command the app will run, and you can type into it. Dry run lets the launcher check everything, without starting anything.",
+                           "Unter dem Formular steht der genaue Befehl, den die App ausführt, und Sie können hineintippen. Der Probelauf lässt den Starter alles prüfen, ohne etwas zu starten.",
+                           show=[P("launch.command", "box+arrow", ("Command line", "Befehlszeile"))]),
                          T("Start runs it in a tab of the app or in your terminal. As a session, named by a codename, it keeps running when the window closes.",
                            "Start führt ihn in einem Tab der App oder in Ihrem Terminal aus. Als Session, benannt mit einem Codenamen, läuft er weiter, wenn das Fenster schließt."),
                          T("When a start lacks something sandbox-ai can provide, an image not built or an MCP server not added, it lists what would be done and asks once: Fix all, or choose item by item.",
@@ -1598,8 +1624,9 @@ SERIES = {
                          T("Operator mode: one sandbox in a window of its own", "Operator-Modus: eine Sandbox in einem eigenen Fenster"),
                      ],
                      "captions": [
-                         T("Every host is a branch, and under it its starts: one-off runs, sessions, MCP servers. A start stands together with everything that belongs to it.",
-                           "Jeder Host ist ein Zweig, darunter seine Starts: einzelne Läufe, Sessions, MCP-Server. Ein Start steht zusammen mit allem, was zu ihm gehört."),
+                         T("In the list, every host is a branch, and under it its starts: one-off runs, sessions, MCP servers. A start stands together with everything that belongs to it.",
+                           "In der Liste ist jeder Host ein Zweig, darunter seine Starts: einzelne Läufe, Sessions, MCP-Server. Ein Start steht zusammen mit allem, was zu ihm gehört.",
+                           show=[P("sandboxes.tree", "box")]),
                          T("The columns show the agent, the backend, when it started, its state and memory. A start whose question waits is marked as asking.",
                            "Die Spalten zeigen Agent, Backend, Startzeit, Zustand und Speicher. Ein Start, dessen Frage wartet, ist als fragend markiert."),
                      ]},
@@ -1613,16 +1640,24 @@ SERIES = {
                          T("Copy or move a session to another host, checked first", "Session auf anderen Host kopieren oder verschieben, zuerst geprüft"),
                      ],
                      "captions": [
-                         T("The actions stand above the list as two rows of icons: the session's own first, below them what changes a running sandbox.",
-                           "Die Aktionen stehen über der Liste als zwei Reihen Symbole: zuerst die der Session, darunter, was eine laufende Sandbox ändert."),
-                         T("A session can be attached in a window or in the app, paused and resumed. Its HOME is kept, so the agent continues where it stopped.",
-                           "Eine Session lässt sich im Fenster oder in der App verbinden, pausieren und fortsetzen. Ihr HOME bleibt erhalten, der Agent macht also dort weiter, wo er aufgehört hat."),
-                         T("While a sandbox runs, you change what it may reach, give it a device, more memory, another workspace, an MCP server or a build toolchain, without a restart.",
-                           "Während eine Sandbox läuft, ändern Sie, was sie erreichen darf, geben ihr ein Gerät, mehr Speicher, einen weiteren Workspace, einen MCP-Server oder eine Toolchain, ohne Neustart."),
-                         T("The right-click menu groups what adds and what takes out: Add and Remove, each for an MCP server, skills and plugins, a toolchain, a workspace or a device.",
-                           "Das Rechtsklick-Menü ordnet, was hinzufügt und was herausnimmt: Hinzufügen und Entfernen, jeweils für einen MCP-Server, Skills und Plugins, eine Toolchain, einen Workspace oder ein Gerät."),
-                         T("Move to host checks what the session will meet on the other host, starts it there and only then stops it here. Report writes a report of the start.",
-                           "Auf Host verschieben prüft, was die Session auf dem anderen Host vorfindet, startet sie dort und stoppt sie erst dann hier. Bericht schreibt einen Bericht über den Start."),
+                         T("Above the list are two rows of icons: the session's own first, below them what changes a running sandbox.",
+                           "Über der Liste stehen zwei Reihen Symbole: zuerst die der Session, darunter, was eine laufende Sandbox ändert.",
+                           show=[P("sandboxes.session-row", "box", ("Session", "Sitzung")),
+                                 P("sandboxes.run-row", "box", ("While it runs", "Während sie läuft"))]),
+                         T("A session can be attached in a window or in the app, paused and resumed. Its HOME is kept: the agent goes on where it stopped.",
+                           "Eine Session lässt sich im Fenster oder in der App verbinden, pausieren und fortsetzen. Ihr HOME bleibt erhalten: Der Agent macht dort weiter, wo er aufgehört hat.",
+                           show=[P("sandboxes.session-row", "box")]),
+                         T("In the lower row you change a running sandbox without a restart: a device, memory, a workspace, an MCP server, a toolchain. Allow, the first icon, opens more destinations.",
+                           "In der unteren Reihe ändern Sie eine laufende Sandbox ohne Neustart: ein Gerät, Speicher, ein Workspace, ein MCP-Server, eine Toolchain. Erlauben, das erste Symbol, öffnet weitere Ziele.",
+                           show=[P("sandboxes.allow", "box+arrow", ("Allow…", "Erlauben…"))]),
+                         T("Network allowances lists what it may reach, in a window of its own.",
+                           "Netzwerk-Freigaben listet, was sie erreichen darf, in einem eigenen Fenster.",
+                           show=[P("sandboxes.allowances", "box+arrow", ("Network allowances…", "Netzwerk-Freigaben…"))]),
+                         T("The right-click menu groups Add and Remove, each for an MCP server, skills and plugins, a toolchain, a workspace or a device.",
+                           "Das Rechtsklick-Menü ordnet Hinzufügen und Entfernen, jeweils für einen MCP-Server, Skills und Plugins, eine Toolchain, einen Workspace oder ein Gerät."),
+                         T("Move to host checks the other host, starts the session there and only then stops it here. Report writes a report of the start.",
+                           "Auf Host verschieben prüft den anderen Host, startet die Session dort und stoppt sie erst dann hier. Bericht schreibt einen Startbericht.",
+                           show=[P("sandboxes.move", "box+arrow", ("Move to host…", "Auf Host verschieben…"))]),
                      ]},
                     {"kind": "app", "page": "sandboxes", "shot": "sandboxes-browser", "heading": T("The sandbox's own browser", "Der eigene Browser der Sandbox"),
                      "zoom": [0.13, 0.03, 0.87, 0.97],
@@ -1647,8 +1682,9 @@ SERIES = {
                          T("Emergency stop, Ctrl+Shift+X: every sandbox, every host", "Notaus, Strg+Umschalt+X: jede Sandbox, jeder Host"),
                      ],
                      "captions": [
-                         T("The kill switch cuts the network of the selected sandboxes at once, without a question: the internet, the local network, everything but the model API, or everything.",
-                           "Der Kill-Switch kappt das Netz der gewählten Sandboxen sofort, ohne Rückfrage: das Internet, das lokale Netz, alles außer der Modell-API, oder alles."),
+                         T("The kill switch at the bottom right cuts the network of the selected sandboxes at once, unasked: the internet, the local network, everything but the model API, or everything.",
+                           "Der Kill-Switch unten rechts kappt das Netz der gewählten Sandboxen sofort, ungefragt: das Internet, das lokale Netz, alles außer der Modell-API, oder alles.",
+                           show=[P("sandboxes.kill-switch", "box+arrow")]),
                          T("The firewall, the proxy and the supervisor hold the cut, out of the agent's reach, and open connections end. Lift the cut gives back exactly what it had.",
                            "Firewall, Proxy und Supervisor halten die Kappung, außerhalb der Reichweite des Agenten, und offene Verbindungen enden. Kappung aufheben gibt genau das zurück, was er hatte."),
                          T("The emergency stop, the red button at the top or Ctrl Shift X, cuts every sandbox here and on all your hosts.",
@@ -1685,8 +1721,12 @@ SERIES = {
                      "captions": [
                          T("A start opens one tab, for its agent. Its MCP servers, helpers and the other members of a team open none, unless you ask for one.",
                            "Ein Start öffnet einen Tab, für seinen Agenten. Seine MCP-Server, Helfer und die übrigen Mitglieder eines Teams öffnen keinen, außer Sie wollen es."),
-                         T("Below the tabs, Sessions lists every start that runs here or on a host, however it was started; Open terminal attaches to it.",
-                           "Unter den Tabs listet Sitzungen jeden Start, der hier oder auf einem Host läuft, egal wie er gestartet wurde; Terminal öffnen verbindet sich damit."),
+                         T("At the bottom, below the tabs, Sessions lists every start that runs here or on a host, however it was started. Open terminal attaches to it.",
+                           "Ganz unten, unter den Tabs, listet Sitzungen jeden Start, der hier oder auf einem Host läuft, egal wie er gestartet wurde. Terminal öffnen verbindet sich damit.",
+                           show=[P("terminals.sessions", "box+arrow")]),
+                         T("The chooser next to it says from which host the sessions are listed.",
+                           "Die Auswahl daneben bestimmt, von welchem Host die Sessions gelistet werden.",
+                           show=[P("terminals.host", "box+arrow")]),
                      ]},
                     {"kind": "bullets", "heading": T("Tabs you arrange, terminals that come back", "Tabs zum Ordnen, Terminals, die wiederkommen"),
                      "bullets": [
@@ -1751,22 +1791,27 @@ SERIES = {
                             "Wenn ein Agent etwas will, das seine Optionen nicht erlauben, fragt seine Sandbox Sie, statt zu scheitern. Auf der Seite Freigaben antworten Sie.")],
                 "scenes": [
                     {"kind": "app", "page": "approvals", "heading": T("Open questions", "Offene Fragen"),
-                     "zoom": [0.14, 0.07, 1.0, 0.66],
+                     "zoom": [0.14, 0.07, 1.0, 0.7],
                      "bullets": [
                          T("A connection, a lookup, a push, a request a rule asks about, a page to open", "Eine Verbindung, ein Lookup, ein Push, eine Anfrage, nach der eine Regel fragt, eine Seite zum Öffnen"),
                          T("The selected question says why it is asked", "Die gewählte Frage sagt, warum gefragt wird"),
                          T("Allow once, for this run or always; deny; block always", "Einmal, für diesen Lauf oder immer erlauben; ablehnen; immer sperren"),
                      ],
                      "captions": [
-                         T("The page has two tabs. The first, Questions, holds the questions of every sandbox, here and on your hosts: a connection, a name lookup, a push with privacy warnings, a page to open.",
-                           "Die Seite hat zwei Tabs. Der erste, Fragen, hält die Fragen jeder Sandbox, hier und auf Ihren Hosts: eine Verbindung, ein Lookup, ein Push mit Datenschutz-Warnungen, eine Seite zum Öffnen."),
-                         T("The selected question says why it is asked. You allow it once, for this run or always for the project: one click, and a short note offers to undo it.",
-                           "Die gewählte Frage sagt, warum sie gestellt wird. Sie erlauben sie einmal, für diesen Lauf oder immer für das Projekt: ein Klick, und ein kurzer Hinweis bietet Rückgängig an."),
+                         T("At the top are the tabs. The first, Questions, holds the questions of every sandbox, here and on your hosts: a connection, a name lookup, a push with privacy warnings, a page to open.",
+                           "Oben stehen die Tabs. Der erste, Fragen, hält die Fragen jeder Sandbox, hier und auf Ihren Hosts: eine Verbindung, ein Lookup, ein Push mit Datenschutz-Warnungen, eine Seite zum Öffnen.",
+                           show=[P("approvals.questions-tab", "box+arrow")]),
+                         T("The selected question says why it is asked.",
+                           "Die gewählte Frage sagt, warum sie gestellt wird."),
+                         T("Below the list you answer with one click: allow it once, for this run, or always for the project. A short note offers to undo it.",
+                           "Unter der Liste antworten Sie mit einem Klick: einmal erlauben, für diesen Lauf oder immer für das Projekt. Ein kurzer Hinweis bietet Rückgängig an.",
+                           show=[P("approvals.allow-buttons", "box+arrow", ("Allow", "Erlauben"))]),
                          T("Without an answer within a minute the request fails, but the question stays open under Timed out: allowed later, the next try goes through. No answer is no decision.",
-                           "Ohne Antwort innerhalb einer Minute scheitert die Anfrage, die Frage bleibt aber unter Zeit abgelaufen offen: später erlaubt, klappt der nächste Versuch. Keine Antwort ist keine Entscheidung."),
+                           "Ohne Antwort innerhalb einer Minute scheitert die Anfrage, die Frage bleibt aber unter Zeit abgelaufen offen: später erlaubt, klappt der nächste Versuch. Keine Antwort ist keine Entscheidung.",
+                           show=[P("approvals.timeout-tab", "box+arrow")]),
                      ]},
                     {"kind": "app", "page": "approvals", "shot": "approvals-arguments", "heading": T("A tool call's arguments, in full", "Die Argumente eines Tool-Aufrufs, vollständig"),
-                     "zoom": [0.14, 0.07, 1.0, 0.75],
+                     "zoom": [0.14, 0.07, 1.0, 0.84],
                      "bullets": [
                          T("An MCP tool call a rule asks about: its arguments below the list", "Ein MCP-Tool-Aufruf, nach dem eine Regel fragt: seine Argumente unter der Liste"),
                          T("Exactly as the call sends them: pretty-printed JSON, credentials redacted", "Genau so, wie der Aufruf sie sendet: formatiertes JSON, Zugangsdaten geschwärzt"),
@@ -1774,13 +1819,14 @@ SERIES = {
                          T("An answer holds for this call; other arguments ask again", "Eine Antwort gilt für diesen Aufruf; andere Argumente fragen neu"),
                      ],
                      "captions": [
-                         T("When a rule asks about an MCP tool call, such as a post to a social network, its arguments are shown in full below the list, exactly as the call will send them.",
-                           "Fragt eine Regel nach einem MCP-Tool-Aufruf, etwa einem Beitrag in einem sozialen Netz, stehen seine Argumente vollständig unter der Liste, genau so, wie der Aufruf sie senden wird."),
+                         T("When a rule asks about an MCP tool call, such as a post to a social network, its arguments are shown in full under Details, below the list, exactly as the call will send them.",
+                           "Fragt eine Regel nach einem MCP-Tool-Aufruf, etwa einem Beitrag in einem sozialen Netz, stehen seine Argumente vollständig unter Details, unter der Liste, genau so, wie der Aufruf sie senden wird.",
+                           show=[P("approvals.details", "box+arrow")]),
                          T("When the question's line has to shorten them, they open by themselves. Allow once lets exactly this call through; the same tool with other arguments asks again.",
                            "Muss die Zeile der Frage sie kürzen, klappen sie von selbst auf. Einmal erlauben lässt genau diesen Aufruf durch; dasselbe Tool mit anderen Argumenten fragt neu."),
                      ]},
                     {"kind": "app", "page": "approvals", "shot": "approvals-blocked", "heading": T("Refused", "Abgelehnt"),
-                     "zoom": [0.14, 0.3, 1.0, 0.94],
+                     "zoom": [0.14, 0.25, 1.0, 0.94],
                      "bullets": [
                          T("Every refusal of the run, with its reason and the process", "Jede Ablehnung des Laufs, mit Grund und Prozess"),
                          T("Allow for this run, Allow always…, Ask again, Deny for this run", "Für diesen Lauf erlauben, Immer erlauben…, Wieder fragen, Für diesen Lauf ablehnen"),
@@ -1788,7 +1834,8 @@ SERIES = {
                      ],
                      "captions": [
                          T("The table's tab Refused lists everything a sandbox was refused, with the reason and the process that tried.",
-                           "Der Tab Abgelehnt der Tabelle listet alles, was einer Sandbox verweigert wurde, mit dem Grund und dem Prozess, der es versucht hat."),
+                           "Der Tab Abgelehnt der Tabelle listet alles, was einer Sandbox verweigert wurde, mit dem Grund und dem Prozess, der es versucht hat.",
+                           show=[P("approvals.refused-tab", "box+arrow")]),
                          T("From there you allow it for this run, allow it always as an exception rule, shown before it is written, or let the next try ask again.",
                            "Von dort erlauben Sie es für diesen Lauf, immer als Ausnahmeregel, die vor dem Schreiben gezeigt wird, oder lassen den nächsten Versuch wieder fragen."),
                          T("The network settings open destinations, but they do not change what a ruleset decides: a request a rule asks about is asked even when its host is open.",

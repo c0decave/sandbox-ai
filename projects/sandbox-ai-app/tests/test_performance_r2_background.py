@@ -185,7 +185,8 @@ def window(qapp, tmp_path, monkeypatch):
 def test_the_hourly_update_question_is_not_asked_while_no_check_is_due(window, monkeypatch):
     asked = []
     monkeypatch.setattr(window.sai, "has_update_mode", lambda: True)
-    monkeypatch.setattr("sandbox_ai_app.ui.background", lambda function, *a, **k: asked.append(function))
+    monkeypatch.setattr("sandbox_ai_app.ui.background", lambda function, *a, **k: asked.append(function)
+                        if function == window.sai.update_status else None)  # (the malicious packages' refresh is another call)
     day = 1_800_000_000
     window.update_clock = lambda: day + 3600
     data = {"mode": "notify", "last_check": day, "result": {}}
@@ -249,3 +250,24 @@ def test_the_heartbeat_timer_writes_in_a_thread_one_at_a_time(window, monkeypatc
         deadline.wait(0.05)
     assert window.heartbeat_on and len(threads) == 1 and threads[0] is not threading.main_thread()
     window.heartbeat_timer.stop()
+
+
+def test_the_daily_refresh_of_the_malicious_packages_is_asked_when_the_update_mode_is_read(window, monkeypatch):
+    """An app used without a terminal and without the update timer (the AppImage, the macOS app) runs
+    `sandbox-ai packages update --if-due` itself: nothing when it is not due, at most once an hour."""
+    asked = []
+    monkeypatch.setattr("sandbox_ai_app.ui.background", lambda function, *a, **k: asked.append((function, a, k)))
+    day = 1_800_000_000
+    window.update_clock = lambda: day
+    data = {"mode": "off", "last_check": None, "result": {}}
+    window.update_mode_read(data, None)
+    window.update_mode_read(data, None)
+    packages = [(f, a) for f, a, k in asked if a[:2] == ("packages", "update")]
+    assert len(packages) == 1 and packages[0][1] == ("packages", "update", "--if-due")
+    assert packages[0][0] == window.sai.call, "mode off too: it follows packages_sync, not the update mode"
+    window.update_clock = lambda: day + 3601
+    window.update_mode_read(data, None)
+    assert len([1 for f, a, k in asked if a[:2] == ("packages", "update")]) == 2
+    window.update_mode_read(None, ValueError("unreadable"))  # (nothing asked for an unreadable answer)
+    assert len([1 for f, a, k in asked if a[:2] == ("packages", "update")]) == 2
+

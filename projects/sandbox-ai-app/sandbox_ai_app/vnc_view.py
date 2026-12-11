@@ -39,7 +39,7 @@ from PySide6.QtNetwork import QLocalSocket
 from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QMenu, QPushButton, QSizePolicy, QToolButton,
                                QVBoxLayout, QWidget)
 
-from . import applog, button_icons, tor_view
+from . import applog, button_icons, tor_view, widgets
 from .files import printable, printable_text
 from .i18n import N_, tr
 from .widgets import ElidedLabel, safe_tooltip, shown_as_text
@@ -335,8 +335,20 @@ class VncView(QWidget):
         self.setMinimumSize(240, 150)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setAccessibleName(tr("The browser's display"))
-        client.updated.connect(lambda _rect: self.update())
+        client.updated.connect(self.display_changed)
         client.resized.connect(lambda _w, _h: self.update())
+
+    def display_changed(self, rect):
+        """RECT of the display (its own pixels) changed: only that part of the view is painted again (every rectangle a
+        browser sends - a cursor, a spinner, a scrolled line - painted the whole view, scaled, twice)."""
+        area, image = self.target(), self.client.image
+        if area.isEmpty() or image.isNull() or not rect.isValid():
+            self.update()
+            return
+        scale = area.width() / image.width()
+        mapped = QRectF(area.x() + rect.x() * scale, area.y() + rect.y() * scale, rect.width() * scale,
+                        rect.height() * scale)
+        self.update(mapped.toAlignedRect().adjusted(-2, -2, 2, 2))  # (a pixel or two more: what the scaling blends)
 
     def target(self):
         """Where the display is drawn in the widget (scaled, centred)."""
@@ -847,11 +859,11 @@ class BrowserPanel(QWidget):
         self.draw_link()
         self.restore.setVisible(self.maximised())
         frame, background, text = frame_colours()
-        self.strip.setStyleSheet(f"QWidget#browserFrameStrip {{ background: {background}; }} "
-                                 f"QLabel#browserFrameTitle, QLabel#browserFrameWho {{ color: {text}; "
-                                 "font-weight: 600; } "
-                                 f"QLabel#browserTorBadge {{ background: {TOR_MARK}; color: #ffffff; "
-                                 "border-radius: 3px; padding: 1px 6px; font-weight: 600; }")
+        widgets.set_sheet(self.strip, f"QWidget#browserFrameStrip {{ background: {background}; }} "
+                                      f"QLabel#browserFrameTitle, QLabel#browserFrameWho {{ color: {text}; "
+                                      "font-weight: 600; } "
+                                      f"QLabel#browserTorBadge {{ background: {TOR_MARK}; color: #ffffff; "
+                                      "border-radius: 3px; padding: 1px 6px; font-weight: 600; }")
         self.setAccessibleName(self.frame_title())
         self.ring.update()
 

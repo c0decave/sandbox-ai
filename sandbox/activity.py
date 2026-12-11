@@ -190,16 +190,31 @@ SECRET_KEY = re.compile(r"^(?:.*(?:token|secret|password|passwd|api_?key|apikey|
 LIVE_SECRETS_FILE = "secret-env.json"  # = secret_env_live.RECORD_FILE
 
 
+def forms_of(values):
+    """VALUES (strings of 6 characters or more) and every form a record may carry them in - URL-encoded, JSON-escaped, hex,
+    base64 at each offset, a Basic login among them (canary.forms: the forms the connection log's secret guard masks) -
+    longest first: a secret is masked in the timeline as it is in the connection log, whatever redact_activity says."""
+    found = set()
+    for value in values:
+        if isinstance(value, str) and len(value) >= 6:
+            found.add(value)
+            found.update(module("canary").forms(value))
+    return sorted(found, key=lambda text: (-len(text), text))
+
+
 class Redactor:
     """Text without the secrets we know of: the exact VALUES (--env, --secret-env), the token formats and
     credential patterns of the connection log, and EXTRA_SECRETS. LIVE: the run's record of the secrets given as
     variables while it runs (secret_env_live.RECORD_FILE, in its directory: yours), read again by refresh() when it
     changed - the Collector refreshes before every batch it writes, after it read the batch's events, so a value the
     agent could have had in them is known by then; LEARN(value): told of each value learnt so (launcher.log's
-    redaction list). A value once known stays."""
+    redaction list). A value once known stays. PATTERNS False (the setting redact_activity off, the default of a
+    start's timeline): only the values - the run's secrets, its canary tokens - are masked, no pattern and no key name
+    (clean)."""
 
-    def __init__(self, values=(), live=None, learn=None):
-        self.values = sorted({v for v in values if isinstance(v, str) and len(v) >= 6}, key=len, reverse=True)
+    def __init__(self, values=(), live=None, learn=None, patterns=True):
+        self.patterns = patterns
+        self.values = forms_of(values)
         self.live, self.learn, self.stamp = (os.fspath(live) if live else None), learn, None
 
     def refresh(self):
@@ -222,7 +237,7 @@ class Redactor:
                  if isinstance(entry, dict)]
         new = [v for v in found if isinstance(v, str) and len(v) >= 6 and v not in self.values]
         if new:
-            self.values = sorted(set(self.values) | set(new), key=len, reverse=True)
+            self.values = sorted(set(self.values) | set(forms_of(new)), key=len, reverse=True)
             for value in new:
                 if self.learn is not None:
                     with contextlib.suppress(Exception):
@@ -236,9 +251,10 @@ class Redactor:
         for value in self.values:
             if value in text:
                 text = text.replace(value, "[redacted]")
-        for pattern, replacement in EXTRA_SECRETS:
-            text = pattern.sub(replacement, text)
-        text = module("runtime").redact_text(text)
+        if self.patterns:
+            for pattern, replacement in EXTRA_SECRETS:
+                text = pattern.sub(replacement, text)
+            text = module("runtime").redact_text(text)
         return cut(text, limit)
 
 
@@ -268,7 +284,8 @@ def clean(value, redact, limit=VALUE_LIMIT, budget=None, depth=0):
             key = cut(key, 80)
             if key.lower() in ("env", "environment", "envs") and isinstance(item, dict):
                 result[key] = sorted(cut(name, 80) for name in list(item)[:60])  # names only, never values
-            elif SECRET_KEY.match(key) and not isinstance(item, (bool, int, float)) and item is not None:
+            elif getattr(redact, "patterns", True) and SECRET_KEY.match(key) \
+                    and not isinstance(item, (bool, int, float)) and item is not None:
                 result[key] = "[redacted]"
             else:
                 result[key] = clean(item, redact, TEXT_LIMIT if key in LONG_KEYS else limit, budget, depth + 1)
@@ -1851,7 +1868,7 @@ class EgressDenied:
         return events
 
 
-REFUSED_EVENTS = ("denied", "tls-refused", "tls-upstream-failed", "error")
+REFUSED_EVENTS = ("denied", "tls-refused", "tls-upstream-failed", "error", "ssh-refused", "ssh-circumvention")
 # A connection the sandbox allowed that the HOST could not make (its destination refused it, did not answer, reset
 # it, was unreachable; the record's "failure", or a "connect: ..." error of a record before it had one): verdict
 # "failed", never "denied" - the user (2026-11-25) hunted a sandbox rule for an address the host could not reach.
@@ -1969,6 +1986,23 @@ class Connections:
                                   {"verdict": verdict, "event": "publish", "url": record.get("url"),
                                    "method": record.get("method"), "privacy": privacy, **extra},
                                   key=f"proxy:{offset}", source=self.source))
+                continue
+            patterns = record.get("attack_patterns")
+            if isinstance(patterns, dict) and event in ("http", "denied"):
+                # the attack patterns (a security test's payloads, destructive operations): a request that carried one,
+                # refused, asked about or recorded - each its own event, never counted with the target's other requests
+                verdict = "denied" if event == "denied" else "allowed"
+                found = [f for f in patterns.get("found") or [] if isinstance(f, dict)]
+                names = ", ".join(dict.fromkeys(f"{f.get('category')} {f.get('label')}" for f in found))
+                said = "REFUSED" if verdict == "denied" else "asked about, allowed" if patterns.get("action") == "ask" \
+                    else "recorded"
+                what = f"{record.get('method')} {record.get('url')}" if record.get("method") and record.get("url") \
+                    else target
+                events.append(raw("network", f"security test pattern {said}: {one_line(str(what), 200)} "
+                                             f"({one_line(names, 160)})" + attributed, at,
+                                  {"verdict": verdict, "event": "attack-patterns", "target": target,
+                                   "url": record.get("url"), "method": record.get("method"),
+                                   "attack_patterns": patterns, **extra}, key=f"proxy:{offset}", source=self.source))
                 continue
             if event in ("privacy-pause", "privacy-resume"):
                 # the throttle: refused writes paused the run's checked writes, or the pause ended
@@ -2166,12 +2200,12 @@ class Collector:
 
     def __init__(self, log_dir=None, home=None, run=None, agent=None, session=None, control_dir=None,
                  connection_log=None, secrets=(), sink=None, from_start=False, interval=INTERVAL, clock=time.time,
-                 learn=None):
+                 learn=None, patterns=True):
         self.path = Path(log_dir) / ACTIVITY_FILE if log_dir else None
         self.run, self.agent, self.session, self.sink, self.clock = run, agent, session, sink, clock
         # (the secrets given as variables while it runs: in the run's directory, secret_env_live.RECORD_FILE)
         live = Path(control_dir) / LIVE_SECRETS_FILE if control_dir else None
-        self.redact, self.interval, self.numbers = Redactor(secrets, live, learn), interval, counter()
+        self.redact, self.interval, self.numbers = Redactor(secrets, live, learn, patterns), interval, counter()
         self.sources = transcript_sources(home, from_start) if home else []
         if log_dir:
             self.sources += [FileChanges(log_dir, from_start), EgressDenied(log_dir, from_start),
@@ -2281,11 +2315,13 @@ def session_name(a):
     return getattr(a, "session", None)
 
 
-def start(a, home, connection_log=None, env=None, secret_names=(), workspaces=None, learn=None):
+def start(a, home, connection_log=None, env=None, secret_names=(), workspaces=None, learn=None, redact=True,
+          masked=()):
     """The collector of a launch (agent_sandbox.launch), started; None without a log directory. ENV: the
     agent's environment (the values of secret variables are redacted wherever they appear); WORKSPACES:
     [{"host", "sandbox"}] (the app maps paths with it). Never fails the launch: a problem is reported and
-    the sandbox runs without a timeline."""
+    the sandbox runs without a timeline. REDACT: the setting redact_activity (False: only the values of the secrets
+    and MASKED - the canary tokens - are masked, no pattern and no key name; Redactor)."""
     try:
         if not getattr(a, "log_dir", None):
             return None
@@ -2293,10 +2329,11 @@ def start(a, home, connection_log=None, env=None, secret_names=(), workspaces=No
         names = set(secret_names)
         values = [value for name, value in (env or {}).items()
                   if isinstance(value, str) and (name in names or SECRET_NAME.search(name))]
+        values += [value for value in masked if isinstance(value, str)]
         workspaces = list(workspaces or [])
         collector = Collector(log_dir, home, a.run_id, a.agent, session=session_name(a),
                               control_dir=getattr(a, "control_dir", None), connection_log=connection_log,
-                              secrets=values, learn=learn)
+                              secrets=values, learn=learn, patterns=redact)
         place = workspaces[0]["host"] if workspaces else "?"
         collector.start({"summary": f"{a.agent} started in {place} ({a.backend})", "agent": a.agent,
                          "backend": a.backend, "workspaces": workspaces, "log_dir": str(log_dir),

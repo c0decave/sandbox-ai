@@ -1,0 +1,27 @@
+{
+  "about": "What spectrwm 3.4.1 (Debian 12 package, run headless under Xvfb 1366x768 with bar_enabled = 0) answered to a Qt 6.12 (xcb) window, recorded with the script of tests/test_flicker_wm.py's family (scripts/flicker_wm.sh) - a dialog (transient for the main window, or without a parent), then a plain window. The 'screen' is the whole 1366x768; the main window of the app was tiled by it to (1, 19, 1364, 748). A move or resize is the app's own call; 'answer' is what the window manager sent back as ConfigureNotify (the events with spontaneous() true): its Move to a position, its Resize to a size, none when the list is empty.",
+  "screen": [1366, 768],
+  "dialog": [
+    {"app": "show 400x200 asked at (100, 100)", "answer": [["Move", 483, 284]], "geometry": [483, 284, 400, 200]},
+    {"app": "resize to 400x300", "answer": [["Move", 483, 234]], "geometry": [483, 234, 400, 300]},
+    {"app": "move to (50, 50)", "answer": [], "geometry": [51, 51, 400, 300]},
+    {"app": "setGeometry (60, 60, 500, 350)", "answer": [["Move", 433, 209]], "geometry": [433, 209, 500, 350]},
+    {"app": "setMinimumSize 600x400 (Qt resizes to it)", "answer": [["Move", 383, 184]], "geometry": [383, 184, 600, 400]},
+    {"app": "setMinimumSize 300x200 (smaller)", "answer": [], "geometry": [383, 184, 600, 400]},
+    {"app": "move to (200, 200)", "answer": [], "geometry": [201, 201, 600, 400]}
+  ],
+  "dialog_without_parent": [
+    {"app": "show 400x200 asked at (100, 100)", "answer": [["Move", 483, 284]], "geometry": [483, 284, 400, 200]},
+    {"app": "resize to 450x260", "answer": [["Move", 458, 254]], "geometry": [458, 254, 450, 260]}
+  ],
+  "tiled_window": [
+    {"app": "show 400x200 (a second window beside the main one)", "answer": [["Resize", 690, 748], ["Move", 675, 19]],
+     "geometry": [675, 19, 690, 748], "main_answer": [["Resize", 672, 748]]},
+    {"app": "resize to 500x300", "answer": [["Resize", 690, 748]], "geometry": [675, 19, 690, 748]},
+    {"app": "setMinimumSize 900x700 (wider than the tile)", "answer": [], "geometry": [675, 19, 900, 748],
+     "note": "the window manager keeps the minimum size: the window grows over its neighbour; it is not made smaller again when the minimum is lifted"}
+  ],
+  "start_of_the_app": [
+    {"app": "the main window is shown (once, nothing else)", "answer": [["Move", 1, 19], ["Resize", 1364, 748]]}
+  ]
+}

@@ -226,6 +226,17 @@ def policy_scope():
     return launcher.load_policy(POLICY_FILE).get("max_approval_scope", "always")
 
 
+def policy_forbid_decide():
+    """The kinds of decision the administrator's policy holds back from loosening (its forbid_decide: proxy-requests,
+    embedded-urls, relays, exfil, test-actions); [] without a policy or without that key."""
+    if not os.path.lexists(POLICY_FILE):
+        return []
+    spec = importlib.util.spec_from_file_location("agent_sandbox_for_approvals", HERE / "agent_sandbox.py")
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    return list(launcher.load_policy(POLICY_FILE).get("forbid_decide", []))
+
+
 WATCHER_STALE = 15  # seconds: a watcher's heartbeat older than this counts no more
 WATCHER_REFRESH = 5  # seconds between the refreshes of a watcher's heartbeat (the app, the web interface)
 WATCHER_KINDS = ("app", "web")
@@ -318,7 +329,26 @@ DNS_RELEASE = "allowing opens HTTPS (port 443) of its addresses only"
 
 # The kinds of question one answer can cover for the whole run (runtime.DECIDE_CATEGORIES: a test keeps them alike), and
 # the buttons that offer it.
-DECIDE_CATEGORIES = ("young-packages", "new-packages", "pushes")
+ATTACK_CATEGORIES = ("xss", "sqli", "path-traversal", "command-injection", "destructive-http", "destructive-sql")
+DECIDE_CATEGORIES = ("young-packages", "new-packages", "pushes", "proxy-requests", "embedded-urls", "relays", "exfil",
+                     *ATTACK_CATEGORIES, "test-actions")
+# the URL guard's kinds and the attack patterns (runtime.GUARD_VALUES, runtime.ATTACK_CATEGORIES)
+GUARD_CATEGORIES = ("proxy-requests", "embedded-urls", "relays", "exfil", *ATTACK_CATEGORIES)
+# A policy that cannot be read holds back loosening every kind it could forbid (fail closed) - and tightening nothing
+# (decide_forbidden never holds a stricter value): what the live commands and the app use then.
+FORBID_ALL = (*GUARD_CATEGORIES, "test-actions")
+POLICY_UNREADABLE = ("the administrator's policy cannot be read ({why}), so loosening this is held back until it can "
+                     "(a stricter value is still yours)")
+
+
+def policy_forbid_decide_safe():
+    """(forbidden, unreadable) of the administrator's policy: its forbid_decide, and False; or - where the policy cannot be
+    read - every kind that can be forbidden, and the reason (a string)."""
+    try:
+        return policy_forbid_decide(), False
+    except (OSError, ValueError) as exc:
+        return list(FORBID_ALL), shown(exc, 300) or "unreadable"
+URL_GUARD_RULESET = "url-guard"  # runtime.URL_GUARD_RULESET: the "ruleset" of the URL guard's questions and refusals
 KIND_CHOICES = (("allow", "Allow all of this kind in this run"), ("deny", "Deny all of this kind in this run"))
 KIND_ONCE = ("the administrator's policy approves at most once: an allow for the rest of the run is not given - "
              "answer each question")
@@ -326,8 +356,9 @@ DECIDE_SCOPED = "pushes"  # the kind that takes a host (runtime.DECIDE_SCOPED): 
 KIND_HOST_LABEL = "Allow pushes to {host} without asking (this project)"
 KEEP_ONCE = ("the administrator's policy approves at most for {widest}: a decision cannot be kept for the project's "
              "later starts - answer for the run instead")
-KEEP_HOST_ONLY = ("--keep keeps a decision for one host (pushes@HOST=VALUE, or --all-of-kind --host): a decision for a "
-                  "whole kind holds for the run; --decide at the start sets it for every run")
+KEEP_HOST_ONLY = ("--keep keeps a decision for one host (pushes@HOST=VALUE, or --all-of-kind --host), or one of the "
+                  "URL guard's kinds: a decision for a whole kind of the first three holds for the run; --decide at the "
+                  "start sets it for every run")
 NO_KIND = ("no kind that can be decided for all: only a young package version, a brand-new package and a push or "
            "publishing write with privacy warnings are asked about by kind; a known malicious package is never covered")
 
@@ -367,6 +398,8 @@ def kind_choices(question, record=None, widest=None):
             widest = policy_scope()
         except (OSError, ValueError):
             widest = "once"
+    if category in GUARD_CATEGORIES:
+        return guard_choices(question, category, widest)
     found = [{"decision": decision, "scope": "run", "label": label, "category": category, "all_of_kind": True,
               "enabled": not (decision == "allow" and widest == "once"),
               "why": KIND_ONCE if decision == "allow" and widest == "once" else
@@ -384,6 +417,65 @@ def kind_choices(question, record=None, widest=None):
                              "findings, logins and the network rules hold as before" if kept else
                              KIND_ONCE if widest == "once" else KEEP_ONCE.format(widest=SCOPE_WORDS[widest]),
                       "reason": "" if kept else "policy"})
+    return found
+
+
+GUARD_PHRASES = {"proxy-requests": "proxy requests through {host}", "embedded-urls": "URLs in requests to {host}",
+                 "relays": "the relay service {host}", "exfil": "the service {host}",
+                 "xss": "XSS payloads in requests to {host}", "sqli": "SQL injection payloads in requests to {host}",
+                 "path-traversal": "path traversal payloads in requests to {host}",
+                 "command-injection": "command injection payloads in requests to {host}",
+                 "destructive-http": "DELETE, PUT and PATCH requests to {host}",
+                 "destructive-sql": "destructive SQL in requests to {host}"}
+
+
+def guard_value(question, category, decision):
+    """The value of the URL guard's CATEGORY that DECISION (allow or deny, an answer to QUESTION) is: allow is the
+    value that lets it through (allow-inner for proxy requests, allow-oob for a callback service), deny the one that
+    refuses (block for URLs in requests)."""
+    if decision == "allow":
+        guard = question.get("guard") if isinstance(question.get("guard"), dict) else {}
+        # (allow-inner passes only an inner host the run may reach anyway: for another one allow is the value that does)
+        return {"proxy-requests": "allow" if guard.get("reachable") == "no" else "allow-inner", "embedded-urls": "allow", "relays": "allow",
+                "exfil": "allow-oob" if guard.get("category_of") == "oob-callback" else "allow",
+                **{kind: "allow" for kind in ATTACK_CATEGORIES}}[category]
+    return "block" if category == "embedded-urls" or category in ATTACK_CATEGORIES else "deny"
+
+
+def guard_question(question):
+    """QUESTION is one the URL guard asks (kind http, a category of GUARD_CATEGORIES, the host it decides)."""
+    return isinstance(question, dict) and question.get("kind") == "http" and question.get("category") in GUARD_CATEGORIES \
+        and isinstance(question.get("guard"), dict) and bool(question_host(question))
+
+
+def guard_key(question):
+    """(KEY, VALUE) of the decision that allows the URL guard's QUESTION for its host, as --decide takes it."""
+    category = question["category"]
+    return f"{category}@{question_host(question)}", guard_value(question, category, "allow")
+
+
+def guard_choices(question, category, widest):
+    """The buttons of a question the URL guard asks (QUESTION's category CATEGORY): allow it for its host in this run
+    (--decide CATEGORY@HOST=VALUE), the same kept in the project file, deny it for the host - [] without a host."""
+    host = question_host(question)
+    if not host:
+        return []
+    value, shown_host = guard_value(question, category, "allow"), shown(host, 253)
+    phrase = GUARD_PHRASES[category].format(host=shown_host)
+    run = widest != "once"
+    found = [{"decision": "allow", "scope": "run", "label": f"Allow {phrase} in this run", "category": f"{category}@{host}",
+              "all_of_kind": True, "host": host, "enabled": run, "reason": "" if run else "policy",
+              "why": f"--decide {category}@{host}={value} from now on, and the open questions about {shown_host} "
+                     "answered" if run else KIND_ONCE},
+             {"decision": "allow", "scope": "run", "label": f"Allow {phrase} always (this project)",
+              "category": f"{category}@{host}", "all_of_kind": True, "host": host, "keep": True,
+              "enabled": widest == "always", "reason": "" if widest == "always" else "policy",
+              "why": f"--decide {category}@{host}={value} for this run and written into the project file (its later "
+                     "starts never ask)" if widest == "always" else
+              KIND_ONCE if widest == "once" else KEEP_ONCE.format(widest=SCOPE_WORDS[widest])},
+             {"decision": "deny", "scope": "run", "label": f"Refuse {phrase} in this run", "category": f"{category}@{host}",
+              "all_of_kind": True, "host": host, "enabled": True, "reason": "",
+              "why": f"--decide {category}@{host}={guard_value(question, category, 'deny')} for this run"}]
     return found
 
 
@@ -460,6 +552,11 @@ def choices(question, record=None, widest=None):
                 reason, why = by_policy if SCOPES.index(scope) > SCOPES.index(widest) else by_mode
             elif scope == "always" and privacy_question(question):
                 pass  # remembered for the project (answer: approved.json "privacy_warnings")
+            elif scope == "always" and guard_question(question) and (
+                    SCOPES.index(scope) > SCOPES.index(widest) or SCOPES.index(scope) > SCOPES.index(cap)):
+                reason, why = by_policy if SCOPES.index(scope) > SCOPES.index(widest) else by_mode
+            elif scope == "always" and guard_question(question):
+                pass  # remembered for the project (answer: --decide KIND@HOST=VALUE in the project file)
             elif scope == "always" and kind in ("http", "mcp", "tool"):
                 reason, why = "request", "requests and tool calls are approved at most for the run; to allow them " \
                                          "always, write a rule"
@@ -493,6 +590,10 @@ def choices(question, record=None, widest=None):
         elif enabled and decision == "allow" and scope == "always" and kind == "mcp" and question.get("server_request"):
             reason, why = "remembers", f"remembers {shown(question.get('remember'), 400)} for the project: the " \
                                        "server's same request is not asked about at its later starts"
+        elif enabled and decision == "allow" and scope == "always" and guard_question(question):
+            key = guard_key(question)
+            reason, why = "remembers", f"writes --decide {shown(key[0], 300)}={key[1]} into the project file: this run " \
+                                       "holds it too, and every later start of the project never asks"
         elif enabled and decision == "allow" and scope == "always" and privacy_question(question):
             reason, why = "remembers", f"remembers {shown(', '.join(privacy_entries(question)), 400)} for the " \
                                        "project: this warning to this host is not asked about at its later starts"
@@ -1469,6 +1570,11 @@ def what(question):
         return secret_text(secret_of(question), question.get("method"), question.get("url"))
     if kind == "http" and privacy_of(question):  # the publish check's: the text, the destination, the rule
         return privacy_text(privacy_of(question), question.get("method"), question.get("url"))
+    if kind == "http" and guard_question(question):  # the URL guard's: what the request carries or asks for
+        guard = question["guard"]
+        return (f"{shown(question.get('method'), 20)} {shown(question.get('url'), 500)}: {shown(question.get('reason'), 500)}"
+                + (f" (what is named: {shown(guard.get('inner'), 300)})" if guard.get("inner") else "")
+                + (f"; for every run of the project: {shown(guard['allow'], 300)}" if guard.get("allow") else ""))
     if kind == "http":
         claim = question.get("host_header")
         return f"{shown(question.get('method'), 20)} {shown(question.get('url'), 500)} (rule " \
@@ -1523,6 +1629,11 @@ def what(question):
                f"{shown(question.get('tool'), 40)} on {shown(question.get('to'), 80)}: " \
                f"{shown(question.get('arguments'), 300)}{cut}" + \
                ("; this answer covers this one write only" if question.get("write") else "")
+    if kind == "ssh-sign":  # ssh_key_agent.py: --confirm of a key container's key, one question per signature
+        return f"sign in with the SSH key {shown(question.get('key'), 40)} to " \
+               f"{shown(', '.join(str(h) for h in question.get('hosts') or []) or question.get('hostkey'), 300)} " \
+               f"as {shown(question.get('user'), 64)} (host key {shown(question.get('hostkey'), 80)}; what the agent " \
+               "does there afterwards is encrypted: sandbox-ai cannot see it; this answer covers this one signature)"
     if kind == "browser":
         url = question.get("url")
         host = url_host(url)
@@ -1606,8 +1717,11 @@ def widest_answer(question, record, widest="always"):
     malicious package version once). A name is pinned for the run at least: where only "once" is allowed it cannot
     be allowed at all (None)."""
     cap = answer_cap(record, widest)
-    if question.get("kind") in ("push", "http", "mcp", "tool", "device") and not push_question(question):
-        cap = min((cap, "run"), key=SCOPES.index)  # (a push that names what "always" remembers keeps the caps above)
+    if question.get("kind") in ("push", "http", "mcp", "tool", "device") and not push_question(question) \
+            and not guard_question(question):
+        # (a push that names what "always" remembers keeps the caps above; so does a question of the URL guard: its
+        # "always" is the decision for its host in the project file)
+        cap = min((cap, "run"), key=SCOPES.index)
     if malicious_package(question):
         cap = "once"
     if question.get("kind") == "dns" and cap == "once":
@@ -2205,6 +2319,16 @@ def wait_done(path, seconds):
             time.sleep(0.1)
 
 
+def not_applied(ident, applied, name, scope):
+    """The error of an allow the sandbox refused to apply (its .done says: deny, "could not be applied: ..."): the
+    human clicked allow, nothing was opened - never said as allowed (user 2026-12-10)."""
+    reason = shown(applied.get("reason", "no reason"), 200)
+    LOG.warning("approvals", f"{shown(name)}: question {shown(ident, 80)}: allow ({scope}) was refused by the sandbox: "
+                             f"{reason}")
+    return ValueError(f"{shown(ident, 80)}: not allowed - the sandbox did not apply it ({reason}); nothing was opened "
+                      "and the agent's next try is refused")
+
+
 def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None, out=print, wait=10.0,
            no_open=False, auto=None, name=False, domain=None, confirm=None, released=None):
     """Write the answer to question IDENT; side effects the supervisor cannot do itself happen here:
@@ -2251,7 +2375,7 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
                          f"({', '.join(shown(m[0]) for m in matches)}); answer it in the app or wait")
     for name, record, question in matches:
         kind = question.get("kind")
-        notes = []
+        notes, pin = [], None
         if no_open and kind != "browser":
             raise ValueError(f"--no-open is for browser questions only; {shown(ident)} is a {shown(kind, 20)} question")
         offer = name_offer(question) if allow_name else None
@@ -2281,6 +2405,8 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
                     "repository cannot be named exactly: nothing to remember)")]
         if decision == "allow" and scope != "once" and malicious_package(question):
             scope, notes = "once", [MALICIOUS_ONCE]
+        if decision == "allow" and kind == "ssh-sign" and scope != "once":
+            scope, notes = "once", ["an SSH signature is allowed once: every signature is asked (ssh-keys add --confirm)"]
         if decision == "allow" and kind == "bridge" and scope != "once" and question.get("write"):
             scope, notes = "once", ["a write across a bridge is allowed once: every write is asked"]
         elif decision == "allow" and kind == "bridge" and scope == "always":
@@ -2305,6 +2431,14 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
             else:
                 scope, notes = "run", ["this warning's rule id cannot be remembered (not a plain name): allowed for "
                                        "the run"]
+        kept_decision = None
+        if decision == "allow" and guard_question(question) and scope == "always":
+            # The URL guard's: "always" is the decision for its host in the project file (--decide KIND@HOST=VALUE); this
+            # run holds it for the run at once.
+            if record.get("workspace"):
+                scope, kept_decision = "run", guard_key(question)
+            else:
+                scope, notes = "run", ["no project file to keep it in: allowed for the run"]
         if decision == "allow" and kind in ("http", "mcp", "tool") and scope == "always":
             scope, notes = "run", ["requests and tool calls are approved at most for the run (an MCP server's run "
                                    "lasts until it stops); to allow them always, write a rule"]
@@ -2363,7 +2497,7 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
             if len(addresses) < len(resolved):
                 notes.append("not opened (not public): " + ", ".join(a for a in resolved if a not in addresses))
             reply["addresses"] = addresses
-            net().update_hosts(record, {host: addresses})
+            pin = {host: addresses}  # (after the sandbox opened them: see PIN_WAIT)
             notes.append(f"{host} -> {', '.join(addresses)}")
             if scope == "always":
                 later = {"host": host}
@@ -2389,7 +2523,7 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
                 if scope != "once":
                     addresses = public_addresses(host, resolved)
                     reply["addresses"] = addresses
-                    net().update_hosts(record, {host: addresses})
+                    pin = {host: addresses}
                     notes.append(f"{host} -> {', '.join(addresses)}; every other address of it passes once it proves "
                                  "to be it")
             reply["name"] = host
@@ -2423,6 +2557,28 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
                 notes += [note] if note else []
                 (opener or open_browser)(url)
         path = write_answer(record, ident, reply)
+        if kept_decision:
+            try:
+                keep_decisions(record, [kept_decision], lambda text: notes.append(text))
+            except (OSError, ValueError) as exc:  # (it holds for the run: said, not undone)
+                notes.append(f"not kept for the project's later starts: {shown(exc, 400)}")
+        if pin and released:
+            net().update_hosts(record, pin)  # (a lookup below a wildcard: its stub is answered with these addresses by the supervisor, in order)
+        elif pin:
+            # The name resolves from now on (the sandbox's stub and libc read /etc/hosts at once): the agent's next try
+            # connects within milliseconds, so its addresses must be open by then. The supervisor opens them when it
+            # reads the answer (every 0.2 s, every second for a question that timed out): pinned after its .done -
+            # never before (the retry met a closed firewall), and not at all where it did not apply the answer.
+            applied = wait_done(path.with_suffix(".done"), min(wait, PIN_WAIT))
+            if applied.get("decision") == "deny":
+                raise not_applied(ident, applied, name, scope)
+            net().update_hosts(record, pin)
+        elif decision == "allow" and kind == "connect" and not later and not auto and not released:
+            # The sandbox opens the address when it reads the answer (0.2 s): said "allowed" only once it did - a
+            # refusal (the kill switch, nft) is an error here, as the page, the web interface and a phone show it.
+            applied = wait_done(path.with_suffix(".done"), min(wait, PIN_WAIT))
+            if applied.get("decision") == "deny":
+                raise not_applied(ident, applied, name, scope)
         if kind == "browser":  # nobody waits for these in the sandbox
             path.with_name(f"{ident}.done").write_text(json.dumps({**reply, "reason": answered_reason(reply)}))
         if later:
@@ -2470,6 +2626,7 @@ def answer(ident, decision, scope="once", runs=None, resolver=None, opener=None,
     raise ValueError(f"{NO_OPEN_QUESTION}{ident}; see sandbox-ai approvals list")
 
 
+PIN_WAIT = 3.0  # seconds a released name or an allowed connection waits for the sandbox to open its addresses (see answer)
 RELEASED_WAIT = 4.0  # seconds a release from a question waits for its connection to go on (covered: 0.5 s looks)
 NO_NAME = ("the connection names no host name (only an address): only its address can be released - Allow, or "
            "Add a release… (sandbox-ai net allow RUN --allow-tcp ADDRESS:PORT)")
@@ -3225,7 +3382,7 @@ PHONE_WORDS = {"connect": "wants a network connection", "dns": "wants a name loo
                "push": "wants to push despite privacy warnings", "http": "sent a request a rule holds",
                "mcp": "wants to call an MCP tool", "device": "wants a device", "tool": "wants to use a tool",
                "bridge": "wants a call across a bridge", "browser": "wants to open a URL in your browser",
-               "canary": "a canary went off"}
+               "canary": "a canary went off", "ssh-sign": "wants to sign in with an SSH key"}
 
 
 def phone_words(question):
@@ -3250,6 +3407,8 @@ def phone_words(question):
         detail = question.get("tool")
     elif kind == "bridge":
         detail = f"{question.get('tool')} on {question.get('to')}"
+    elif kind == "ssh-sign":
+        detail = f"{question.get('key')} to {', '.join(str(h) for h in (question.get('hosts') or [])[:3])}"
     elif kind == "device":
         nodes = question.get("nodes") if isinstance(question.get("nodes"), list) else []
         detail = ", ".join(str(n) for n in nodes[:3]) or question.get("value")
@@ -3461,7 +3620,22 @@ BLOCKED_TAIL = 4 << 20       # bytes read from the end of each log
 BLOCKED_LIMIT = 300          # entries at most (equal ones counted as one)
 BLOCKED_QUESTIONS = 400      # the newest questions of a run read
 QUESTION_FILE_LIMIT = 1 << 20  # characters of a question file read (its arguments in full)
-BLOCKED_KINDS = ("network", "rule", "unanswered", "denied", "mode", "policy", "cut", "blocked", "taint", "other")
+BLOCKED_KINDS = ("network", "rule", "unanswered", "denied", "mode", "policy", "cut", "blocked", "taint",
+                 "proxy-request", "embedded-url", "relay", "exfil", "test-action", "malformed", "other")
+# The URL guard's refusals by their "rule" (ruleset url-guard), and what the proxy's other refusals say when they name no
+# rule: its malformed or unsupported requests and connections (a test keeps every reason the proxy logs in a kind).
+GUARD_RULE_KINDS = {"proxy-request": "proxy-request", "embedded-url": "embedded-url", "relay": "relay", "exfil": "exfil",
+                    "test-action": "test-action"}
+REASON_KINDS = (("proxy request ", "proxy-request"), ("embedded URL ", "embedded-url"), ("relay service ", "relay"),
+                ("security test pattern ", "test-action"),
+                ("exfiltration service ", "exfil"), ("a malformed ", "malformed"), ("more than one Host", "malformed"),
+                ("an incomplete ", "malformed"), ("HTTP/2 ", "malformed"), ("neither HTTP nor TLS", "malformed"),
+                ("not HTTP inside TLS", "malformed"), ("the server switched to another protocol", "malformed"),
+                ("SSH ", "network"), ("the connection passed because its address proved", "rule"),
+                ("a request that", "malformed"))
+# What lifts a refusal of the URL guard: the decision it names (the kind's value that allows it).
+GUARD_ALLOWS = {"proxy-request": ("proxy-requests", "allow-inner"), "embedded-url": ("embedded-urls", "allow"),
+                "relay": ("relays", "allow"), "exfil": ("exfil", "allow"), "test-action": (None, "allow")}
 REDECIDED = ("http", "mcp", "tool", "push", "connect")  # questions the supervisor's control op decide takes
 CUT_MARK = "cut by the kill switch"
 
@@ -3630,6 +3804,13 @@ def refusal_kind(reason, approval=None, rule=None, ruleset=None):
         return "blocked"
     if "entered this run" in reason:
         return "taint"
+    if ruleset == URL_GUARD_RULESET and rule in GUARD_RULE_KINDS:
+        return GUARD_RULE_KINDS[rule]
+    for prefix, found in REASON_KINDS:
+        if reason.startswith(prefix) or answered.startswith(prefix):
+            return found
+    if " is not a server of " in reason:  # (--no-inspect: the address does not prove the name it was reached for)
+        return "network"
     if ruleset == "policy" or "administrator's policy" in reason:
         return "policy"
     if str(ruleset or "").startswith("mode ") or "security mode" in reason:
@@ -3641,10 +3822,63 @@ def refusal_kind(reason, approval=None, rule=None, ruleset=None):
     return "other"
 
 
+def guard_decision(kind, record, question=None):
+    """{"category", "host", "value", "key", "command"} of the decision that would allow the URL guard's refusal of KIND
+    (BLOCKED_KINDS: proxy-request, embedded-url, relay, exfil) recorded as RECORD (a connection log record, or a question
+    of the guard's), or None where it names none: the host the decision is about (the server a request went to; the
+    relay or the exfiltration service) and the value that allows it."""
+    if kind not in GUARD_ALLOWS:
+        return None
+    category, value = GUARD_ALLOWS[kind]
+    guard = question.get("guard") if isinstance(question, dict) and isinstance(question.get("guard"), dict) else {}
+    named = {"proxy-request": "proxy_request", "relay": "relay", "exfil": "exfil", "embedded-url": "embedded_urls",
+             "test-action": "attack_patterns"}[kind]
+    found = record.get(named) if isinstance(record.get(named), dict) else {}
+    if kind == "test-action":  # (the category whose decision lifts it: the strictest finding's, or the question's)
+        lifts = [item.get("lift") for item in found.get("found", []) if isinstance(item, dict)
+                 and item.get("action") in ("block", "ask") and item.get("lift") in ATTACK_CATEGORIES]
+        category = question.get("category") if isinstance(question, dict) and question.get("category") in ATTACK_CATEGORIES \
+            else lifts[0] if lifts else found.get("lift") if found.get("lift") in ATTACK_CATEGORIES else None
+        if category is None:
+            return None
+    host = guard.get("host") or found.get("host")
+    if not host:
+        try:
+            host = urllib.parse.urlsplit(str(record.get("url") or "")).hostname
+        except ValueError:
+            host = None
+    if kind == "exfil" and (found.get("category") == "oob-callback" or guard.get("category_of") == "oob-callback"):
+        value = "allow-oob"
+    if kind == "proxy-request" and (found.get("reachable") is False or guard.get("reachable") == "no"):
+        value = "allow"  # (allow-inner passes only an inner host the run may reach: this one it may not)
+    try:  # (a name a decision takes: a single label (a container's name), one with an underscore, an IPv6 address too)
+        host = runtime().decide_host(host.lower().rstrip(".")) if isinstance(host, str) and host else None
+    except ValueError:
+        host = None
+    if not host:
+        return None
+    key = f"{category}@{host}"
+    return {"category": category, "host": host, "value": value, "key": key,
+            "command": f"sandbox-ai approvals kinds RUN {key}={value}"}
+
+
 def blocked_why(entry):
     """Why, in plain words, and what to do: for `approvals blocked` (the app says it in its own language)."""
     kind, rule, ruleset = entry["kind"], entry.get("rule"), entry.get("ruleset")
     question = entry.get("question")
+    if kind in GUARD_ALLOWS and entry.get("guard"):
+        decision = entry["guard"]
+        return ({"proxy-request": "a request that asks a server to forward it to another one (a proxy request) hides where "
+                                  "it goes",
+                 "embedded-url": "the request carries a URL to a host this run may not reach (what an SSRF makes a server "
+                                 "fetch)",
+                 "relay": "a relay service fetches any URL for its caller, so it reaches hosts the allow-list never named",
+                 "exfil": "an exfiltration or tunnel service hands what it gets to anyone",
+                 "test-action": "the request carries a security test pattern (an XSS, SQL injection, path traversal or "
+                                "command injection payload, destructive SQL, a DELETE/PUT/PATCH request) that a decision "
+                                "of this run holds back"}[kind]
+                + f"; allow it (it is yours to decide): --decide {decision['key']}={decision['value']} at the start, "
+                  f"or now: {decision['command']} (the app: Security test allowances)")
     by_rule = f"the ruleset {ruleset} (rule {rule})" if ruleset else "a rule"
     if ruleset == PACKAGE_RULESET:  # the package guard's (runtime.PackageGuard): no ruleset file of that name
         by_rule = "the package guard (" + {"malicious": "a known malicious package version",
@@ -3717,12 +3951,14 @@ def blocked_actions(entry, record, widest=None):
             actions.append("allow-always")
     elif kind == "rule" and entry.get("question_kind") in ("http", "mcp") and entry.get("ruleset") and cap == "always":
         actions.append("allow-always")
+    if entry.get("guard") and kind in GUARD_ALLOWS:  # the URL guard's refusal: Security test allowances, always yours
+        actions.append("allow-guard")
     return actions
 
 
 def blocked_entry(run, kind, what, time_, reason="", process=None, rule=None, ruleset=None, question=None,
-                  question_kind=None, target=None, source=""):
-    return {"time": str(time_ or ""), "run": run, "kind": kind if kind in BLOCKED_KINDS else "other",
+                  question_kind=None, target=None, source="", guard=None):
+    return {**({"guard": guard} if guard else {}), "time": str(time_ or ""), "run": run, "kind": kind if kind in BLOCKED_KINDS else "other",
             "what": shown(what, 600), "reason": shown(reason or "", 1000), "process": process_text(process),
             "rule": shown(rule, 120) if rule not in (None, "") else None,
             "ruleset": shown(ruleset, 200) if ruleset not in (None, "") else None,
@@ -3789,10 +4025,11 @@ def blocked_of_run(run, record, tail=BLOCKED_TAIL):
         if question.get("kind") in ("browser", "canary", "device"):
             continue  # not refusals of the network or of a rule: the history lists them
         reason = str(done.get("reason") or "")
-        found.append(blocked_entry(run, refusal_kind(reason), what(question), question.get("time"), reason,
+        kind = refusal_kind(reason, None, question.get("rule"), question.get("ruleset"))
+        found.append(blocked_entry(run, kind, what(question), question.get("time"), reason,
                                    question.get("process"), question.get("rule"), question.get("ruleset"),
                                    question.get("id"), question.get("kind"), question_target(question),
-                                   "approvals"))
+                                   "approvals", guard_decision(kind, question, question)))
         if isinstance(done.get("why"), str) and done["why"]:  # why the answer was what it was (close_missing)
             found[-1]["detail"] = shown(done["why"], 300)
     log_dir = record.get("log_dir")
@@ -3819,7 +4056,7 @@ def blocked_of_run(run, record, tail=BLOCKED_TAIL):
                 target = tcp_target(entry.get("destination")) if qkind == "connect" else None
                 found.append(blocked_entry(run, kind, shown_what, entry.get("time"), reason, entry.get("process"),
                                            entry.get("rule"), entry.get("ruleset"), approval.get("question"),
-                                           qkind, target, "proxy"))
+                                           qkind, target, "proxy", guard_decision(kind, entry)))
         # The firewall's and the DNS stub's refusals (one file for every run of the project: this run's only).
         for entry in tail_records(logs / "egress-denied.jsonl", tail=tail, stop=older, older=True,
                                   keep=lambda r: (r.get("sandbox") or {}).get("run") in (None, run)
@@ -4348,23 +4585,26 @@ def answer_kind(ident, decision, runs=None, out=print, host=False, keep=False, *
     if record.get("orphaned"):
         raise ValueError(f"{shown(name)} is orphaned: nothing supervises it, so nothing can be decided for its kind")
     if host:
-        where = question_host(question) if category == DECIDE_SCOPED else None
+        where = question_host(question) if category == DECIDE_SCOPED or category in GUARD_CATEGORIES else None
         if where is None:
             raise ValueError(f"--host: only a push or a publishing write to a host a decision can name has one "
-                             f"(pushes@HOST); {shown(ident)} is {'of no such kind' if category != DECIDE_SCOPED else 'to none'}")
+                             f"(pushes@HOST), and a question of the URL guard ({', '.join(GUARD_CATEGORIES)}); "
+                             f"{shown(ident)} is {'of no such kind' if category != DECIDE_SCOPED else 'to none'}")
         category = f"{category}@{where}"
     if keep:
         keep_checked(record)  # (before anything changes: a --keep that cannot be done answers nothing)
     if answerable(question):
         answer(ident, decision, "run", runs=runs, out=out, **options)
-    changed = decide_kind(record, {"action": "set", "category": category, "value": decision})
+    value = guard_value(question, category.partition("@")[0], decision) if category.partition("@")[0] in GUARD_CATEGORIES \
+        else decision
+    changed = decide_kind(record, {"action": "set", "category": category, "value": value})
     more = changed.get("answered") or 0
-    out(f"{shown(name)}: {category}={decision} for the rest of this run"
+    out(f"{shown(name)}: {category}={value} for the rest of this run"
         + (f"; {more} more open question{'' if more == 1 else 's'} of its kind answered {decision}" if more else "")
         + f" (sandbox-ai approvals kinds {shown(record.get('run') or name, 80)} {category}=ask takes it back)")
     if keep:
         try:
-            keep_decisions(record, [(category, decision)], out)
+            keep_decisions(record, [(category, value)], out)
         except (OSError, ValueError) as exc:  # (it holds for the run: said, not undone)
             out(f"{shown(name)}: not kept for the project's later starts: {shown(exc, 400)}")
     return changed
@@ -4377,19 +4617,34 @@ def kinds(record, settings=(), out=print, as_json=False, keep=False):
     pairs = []
     for word in settings:
         category, equals, value = str(word).partition("=")
-        if not equals or not decide_key_valid(category) or value not in ("ask", "allow", "deny"):
+        if not equals or not decide_key_valid(category) or not (
+                runtime().decide_value_ok(runtime().decide_split(category)[0], value)
+                or value == "default" and runtime().decide_split(category)[0] in GUARD_CATEGORIES):
             raise ValueError(f"{shown(word, 100)}: CATEGORY=VALUE with CATEGORY one of {', '.join(DECIDE_CATEGORIES)} "
-                             "or pushes@HOST (a DNS name in lower case) and VALUE ask, allow or deny")
+                             "or KIND@HOST for pushes and the URL guard's kinds (a DNS name in lower case) and VALUE "
+                             "ask, allow or deny; proxy-requests: deny, ask, allow-inner, allow; embedded-urls: "
+                             "report, ask, block, allow; relays: deny, ask, allow; exfil: deny, ask, allow, allow-oob; "
+                             "xss, sqli, path-traversal, command-injection, destructive-http, destructive-sql: allow, "
+                             "report, ask, block, then optionally +except=SUBRULE[:ask] or +allow=LABEL,...; "
+                             "test-actions: all, none or ids; default: the URL guard's kind as without a setting")
+        forbidden, unreadable = policy_forbid_decide_safe()
+        held = runtime().decide_forbidden(forbidden, category, value)
+        if held and unreadable:
+            raise ValueError(f"{shown(word, 100)}: " + POLICY_UNREADABLE.format(why=unreadable))
+        if held:
+            raise ValueError(f"{shown(word, 100)}: the administrator's policy forbids loosening {held} (forbid_decide)")
         pairs.append((category, value))
     if keep:
-        if not pairs or any("@" not in key for key, _ in pairs):
+        if not pairs or any("@" not in key and runtime().decide_split(key)[0] not in (*GUARD_CATEGORIES, "test-actions")
+                            for key, _ in pairs):
             raise ValueError(KEEP_HOST_ONLY)
         keep_checked(record)  # (before anything changes: a --keep that cannot be done sets nothing)
     changed = {}
     for category, value in pairs:
         changed = decide_kind(record, {"action": "set", "category": category, "value": value})
     current = (changed or decide_kind(record, {"action": "list"})).get("decide") or {}
-    result = {category: current.get(category, "ask") for category in DECIDE_CATEGORIES}
+    result = {category: current.get(category, runtime().GUARD_DEFAULTS.get(category, "ask"))
+              for category in DECIDE_CATEGORIES if category != "test-actions" or "test-actions" in current}
     result.update({key: value for key, value in sorted(current.items()) if "@" in key and decide_key_valid(key)})
     kept = []
     if keep:
@@ -4398,8 +4653,15 @@ def kinds(record, settings=(), out=print, as_json=False, keep=False):
         except (OSError, ValueError) as exc:  # (it holds for the run: said, not undone)
             kept.append(f"not kept for the project's later starts: {shown(exc, 400)}")
     if as_json:
-        out(json.dumps({"decide": result, "answered": changed.get("answered", 0), **({"kept": kept} if keep else {})},
-                       indent=2))
+        # (what the app's window needs beside the decisions: what the policy holds back, how long an answer may hold)
+        forbidden, unreadable = policy_forbid_decide_safe()
+        try:
+            scope = policy_scope()
+        except (OSError, ValueError):
+            scope = "once"
+        out(json.dumps({"decide": result, "answered": changed.get("answered", 0), "forbidden": forbidden,
+                        "max_scope": scope, **({"policy_unreadable": unreadable} if unreadable else {}),
+                        **({"kept": kept} if keep else {})}, indent=2))
         return result
     width = max(len(category) for category in result)
     for category, value in result.items():
@@ -4548,15 +4810,23 @@ def main(argv, out=print):
                                               "pushes) of a running sandbox - ask, allow or deny, what --decide sets "
                                               "at the start - and with CATEGORY=VALUE words, change them for the "
                                               "rest of the run (an allow answers the open questions of that kind at "
-                                              "once).")
+                                              "once). The URL guard's kinds too: proxy-requests, embedded-urls, "
+                                              "relays, exfil, the attack patterns (xss, sqli, "
+                                              "path-traversal, command-injection, destructive-http, "
+                                              "destructive-sql) and test-actions, each with its own values and "
+                                              "KIND@HOST for one host (see --decide in sandbox-ai --help); "
+                                              "KIND=default is the kind's default again.")
     by_kind.add_argument("run", nargs="?")
     by_kind.add_argument("settings", nargs="*", metavar="CATEGORY=VALUE",
                          help="a decision to set: young-packages=allow, pushes=deny, new-packages=ask; "
-                              "pushes@github.com=allow for the pushes to one host and the names below it")
+                              "pushes@github.com=allow for the pushes to one host and the names below it; "
+                              "embedded-urls@app.example.org=allow, proxy-requests=allow-inner, relays@HOST=allow, "
+                              "exfil=allow-oob, test-actions=ssrf,proxy-requests (the URL guard's kinds), "
+                              "sqli@app.example.org=allow+except=destructive-sql, destructive-sql=block")
     by_kind.add_argument("--keep", action="store_true",
-                         help="also write each decision for a host (pushes@HOST=VALUE) into this run's project "
-                              "file as --decide (trusted as written): later starts of the project decide it "
-                              "without asking")
+                         help="also write each decision for a host (pushes@HOST=VALUE) or of the URL guard's kinds "
+                              "into this run's project file as --decide (trusted as written): later starts of "
+                              "the project decide it without asking")
     by_kind.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
     again = commands.add_parser("ask-again", help="ask question ID again: forget what the run decided about it",
                                 description="Forget what the run decided about question ID (its answer): its next "

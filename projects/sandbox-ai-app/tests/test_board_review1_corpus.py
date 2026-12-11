@@ -120,7 +120,7 @@ def generate(sai, seed):
     props["model"] = rng.choice(["", "", "sonnet", "local/qwen3", "-weird"])
     props["arguments"] = shlex.join(rng.sample(["--verbose", "fix it", "-p", "a b", "--", "ü"], rng.randint(0, 3)))
     for kind in B.KINDS.values():
-        if kind.key in ("workspace", "mount", "mcp", "service", "bridge", "team", "companion", "helper"):
+        if kind.key in ("workspace", "mount", "mcp", "service", "bridge", "team", "companion", "helper", "ssh"):
             continue
         if not kind.required and rng.random() < 0.4:
             continue
@@ -172,6 +172,9 @@ def generate(sai, seed):
     board.document_extra = extra
     if rng.random() < 0.4:  # options no part holds (a preset's, a command line's): kept in Board.extra
         board.extra += rng.choice(EXTRAS)
+    other = random.Random(seed + 7919)  # (SSH keys, last and from a stream of their own: every draw above stays what it was)
+    for name in other.sample(["deploy", "web-1", "db_ro"], other.randint(0, 2)):
+        board.add("ssh", name=name)
     return board
 
 
@@ -278,6 +281,9 @@ def normal(sai, found):
             text = str(value).strip()
             if text and not (option.kind == "choice" and text == str(option.default)):
                 result[name] = text
+    for first, last in B.OPPOSED_FLAGS:  # (two switches of one setting: the launcher takes the last, in its order)
+        if first in result and last in result:
+            del result[first]
     return result
 
 

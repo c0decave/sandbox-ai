@@ -410,7 +410,7 @@ def context_menu(parent, entries):
 class KitsPage(QWidget):
     enable_kit = Signal(str)  # use this kit in the current project (the window passes it to the Board)
     notice = Signal(str, str, str)  # level, title, text: a notification (how `sandbox-ai plugins claude` went)
-    inventory_loaded = Signal(object)  # the inventory, for the Board's kits node
+    inventory_loaded = Signal(object, str)  # the inventory and the host it was read on (the Board takes its own host's)
 
     def __init__(self, sai, terminal):
         super().__init__()
@@ -754,7 +754,7 @@ class KitsPage(QWidget):
         if not self.sai.has_kits_command():
             self.summary.setText(tr("This sandbox-ai has no kits command (sandbox-ai kits); update it with: "
                                     "sandbox-ai update"))
-            self.inventory_loaded.emit({})
+            self.inventory_loaded.emit({}, LOCAL)
             return
         self.token += 1
         token = self.token
@@ -814,7 +814,7 @@ class KitsPage(QWidget):
                                 path=printable(inventory.get("kits_dir") or "")) +
                              ("" if self.host() == LOCAL else f" · {self.hosts.label()}"))
         self.summary.setToolTip(safe_tooltip(self.store_text))
-        self.inventory_loaded.emit(inventory)
+        self.inventory_loaded.emit(inventory, self.kits_host)
         self.selection_changed()
 
     def use_text(self, kit):

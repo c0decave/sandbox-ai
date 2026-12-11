@@ -11,6 +11,12 @@
   ... --work DIR                                      where a release is downloaded to and tried out (default: a
                                                       temporary folder, removed afterwards; about 1 GB for a release)
 
+With --source (or the default, GitHub) the release `osv-malicious` is checked too, the way a client takes it
+(`sandbox-ai packages sync` from SOURCE/releases/download/osv-malicious: the manifest, its signature by a key of
+sandbox/release-signers, every list and its checksum) and must be at most --osv-days (3) old: a release is not
+complete without a fresh signed copy of the known malicious packages (scripts/publish_osv.py publishes it; --no-osv
+leaves the check out, for a source that never carries one).
+
 A draft is found with a token that may see it (SANDBOX_AI_TOKEN, as for scripts/publish_release.py --draft): check
 the draft, then publish it. The files come the way an update gets them (sandbox/package_update.py: the releases API,
 the download links with their redirects), so what is checked is what an installation will be served.
@@ -329,6 +335,51 @@ def download_release(document, source, work, updater, say):
     return files
 
 
+OSV_MAX_DAYS = 3  # a copy of the known malicious packages older than this is not "fresh"
+
+
+def check_osv(source, work, max_days=OSV_MAX_DAYS, keys=None):
+    """The release `osv-malicious` of SOURCE as a client takes it (packages sync from SOURCE/releases/download/
+    osv-malicious into a scratch folder of WORK; KEYS: the release keys, default sandbox/release-signers): {"ok",
+    "generated", "age_days", "signer", "entries", "problem"}. Missing, not signed by a release key, damaged or older
+    than MAX_DAYS days: a problem."""
+    packages = load("packages")
+    result = {"ok": False, "source": None, "generated": None, "age_days": None, "signer": None, "entries": None,
+              "problem": None}
+    try:
+        result["source"] = where = packages.default_source(source)
+        Path(work).mkdir(parents=True, exist_ok=True)
+        scratch = Path(tempfile.mkdtemp(prefix="osv-check-", dir=work))
+        try:
+            info = packages.sync(where, scratch / "osv-malicious", keys=keys, out=lambda line: None, timeout=120)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+    except packages.NotPublished:
+        result["problem"] = (f"the release osv-malicious is missing at {source}: no client gets the signed copy of the "
+                             "known malicious packages (scripts/publish_osv.py publishes it)")
+        return result
+    except (ValueError, OSError, RuntimeError) as exc:
+        result["problem"] = f"the release osv-malicious at {source} is refused by a client: {exc}"
+        return result
+    result.update({"generated": info["generated"], "age_days": info["age_days"], "signer": info["signer"],
+                   "entries": info["total"]})
+    if info["age_days"] > max_days:
+        result["problem"] = (f"the release osv-malicious at {source} is {info['age_days']} days old (made "
+                             f"{info['generated']}; at most {max_days}): scripts/publish_osv.py refreshes it")
+    else:
+        result["ok"] = True
+    return result
+
+
+def with_osv(report, source, work, max_days=OSV_MAX_DAYS, keys=None):
+    """REPORT (examine's) with the check of the release osv-malicious added: a problem there makes it not ready."""
+    report["osv"] = check_osv(source, work, max_days, keys)
+    if report["osv"]["problem"]:
+        report["problems"].append(report["osv"]["problem"])
+        report["ready"] = False
+    return report
+
+
 def examine(files, version, ci, work, release=None, tries=True):
     """The report of the files FILES ({name: path}) as release VERSION (TRIES: with the quick try of each)."""
     assets, keys = load("release_assets"), load("release_keys")
@@ -412,6 +463,10 @@ def table(report, out):
             "published" + (", and the newest release (what installations are served)" if release["latest"] else
                            ", but NOT what releases/latest names")
         out(f"release {release['tag']} at {release['source']}: {state}")
+    osv = report.get("osv")
+    if osv:
+        out("osv-malicious: " + (f"{osv['entries']} entries, made {osv['generated']} ({osv['age_days']} days old), signed "
+                                 f"by {osv['signer']}" if osv["generated"] else "NOT THERE or refused"))
     version = report["version"]
     if report["problems"]:
         for problem in report["problems"]:
@@ -435,6 +490,10 @@ def main(argv=None):
     parser.add_argument("--ci", action="store_true", help="Only what release.yml builds: no videos, no signature")
     parser.add_argument("--work", type=Path, help="Where to download and try (default: a temporary folder)")
     parser.add_argument("--json", action="store_true", help="Print the report as JSON")
+    parser.add_argument("--osv-days", type=int, default=OSV_MAX_DAYS, metavar="N",
+                        help=f"How old the copy of the known malicious packages may be (default {OSV_MAX_DAYS} days)")
+    parser.add_argument("--no-osv", action="store_true",
+                        help="Leave the release osv-malicious out (a source that never carries one)")
     parser.add_argument("--no-try", action="store_true",
                         help="Only whether each file is there, listed and matches; nothing is started or opened")
     a = parser.parse_args(argv)
@@ -478,6 +537,8 @@ def main(argv=None):
             release = {"tag": document.get("tag_name"), "draft": bool(document.get("draft")), "latest": latest,
                        "source": source}
         report = examine(files, version, a.ci, work, release, tries=not a.no_try)
+        if a.dir is None and not a.ci and not a.no_osv:
+            with_osv(report, source, work, a.osv_days)
     finally:
         if own_work:
             shutil.rmtree(work, ignore_errors=True)

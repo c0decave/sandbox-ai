@@ -13,6 +13,7 @@ import urllib.error
 import urllib.request
 
 import pytest
+from docs_text import docs  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("sandbox_supply_chain_under_test", ROOT / "sandbox/supply_chain.py")
@@ -595,7 +596,7 @@ jobs:
 def test_a_missing_or_old_copy_of_the_malicious_packages_is_said(tmp_path):
     write(tmp_path, "package-lock.json", {"lockfileVersion": 3, "packages": {}})
     missing = run(tmp_path, status={"present": False, "problem": None})
-    assert "sandbox-ai packages sync" in one(missing, "offline-copy")["fix"]
+    assert "sandbox-ai packages update" in one(missing, "offline-copy")["fix"]
     assert one(missing, "offline-copy")["severity"] == "note"
     old = run(tmp_path, status={**OK_STATUS, "stale": True, "age_days": 40})
     assert "40 days" in one(old, "offline-copy")["why"]
@@ -971,6 +972,6 @@ def test_the_command_is_listed_documented_and_released():
     assert loaded.PYTHON_COMMANDS["supply-chain"] == ("supply_chain.py",)
     assert "supply-chain" in [word for _, entries in loaded.HELP for name, _ in entries for word in name.split(", ")]
     for name, heading in (("README.md", "### Supply chain check"), ("README_DE.md", "### Lieferketten-Prüfung")):
-        text = (ROOT / name).read_text()
+        text = docs(name)
         assert heading in text and text.count("sandbox-ai supply-chain check [") >= 2, name
     assert "supply-chain" in (ROOT / "docs/releases/v0.2.71.md").read_text()

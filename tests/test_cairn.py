@@ -20,6 +20,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import home_guard  # noqa: E402
+from docs_text import docs  # noqa: E402
 
 home_guard.ensure()
 
@@ -446,7 +447,7 @@ def test_the_review_names_the_commit_the_part_and_its_verdict():
         assert heading in review, heading
     assert "CLAUDE_CODE_MAX_CONTEXT_TOKENS" in review and "cairn-local-llm" in review
     for readme in ("README.md", "README_DE.md"):
-        text = (ROOT / readme).read_text()
+        text = docs(readme)
         assert "cairn-pentest-board" in text and "--cairn" in text and "cairn-local-llm" in text, readme
 
 

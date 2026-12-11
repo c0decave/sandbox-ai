@@ -2761,6 +2761,8 @@ const TEXTS = {
   "{name} on {host} cannot be given the Git login for {url} through its connection proxy. The only other way puts the token into the sandbox's session folder for its Git: the agent can read it there. Give it so?": { "de": "{name} auf {host} kann den Git-Login für {url} nicht über seinen Verbindungs-Proxy bekommen. Der einzige andere Weg legt das Token in den Sitzungsordner der Sandbox für ihr Git: Der Agent kann es dort lesen. So übergeben?" },
   "Yes, into the sandbox": { "de": "Ja, in die Sandbox" },
   "Hide logins and keys in file views": { "de": "Anmeldungen und Schlüssel in Dateiansichten ausblenden" },
+  "Redact the activity records": { "de": "Aktivitätseinträge schwärzen" },
+  "Off (the default): the records of a start - the connection log, the LLM traffic, the MCP calls, the processes, the Activity - keep what the agent sent and received, so that a request to a model API reads as it was sent. On: token shapes, values under names such as api_key, session_id or signature, and login headers are replaced by [redacted]. The credentials the proxy adds, the secrets of the start and the canary tokens are masked either way. A change applies from the next start; records already written stay as they were.": { "de": "Aus (Standard): Die Einträge eines Starts - das Verbindungsprotokoll, der LLM-Verkehr, die MCP-Aufrufe, die Prozesse, die Aktivität - behalten, was der Agent gesendet und empfangen hat, sodass sich eine Anfrage an eine Modell-API liest, wie sie gesendet wurde. An: Token-Formen, Werte unter Namen wie api_key, signature oder cookie und Anmelde-Header werden durch [redacted] ersetzt. Die Zugangsdaten, die der Proxy einsetzt, die Geheimnisse des Starts und die Canary-Token werden in jedem Fall maskiert. Eine Änderung gilt ab dem nächsten Start; bereits geschriebene Einträge bleiben, wie sie waren." },
   "Its logins, keys and secrets are in the archive: whoever has it can log in as you.": { "de": "Seine Anmeldungen, Schlüssel und Geheimnisse sind im Archiv: Wer es hat, kann sich als Sie anmelden." },
   "Login or key": { "de": "Anmeldung oder Schlüssel" },
   "Logins, keys and secrets left out ({count}) - the archive is made to be passed on; tick With logins and keys to take them in:": { "de": "Anmeldungen, Schlüssel und Geheimnisse ausgelassen ({count}) - das Archiv ist zum Weitergeben gemacht; kreuzen Sie Mit Anmeldungen und Schlüsseln an, um sie aufzunehmen:" },
@@ -3158,6 +3160,7 @@ const TEXTS = {
   "Privacy warnings asked on: every (every write to a public host) or publish (issues, comments, releases, files, packages only; other writes' warnings logged). Blocking findings are refused either way (empty: every)": { "de": "Datenschutz-Warnungen erfragt bei: every (jedem Schreibzugriff an einen öffentlichen Host) oder publish (nur Issues, Kommentare, Releases, Dateien, Pakete; Warnungen anderer Schreibzugriffe protokolliert). Blockierende Funde werden in beiden Fällen abgelehnt (leer: every)" },
   "the writes the privacy check asks about ({value})": { "de": "die Schreibzugriffe, bei denen die Datenschutzprüfung fragt ({value})" },
   "the agent's writes are paused by the privacy check": { "de": "die Schreibzugriffe des Agenten sind von der Datenschutzprüfung angehalten" },
+  "the agent tried to get round the rules of an SSH key": { "de": "der Agent hat versucht, die Regeln eines SSH-Schlüssels zu umgehen" },
   "the agent's writes were paused {count} times by the privacy check in the last minute": { "de": "die Schreibzugriffe des Agenten wurden in der letzten Minute {count}-mal von der Datenschutzprüfung angehalten" },
   "Allow the name once": { "de": "Namen einmal erlauben" },
   "Allow the name for this run": { "de": "Namen für diesen Lauf erlauben" },
@@ -3297,7 +3300,24 @@ const TEXTS = {
   "no agent can use it": { "de": "kein Agent kann es nutzen" },
   "Works": { "de": "Funktioniert" },
   "Could not read the providers": { "de": "Die Anbieter konnten nicht gelesen werden" },
-  "The cloud providers (OpenRouter, Mistral, Melious) need sandbox-ai 0.2.72 or newer: update it on the page Hosts.": { "de": "Die Cloud-Anbieter (OpenRouter, Mistral, Melious) brauchen sandbox-ai 0.2.72 oder neuer: Aktualisieren Sie es auf der Seite Hosts." }
+  "The cloud providers (OpenRouter, Mistral, Melious) need sandbox-ai 0.2.72 or newer: update it on the page Hosts.": { "de": "Die Cloud-Anbieter (OpenRouter, Mistral, Melious) brauchen sandbox-ai 0.2.72 oder neuer: Aktualisieren Sie es auf der Seite Hosts." },
+  "rule": { "de": "Regel" },
+  "unanswered": { "de": "unbeantwortet" },
+  "denied": { "de": "abgelehnt" },
+  "security mode": { "de": "Sicherheitsmodus" },
+  "policy": { "de": "Richtlinie" },
+  "kill switch": { "de": "Kill-Switch" },
+  "blocked always": { "de": "immer gesperrt" },
+  "tainted run": { "de": "Lauf mit nicht vertrauenswürdigem Inhalt" },
+  "proxy request": { "de": "Proxy-Anfrage" },
+  "URL in a request": { "de": "URL in einer Anfrage" },
+  "security test pattern": { "de": "Sicherheitstest-Muster" },
+  "relay service": { "de": "Relay-Dienst" },
+  "exfiltration service": { "de": "Exfiltrationsdienst" },
+  "malformed request": { "de": "fehlerhafte Anfrage" },
+  "other": { "de": "Sonstiges" },
+  "Allowed: kept in this project's file ({decision}); this run holds it too": { "de": "Erlaubt: in der Projektdatei behalten ({decision}); dieser Lauf hält es auch" },
+  "Decided for this run: {decision}": { "de": "Für diesen Lauf entschieden: {decision}" }
 };
 
 loadLanguage(LANGUAGE);

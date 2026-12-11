@@ -1,6 +1,6 @@
 # Integrationen: MCP-Server, Kits und Dienste
 
-[English](INTEGRATIONS.md) · [README](README_DE.md)
+[English](INTEGRATIONS.md) · [README](README_DE.md) · [Anleitung](docs/guide/de/README.md)
 
 Gewünschte Werkzeuge, an ihren Quellen geprüft (Release, Commit, Lizenz, was
 sie wohin senden), und wo jedes in sandbox-ai steht. Drei Wege hinein, der
@@ -10,7 +10,7 @@ sicherste zuerst:
   keine Capabilities, schreibgeschütztes Wurzelverzeichnis, Netz nur wie sein
   Eintrag sagt, Dateien nur über eingehängte Ordner, alles gepinnt. Die Sandbox
   des Agenten bleibt wie sie ist.
-- **Kit** ([Kits](README_DE.md#kits-projekt-memory-und-plugins)): Skills, Plugins
+- **Kit** ([Kits](docs/guide/de/workspace.md#kits-projekt-memory-und-plugins)): Skills, Plugins
   und Hooks für den Agenten selbst, in seiner Sandbox. Hooks laufen erst nach
   Ihrer Freigabe (`sandbox-ai kits trust-hooks KIT`).
 - **Entfernter Dienst**: Der Agent spricht mit einem gehosteten MCP-Endpunkt.

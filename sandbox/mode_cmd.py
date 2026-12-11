@@ -9,7 +9,7 @@
                                                    (as sandbox-ai resume RUN --restart --mode MODE: the agent
                                                    continues its conversation)
 
-MODE: lax, low, medium, high, paranoid (README "Security modes"). RUN as for sandbox-ai net; left out when only one
+MODE: lax, low, medium, high, paranoid (docs/guide/security.md "Security modes"). RUN as for sandbox-ai net; left out when only one
 sandbox runs, or only one for this folder.
 
 Stricter is applied at once, without a question: what the new mode does not allow is closed (the firewall, the

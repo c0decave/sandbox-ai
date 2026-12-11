@@ -13,6 +13,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import home_guard  # noqa: E402
+from docs_text import docs  # noqa: E402
 
 home_guard.ensure()  # tests write logins: never into the real HOME, also when conftest.py was not run
 
@@ -703,7 +704,7 @@ def test_readmes_name_the_update_paths_hosts_and_approvals_rely_on():
     """Review 6 N3: `hosts update --from-here` (the only update path before a release is published) and
     `approvals allow ID --no-open` were in neither README."""
     for readme in ("README.md", "README_DE.md"):
-        text = (ROOT / readme).read_text()
+        text = docs(readme)
         assert "sandbox-ai hosts update ct1 --from-here" in text and "hosts update NAME --from-here" in text, readme
         assert "sandbox-ai approvals allow ID --no-open" in text, readme
 

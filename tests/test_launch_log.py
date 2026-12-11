@@ -349,3 +349,45 @@ def test_a_question_that_cannot_be_read_is_logged(tmp_path, monkeypatch):
     approvals.watch(directory, Stop(), notify=lambda *args: told.append(args), interval=0)
     assert told == []
     assert "a question in" in text(tmp_path) and "could not be read (1-2-3.json)" in text(tmp_path)
+
+
+def test_the_debug_lines_stay_off_the_terminal_once_the_agent_has_it(tmp_path):
+    """Bug 3370655b9: with SANDBOX_AI_DEBUG the launcher's debug lines went on to the terminal of a start in the
+    foreground after the agent had taken it over (they were drawn over the agent's screen). From "starting the
+    sandbox" on they go to launcher.log only; before it the terminal still shows them."""
+    import pty
+    import select
+    import time
+    host = Host(tmp_path)
+    host.add_image("localhost/qwen-sandbox:latest")
+    master, slave = pty.openpty()  # (a terminal: stderr.isatty())
+    try:
+        process = subprocess.Popen(host.command("qwen", "--", "hello"), cwd=host.workspace,
+                                   env={**host.env, "SANDBOX_AI_DEBUG": "1"}, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=slave)
+    finally:
+        os.close(slave)
+    shown, end = b"", time.monotonic() + 120
+    try:
+        while time.monotonic() < end:
+            if select.select([master], [], [], 1)[0]:
+                try:
+                    chunk = os.read(master, 65536)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                shown += chunk
+            elif process.poll() is not None:
+                break
+        process.wait(60)
+    finally:
+        os.close(master)
+        process.stdout.close()
+    terminal = shown.decode(errors="replace")
+    _, said, rest = terminal.rpartition("debug: info said: prepared in")  # (the last line before the hand-over)
+    assert "agent-sandbox: debug:" in terminal and said, terminal
+    after = rest.split("\n", 1)[1] if "\n" in rest else ""
+    assert "Podman did not create the pod" in after and "agent-sandbox: debug:" not in after, after
+    written = (Path(host.env["XDG_STATE_HOME"]) / "sandbox-ai" / "launcher.log").read_text()
+    assert "Podman did not create the pod" in written, "what came after is in the launcher's log"

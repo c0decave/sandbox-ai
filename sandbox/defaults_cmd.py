@@ -19,6 +19,12 @@ traffic log records: llm, the default - the --llm server's requests -, all - the
 older than that many days are removed by sandbox-ai gc and its daily pass; default 30, 0: never), file_reads (how
 files.jsonl keeps reads: folders, the default - summed per folder and 30 s -, files - each file -, off),
 connection_bodies (text, the default: a binary answer is logged by its size, digest and first bytes; all: whole),
+redact_activity (true: the records of a start - the connection log, the LLM traffic log, the MCP calls, the processes,
+the Activity timeline - are redacted: token shapes, values under key names such as api_key, session_id or signature,
+login headers; false, the default: they keep what the agent sent and received, so that a request to a model API reads
+as it was sent; the credentials the proxy adds, the secrets of the start and the canary tokens are masked either way;
+changed, it applies from the next start - records already written stay as they were; --redact-activity and
+--no-redact-activity win),
 hide_secrets (true: files that look like logins or keys - ~/.git-credentials, an agent's login, a private key - are
 left out of the file views: sandbox-ai session files and memory, the app's and the web interface's; false, the
 default: they are listed and marked, their text shown only when asked),
@@ -80,6 +86,10 @@ address_by_name (a connection to an address nobody released, for a host name rel
 default - passes once the name is proven: the server's certificate for it and that name as every request's Host, or,
 where TLS stays unopened, the host's own resolver giving the name that address; never a private address; ask - asked
 about, as every unreleased address; --address-by-name wins).
+packages_sync (the package guard's copy of the known malicious packages: daily - the default - builds it at the
+installation and refreshes it once a day by the update timer, whatever the update mode is - the signed copy when the
+release source publishes a newer one, else OSV's dumps built here; off: the installation builds none and the timer
+refreshes none - sandbox-ai packages update builds it when you say; with the update mode off too, no timer is made).
 A value is checked by the launcher itself before the file is replaced
 (atomically, mode 0600); the other keys stay as they are. An option given at a start wins over the file.
 The web interface and the desktop app change other hosts' defaults through this command.
@@ -259,6 +269,7 @@ def describe():
             "privacy_writes": list(getattr(L, "PRIVACY_WRITES", ())),
             "decide_categories": list(L.RUNTIME.DECIDE_CATEGORIES), "decide_values": list(L.RUNTIME.DECIDE_VALUES),
             "address_by_name": list(getattr(L, "ADDRESS_BY_NAME", ())),
+            "packages_sync": list(getattr(L, "PACKAGES_SYNC", ())),
             **loop_layers(L),
             **({"safeguard_kinds": [{"kind": k, "level": v[0], "title": v[1]}
                                     for k, v in L.load_safeguards_module().KINDS.items()]}
@@ -334,7 +345,22 @@ def cli(argv, out=print):
         check(document, path)
         write(path, document)
     out(f"{a.key} = {json.dumps(document[a.key])}" if a.command == "set" else f"{a.key} removed")
+    if a.key == "packages_sync":
+        keep_update_timer(out)
     return 0
+
+
+def keep_update_timer(out=print):
+    """The daily refresh of the known malicious packages runs in the update timer: packages_sync daily makes sure
+    there is one, packages_sync off with the update mode off takes it away (updates.keep_timer). Never a failure of
+    the setting that was saved."""
+    spec = importlib.util.spec_from_file_location("sandbox_ai_updates_for_defaults", HERE / "updates.py")
+    try:
+        updates = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(updates)
+        updates.keep_timer(out=out)
+    except Exception as exc:  # noqa: BLE001
+        out(f"  note: the update timer was not changed ({exc})")
 
 
 def main(argv=None):

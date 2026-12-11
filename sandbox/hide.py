@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""--hide GLOB: files of the workspaces the agent never sees, such as .env (README "Hiding files from the agent").
+"""--hide GLOB: files of the workspaces the agent never sees, such as .env (docs/guide/workspace.md "Hiding files from the agent").
 
 At the start every workspace is searched for what the globs match; each match gets a mount over it in the sandbox:
 an empty read-only file over a file, an empty read-only folder over a folder (Podman: a bind of an empty file or

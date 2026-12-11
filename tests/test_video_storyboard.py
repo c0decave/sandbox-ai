@@ -78,7 +78,7 @@ def test_every_text_has_english_and_german():
         if isinstance(value, str):  # the same in every language: a command, a path, an option
             assert value.strip(), where
             continue
-        assert set(value) == {"en", "de"}, (where, value)
+        assert set(value) - {"show"} == {"en", "de"}, (where, value)
         assert value["en"].strip() and value["de"].strip(), (where, value)
         assert value["en"].count("`") % 2 == 0 and value["de"].count("`") % 2 == 0, (where, value)
 
@@ -295,7 +295,7 @@ def test_the_series_has_every_text_in_english_and_german():
         if isinstance(value, str):
             assert value.strip(), where
             continue
-        assert set(value) == {"en", "de"}, (where, value)
+        assert set(value) - {"show"} == {"en", "de"}, (where, value)
         assert value["en"].strip() and value["de"].strip(), (where, value)
         assert value["en"].count("`") % 2 == 0 and value["de"].count("`") % 2 == 0, (where, value)
     for where, text in SB.narration("de"):

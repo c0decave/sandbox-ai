@@ -247,7 +247,7 @@ def files(a, rows):
 # cannot be rewritten after it), a monotonic tools.guard() refuses every call that listener did not allow (another
 # listener that answered before it, a listener that never ran: refused, never let through), tools/post-execute
 # records the call. run_code's sub-calls go through the same pipeline.
-HOOKS_SCRIPT = r'''// sandbox-ai: the rules for DeepSeek Harness' own tools (README, Rulesets: "The agent's own tools").
+HOOKS_SCRIPT = r'''// sandbox-ai: the rules for DeepSeek Harness' own tools (docs/guide/approvals.md, Rulesets: "The agent's own tools").
 // Installed read-only by the launcher and inserted by its patch. Each tool call asks the sandbox's supervisor first;
 // a refusal, or anything that goes wrong on the way, refuses the call.
 import { spawn } from "node:child_process";

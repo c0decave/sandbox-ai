@@ -37,7 +37,10 @@ checks this claim (every ELF file of the tree: its `NEEDED` libraries are in the
 `GLIBC_x.y` versions are not above the floor). sandbox-ai checks the other side before it mounts: under Bubblewrap
 the host's glibc (`confstr`) and libraries (the loader's cache), under Podman what sandbox-ai's own images have
 (`toolchains.OWN_IMAGE`: glibc 2.36, libstdc++, libgcc_s, libz, OpenSSL 3, and of their GUI base the libraries Qt
-loads: GLib, EGL, GL, X11, fontconfig, FreeType, xkbcommon, D-Bus, Brotli, Kerberos, zstd). A
+loads: GLib, EGL, GL, X11, fontconfig, FreeType, xkbcommon, D-Bus, Brotli, Kerberos, zstd - and of the same base
+the runtime libraries of Playwright's Chromium, which Chrome for Testing's `chrome-headless-shell` of the toolchain
+`security` loads too: NSS and NSPR, ATK and AT-SPI, ALSA, GBM, libudev, expat, XCB and the X11 extension libraries;
+a toolchain names at most 32 libraries). A
 host below the floor is refused with the reason (`go needs glibc 2.28 or newer, this host has 2.26`); an image of
 your own (`--image`, a variant on your base) is not known and gets a note instead.
 

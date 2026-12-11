@@ -118,6 +118,10 @@ KINDS = {
     # write the check covers - one record per pause, an error, so that the human hears of it at once.
     "privacy-pause": ("error", "the agent's writes are paused by the privacy check",
                       "the agent's writes were paused {count} times by the privacy check in the last minute"),
+    # The refused calls of an SSH key's MCP server (runtime.SshThrottle; sandbox-ai ssh-keys): three within ten minutes
+    # are an attempt to get round its rules - one record per pause, an error, so that the human hears of it at once.
+    "ssh-circumvention": ("error", "the agent tried to get round the rules of an SSH key",
+                          "{count} attempts to get round the rules of SSH keys in the last minute ({target})"),
     # The system monitor (monitor.py): memory near the limit, the CPU limit holding back, IO pressure, an idle run
     # holding memory, processes near the limit, the host low on memory or swapping; {target} is which.
     "resources": ("warning", "resource warning", "{count} resource warnings ({target}) in the last minute"),
@@ -700,6 +704,8 @@ def from_connection(entry, run, redact):
         return from_precheck(entry, run, redact)
     if event == "privacy-pause":
         return from_pause(entry, run, redact)
+    if event == "ssh-circumvention":  # a key container's refusals (ssh_key_agent.py), counted as the MCP gateway counts its own
+        return from_ssh_pause(entry, run, redact)
     push = entry.get("push")
     target = connection_target(entry)
     if isinstance(push, dict) and push.get("paused"):
@@ -759,8 +765,25 @@ def from_connection(entry, run, redact):
                   source="proxy", stays=stays, when=when, redact=redact)
 
 
+def from_ssh_pause(entry, run, redact):
+    """The SSH key's tools paused (runtime.SshThrottle): refusals one after another, said once per pause."""
+    until = printable(entry.get("until") or "?", 40)
+    refused = entry.get("refused") if isinstance(entry.get("refused"), int) else 3
+    window = entry.get("window") if isinstance(entry.get("window"), int) else 600
+    key = printable(entry.get("host") or entry.get("server") or "?", 60)
+    return record("ssh-circumvention", f"the agent's calls of the SSH key {key} are paused until {until}",
+                  f"{refused} calls were refused by the rules of the key within {max(1, window // 60)} minutes (the last: "
+                  f"{printable(entry.get('kind') or 'ssh', 40)}): an agent trying variants of a command or a path is trying "
+                  "to get round them; every call of the key's tools is refused until then",
+                  f"look at what it tried: sandbox-ai ssh-keys log --refused; to stop it: sandbox-ai stop {run_word(run)}",
+                  run, entry.get("process"), f"ssh key {key}", None, source="mcp", when=entry.get("time"), redact=redact,
+                  details={"until": until, "refused": refused, "pauses": entry.get("pauses", 1)})
+
+
 def from_tool_call(entry, run, redact, source):
     """tools.jsonl (the agent's own tools) or mcp-calls.jsonl (MCP tool calls): calls a rule refused."""
+    if source == "mcp" and entry.get("event") == "ssh-circumvention":
+        return from_ssh_pause(entry, run, redact)
     reason = entry.get("reason")
     if not reason or entry.get("decision") == "allow" and not entry.get("approval"):
         return None

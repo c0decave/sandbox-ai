@@ -167,6 +167,9 @@ class Sandbox:
         self.names = rt.NameRelease(self.network, setting=address_by_name, hosts_file=self.hosts,
                                     resolve=lambda name: list(self.resolver(name)))
         self.broker.names = self.names
+        # (as the supervisor runs it: net allow pins a name after the firewall opened its addresses - network review 1 -,
+        # so the allow file's names follow /etc/hosts a moment later, by this watch)
+        threading.Thread(target=self.names.watch, args=(self.stop, 0.05), daemon=True).start()
         self.control = threading.Thread(target=rt.control_server, args=(self.dir / "control.sock", self.network,
                                                                          self.stop),
                                          kwargs={"broker": self.broker}, daemon=True)

@@ -375,11 +375,13 @@ class StartLink(QObject):
         if launcher and getattr(page, "launcher_state", None) != self.board.state():
             launcher = []
         errors = [problem.text for problem in [*getattr(page, "problems", []), *launcher] if problem.level == "error"]
+        # Where the policy of the host differs from this machine's (BoardPolicy): said with the findings it judged
+        policy_line = page.policy_note_text()[0] if hasattr(page, "policy_note_text") else ""
         if errors:
             more = tr(" (and {count} more: the Board view lists them)", count=len(errors) - 2) if len(errors) > 2 \
                 else ""
             self.expert.show_line_note(" · ".join("✘ " + text for text in errors[:2]) + more, "notice-error",
-                                       whole="\n".join(errors), board=True)
+                                       whole="\n".join([*errors, *([policy_line] if policy_line else [])]), board=True)
             return
         if self.waiting:
             self.expert.show_line_note(self.waiting, "notice-warn", board=True)
@@ -395,4 +397,6 @@ class StartLink(QObject):
             team = tr("With its Team part, Start starts a team: this line is each member's sandbox.")
             said, whole = f"{said} {team}".strip(), f"{whole}\n{team}".strip()
         role = verdict.property("role") or "secondary"
+        if policy_line:
+            said, whole = f"{said} {policy_line}".strip(), f"{whole}\n{policy_line}".strip()
         self.expert.show_line_note(said, role, whole=whole, board=role in ("notice-error", "notice-warn"))

@@ -163,3 +163,53 @@ def test_an_offer_of_another_board_is_never_kept(page, homes, monkeypatch):
     monkeypatch.setattr(widgets, "AUTO_SECRET", KEY)
     page.keep_secret()
     assert calls == []
+
+
+LLM_REFUSAL = ("agent-sandbox: LLM endpoint melious-1: no secret melious_api_key_1; keep one with: sandbox-ai secrets "
+               "set melious_api_key_1 (on this host, ct1); this server is shared from laptop, which sent its key here "
+               "only if it was asked to: there, sandbox-ai llm share melious-1 --key-to THIS_HOST (this host's name in "
+               "sandbox-ai hosts there), or sandbox-ai secrets send melious_api_key_1 THIS_HOST")
+
+
+def test_an_llm_servers_missing_key_is_offered_like_any_other(page):
+    """user 2026-12-10: "no secret melious_api_key_1" on a start - the Board offers to keep that key too."""
+    assert B.secret_offers(LLM_REFUSAL) == ["melious_api_key_1"]
+    refuse(page, LLM_REFUSAL)
+    assert not page.secret_button.isHidden() and "melious_api_key_1" in page.secret_button.text()
+
+
+def test_a_start_on_another_host_offers_to_send_the_key_this_machine_keeps_and_sends_nothing_unasked(
+        page, homes, monkeypatch):
+    refuse(page, LLM_REFUSAL)
+    sent, typed = [], []
+    monkeypatch.setattr(page, "host", lambda: "ct1")
+    monkeypatch.setattr(page.sai, "secret_exists", lambda name, host="local": True)
+    monkeypatch.setattr(page.sai, "call", lambda *a, **k: sent.append(a) or (0, "sent", ""))
+    monkeypatch.setattr(page.sai, "set_secret", lambda *a, **k: typed.append(a) or (0, "", ""))
+    monkeypatch.setattr(page, "check", lambda: None)
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", False)  # "Type it instead"
+    monkeypatch.setattr(widgets, "AUTO_SECRET", None)  # ... and nothing typed
+    page.keep_secret()
+    assert wait_for(lambda: any("ct1" in str(s[1]) for s in widgets.SHOWN))
+    asked = next(s for s in widgets.SHOWN if "ct1" in str(s[1]))
+    assert "melious_api_key_1" in asked[1] and "ct1" in asked[1], "the host the start runs on is named"
+    assert sent == [] and typed == [], "no yes: nothing is sent"
+    monkeypatch.setattr(widgets, "AUTO_ANSWER", True)  # "Send it"
+    widgets.SHOWN.clear()
+    page.keep_secret()
+    assert wait_for(lambda: sent)
+    assert sent == [("secrets", "send", "melious_api_key_1", "ct1", "--yes")] and typed == []
+
+
+def test_a_start_on_another_host_without_the_key_here_asks_for_the_value(page, homes, monkeypatch):
+    refuse(page, LLM_REFUSAL)
+    sent, typed = [], []
+    monkeypatch.setattr(page, "host", lambda: "ct1")
+    monkeypatch.setattr(page.sai, "secret_exists", lambda name, host="local": False)
+    monkeypatch.setattr(page.sai, "call", lambda *a, **k: sent.append(a) or (0, "", ""))
+    monkeypatch.setattr(page.sai, "set_secret", lambda *a, **k: typed.append((a, k)) or (0, "", ""))
+    monkeypatch.setattr(page, "check", lambda: None)
+    monkeypatch.setattr(widgets, "AUTO_SECRET", KEY)
+    page.keep_secret()
+    assert wait_for(lambda: typed)
+    assert sent == [] and typed[0][0][0] == "melious_api_key_1" and typed[0][1].get("host") == "ct1"

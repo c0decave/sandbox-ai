@@ -411,15 +411,15 @@ def test_release_check_of_a_release_on_github_published_or_a_draft(real):
     try:
         env = fake.env({key: value for key, value in os.environ.items() if not key.startswith("SANDBOX_AI_")})
         fake.publish(V, real.dist, draft=True)
-        hidden = check(real, V, "--source", fake.source, env=env)
+        hidden = check(real, V, "--source", fake.source, "--no-osv", env=env)
         assert hidden.returncode == 1 and "no release v1.2.3" in hidden.stdout + hidden.stderr
         assert "a draft is only shown to a token" in hidden.stdout + hidden.stderr
         token = {**env, "SANDBOX_AI_TOKEN": "0123456789abcdef0123456789abcdef01234567"}
-        draft = check(real, V, "--source", fake.source, env=token)
+        draft = check(real, V, "--source", fake.source, "--no-osv", env=token)
         assert draft.returncode == 0, draft.stdout + draft.stderr
         assert f"sandbox-ai {V}: READY" in draft.stdout and "a draft: not published yet" in draft.stdout
         fake.releases[f"v{V}"]["draft"] = False
-        published = check(real, V, "--source", fake.source, "--json", env=env)
+        published = check(real, V, "--source", fake.source, "--no-osv", "--json", env=env)
         assert published.returncode == 0, published.stdout + published.stderr
         report = json.loads(published.stdout)
         assert report["ready"] is True and report["release"] == {"tag": f"v{V}", "draft": False, "latest": True,

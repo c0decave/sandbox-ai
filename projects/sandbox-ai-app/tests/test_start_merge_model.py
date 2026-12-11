@@ -105,7 +105,9 @@ def test_all_options_together_survive_and_settle(sai):
     agent, once, args = B.start_argv(sai, first)
     second = B.from_argv(sai, agent, once, args)
     assert B.start_argv(sai, second) == (agent, once, args)
-    assert sorted(normal(sai, once)) == sorted(normal(sai, argv))
+    # (of two flags that undo each other - --intro/--no-intro, --tmux/--no-tmux - only the last one given counts, as
+    # the launcher reads them: the board keeps that one alone, board review 2)
+    assert sorted(normal(sai, once)) == sorted(normal(sai, B.last_of_opposed(argv)))
     assert args == ["--verbose", "fix it"]
 
 
@@ -313,3 +315,4 @@ def test_start_values_are_the_forms(sai):
     assert (agent, args) == ("codex", ["exec"])
     assert values["--offline"] is True and values["--mode"] == "high" and values["--memory"] == "4g"
     assert values["--workspace"] == ["/tmp/a"]
+

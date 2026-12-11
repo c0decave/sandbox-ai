@@ -21,6 +21,9 @@ serve, in this order:
   proxy adds it on the wire), the run's CA, the switches that keep its tools from installing anything, and nothing
   else of the container's.
 
+ARTEX's exit status 75 (the console's restore of a backup, applied by the next start) starts it again, up to five
+times in a run.
+
 SIGTERM (the run ends) stops ARTEX, then PostgreSQL (its fast shutdown). Either ending ends the container.
 
 Standard library only (Python 3.9 or later; the image's is Debian's 3.11).
@@ -49,6 +52,8 @@ DB_USER = "artex"
 PASSWORD_ENV = "SANDBOX_AI_ARTEX_PASSWORD"  # artex.PASSWORD_ENV: podman create --env NAME, its value from podman's
 PASSWORD_MIN = 8  # ARTEX's own (server/auth.go minPasswordRunes)
 PG_WAIT = 90
+RESTART_STATUS = 75  # ARTEX's exit status after the console's restore of a backup (EX_TEMPFAIL): started again to apply it
+RESTARTS = 5  # at most this many such restarts in a run
 CHROMIUM = "/usr/lib/chromium/chromium"
 # What ARTEX's environment holds besides its LLM's and the CA's (environment()): nothing of the container's.
 FIXED = {
@@ -243,15 +248,26 @@ def serve(config_path=CONFIG, environ=None, popen=subprocess.Popen, run=subproce
         postgres = popen(postgres_command(parts["pg"], sockets), stdin=subprocess.DEVNULL,
                          env={"PATH": FIXED["PATH"], "LANG": "C.UTF-8"})
         await_postgres(postgres, sockets, run=run, sleep=sleep)
-        read = password_pipe(password)
-        try:
-            artex = popen(command(config, parts, read), stdin=subprocess.DEVNULL, env=environment(config, sockets),
-                          cwd=str(parts["home"]), pass_fds=(read,))
-        finally:
-            os.close(read)
+        def launch():
+            read = password_pipe(password)
+            try:
+                return popen(command(config, parts, read), stdin=subprocess.DEVNULL, env=environment(config, sockets),
+                             cwd=str(parts["home"]), pass_fds=(read,))
+            finally:
+                os.close(read)
+        artex = launch()
         say(f"ARTEX started on 127.0.0.1:{config['port']} (its recording proxy on 127.0.0.1:{config['proxy_port']})")
-        while not ending.is_set() and artex.poll() is None and postgres.poll() is None:
-            sleep(0.5)
+        restarts = 0
+        while not ending.is_set() and postgres.poll() is None:
+            if artex.poll() is None:
+                sleep(0.5)
+            elif artex.returncode == RESTART_STATUS and restarts < RESTARTS:
+                # The console's restore of a backup: ARTEX ended itself to apply it before anything opens its data.
+                restarts += 1
+                say("ARTEX ended to apply a restored backup: started again")
+                artex = launch()
+            else:
+                break
         if artex.poll() is not None and not ending.is_set():
             say(f"ARTEX ended (exit status {artex.returncode})")
         elif postgres.poll() is not None and not ending.is_set():

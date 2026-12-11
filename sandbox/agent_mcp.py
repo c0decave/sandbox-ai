@@ -15,7 +15,7 @@ OpenCode reads no project configuration (the launcher sets OPENCODE_DISABLE_PROJ
 repository hooks or .gitattributes filters (the launcher's GIT_CONFIG_* and GIT_ATTR_SOURCE). The other harnesses
 may read their project files in /work (Qwen Code's .qwen, Letta Code's .letta, Goose's .agents/plugins, Pi's .pi).
 That makes planting code harder, not impossible: other Git settings in /work/.git/config and the instructions in
-/work still reach the helper (README: helpers, limits).
+/work still reach the helper (docs/guide/mcp.md: helpers, limits).
 
     python3 agent_mcp.py AGENT [--limit SECONDS] [--skip-permissions]
 """

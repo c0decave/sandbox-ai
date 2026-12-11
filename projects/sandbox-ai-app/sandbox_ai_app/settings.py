@@ -678,6 +678,12 @@ class SettingsDialog(QDialog):
             pass
         self.spin(form, "board_grid", tr("Board grid (0: no snapping)"), 0, 200, current)
         self.check(form, "board_confirm_remove", tr("Ask before the [x] of a part removes it"), current)
+        self.combo(form, "policy_source", tr("Policy for starts on other hosts"),
+                   (("host", tr("the host's own (the default)")), ("local", tr("this machine's"))), current)
+        form.addRow(explanation(tr("The administrator's policy (forbid, backends, allow_hosts ...) that the Board and "
+                                   "the Start page judge a start on another host by: that host's own, read there "
+                                   "(sandbox-ai policy show), or this machine's. A note says where the two differ. "
+                                   "The launcher of the host decides at the start either way.")))
         # The agent's intro (sandbox-ai's defaults: agent_intro, for every start - the app's and the command line's):
         # on unless cleared here; a board's Agent part turns it off or on for its project (--no-intro, --intro).
         defaults, problem = sai.sandbox_defaults()
@@ -717,6 +723,20 @@ class SettingsDialog(QDialog):
         form.addRow(explanation(tr("Telemetry is always off, for every agent; strict also holds back their other "
                                    "calls. For every start, in {path}; a --telemetry option given at a start wins, "
                                    "the security mode paranoid allows no less than strict.",
+                                   path=breakable(printable(str(sai.sandbox_defaults_file()))))))
+        # The records (Activity, Connections, LLM traffic, MCP calls, processes): kept as the agent sent and received
+        # them by default (user 2026-12-10); ticked, redacted (sandbox-ai's defaults: redact_activity; a start on
+        # another host gets --redact-activity from this machine's setting).
+        self.redact_activity = WrapCheckBox(tr("Redact the activity records"))
+        self.redact_activity.setChecked(defaults.get("redact_activity") is True)
+        self.redact_activity.setEnabled(not problem)
+        self.redact_activity.toggled.connect(lambda on: self.save_redact_activity(bool(on)))
+        self.fields["redact_activity"] = self.redact_activity
+        form.addRow("", self.redact_activity)
+        form.addRow(explanation(tr("Off (the default): the records of a start keep what the agent sent and received. "
+                                   "On: token shapes, secret-looking values and login headers become [redacted]. The "
+                                   "start's own secrets are masked either way. Applies from the next start; records "
+                                   "already written stay (redact_activity in {path}).",
                                    path=breakable(printable(str(sai.sandbox_defaults_file()))))))
         # The file views (Memory…, Session files…): logins and keys listed and marked by default (user 2026-11-19);
         # ticked, left out (sandbox-ai's defaults: hide_secrets; also asked of other hosts' views: --hide-secrets).
@@ -1151,6 +1171,14 @@ class SettingsDialog(QDialog):
             warn(self, tr("New projects"), printable_text(exc))
             return
         self.changed.emit("agent_intro")
+
+    def save_redact_activity(self, on):
+        try:
+            self.sai.save_sandbox_default("redact_activity", True if on else None)
+        except (OSError, ValueError) as exc:
+            warn(self, tr("Privacy"), printable_text(exc))
+            return
+        self.changed.emit("redact_activity")
 
     def save_hide_secrets(self, on):
         try:

@@ -1,4 +1,4 @@
-"""Two tabs of the Activity page for what a sandbox could leave for the host to run or trust (README "The workspace
+"""Two tabs of the Activity page for what a sandbox could leave for the host to run or trust (docs/guide/approvals.md "The workspace
 review after each run", "MCP tool definitions pinned per project").
 
 Workspace review: every change a run made to a file of its workspaces that the host runs or trusts (Git hooks and

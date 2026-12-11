@@ -45,7 +45,7 @@ SELF_TEST_TIMEOUT = 600                            # the new package's first sta
 PIP_TIMEOUT = 1800
 PENDING, PREVIOUS = "update-pending", "update-previous"
 APP_NAME = "sandbox-ai.app"
-INSTALL_SH_OPTIONS = {"--user": 0, "--system": 0, "--prefix": 1, "--bin-dir": 1, "--no-modify-rc": 0, "--no-app": 0,
+INSTALL_SH_OPTIONS = {"--user": 0, "--system": 0, "--prefix": 1, "--bin-dir": 1, "--no-modify-rc": 0, "--no-app": 0, "--no-packages": 0,
                       "--app-deps": 0, "--no-app-deps": 0, "--app-terminal": 0, "--no-app-terminal": 0,
                       "--no-color": 0, "--color=never": 0, "--color=always": 0, "--color=auto": 0}
 

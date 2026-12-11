@@ -1086,8 +1086,9 @@ GLYPHS = {
     # The file manager's search below a folder: a magnifying glass.
     "search": [("circle", (10, 10, 6)), ("line", (14.5, 14.5, 20.5, 20.5))],
     # MCP servers: the letters MCP before a server (user 2026-12-09: "einen Server oder PC und davor MCP")
-    "mcp": [("text", (0, 15.2, 6.6, "MCP", 16.2)), ("rect", (16.8, 3, 6.2, 8)), ("rect", (16.8, 13, 6.2, 8)),
-            ("dot", (19, 7)), ("dot", (19, 17))],
+    # MCP servers: a screen with MCP on it (user 2026-12-10: "ein Logo wie einen Screen, und darauf steht MCP")
+    "mcp": [("rect", (1.5, 3, 21, 14)), ("text", (4, 13.2, 7.5, "MCP", 16)), ("line", (12, 17, 12, 20)),
+            ("line", (7.5, 20.5, 16.5, 20.5))],
     # LLM servers: a robot's head (user 2026-12-09: "ein Kopf von einem Roboter") - antenna, eyes, mouth, ears
     "llm": [("line", (12, 2.5, 12, 5.5)), ("dot", (12, 2.5)), ("rect", (5, 5.5, 14, 13)), ("dot", (9.5, 11)),
             ("dot", (14.5, 11)), ("line", (9.5, 15, 14.5, 15)), ("line", (3, 10, 3, 14)), ("line", (21, 10, 21, 14))],

@@ -5,7 +5,7 @@ script_dir=$(dirname -- "$script_path")
 synopsis='Usage:  sandbox-ai build [OPTIONS] TARGET... [PODMAN BUILD OPTIONS]
 
 Targets: codex|claude|opencode|opencode2|hermes|dsh|qwen|goose|openhands|nanobot|letta|pi,
-         all, team, cairn, artex, browser, torbrowser, vpn|tor, or one of your variants'
+         all, team, cairn, artex, browser, torbrowser, ssh, vpn|tor, or one of your variants'
 usage='Usage:  sandbox-ai build [OPTIONS] TARGET... [PODMAN BUILD OPTIONS]
 
 Build the images of sandbox-ai: an agent'"'"'s, a variant of yours, or a part beside the
@@ -15,14 +15,15 @@ Targets:
   AGENT       codex|claude|opencode|opencode2|hermes|dsh|qwen|goose|openhands|nanobot|letta|pi
   VARIANT     One of your variants (sandbox-ai images): its agent'"'"'s base, then the
               variant; NAME@AGENT where several agents have one of that name
-  all         Every image: the twelve agents, team, cairn, artex, browser, vpn|tor and your
-              variants (not torbrowser: build it when you use it)
+  all         Every image: the twelve agents, team, cairn, artex, browser, ssh, vpn|tor and
+              your variants (not torbrowser: build it when you use it)
   team        Claude Code, Codex and OpenCode in one image (a start with --with AGENT);
               team --with AGENT[,AGENT...]: that image with the other agents as layers
   cairn       The container of --cairn
   artex       The container of --artex (ARTEX, built from its reviewed source)
   browser     The sandbox'"'"'s own browser (--browser)
   torbrowser  The sandbox'"'"'s own browser as Tor Browser (--browser torbrowser, with Tor)
+  ssh         The container of an SSH key (--ssh-key): the OpenSSH client and its MCP server
   vpn|tor     The container of --vpn: a WireGuard, OpenVPN, Mullvad or Tailscale
               profile (vpn), or a Tor profile (tor)
 
@@ -50,7 +51,7 @@ hash-pinned in Containerfile.hermes.lock); --pin and HERMES_VERSION take no othe
 release; "all" builds it too.
 
 "all" builds every image sandbox-ai has: the twelve agents, team, cairn, artex,
-browser, vpn, tor and each of your variants (sandbox-ai images; torbrowser only when
+browser, ssh, vpn, tor and each of your variants (sandbox-ai images; torbrowser only when
 named: it downloads from archive.torproject.org), one build each, so one
 that fails stops none of the others; the end says what was built and what
 failed. Several targets in a row (sandbox-ai build claude codex team) are built
@@ -151,6 +152,13 @@ Debian base is pulled once and pinned by its digest (the image is labelled
 sandbox-ai.base=docker.io/library/debian@sha256:...); pin another one with
 --build-arg DEBIAN_IMAGE=REPOSITORY@sha256:DIGEST.
 
+ssh builds localhost/sandbox-ai-ssh:latest, the container of an SSH key the agent never
+sees (sandbox-ai ssh-keys, a start'"'"'s --ssh-key): Debian'"'"'s OpenSSH client and Python with
+sandbox-ai'"'"'s MCP server for it (ssh_mcp.py), no key. Its Debian base is pinned by its
+digest as the browser'"'"'s; the image is labelled with the hash of the files it was built
+from (sandbox-ai.build-hash), so that a sandbox-ai with another server says to build
+it again.
+
 torbrowser builds localhost/sandbox-ai-torbrowser:latest, the sandbox'"'"'s browser as
 Tor Browser (--browser torbrowser, only with a Tor profile as --vpn): the Tor
 Project'"'"'s own build for Linux (x86_64 or aarch64) at the version sandbox-ai pins,
@@ -211,6 +219,7 @@ while [[ $# -gt 0 ]]; do
     tor) vpn=tor; shift; break ;;
     browser) vpn=browser; shift; break ;;
     torbrowser) vpn=torbrowser; shift; break ;;
+    ssh) vpn=ssh; shift; break ;;
     team) team=1; shift; break ;;
     cairn) team=cairn; shift; break ;;
     artex) team=artex; shift; break ;;
@@ -229,7 +238,7 @@ while [[ $# -gt 0 ]]; do
       # images.py's own refusal (no such variant, a damaged one) is said once, in this command's name
       plan=$("${images[@]}" build-plan "$1" 2>/dev/null) || {
         why=$("${images[@]}" build-plan "$1" 2>&1 >/dev/null | tail -n 1) || true
-        echo "sandbox-ai build: $1 is neither codex, claude, opencode, opencode2, hermes, dsh, qwen, goose, openhands, nanobot, letta, pi, all, team, cairn, artex, vpn, tor, browser, torbrowser nor a usable variant${why:+ (${why#sandbox-ai images: })}" >&2
+        echo "sandbox-ai build: $1 is neither codex, claude, opencode, opencode2, hermes, dsh, qwen, goose, openhands, nanobot, letta, pi, all, team, cairn, artex, vpn, tor, browser, torbrowser, ssh nor a usable variant${why:+ (${why#sandbox-ai images: })}" >&2
         exit 2; }
       agents=("${plan%% *}") variant=$1; read -r _ variant_kind _ <<<"$plan"; shift; break ;;
     *) die_usage ;;
@@ -299,12 +308,26 @@ fi
 # end of a failure); every other podman command runs as it is. SANDBOX_AI_PODMAN_OUTPUT=full: podman's own output.
 raw_podman=("${podman_cmd[@]}")
 podman_cmd=("$python" -I "$script_dir/progress.py" podman "${podman_cmd[@]}")
-if [[ "$vpn" == browser || "$vpn" == torbrowser ]]; then
+if [[ "$vpn" == browser || "$vpn" == torbrowser || "$vpn" == ssh ]]; then
   [[ -z "$pin$uv$node$extension_only" ]] || {
     echo "sandbox-ai build: --pin, --uv, --node and --extension-only apply to the agent images, not $vpn" >&2; exit 2; }
-  [[ -z "$podman_url" ]] || {
-    echo "sandbox-ai build: the browser runs on this machine's Podman (its display socket is the app's): build it without --podman-url" >&2; exit 2; }
+  if [[ "$vpn" == ssh ]]; then
+    [[ -z "$podman_url" ]] || {
+      echo "sandbox-ai build: the SSH key's container runs on this machine's Podman (its key comes from this machine's secrets): build it without --podman-url" >&2; exit 2; }
+  else
+    [[ -z "$podman_url" ]] || {
+      echo "sandbox-ai build: the browser runs on this machine's Podman (its display socket is the app's): build it without --podman-url" >&2; exit 2; }
+  fi
   image=localhost/sandbox-ai-$vpn:latest
+  # What the image is built from, as a label: a sandbox-ai whose server is another one says so (ssh_keys.image_stale).
+  hash_label=()
+  if [[ "$vpn" == ssh ]]; then
+    hash_label=(--label "sandbox-ai.build-hash=$("$python" -I -c 'import hashlib, sys
+digest = hashlib.sha256()
+for path in sys.argv[1:]:
+    digest.update(open(path, "rb").read())
+print(digest.hexdigest())' "$script_dir/Containerfile.ssh" "$script_dir/ssh_mcp.py")")
+  fi
   # The Debian base pinned by its digest: pulled once here, built with --pull=never from exactly that one (a
   # --build-arg DEBIAN_IMAGE=... given is used as given).
   pinned=()
@@ -319,7 +342,7 @@ if [[ "$vpn" == browser || "$vpn" == torbrowser ]]; then
     echo "sandbox-ai build: the $vpn's base: docker.io/library/debian@$digest ($base)" >&2
   fi
   last_step "${podman_cmd[@]}" build ${build_net[@]+"${build_net[@]}"} --pull=never ${pinned[@]+"${pinned[@]}"} \
-    --tag "$image" --label "sandbox-ai.role=$vpn" --file "$script_dir/Containerfile.$vpn" "$@" "$script_dir"
+    ${hash_label[@]+"${hash_label[@]}"} --tag "$image" --label "sandbox-ai.role=$vpn" --file "$script_dir/Containerfile.$vpn" "$@" "$script_dir"
 fi
 if [[ -n "$vpn" ]]; then
   [[ -z "$pin$uv$node$extension_only" ]] || {

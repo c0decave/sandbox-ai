@@ -2513,6 +2513,7 @@ class NetworkDialog(QDialog):
                                                    "server), reached through a relay that only you start; separated "
                                                    "by commas or spaces")))
         self.dns = QCheckBox(tr("Real DNS lookups (each one logged; addresses stay closed)"))
+        self.dns.setToolTip(safe_tooltip(DNS_ONLY_NOTE()))
         self.nameservers = QLineEdit()
         self.nameservers.setPlaceholderText("192.0.2.53 192.0.2.54")
         self.nameservers.setToolTip(safe_tooltip(tr("Resolvers instead of the defaults (--nameserver; implies real "
@@ -2615,6 +2616,14 @@ class NetworkDialog(QDialog):
     def kept(self):
         """Whether what is allowed is also kept for later starts (net allow --keep)."""
         return "--keep" in self.supported and self.keep.isChecked()
+
+
+def DNS_ONLY_NOTE():  # noqa: N802 - a text, translated when said
+    """What allowing real DNS does and does not open (user 2026-12-10: "Auflösen freigeben", yet the agent said it did
+    not work): names resolve, nothing else opens."""
+    return tr("Real DNS lookups only: the agent's lookups of any name are answered. The addresses they give stay closed: "
+              "its connection to one is asked about on the Approvals page like any other, or allow the name itself "
+              "under Host names (HTTPS, port 443).")
 
 
 DEVICE_EXAMPLE = "/dev/..."  # the same in every language
@@ -2735,8 +2744,8 @@ class WorkspaceDialog(QDialog):
         added = [entry for entry in added or () if isinstance(entry, dict)]
         self.given = plain_label(tr("Added during this run already: {list}", list=", ".join(map(workspace_label, added)))
                                  if added else "", role="notice", selectable=True)
-        self.given.setVisible(bool(added))
         form.addRow(self.given)
+        self.given.setVisible(bool(added))
         self.edit = QLineEdit()
         self.edit.setPlaceholderText(tr("/path/to/a/folder or /path/to/a/file or sshfs://user@machine/path"))
         self.edit.setAccessibleName(tr("Folder or file"))
@@ -2873,8 +2882,8 @@ class LiveMcpDialog(QDialog):
             tr("{agent} as a helper ({name})", agent=HELPER_TITLES[backend.helper_of(name)], name=printable(name))
             if backend.helper_of(name) in HELPER_TITLES else printable(name) for name in attached))
             if attached else "", role="notice", selectable=True)
-        self.given.setVisible(bool(attached))
         form.addRow(self.given)
+        self.given.setVisible(bool(attached))
         self.choice = QComboBox()
         self.choice.setAccessibleName(tr("MCP server"))
         for name, status in servers:
@@ -3005,7 +3014,7 @@ class LimitsDialog(QDialog):
 KIND_TITLES = {"run": N_("Run"), "session": N_("Session"), "mcp": N_("MCP server"), "unregistered": N_("Not registered")}
 # What asks a run's supervisor through its control socket (sandbox-ai net allow/revoke/show, workspace add/remove):
 # refused while the sandbox is paused.
-ASKS_SUPERVISOR = ("allow", "revoke", "allowed", "add-workspace", "remove-workspace")
+ASKS_SUPERVISOR = ("allow", "revoke", "allowed", "allowances", "add-workspace", "remove-workspace", "test-actions")
 STATE_TITLES = {"running": N_("running"), "paused": N_("paused"), "stopped": N_("stopped"), "damaged": N_("damaged"),
                 "starting": N_("starting"), "failed": N_("failed")}
 # Why a stopped start ended, in a few words (sandbox-ai list --json "ended_by": endcause.CAUSES; its "ended_evidence"
@@ -3893,15 +3902,28 @@ class SandboxesPage(SessionComponents, QWidget):
         for key, text, tip, slot in (
                 ("allow", tr("Allow…"), tr("Allow more destinations until the sandbox ends (sandbox-ai net allow)"),
                  lambda: self.network("allow")),
-                ("revoke", tr("Revoke…"), tr("Take back what was allowed during the run (sandbox-ai net revoke)"),
-                 lambda: self.network("revoke")),
+                ("revoke", tr("Revoke…"), tr("Take back what was allowed during the run (sandbox-ai net revoke): a "
+                                             "window with everything the selected sandbox may reach now, to revoke "
+                                             "the selection or all of it, keep it for later starts and more"),
+                 self.show_allowances),
                 ("allowed", tr("What it may reach…"), tr("What the selected sandbox may reach and why: what its start "
                                                           "opened, each with its source, and what was allowed during "
                                                           "the run (sandbox-ai net show)"),
                  self.show_allowed),
                 ("log", tr("Connection log"), tr("The connection proxy's log of its project"), self.log),
+                ("test-actions", tr("Security test allowances…"),
+                 tr("Lift the URL guard's protections for the selected running sandbox, now and without a restart: URLs "
+                    "in requests (SSRF), proxy requests, relay services, callback services - all, per kind, for this run "
+                    "or for chosen hosts; a Pentest preset in one click (sandbox-ai approvals kinds)"),
+                 self.show_test_actions),
                 ("add-device", tr("Add device…"), tr("Hand a host device to the selected sandbox until it ends"),
                  self.add_device),
+                ("allowances", tr("Network allowances…"), tr("A window with everything the selected sandbox may reach "
+                                                              "now - names, addresses, ports, networks, DNS - each "
+                                                              "with its source and how long it holds: revoke the "
+                                                              "selection or all of it, keep it for later starts, "
+                                                              "untaint, copy (sandbox-ai net show, net revoke)"),
+                 self.show_allowances),
                 ("remove-device", tr("Remove device"), tr("Take back a device added during the run"), self.remove_device),
                 ("add-workspace", tr("Add workspace…"), tr("Mount a folder or a file of its host into the selected "
                                                           "sandbox until it ends (sandbox-ai workspace add)"),
@@ -3984,8 +4006,8 @@ class SandboxesPage(SessionComponents, QWidget):
                                       loaded_of=lambda: bool(getattr(self, "loaded", True)))
         self.bridges_box.changed.connect(lambda: self.show_instances())
         supported = getattr(sai, "bridge_supported", None)
+        layout.addWidget(self.bridges_box)  # (before it is shown: a widget shown without a parent is a window of its own)
         self.bridges_box.setVisible(bool(callable(supported) and supported()))
-        layout.addWidget(self.bridges_box)
         # The scheduled runs of this machine or a host (sandbox-ai schedule): an agent started on a timetable or a
         # trigger, with a report of each run; listed, added, run, paused and removed in the background.
         from .schedules_view import SchedulesBox
@@ -5398,8 +5420,8 @@ class SandboxesPage(SessionComponents, QWidget):
     # skills/plugins, toolchain, workspace, device, service; and Restart with… (what only a restart adds).
     RUN_GROUPS = (("add", N_("Add…"), ("add-mcp", "add-kits", "add-toolchain", "add-workspace", "add-device",
                                        "add-service", "restart-with")),  # (the last: what only a restart adds)
-                  ("remove", N_("Remove…"), ("remove-mcp", "remove-kits", "remove-toolchain", "remove-workspace",
-                                             "remove-device", "remove-service")),
+                  ("remove", N_("Remove…"), ("allowances", "remove-mcp", "remove-kits", "remove-toolchain",
+                                             "remove-workspace", "remove-device", "remove-service")),
                   # more agents while it runs (agents_live_view.py): one submenu, Agents ▸
                   ("agents", N_("Agents"), ("agents-add", "agents-team", "agents-member-add",
                                             "agents-member-remove", "agents-swap")))
@@ -5425,7 +5447,7 @@ class SandboxesPage(SessionComponents, QWidget):
             *pick(session, "resume"), self.resume_with_button, self.restart_button, *pick(session, "pause"),
             self.stop_button,
             self.cut_button, self.mode_menu(), None,
-            group(tr("Network"), pick(run, "allow", "revoke", "allowed", "log", "rules")),
+            group(tr("Network"), pick(run, "allow", "revoke", "allowed", "log", "rules", "test-actions")),
             *[group(tr(title), pick(run, *keys)) for _, title, keys in self.RUN_GROUPS],
             *pick(run, "limits"), self.credentials_button, None,
             group(tr("Look inside"), [*pick(transfer, "checkpoints", "memory", "files", "storage"),
@@ -7493,6 +7515,8 @@ class SandboxesPage(SessionComponents, QWidget):
         where = tr("on {host}", host=printable(host)) if host != LOCAL else tr("on this machine")
         question = tr("Let {run} ({where}) reach this until it ends, at once?\n\n{what}", run=printable(run),
                       where=where, what=printable(" ".join(arguments)))
+        if "--dns" in arguments or "--nameserver" in arguments:  # (what "allow DNS" does, and does not)
+            question += "\n\n" + DNS_ONLY_NOTE()
         if keep:  # and into the project's file: every later start of that project gets it
             question += "\n\n" + tr("It is also kept for the later starts of its project: written into its trusted "
                                      ".sandbox-ai.json.")
@@ -7529,6 +7553,49 @@ class SandboxesPage(SessionComponents, QWidget):
                        done=lambda found, error_: shared_asked(found if error_ is None else {}))
             return
         send(arguments)
+
+    def show_allowances(self):
+        """Revoke… and Remove… › Network allowances…: the window of everything the selected running sandbox may reach
+        (allowances_window): revoke, keep, untaint, copy - the Allowed now list in a window of its own. On another host
+        it is read and changed there. It follows the start: when it ends, the window says so."""
+        target = self.target()
+        if not target:
+            return
+        from . import allowances_window
+        host, run = target
+        instance = self.current()
+        key = getattr(instance, "key", None)
+
+        def running():  # (None: not listed now - not known; False: listed and no longer running)
+            listed = self.instances.get(key) if key is not None else None
+            return None if listed is None else listed.state in ACTIVE_STATES
+        board = None
+        if instance is not None and self.board_request is not None and board_follow.why_not(instance) is None:
+            board = lambda: self.board_request(instance)  # noqa: E731
+        allowances_window.open_window(
+            self.window(), self.sai, host, run, title=getattr(instance, "name", None) or run,
+            record=getattr(instance, "record", None), alive=running, board=board,
+            session=getattr(instance, "session", None) if getattr(instance, "kind", None) == "session" else None,
+            typed=lambda: self.network("revoke", target=(host, run)))
+
+    def show_test_actions(self, preselect=None, target=None):
+        """Network › Security test allowances…: the window (test_actions_window) that lifts the URL guard's protections
+        for the selected running sandbox live (sandbox-ai approvals kinds RUN ..., on its host). PRESELECT: a refusal's
+        {"category", "host", "value"} (the Blocked list's Allow this…). TARGET: (host, run) where no row is selected."""
+        target = target or self.target()
+        if not target:
+            return None
+        from . import test_actions_window
+        host, run = target
+        instance = self.current()
+        key = getattr(instance, "key", None)
+
+        def running():  # (None: not listed now - not known; False: listed and no longer running)
+            listed = self.instances.get(key) if key is not None else None
+            return None if listed is None else listed.state in ACTIVE_STATES
+        return test_actions_window.open_window(self.window(), self.sai, host, run,
+                                               title=getattr(instance, "name", None) or run, alive=running,
+                                               preselect=preselect)
 
     def show_allowed(self):
         """What it may reach…: the Approvals page's Inspection › Allowed now for the selected running sandbox (the
@@ -7954,13 +8021,15 @@ class ConnectionsPage(QWidget):
         self.refused.toggled.connect(lambda _=False: self.show_records())
         self.follow = QCheckBox(tr("follow"))
         self.follow.setChecked(True)
+        # How the chosen record is shown (request_view): as recorded, only what the agent sent, or as it went upstream.
+        self.view_box = widgets.request_view_box(self, lambda _=0: self.details())
         self.run_label = QLabel(tr("Run"))
         layout.addWidget(self.hosts)
         self.run_label.setBuddy(self.file)
         self.filter.setAccessibleName(tr("Filter"))
         widgets.compact_combo(self.directory, 30)  # long log folders: elided here, whole in the list
         layout.addWidget(flow(buddy(tr("Logs"), self.directory), self.directory, browse, self.run_label, self.file,
-                              self.filter, self.refused, self.follow, self.summary_button))
+                              self.filter, self.refused, self.follow, self.view_box, self.summary_button))
         self.remote_note = plain_label(role="secondary")
         self.remote_note.hide()
         layout.addWidget(self.remote_note)
@@ -8012,6 +8081,7 @@ class ConnectionsPage(QWidget):
         this machine: its log folders and files, as before."""
         remote = self.remote()
         self.file.setVisible(not remote)
+        self.view_box.setVisible(not remote)  # (a host's events hold no request to show)
         self.run_label.setVisible(not remote)
         self.remote_note.setVisible(remote)
         self.remote_note.setText(self.remote_text() if remote else "")
@@ -8410,7 +8480,8 @@ class ConnectionsPage(QWidget):
         if record is None:
             return
         shown, left = backend.with_bodies(record, self.records)
-        self.detail.setPlainText(json.dumps(shown, indent=2, ensure_ascii=True))
+        mode = self.view_box.currentData()
+        self.detail.setPlainText(json.dumps(self.viewed(shown, mode), indent=2, ensure_ascii=True))
         path = self.file.currentData()
         self.detail_token = getattr(self, "detail_token", 0) + 1
         if not left or not path or self.remote():
@@ -8419,8 +8490,18 @@ class ConnectionsPage(QWidget):
 
         def found(result, error):
             if alive(self) and token == self.detail_token and error is None and result is not None:
-                self.detail.setPlainText(json.dumps(result[0], indent=2, ensure_ascii=True))
+                self.detail.setPlainText(json.dumps(self.viewed(result[0], mode), indent=2, ensure_ascii=True))
         background(lambda: backend.with_bodies(record, (), path), owner=self, timeout=60, done=found)
+
+    def viewed(self, record, mode):
+        """RECORD as MODE shows it (request_view: recorded, sent, upstream); as it is when this sandbox-ai has no such
+        view (an older one)."""
+        if mode in (None, "recorded"):
+            return record
+        try:
+            return self.sai.module("request_view").view(record, mode)
+        except (OSError, ImportError, AttributeError):
+            return record
 
 
 def log_summary_lines(data):
@@ -9063,7 +9144,7 @@ class McpPage(QWidget):
                                   host=printable(host)) if host != LOCAL else "")
         fill(self.servers, [])
         fill(self.catalog, [])
-        self.entries, self.checks, self.notes = {}, {}, {}
+        self.entries, self.checks, self.notes, self.catalog_of = {}, {}, {}, None
         self.host_read_at = None if self.isVisible() else time.monotonic()
         self.refresh()
         if self.catalog_requested:
@@ -9693,6 +9774,8 @@ class McpPage(QWidget):
                    timeout=180, done=lambda result, error: self.catalog_loaded(result, error, auto, (host, source)))
 
     def catalog_loaded(self, result, error, auto=False, of=(LOCAL, "")):
+        if of[0] != self.host():  # read for a host left meanwhile: never listed under (nor added on) this one's page
+            return
         entries, problems = result if error is None else ([], [str(error)])
         self.catalog_of = of
         self.catalog_status.setText(tr("{count} entries", count=len(entries)) if not problems else
@@ -10598,9 +10681,14 @@ class Spotlight(QWidget):
             self.hide()
             return
         corner = widget.mapTo(self.parentWidget(), QPoint(0, 0))
-        self.setGeometry(QRect(corner, widget.size()).adjusted(-4, -4, 4, 4))
-        self.raise_()
-        self.show()
+        frame = QRect(corner, widget.size()).adjusted(-4, -4, 4, 4)
+        if self.geometry() != frame:
+            self.setGeometry(frame)
+        siblings = self.parentWidget().children()
+        if not self.isVisible() or siblings[-1] is not self:  # (raised again only when something came above it: a
+            self.raise_()  # raise asks the window to paint the frame's place, every 250 ms)
+        if not self.isVisible():
+            self.show()
 
     def paintEvent(self, event):  # noqa: N802
         painter = QPainter(self)
@@ -11129,10 +11217,20 @@ SCROLL_MIN_HEIGHT = 220  # the height a scrolled page may shrink to before the w
 # The width a scrolled page may shrink to before the window does: a wider page scrolls sideways there instead of
 # making the window wider than the screen (and Qt never shrinks a window back by itself).
 SCROLL_MIN_WIDTH = 640
-# The same for a page that is no scroll area (the Board, the Terminals): whatever its parts ask, the window is asked for
-# no more than this - a part wider than the room is cut at the edge, the window is not wider than the screen (it
-# was, once, for one row of buttons: Qt never shrinks it back).
-UNSCROLLED_MIN_WIDTH = 900
+# The main window's minimum size: ONE, from its construction to its end, whatever page is shown (flicker review 3,
+# 2026-12-10). A window manager that tiles (spectrwm, i3, dwm) keeps to the minimum a window tells it (WM_NORMAL_HINTS),
+# grows the window to it and never makes it smaller again - and the window used to tell it at every change of what its
+# layout needed: the page shown, its panels, the navigation's titles in the language chosen (570 to 900 px wide; 8 times
+# in the first seconds of the lazy start). The width is what half of a 1366 px screen gives (a tile beside a terminal);
+# the pages scroll below what they need (PageScroll; the Board and the Terminals fit it themselves), the project bar
+# and the tabs fit it in every language and theme (test_flicker_min), and the navigation is the strip of icons below
+# NARROW_NAV_WIDTH (the titles need up to 812 px of window with the chrome in the languages and themes there are),
+# whatever was chosen. The height: the chrome (about 310 px) and a page of 170.
+MAIN_MIN_WIDTH, MAIN_MIN_HEIGHT = 640, 480
+NARROW_NAV_WIDTH = 840
+# What the stack of pages asks of the window's layout (the pages' own minimums are theirs): less than the room at the
+# minimum window, so that a page never makes the layout wider or higher than MAIN_MIN_*.
+PAGE_MIN_WIDTH, PAGE_MIN_HEIGHT = 200, 120
 
 
 def make_llm_page(sai):
@@ -11176,9 +11274,8 @@ class PageScroll(QScrollArea):
 
 
 class PageStack(QStackedWidget):
-    """The pages: as small as the page shown allows (not the largest of all), so that the panels of a page fit
-    next to it on a small screen. Most pages sit in a PageScroll; currentWidget() and setCurrentWidget() speak of the
-    pages themselves."""
+    """The pages. Most sit in a PageScroll; currentWidget() and setCurrentWidget() speak of the pages themselves.
+    Its minimum size is one for all pages (minimumSizeHint): the main window's does not change with the page."""
 
     def __init__(self):
         super().__init__()
@@ -11186,7 +11283,7 @@ class PageStack(QStackedWidget):
 
     def shown(self, _index=None):
         """A page is shown: its combo boxes with long items (filled meanwhile) no wider than about 28 characters
-        (tame_combos), and the window's minimum size that of this page."""
+        (tame_combos)."""
         page = self.currentWidget()
         if page is not None:
             tame_combos(page)
@@ -11229,13 +11326,10 @@ class PageStack(QStackedWidget):
             super().setCurrentWidget(frame)
 
     def minimumSizeHint(self):  # noqa: N802
-        frame = super().currentWidget()
-        if frame is None:
-            return super().minimumSizeHint()
-        hint = frame.minimumSizeHint()
-        if not isinstance(frame, PageScroll):
-            hint.setWidth(min(hint.width(), UNSCROLLED_MIN_WIDTH))
-        return hint
+        """The same for every page (PAGE_MIN_*): the window's minimum size is its own (MAIN_MIN_*) and does not follow
+        the page shown. A page that needs more scrolls (PageScroll) or is cut at its edge (the Board, the Terminals:
+        their parts wrap and fold)."""
+        return QSize(PAGE_MIN_WIDTH, PAGE_MIN_HEIGHT)
 
     def sizeHint(self):  # noqa: N802
         frame = super().currentWidget()
@@ -11451,6 +11545,8 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(LAZY_FALLBACK, widgets.release_background)
         # What the window looked like when it was left (state.json); file dialogs remember their folders there.
         self.state = State(parent=self)
+        from . import secret_ask
+        secret_ask.install()  # every place that keeps a secret asks the same way when there is no primary password
         if sai.hosts_supported():
             # hosts added, changed or removed outside the app (sandbox-ai hosts, the web interface): every host
             # chooser follows, as for a change on the Hosts page (review 6 M-H2); a file watch, never a poll
@@ -11458,6 +11554,7 @@ class MainWindow(QMainWindow):
             watch_hosts_file(sai.hosts_file())
         self.setWindowTitle(f"sandbox-ai {sai.version()}")
         self.setWindowIcon(theme.app_icon())  # (the taskbar's, X11's window list; macOS and .desktop have their own)
+        self.setMinimumSize(MAIN_MIN_WIDTH, MAIN_MIN_HEIGHT)  # the only time (see MAIN_MIN_WIDTH)
         self.resize(1240, 840)
         central = QWidget()
         outer = QVBoxLayout(central)
@@ -11473,8 +11570,8 @@ class MainWindow(QMainWindow):
         self.notice_bar = plain_label(tr("Saved settings could not be read; the app started with defaults: {problems}",
                                          problems=printable("; ".join(problems))) if problems else "",
                                       role="notice-warn", selectable=True)
-        self.notice_bar.setVisible(bool(problems))
         outer.addWidget(self.notice_bar)
+        self.notice_bar.setVisible(bool(problems))
         layout = QHBoxLayout()
         outer.addLayout(layout, 1)
         self.nav = QListWidget()
@@ -11482,7 +11579,9 @@ class MainWindow(QMainWindow):
         self.nav.setIconSize(QSize(20, 20))
         self.nav.setFixedWidth(NAV_WIDTH)
         self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.compact_nav = False
+        # compact_nav: the navigation is the strip of icons now (what is shown); nav_chosen_compact: the human chose it
+        # (kept: nav_compact); nav_narrow: the window is narrower than NARROW_NAV_WIDTH, the strip whatever was chosen.
+        self.compact_nav = self.nav_chosen_compact = self.nav_narrow = False
         # Back and Forward (the mouse's side buttons, Alt+Left and Alt+Right, Go > Back and Forward): the pages shown,
         # in order, with the Help section shown; HISTORY_AT is where Back and Forward are now (go_history).
         self.page_history, self.history_at, self.history_moving = [], -1, False
@@ -11576,7 +11675,7 @@ class MainWindow(QMainWindow):
         self.compact_button = QToolButton()
         self.compact_button.setObjectName("navCompact")
         self.compact_button.setAutoRaise(True)
-        self.compact_button.clicked.connect(lambda: self.set_compact_nav(not self.compact_nav))
+        self.compact_button.clicked.connect(lambda: self.set_compact_nav(not self.nav_chosen_compact))
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 4, 0)
         top.setSpacing(0)
@@ -12067,10 +12166,17 @@ class MainWindow(QMainWindow):
                 self.nav_changed(row)
         self.nav.setCurrentRow(row)
         self.view_wanted = None
-        if not raise_window:
-            return
+        if raise_window:
+            self.bring_forward()
+
+    def bring_forward(self):
+        """The window shown, in front and active. Nothing is asked of the window manager when it is so already: a tiling
+        one (spectrwm) answers each request for the active window by tiling anew - the tour's first step moved the
+        window to the other tile, flicker review 3."""
         if not self.isVisible():  # hidden in the tray
             self.show()
+        elif self.isActiveWindow() and not self.isMinimized():
+            return
         self.raise_()
         self.activateWindow()
 
@@ -12296,8 +12402,8 @@ class MainWindow(QMainWindow):
         action(panels, "panels-reset", tr("Reset the panels"), self.reset_docks)
         action(view, "log-window", tr("Log in its own window"), self.open_log_window, [widgets.LOG_WINDOW_KEYS])
         navigation = view.addMenu(tr("Navigation"))
-        action(navigation, "nav-compact", tr("Only icons"), lambda: self.set_compact_nav(not self.compact_nav),
-               ["Ctrl+Shift+B"], checkable=True).setChecked(self.compact_nav)
+        action(navigation, "nav-compact", tr("Only icons"), lambda: self.set_compact_nav(not self.nav_chosen_compact),
+               ["Ctrl+Shift+B"], checkable=True).setChecked(self.nav_chosen_compact)
         action(navigation, "nav-fold", tr("Fold all sections"), lambda: self.fold_all(True))
         action(navigation, "nav-unfold", tr("Unfold all sections"), lambda: self.fold_all(False))
         # Settings: the app's own (themes, intervals, notifications, the agents' defaults ...) and the
@@ -12546,23 +12652,27 @@ class MainWindow(QMainWindow):
             yield page
             return
         old = self.built(before) if before else None
-        if hasattr(self, "docks"):
-            self.put_away_docks(key)
-        self.pages.setCurrentWidget(page)
-        if hasattr(self, "docks"):
-            self.update_docks()
-        QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
-        QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
-        try:
-            yield page
-        finally:
+        # (The window's minimum size follows the page it shows - up to 900 px wide, and the window system is told at
+        # each change, at once, no event loop needed: a tiling window manager made the window as wide as that page, a
+        # tile too wide for it, and left it so. It stays what it is while the picture is made.)
+        with widgets.held_minimum_size(self):
             if hasattr(self, "docks"):
-                self.put_away_docks(before)
-            if old is not None:
-                self.pages.setCurrentWidget(old)
+                self.put_away_docks(key)
+            self.pages.setCurrentWidget(page)
             if hasattr(self, "docks"):
                 self.update_docks()
             QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+            QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+            try:
+                yield page
+            finally:
+                if hasattr(self, "docks"):
+                    self.put_away_docks(before)
+                if old is not None:
+                    self.pages.setCurrentWidget(old)
+                if hasattr(self, "docks"):
+                    self.update_docks()
+                QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
 
     def show_me(self, page, target):
         """The Help's "Show me": page PAGE with its control TARGET outlined - the attribute its tours outline - for a
@@ -12971,6 +13081,9 @@ class MainWindow(QMainWindow):
             s.text("connections-filter", page.filter)
             s.check("connections-refused", page.refused)
             s.check("connections-follow", page.follow)
+            s.choice("connections-view", page.view_box)
+        elif key == "traffic":
+            s.choice("traffic-view", page.view_box)  # recorded, as the agent sent it, or as forwarded: as it was left
         elif key == "images":
             s.text("images-filter", page.filter)
         elif key == "sandboxes":
@@ -13094,7 +13207,24 @@ class MainWindow(QMainWindow):
 
     def set_compact_nav(self, compact):
         """The navigation as a narrow strip of icons (each page's title in its tooltip), or with titles and
-        sections; kept for the next start. Saves room on a small screen."""
+        sections; kept for the next start. Saves room on a small screen. In a window narrower than NARROW_NAV_WIDTH it
+        is the strip whatever is chosen (the choice is kept, and shown again when the window is wider)."""
+        self.nav_chosen_compact = bool(compact)
+        self.show_nav(self.nav_chosen_compact or self.nav_narrow)
+        if "nav-compact" in getattr(self, "actions", {}):
+            self.actions["nav-compact"].setChecked(self.nav_chosen_compact)
+        self.state.set("nav_compact", self.nav_chosen_compact)
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        narrow = event.size().width() < NARROW_NAV_WIDTH
+        if narrow != self.nav_narrow:  # (the window's width does not depend on the navigation's: no loop)
+            self.nav_narrow = narrow
+            if (self.nav_chosen_compact or narrow) != self.compact_nav:
+                self.show_nav(self.nav_chosen_compact or narrow)
+
+    def show_nav(self, compact):
+        """The navigation as the strip of icons (COMPACT) or with its titles."""
         self.compact_nav = bool(compact)
         # The strip's own paddings (theme.COMPACT_NAV): the icons fit in its narrow rows, in every theme.
         self.nav.setProperty("compact", "true" if self.compact_nav else "false")
@@ -13122,9 +13252,6 @@ class MainWindow(QMainWindow):
         self.compact_button.setText("»" if self.compact_nav else "«")
         self.compact_button.setToolTip(safe_tooltip(tr("Show the page titles") if self.compact_nav
                                        else tr("Only icons: more room for the pages")))
-        if "nav-compact" in getattr(self, "actions", {}):
-            self.actions["nav-compact"].setChecked(self.compact_nav)
-        self.state.set("nav_compact", self.compact_nav)
 
     def fit_nav_width(self):
         """The strip of icons is COMPACT_NAV_WIDTH inside the theme's own frame (a border or margin of the
@@ -13164,9 +13291,9 @@ class MainWindow(QMainWindow):
 
     def nav_menu(self, position):
         menu = QMenu(self)
-        compact = menu.addAction(tr("Only icons"), lambda: self.set_compact_nav(not self.compact_nav))
+        compact = menu.addAction(tr("Only icons"), lambda: self.set_compact_nav(not self.nav_chosen_compact))
         compact.setCheckable(True)
-        compact.setChecked(self.compact_nav)
+        compact.setChecked(self.nav_chosen_compact)
         menu.addSeparator()
         menu.addAction(tr("Fold all sections"), lambda: self.fold_all(True))
         menu.addAction(tr("Unfold all sections"), lambda: self.fold_all(False))
@@ -13480,6 +13607,9 @@ class MainWindow(QMainWindow):
             return
         if key == "button_texts":  # the icon buttons' texts beside their icons, at once
             button_icons.set_texts_shown(backend.setting("button_texts"))
+            return
+        if key == "policy_source" and self.built("board") is not None:  # the board judged by the other policy at once
+            self.board.policy_source_changed()
             return
         if key == "board_grid" and self.built("board") is not None:  # its dots drawn again at the new spacing
             self.board.view.resetCachedContent()
@@ -14712,9 +14842,22 @@ class MainWindow(QMainWindow):
         background(self.sai.update_status, owner=self, timeout=90, what="update mode --json",
                    done=lambda data, error: self.update_mode_read(data, error))
 
+    def refresh_malicious_packages(self):
+        """The package guard's copy of the known malicious packages, as the update timer refreshes it once a day
+        (`sandbox-ai packages update --if-due`: nothing when it is not due or packages_sync is off; never an error): for
+        an app used without a terminal and without that timer (the AppImage, the macOS app). Asked at most once an hour."""
+        now = self.update_clock()
+        call = getattr(self.sai, "call", None)
+        if call is None or now < getattr(self, "packages_asked_until", 0):
+            return
+        self.packages_asked_until = now + 3600
+        background(call, "packages", "update", "--if-due", timeout=1800, owner=self,
+                   what="packages update --if-due", done=lambda data, error: None)
+
     def update_mode_read(self, data, error):
         if error is not None or not isinstance(data, dict):
             return  # (unreadable: nothing unasked; Help > Check for updates still asks)
+        self.refresh_malicious_packages()  # (as often as the update mode is read: at the start, then about once a day)
         if data.get("mode") == "off":
             self.show_update_text(tr("Update checks are off (Settings › Updates)."))
             return

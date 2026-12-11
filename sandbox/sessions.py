@@ -1843,6 +1843,39 @@ def show_status(name, as_json=False, out=print):
     return 0
 
 
+def session_options(name, drop=(), dry_run=False, as_json=False, out=print):
+    """`sandbox-ai session options NAME [--drop-option OPTION[=VALUE]]...`: the saved options of the session NAME
+    (long forms, as resume reads them), and with DROP the options taken out of them - kept for its later starts, as
+    `resume --drop-option` keeps them, but without starting it (DRY_RUN: only said). A running session runs on with
+    what it has. What its project file sets is not among them. 0, or ValueError (nothing changed)."""
+    key = resolve(name)
+    with session_lock(key):
+        data = load(key)
+        state = status(key, data)
+        shown = display(key, data)
+        l = launcher()
+        options = l.canonical_options(list(data["options"]))
+        changes, written = [], False
+        if drop:
+            options, changes = changed_options({**data, "name": shown}, (), drop)
+            if not dry_run:
+                save(key, {**data, "options": options})
+                written = True
+        found = {"session": shown, "state": state, "options": options, "changes": changes, "saved": written}
+    if as_json:
+        out(json.dumps(found, indent=2))
+        return 0
+    out(f"{l.printable(shown)} ({state}): saved options: "
+        + (l.printable(" ".join(options)) if options else "none"))
+    for line in changes:
+        out(f"  {l.printable(line)}" + ("" if dry_run else ", kept for its later starts"))
+    if drop and dry_run:
+        out("  nothing was saved (--dry-run)")
+    elif written and state in ("running", "paused"):
+        out(f"  {l.printable(shown)} is {state}: it runs on with what it has; its next start has the changed options")
+    return 0
+
+
 def attach(name):
     data = load(name)
     state = status(name, data)
@@ -3357,6 +3390,16 @@ def hosts():
     return _hosts
 
 
+def other_host(host):
+    """HOST as `session copy|move NAME HOST` takes it: a host of sandbox-ai hosts, never this machine (hosts.run takes
+    "local" for it: the session would be imported on itself - a move would stop the original after it - and the
+    state a copy leaves out, logins and caches, would be lost by --replace). ValueError otherwise."""
+    if host in (None, "", hosts().LOCAL):
+        raise ValueError("HOST is another host of sandbox-ai hosts (sandbox-ai hosts list), not this machine: a "
+                         "second session here is: sandbox-ai session duplicate NAME NEW")
+    return host
+
+
 def parse_maps(maps):
     """[(local prefix, remote prefix)] of --map LOCAL=REMOTE (absolute paths), the longest prefix first."""
     pairs = []
@@ -3613,6 +3656,7 @@ def copy_to_host(name, host, new_name=None, maps=(), move=False, start=True, run
 
 
 def copy_to_host_steps(name, host, new_name, maps, move, start, run, out, replace, progress):
+    other_host(host)
     run = run or hosts().run
     printable = launcher().printable
     shown = printable(display(name, load(name)))
@@ -3823,6 +3867,18 @@ def cli(argv):
     plan.add_argument("name")
     plan.add_argument("--map", action="append", default=[], metavar="LOCAL=REMOTE", help="a folder of this machine that lies elsewhere there: LOCAL=REMOTE (repeatable)")
     plan.add_argument("--json", action="store_true", help="(the only output there is)")
+    saved = commands.add_parser("options", help="A session's saved options; --drop-option takes one out without "
+                                                "starting it", description=(
+        "The options a session starts with (in their long forms; what its project file sets is not among them). "
+        "--drop-option OPTION[=VALUE] takes every value of a list option out (--allow-host), or the one VALUE "
+        "(--drop-option allow-host=example.org), a flag or a preset (--allow-pypi), or sends a single-valued one "
+        "back to its default - kept for its later starts, as sandbox-ai resume NAME --drop-option does, but the "
+        "session is not started (a running one runs on with what it has). --dry-run only says what would change."))
+    saved.add_argument("name")
+    saved.add_argument("--drop-option", action="append", default=[], metavar="OPTION[=VALUE]",
+                       help="take an option out of its saved options (repeatable)")
+    saved.add_argument("--dry-run", action="store_true", help="say what would change; save nothing")
+    saved.add_argument("--json", action="store_true", help="as JSON (for scripts and the desktop app)")
     session_inspect().add_parsers(commands)  # memory, files, export: read only (session_inspect.py)
     session_parts().add_parser(commands)  # parts: what a running start's sandbox has now (session_parts.py)
     session_state().add_parsers(commands)  # import, duplicate (session_state.py)
@@ -3850,6 +3906,8 @@ def cli(argv):
         return 0
     if a.command == "status":
         return show_status(resolve(a.name), a.json)
+    if a.command == "options":
+        return session_options(a.name, a.drop_option, a.dry_run, a.json)
     if a.command in ("copy", "move"):
         if a.config_only:
             state_only = [option for option, given in (("--with-workspace", a.with_workspace),

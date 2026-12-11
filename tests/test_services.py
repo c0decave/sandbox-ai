@@ -981,6 +981,26 @@ def test_launch_answers_when_the_limits_cannot_be_read(config, tmp_path, monkeyp
     assert json.loads((a.control_dir / s.RUNTIME.SERVICES_STARTED).read_text()) == answer
 
 
+@pytest.mark.parametrize("error", [RuntimeError("an unexpected state"), KeyError("image"), TypeError("not a path")])
+def test_launch_answers_the_supervisor_whatever_goes_wrong(config, tmp_path, monkeypatch, error):
+    """Regression (13f578be6, 2026-11-12): only Podman's and the system's errors (ValueError, OSError,
+    SubprocessError) were caught while the services started; any other one left SERVICES_STARTED unwritten and the
+    supervisor, waiting for it, held the whole start for 300 s. Whatever goes wrong, the answer is written."""
+    add_redis()
+    a = start("--service", "cache:image=redis")
+    sv.check(a, s)
+    a.control_dir = tmp_path / "run"
+    a.control_dir.mkdir()
+    (a.control_dir / s.RUNTIME.SERVICES_GO).touch()
+
+    def broken(_a, _l):
+        raise error
+    monkeypatch.setattr(sv, "enforceable", broken)
+    answer = sv.launch(a, "pod", tmp_path, lambda: True, s, lambda *x, **k: pytest.fail("ran"), out=lambda _: None)
+    assert answer["ok"] is False and "did not start" in answer["error"]
+    assert json.loads((a.control_dir / s.RUNTIME.SERVICES_STARTED).read_text()) == answer
+
+
 def test_launch_failures(config, tmp_path):
     add_redis()
     a = start("--service", "cache:image=redis")

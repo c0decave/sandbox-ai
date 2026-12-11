@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The hidden-text checker: what text that steers an agent may hide from the human who reads it.
 
-One module for every place sandbox-ai reads such text before an agent does (README "Hidden text"):
+One module for every place sandbox-ai reads such text before an agent does (docs/guide/approvals.md "Hidden text in what agents read"):
 
   kits         kits add-skill, kits host-import, kits attach, plugins attach: the copy is refused with the
                findings listed, unless --allow-findings

@@ -5,6 +5,9 @@
   sandbox-ai secrets set NAME [--plain]    read the value from stdin (or --from-env VARIABLE)
   sandbox-ai secrets delete NAME
   sandbox-ai secrets rename OLD NEW        another name for a secret, in everything that names it (never its value)
+  sandbox-ai secrets move NAME --to files|keyring [--replace] [--plain]
+                                           from the system keyring into sandbox-ai's own files (where a start over SSH,
+                                           a service or the app reads it), or back
   sandbox-ai secrets send NAME HOST [--as NAME] [--replace] [--yes]
                                            keep this machine's secret NAME on a host of sandbox-ai hosts as well
   sandbox-ai secrets backend               keyring, keychain (macOS) or file, and which protection is in force
@@ -173,6 +176,15 @@ class Throttled(ValueError):
 
 class Locked(ValueError):
     """The secret is encrypted and nothing here holds the key."""
+
+
+class NoPrimaryPassword(ValueError):
+    """A secret is to be kept in private files that have no primary password, and nothing was chosen (no terminal to
+    ask on, no PLAIN): the refusal a program tells apart from other failures - the exit status EXIT_NO_PASSWORD, the
+    "error": "no-primary-password" of `secrets set --json` - to ask its user: set a password, or keep plain files."""
+
+
+EXIT_NO_PASSWORD = 3  # the exit status of a command that ended with NoPrimaryPassword (1: every other failure)
 
 
 def clock():
@@ -566,6 +578,8 @@ def forget_keys():
     shared = _shared()
     shared.keys.clear()
     shared.warned = shared.warned_files = shared.warned_tokens = False
+    shared.plain_chosen = None
+    shared.refused_no_password = False
 
 
 def remember_key(directory, key):
@@ -593,6 +607,35 @@ def ask_hidden(prompt):
 
 def say(text):
     print(f"sandbox-ai: {text}", file=sys.stderr)
+
+
+def ask_line(prompt):
+    """A line typed at the terminal (its prompt on standard error); "" at its end."""
+    sys.stderr.write(prompt)
+    sys.stderr.flush()
+    try:
+        return sys.stdin.readline().strip()
+    except (OSError, ValueError):
+        return ""
+
+
+def ask_choice():
+    """The three ways on from a store without a primary password, asked at the terminal: "password" (set one now),
+    "plain" (keep this secret unencrypted: after a warning and a y/N) or, else, ValueError (cancelled)."""
+    for _ in range(3):
+        answer = ask_line("[S]et a primary password now, keep it [u]nencrypted, or [c]ancel? [S/u/c] ").lower()
+        if answer in ("", "s", "set"):
+            return "password"
+        if answer in ("c", "cancel"):
+            break
+        if answer in ("u", "unencrypted", "plain"):
+            say("warning: unencrypted, the secret is a file of mode 0600 in a private folder: only your user reads "
+                "it, but a copy of the disk, a backup or another program of yours that reads your HOME shows it.")
+            if ask_line("Keep it unencrypted? [y/N] ").lower() in ("y", "yes"):
+                return "plain"
+            continue
+        say("answer s, u or c")
+    raise ValueError("cancelled: the secret was not kept")
 
 
 def ask_new_password():
@@ -1607,20 +1650,29 @@ class FileStore:
 
     def ready(self, plain=False):
         """What seals a new secret here, or None (a plain file: PLAIN, your choice). A store without a primary
-        password asks to set one on a terminal, and says the command without one."""
+        password asks on a terminal - set one, keep this secret unencrypted (after a warning), or cancel - and refuses
+        with NoPrimaryPassword without one."""
         header = read_header(self.directory)
         if header is not None:
             return holder_of(self.directory, header)
-        if plain or os.environ.get(PLAIN_CHOICE) == "1":
+        shared = _shared()
+        if plain or os.environ.get(PLAIN_CHOICE) == "1" or \
+                getattr(shared, "plain_chosen", None) == str(self.directory):
             return None
         if not terminal():
             # (said for every command that keeps a secret - vpn add, llm add ... too, which have no --plain)
-            raise ValueError("no primary password is set: these private files would hold the secret unencrypted. "
-                             f"Set one first: {SET_PASSWORD}, then repeat the command; or keep plain files, your "
-                             f"choice: sandbox-ai secrets set NAME --plain, or {PLAIN_CHOICE}=1 in front of the "
-                             "command")
+            shared.refused_no_password = True
+            raise NoPrimaryPassword("no primary password is set: these private files would hold the secret "
+                                    f"unencrypted. Set one first: {SET_PASSWORD}, then repeat the command; or keep "
+                                    f"plain files, your choice: sandbox-ai secrets set NAME --plain, or "
+                                    f"{PLAIN_CHOICE}=1 in front of the command")
         say("secrets are kept in private files here (no system keyring): a primary password encrypts them. It is "
             "asked once per session; without it nobody reads them, you neither - there is no way to recover it.")
+        choice = ask_choice()
+        if choice == "plain":
+            # (this process's other secrets, a VPN profile's for one: not asked again)
+            shared.plain_chosen = str(self.directory)
+            return None
         key = set_password(ask_new_password(), self.directory)
         holder = remember_key(self.directory, key)
         with contextlib.suppress(ValueError, OSError, subprocess.SubprocessError):
@@ -1680,7 +1732,7 @@ class KeyringStore:
     def tool(self, *args, data=None):
         try:
             return self.run(["secret-tool", *args], input=data, capture_output=True, text=True, timeout=30,
-                            stdin=None if data is not None else subprocess.DEVNULL)
+                            stdin=None if data is not None else subprocess.DEVNULL, env=session_env())
         except subprocess.TimeoutExpired:  # (a locked keyring waits for its owner to unlock it)
             raise ValueError("the keyring did not answer within 30 seconds (locked? unlock it, then repeat the command)"
                              ) from None
@@ -1763,6 +1815,16 @@ def keychain_usable():
     return sys.platform == "darwin" and os.path.exists("/usr/bin/security")
 
 
+def session_env():
+    """The environment for secret-tool: this one, with the session bus named when it is not (a login over SSH, a
+    service, the app: they have no DBUS_SESSION_BUS_ADDRESS, but the user's session bus is at /run/user/UID/bus)."""
+    env = dict(os.environ)
+    bus = Path(f"/run/user/{os.getuid()}/bus")
+    if not env.get("DBUS_SESSION_BUS_ADDRESS") and bus.exists():
+        env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus}"
+    return env
+
+
 def keyring_usable(run=subprocess.run):
     """True if secret-tool is there and a Secret Service answers on the session bus."""
     if not shutil.which("secret-tool") or not os.environ.get("DBUS_SESSION_BUS_ADDRESS") and not \
@@ -1770,7 +1832,7 @@ def keyring_usable(run=subprocess.run):
         return False
     try:
         result = run(["secret-tool", "search", "service", "sandbox-ai-probe"], capture_output=True, text=True,
-                     timeout=10, stdin=subprocess.DEVNULL)
+                     timeout=10, stdin=subprocess.DEVNULL, env=session_env())
     except (OSError, subprocess.TimeoutExpired):
         return False
     # A search that finds nothing ends with 1 and says nothing; any message on standard error is the Secret
@@ -1805,6 +1867,43 @@ def get(name, ask=True):
                 warn_plain(name, backend.directory)
             return value
     return None
+
+
+def keyring_unreachable():
+    """Why the system keyring (or the Keychain) is not read here though this machine has one - None when it is read,
+    or when there is none: the secrets of a terminal on the desktop may be in it, and a start from a login over SSH,
+    a service or the app does not see them."""
+    if sys.platform == "darwin":
+        if not os.path.exists("/usr/bin/security") or os.environ.get("SANDBOX_AI_SECRETS") == "file":
+            return "SANDBOX_AI_SECRETS=file is set here" if os.path.exists("/usr/bin/security") else None
+        return None if keychain_usable() else "the login Keychain does not answer here (locked?)"
+    if not shutil.which("secret-tool"):
+        return None
+    if os.environ.get("SANDBOX_AI_SECRETS") == "file":
+        return "SANDBOX_AI_SECRETS=file is set here: the keyring is not read"
+    if isinstance(store(), KeyringStore):
+        return None
+    if not os.environ.get("DBUS_SESSION_BUS_ADDRESS") and not Path(f"/run/user/{os.getuid()}/bus").exists():
+        return "no D-Bus session here"
+    return "the Secret Service does not answer here (locked, or not running)"
+
+
+def missing_text(name):
+    """What to add to "no secret NAME" - where else it may be, on this machine: "" when nothing else is known."""
+    text = ""
+    try:
+        near = sorted({kept for kept in [*FileStore().names(), *store().names()]
+                       if kept != name and kept.lower() == name.lower()})
+    except (ValueError, OSError, subprocess.SubprocessError):
+        near = []
+    if near:  # (names keep their case: LLM_KEY and llm_key are two secrets)
+        text = f"; a secret named {near[0]} is kept - another case: name that one, or keep {name} too"
+    why = keyring_unreachable()
+    if why is None:
+        return text
+    return text + (f"; if it was kept from a desktop terminal it is in the system keyring, which this start cannot "
+                   f"reach ({why}): keep it in sandbox-ai's own files - from that terminal: sandbox-ai secrets move "
+                   f"{name} --to files (or set it again with --plain, or under a primary password)")
 
 
 _net = None
@@ -2152,12 +2251,48 @@ def send(name, host, out, remote_name=None, replace=False, yes=False, hosts=None
             return 1
     status, said, err = hosts.run(host, ["secrets", "set", remote_name], input=value + "\n", timeout=120)
     value = None  # noqa: F841 - held no longer than the send
+    if status == EXIT_NO_PASSWORD:
+        _shared().refused_no_password = True
+        raise NoPrimaryPassword(f"{host} did not keep it: no primary password is set there, and its private files "
+                                f"would hold the secret unencrypted. Set one there first: sandbox-ai hosts run "
+                                f"{host} -- secrets password set (its password typed there, or --password-stdin), "
+                                f"then send it again")
     if status != 0:
         raise ValueError(f"{host} did not keep it: {(err or said).strip()[-400:] or f'exit status {status}'}")
     out(f"{name} sent to {host}: {said.strip().splitlines()[-1] if said.strip() else remote_name + ' kept'}")
     out(f"give it to a sandbox there: sandbox-ai hosts run {host} -- secrets give RUN {remote_name} --api-key HOST "
         f"(an API key), or sandbox-ai hosts run {host} -- git-logins give RUN URL --secret {remote_name} (a Git "
         f"login); take it away there: sandbox-ai hosts run {host} -- secrets delete {remote_name}")
+    return 0
+
+
+def move(name, target, out, replace=False, plain=False):
+    """`secrets move NAME --to files|keyring`: the secret NAME kept in the system keyring (or the Keychain) now in
+    sandbox-ai's private files, or the other way: read from where it is, kept at the other place (the primary
+    password's question there, as `set` asks it), and only then taken away from the first. The value is read into
+    this process and never on a command line."""
+    check_name(name)
+    ring = KeychainStore() if keychain_usable() else KeyringStore() if keyring_usable() else None
+    files = FileStore()
+    if ring is None:
+        raise ValueError("no system keyring answers here: run it from the terminal of your desktop session, where the "
+                         "keyring is (secret-tool, the login Keychain)")
+    source, dest = (ring, files) if target == "files" else (files, ring)
+    value = source.get(name)
+    if value is None:
+        there = dest.get(name)
+        raise ValueError(f"{name} is in the {'files' if target == 'files' else dest.name} already: nothing to move"
+                         if there is not None else f"no secret {name} in the {source.name} (sandbox-ai secrets list)")
+    if dest.get(name) is not None and not replace:
+        raise ValueError(f"{name} is kept in the {dest.name} already: add --replace to replace it with the one from the "
+                         f"{source.name}")
+    if dest is files:
+        files.set(name, value, plain=plain)
+    else:
+        ring.set(name, value)
+    value = None  # noqa: F841 - held no longer than the move
+    source.delete(name)
+    out(f"{name} moved to {'sandbox-ai' + chr(39) + 's own files' if dest is files else dest.name}")
     return 0
 
 
@@ -2177,6 +2312,10 @@ def main(argv, stdin=sys.stdin, out=print, err=None):
     setting.add_argument("-e", "--from-env", metavar="VARIABLE", help="take the value from this variable")
     setting.add_argument("--plain", action="store_true",
                          help="private files without a primary password: keep it unencrypted (your choice)")
+    setting.add_argument("--json", action="store_true",
+                         help="say the result as JSON: {name, backend, encrypted}, or {error, message}; a store "
+                              f"without a primary password and no choice: error no-primary-password, exit status "
+                              f"{EXIT_NO_PASSWORD}")
     password = commands.add_parser("password", allow_abbrev=False,
                                    help="the primary password that encrypts the private files: set, change, remove",
                                    description="The primary password of sandbox-ai's private files (used where no "
@@ -2199,6 +2338,18 @@ def main(argv, stdin=sys.stdin, out=print, err=None):
     commands.add_parser("lock", help="forget the key now: the next secret asks for the primary password again")
     # remove: as vpn, llm and hosts say
     commands.add_parser("delete", aliases=["remove"], help="forget a secret").add_argument("name")
+    moving = commands.add_parser("move", help="a secret from the system keyring to sandbox-ai's own files, or back",
+                                 description="Keep the secret NAME in the other place: from the system keyring (or "
+                                             "the Keychain) into sandbox-ai's private files - where a start from a "
+                                             "login over SSH, a service or the app, which cannot reach the keyring, "
+                                             "reads it - or back. Run it where the keyring answers (the desktop's "
+                                             "terminal). The value is never on a command line.")
+    moving.add_argument("name", metavar="NAME")
+    moving.add_argument("--to", dest="target", choices=["files", "keyring"], required=True,
+                        help="files: sandbox-ai's private files; keyring: the system keyring (or the Keychain)")
+    moving.add_argument("--replace", action="store_true", help="replace a secret of that name kept there already")
+    moving.add_argument("--plain", action="store_true", help="to the files without a primary password: unencrypted "
+                                                              "(your choice)")
     sending = commands.add_parser("send", help="keep this machine's secret NAME on another host as well",
                                   description="Copy this machine's secret NAME to HOST (a host of sandbox-ai hosts): "
                                               "its value goes over SSH on standard input into sandbox-ai secrets "
@@ -2269,6 +2420,8 @@ def main(argv, stdin=sys.stdin, out=print, err=None):
                 out("no secrets")
         elif args.command == "rename":
             return rename(backend, args.old, args.new, out)
+        elif args.command == "move":
+            return move(args.name, args.target, out, replace=args.replace, plain=args.plain)
         elif args.command == "send":
             return send(args.name, args.host, out, remote_name=args.remote_name, replace=args.replace, yes=args.yes)
         elif args.command == "set":
@@ -2292,12 +2445,17 @@ def main(argv, stdin=sys.stdin, out=print, err=None):
                                      "file: keep it as a file of mode 0600 instead)")
             if not value or len(value) > LIMIT or any(ord(c) < 32 for c in value):
                 raise ValueError("the value must be one line of 1-8192 characters")
+            encrypted = True
             if backend.name == "file":
                 encrypted = backend.set(args.name, value, plain=args.plain)
+            else:
+                backend.set(args.name, value)
+            if args.json:
+                out(json.dumps({"name": args.name, "backend": backend.name, "encrypted": encrypted}))
+            elif backend.name == "file":
                 out(f"{args.name} kept (file, encrypted)" if encrypted else
                     f"{args.name} kept (file, not encrypted: {SET_PASSWORD})")
             else:
-                backend.set(args.name, value)
                 out(f"{args.name} kept ({backend.name})")
         else:
             if args.name == FILES_KEY:
@@ -2315,8 +2473,12 @@ def main(argv, stdin=sys.stdin, out=print, err=None):
                         out(f"note: still names {args.name}: {refs.printable(ref['what'])}")
         return 0
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
-        print(f"sandbox-ai secrets: {exc}", file=err or sys.stderr)
-        return 1
+        refused = isinstance(exc, NoPrimaryPassword)
+        if args.command == "set" and args.json:
+            out(json.dumps({"error": "no-primary-password" if refused else "failed", "message": str(exc)}))
+        else:
+            print(f"sandbox-ai secrets: {exc}", file=err or sys.stderr)
+        return EXIT_NO_PASSWORD if refused else 1
 
 
 if __name__ == "__main__":

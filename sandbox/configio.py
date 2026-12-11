@@ -15,6 +15,8 @@ DEFAULTS_KEYS = {"version", "subnet", "subnet6", "mode", "canaries", "keep_days"
                  "monitor_interval", "budget", "checkpoint_start", "checkpoint_every", "checkpoint_mounts",
                  "checkpoint_days", "checkpoint_count", "checkpoint_gb", "checkpoint_exclude", "update_mode",
                  "update_window", "update_source", "hide_secrets",
+                 # true: the records (connection log, LLM traffic, MCP calls, processes, Activity) are redacted
+                 "redact_activity",
                  # the folder of your own privacy rules (privacy.py) for every start without --privacy-rules
                  "privacy_rules",
                  # which writes the privacy check's warnings are asked about (--privacy-writes): every, publish
@@ -41,7 +43,10 @@ DEFAULTS_KEYS = {"version", "subnet", "subnet6", "mode", "canaries", "keep_days"
                  # an address released because its name is (--address-by-name): verified (the default) or ask
                  "address_by_name",
                  # the DNS blocklists of a start without --dns-lists: false (none) or a list of ids (else the ticked ones)
-                 "dns_lists"}
+                 "dns_lists",
+                 # the copy of the known malicious packages (packages.py): daily (the default: built at the
+                 # installation, refreshed once a day by the update timer) or off
+                 "packages_sync"}
 
 
 def defaults_file():

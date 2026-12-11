@@ -811,21 +811,29 @@ def check_packages(status=None):
         data = status if status is not None else packages_module().status()
     except Exception as exc:  # noqa: BLE001 - the other checks still run
         return "skip", PACKAGES_CHECK, f"not checked: {exc}", ""
-    sync = "sandbox-ai packages sync (the signed copy; --osv builds it here from OSV's dumps)"
+    sync = "sandbox-ai packages update"  # (the signed copy if the release source publishes a newer one, else OSV's dumps)
+    try:
+        module = packages_module()
+        hint, tries = module.no_copy_hint(data), module.sync_lines(data)
+    except Exception:  # noqa: BLE001 - a status made by hand, without the daily refresh in it
+        hint, tries = "build it now: sandbox-ai packages update", []
     if not data.get("present"):
         why = f"its copy of the known malicious packages cannot be read ({data['problem']})" if data.get("problem") \
             else "no copy of the known malicious packages on this machine"
-        return "warn", PACKAGES_CHECK, f"{why}: release age and new names are still checked", sync
+        return "warn", PACKAGES_CHECK, f"{why}: release age and new names are still checked; {hint}", sync
     age = data.get("age_days")
     detail = (f"known malicious packages: {data.get('total', 0)} entries, {age} day{'' if age == 1 else 's'} old "
               f"(made {data.get('generated')}), "
               + ("signed by a release key" if data.get("signed") else
                  f"not signed ({data.get('unsigned') or 'no release key vouches for it'})"))
+    failed = bool((data.get("sync") or {}).get("error")) and len(tries) > 1
+    if failed:  # (the daily refresh's last try went wrong: its age and its error, where the copy's age is read)
+        detail += "; the " + tries[-1].strip()
     if data.get("problem"):
         return "warn", PACKAGES_CHECK, f"{detail}; {data['problem']}", sync
     if data.get("stale"):
         return "warn", PACKAGES_CHECK, detail + ": new malware is missing", sync
-    return "ok", PACKAGES_CHECK, detail, ""
+    return ("warn", PACKAGES_CHECK, detail, sync) if failed else ("ok", PACKAGES_CHECK, detail, "")
 
 
 DNS_LISTS_CHECK = "DNS blocklists"
@@ -1029,7 +1037,8 @@ def check_address_by_name(cwd=None):
 # The settings files a user (or the app) writes, in ~/.config/sandbox-ai: each read where it is used, and a damaged one
 # stops only that use - said here together, with the files that are fine left unnamed.
 SETTINGS_FILES = ("defaults.json", "llm.json", "llm-shares.json", "mcp.json", "hosts.json", "identities.json",
-                  "git-logins.json", "publish-logins.json", "trusted.json", "app/settings.json", "app/presets.json")
+                  "git-logins.json", "publish-logins.json", "ssh-keys.json", "trusted.json", "app/settings.json",
+                  "app/presets.json")
 
 
 def check_settings_files(config=None):

@@ -11,7 +11,9 @@ setup(VIEW, STRETCH, COMPACT) and fitted with fit_columns(VIEW) when its rows ar
   STRETCH_MIN, or its content if shorter), then the other long columns (first down to CAP of the view, then down to
   their titles), at last a COMPACT column (a state, a kind, a time, a size, a count, a check mark) wider than CAP; a
   horizontal scroll bar only when even that is wider than the view. A short column is never cut for a long one;
-- no column is ever narrower than its title (with room for the sort arrow).
+- no column is ever narrower than its title (with room for the sort arrow), nor than view.fit_floors[column] (px: a
+  column that draws instead of showing text, a trend - widened afterwards, the fit made it as wide as its title for a
+  moment, and a scroll bar came and went with every fill).
 
 A view with stretch_interactive True (the Files page's panes) keeps every column Interactive, the stretch column too
 (its edge can be dragged): it is given the room the others leave each time the columns are fitted (also when the
@@ -204,7 +206,8 @@ def fit_columns(view, stretch=None, compact=None, force=False):
     titles = {column: _title(view, header, column) for column in columns}
     rows = model.rowCount() > 0
     content = _measure(view, header, model, columns) if rows else {column: 0 for column in columns}
-    content = {column: max(content[column], titles[column]) for column in columns}
+    floors = getattr(view, "fit_floors", None) or {}  # (a column of no text - a trend - has its width of its own)
+    content = {column: max(content[column], titles[column], floors.get(column, 0)) for column in columns}
     if view.stretch is None:
         others = [c for c in columns if c not in view.fit_compact] or columns
         view.fit_auto_stretch = max(others, key=lambda c: (content[c], -c)) if rows else \

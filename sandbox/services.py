@@ -1417,7 +1417,7 @@ def notes(a):
                 if not usable:
                     found.append(f"warning: service {service['name']}: your user cannot open {path} directly "
                                  "(only through a supplementary group, which no container keeps), so the service "
-                                 "cannot either; see the README (Hardware) for a udev rule")
+                                 "cannot either; see docs/guide/environment.md (Hardware) for a udev rule")
     return found
 
 

@@ -67,6 +67,12 @@ python3 scripts/make_dist.py --no-isolation --sign ~/.config/sandbox-ai/release-
 #    refuses an incomplete release without it. A release on GitHub: "The checklist of a release on GitHub" below.
 export SANDBOX_AI_TOKEN=...
 python3 scripts/publish_release.py --source "$SANDBOX_AI_SOURCE" --partial dist/*
+
+# 4. Right after the version's files: the signed copy of the known malicious packages, as the release `osv-malicious`
+#    (a rolling data release - a pre-release, never "Latest"; the signed path every client tries first: `packages
+#    update` takes it from SOURCE/releases/download/osv-malicious). Downloads OSV's dumps, builds, signs and checks
+#    the copy as a client does, and uploads it; the same token.
+python3 scripts/publish_osv.py --source "$SANDBOX_AI_SOURCE" --sign ~/.config/sandbox-ai/release-key
 ```
 
 `sandbox/release-signers` lists the release key since 0.1.92: sign every release (installations that trust it
@@ -97,6 +103,8 @@ export SANDBOX_AI_TOKEN=...                                        #    (a token
 python3 scripts/release_notes.py --version "$v" > notes.md          #    the page (at most 125,000 characters)
 python3 scripts/publish_release.py --source "$src" --draft \
     --notes-file notes.md dist/*                                   # 5. a draft: nobody is served it
+python3 scripts/publish_osv.py --source "$src" \
+    --sign ~/.config/sandbox-ai/release-key                        # 5b. the release osv-malicious: the signed copy
 python3 scripts/release_check.py "$v" --source "$src"              # 6. the draft, downloaded as an update would
 python3 scripts/publish_release.py --source "$src" --publish       # 7. published: releases/latest names it
 env -u SANDBOX_AI_TOKEN python3 scripts/release_check.py "$v" --source "$src"   # 8. as everybody sees it
@@ -112,6 +120,10 @@ sandbox-ai update --check                                          # 9. an insta
       `sandbox-ai-aarch64.AppImage`, `sandbox-ai-arm64.dmg`, `sandbox-ai-x86_64.dmg`, `sandbox-ai.pyz`,
       `sandbox_ai_app-X.Y.Z-py3-none-any.whl`, `sandbox_ai_app-X.Y.Z.tar.gz`, `sandbox-ai-bundle-X.Y.Z.tar.gz`,
       `sandbox-ai-videos.tar`, `SHA256SUMS`, `SHA256SUMS.sig` - each there, listed, its SHA-256 right, its try ok.
+- [ ] 5b ends with `published: .../releases/download/osv-malicious/osv-malicious.json`; 6 and 8 also say
+      `osv-malicious: N entries, made …, signed by …` and are NOT READY without it (a release is not complete without a
+      fresh signed copy of the known malicious packages: at most 3 days old, signed by a release key; `--no-osv` only
+      for a source that never carries one). Refresh it any time with the same command.
 - [ ] 8 says `published, and the newest release (what installations are served)`.
 - [ ] 9, on an installation of the release before: `available: X.Y.Z` and `signature: good, by the trusted key …`;
       then `sandbox-ai update` there, and on a Mac the app's Settings › Updates › Install now… (the macOS update is
@@ -138,8 +150,8 @@ the changes users notice). `python3 scripts/release_notes.py` shows the page.
 
 Before the tag, `python3 -m pytest -q tests` also checks the documentation that can drift: the commands the
 learning video's storyboard shows exist (`tests/test_video_storyboard.py`), the release notes name real commands
-(`tests/test_release_notes.py`), and lines the READMEs must keep. Update both READMEs (English and German, section by
-section) and the quickstarts with the release's changes, and refresh `docs/screenshots/` when a page they show
+(`tests/test_release_notes.py`), and lines the READMEs must keep. Keep the READMEs short (ten points, a quickstart, links: `tests/test_readme_short.py`); put the release's changes into
+the pages of `docs/guide/` (English and German, page by page and section by section) and the quickstarts, and refresh `docs/screenshots/` when a page they show
 changed (`docs/video/capture_app.py`; see [docs/video/README.md](docs/video/README.md)). The video itself is not
 kept in Git: after the tag, render it with the release's checkout (`docs/video/make_video.py --out DIR`) and
 attach the MP4 and VTT files to the release.
@@ -205,7 +217,7 @@ AppImage also in `ubuntu:22.04` and `debian:12` containers.
 - **macOS:** the same Python and PySide6 (universal2 wheels) in `sandbox-ai.app/Contents/Resources`, the
   launchers `Contents/MacOS/sandbox-ai-app` (the app) and `Contents/MacOS/sandbox-ai` (the command line), the
   icon rendered from `sandbox/web/icon.svg` (`scripts/render_icon.py`, `iconutil`), an ad-hoc signature, in a
-  disk image made by `hdiutil`. There is no Apple developer ID: the app is not notarised, and the README explains
+  disk image made by `hdiutil`. There is no Apple developer ID: the app is not notarised, and the install guide (docs/guide/install.md) explains
   the first start (right-click > Open, Open Anyway, or `xattr -dr com.apple.quarantine`).
 
 **Pins.** CI installs pytest, build and setuptools only from `packaging/requirements-ci.txt` (hashes;

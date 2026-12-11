@@ -18,6 +18,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 import home_guard  # noqa: E402
+from docs_text import docs  # noqa: E402
 
 home_guard.ensure()
 
@@ -27,7 +28,8 @@ def user_env(tmp_path):
     home.mkdir()
     env = {key: value for key, value in os.environ.items() if not key.startswith(("XDG_", "SANDBOX_AI_"))}
     env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), XDG_STATE_HOME=str(home / ".local/state"),
-               XDG_DATA_HOME=str(home / ".local/share"), XDG_CACHE_HOME=str(home / ".cache"))
+               XDG_DATA_HOME=str(home / ".local/share"), XDG_CACHE_HOME=str(home / ".cache"),
+               SANDBOX_AI_NO_PACKAGES="1", SANDBOX_AI_NO_TIMER="1")
     return env
 
 
@@ -267,7 +269,7 @@ def test_a_host_update_of_a_checkout_names_the_readmes_install_command(service):
     none, so a first install from it checks no signature."""
     status, said = ask(service, "POST", "/api/hosts/local/update", {})
     assert status == 200 and said["changed"] is False and "is a checkout" in said["error"], said
-    readme = (ROOT / "README.md").read_text()
+    readme = docs("README.md")
     command = "curl -fsSL https://github.com/c0decave/sandbox-ai/releases/latest/download/install.sh | bash"
     assert command in readme and command in said["error"], said["error"]
     assert "main/install.sh" not in said["error"]

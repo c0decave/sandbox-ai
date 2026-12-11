@@ -723,7 +723,7 @@ VIEWS.update({
          "läuft."),
         "approvals", ("open", "allow_button"),
         task(("Update the list of malicious packages", "Die Liste bösartiger Pakete aktualisieren"),
-             cmd("sandbox-ai packages sync")),
+             cmd("sandbox-ai packages update")),
         task(("Check one package", "Ein Paket prüfen"),
              cmd("sandbox-ai packages check npm:NAME@VERSION")),
         task(("Answer its question", "Seine Frage beantworten"),

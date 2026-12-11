@@ -820,6 +820,14 @@ def save_images(bundle, out=print, run=subprocess.run):
                 digest.update(chunk)
                 size += len(chunk)
         entry = {"member": member, "ref": ref, "for": what, "size": size, "sha256": digest.hexdigest()}
+        arch = None  # (the processor it is for: another machine's import says when it cannot run it)
+        with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
+            asked = run(["podman", "image", "inspect", "--format", "{{.Architecture}}", ref], stdin=subprocess.DEVNULL,
+                        capture_output=True, text=True, timeout=30, check=False)
+            if asked.returncode == 0 and isinstance(asked.stdout, str):
+                arch = mcp_copy().ARCHITECTURES.get(asked.stdout.strip().lower())
+        if arch:
+            entry["arch"] = arch
         bundle["images"].append(entry)
         saved.append((member, path, entry))
     return saved, folder
@@ -1015,7 +1023,8 @@ def checked_bundle(document):
         if not (isinstance(entry.get("member"), str) and MEMBER.fullmatch(entry["member"])
                 and isinstance(entry.get("ref"), str) and isinstance(entry.get("for"), str)
                 and type(entry.get("size")) is int and 0 <= entry["size"] <= IMAGE_LIMIT
-                and isinstance(entry.get("sha256"), str) and re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])):
+                and isinstance(entry.get("sha256"), str) and re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])
+                and entry.get("arch", "amd64") in ("amd64", "arm64")):
             raise ValueError("an image of the bundle is not described as an export describes one")
     by_name = document.get("by_name", {})
     if not isinstance(by_name, dict):
@@ -1471,12 +1480,18 @@ def plan_parts(plan, bundle, received, choices, names, secrets, here):
                 plan["missing"]["images"].append({"name": new, "fix": "build it there (sandbox-ai images build-image "
                                                                        f"{new} --file CONTAINERFILE), or import the "
                                                                        "bundle made with --images"})
+    here_arch = mcp_copy().host_architecture()
     for entry in bundle.get("images", []):
         why = image_entry_problem(bundle, entry)
         if why:
             problem(plan, "image", f"the bundle carries the image {shown(entry['ref'], 200)} "
                                    f"({shown(entry['for'], 80)}): {why} - refused (an export never makes such a "
                                    "bundle)")
+        elif choices.images and here_arch and entry.get("arch") in ("amd64", "arm64") and entry["arch"] != here_arch:
+            # (made on another processor than this machine's: it loads, and fails at the first start - exec format)
+            problem(plan, "image-arch", f"the image {shown(entry['ref'], 200)} of the bundle is for {entry['arch']}, "
+                                        f"{here} runs {here_arch}: import without --images (pull the servers' images "
+                                        "by their digests with --pull, build yours there)")
     # By name only: what that machine must have of its own.
     needed = {item["name"] for item in bundle.get("secrets", [])}
     if known is not None:
