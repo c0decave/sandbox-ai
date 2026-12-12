@@ -240,8 +240,9 @@ almost triple their size for one optional page (see `packaging/requirements-app.
 `SANDBOX_AI_SOURCE` set in your shell when your own installation updates from
 your own server.
 
-`make_dist.py` refuses uncommitted changes (`--allow-dirty` for a local test)
-and builds the bundle from the files git tracks, with fixed owner and
+`make_dist.py` refuses uncommitted changes (`--allow-dirty` for a local test), empties
+`--out` only when it is new or holds release files alone (never the checkout or a folder
+around it), and builds the bundle from the files git tracks, with fixed owner and
 timestamps (`SOURCE_DATE_EPOCH`, default: the last commit), so two builds of
 one commit are identical. `publish_release.py` creates the release for the
 tag if it does not exist and replaces files of the same name.

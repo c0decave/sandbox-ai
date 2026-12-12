@@ -138,7 +138,7 @@ def test_a_typed_key_goes_to_the_hosts_secrets_on_standard_input(qapp, sai, monk
     monkeypatch.setattr(vpn_page.VpnDialog, "exec", fill_dialog)
     names = []
     vpn_page.add_profile(QtWidgets.QWidget(), sai, names.append, host="ct1", host_label="ct1")
-    add, secret = [a for a in sai.asked if a[0] == "ct1"][-2:]  # the profile first, then its key
+    secret, add = [a for a in sai.asked if a[0] == "ct1"][-2:]  # the key first (a profile never names a key that was not kept), then the profile
     assert secret == ("ct1", ("secrets", "set", "TS_KEY"), "tskey-auth-typed\n")
     assert add == ("ct1", ("vpn", "add", "ts", "--tailscale", "--auth-key-secret=TS_KEY", "--hostname=node-1",
                            "--tailnet-allow=100.64.0.7/32", "--ephemeral"))

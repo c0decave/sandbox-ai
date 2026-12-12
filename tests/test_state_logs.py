@@ -363,9 +363,9 @@ def test_a_binary_answer_keeps_its_digest_and_first_bytes():
     assert rt.binary_answer(broken) is broken
 
 
-def test_the_proxy_logs_binary_answers_by_digest_unless_asked_for_all(tmp_path):
+def test_the_proxy_logs_binary_answers_whole_unless_asked_for_the_digest(tmp_path):
     data = os.urandom(65536)
-    for setting, whole in ((None, False), ("text", False), ("all", True)):
+    for setting, whole in ((None, True), ("text", False), ("all", True)):
         log = tmp_path / f"connections-{setting}.jsonl"
         fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         server = rt.ProxyServer({"allow": {}, **({"connection_bodies": setting} if setting else {})}, fd,
@@ -399,11 +399,11 @@ def test_the_settings_reach_the_sandbox_end_to_end(tmp_path):
         return found["proxy"]["connection_bodies"], found["file_log"]
     plain = started("plain")
     assert plain["file_reads"] == "folders" and plain["watch"]  # (an explicit --log-dir: files are watched)
-    assert plan() == ("text", {"watched": True, "reads": "folders"})
-    for key, value in (("file_reads", "files"), ("connection_bodies", "all")):
+    assert plan() == ("all", {"watched": True, "reads": "folders"})
+    for key, value in (("file_reads", "files"), ("connection_bodies", "text")):
         assert host.run("defaults", "set", key, value).returncode == 0
     assert started("chosen")["file_reads"] == "files"
-    assert plan() == ("all", {"watched": True, "reads": "files"})
+    assert plan() == ("text", {"watched": True, "reads": "files"})
 
 
 def test_a_window_of_many_folders_is_merged_into_their_parents():

@@ -10,11 +10,14 @@ the MCP tool calls of the servers and the connections their network rules refuse
                                  one of the start NAME's own logs: its newest lines (of its last VIEW_BYTES),
                                  secrets masked, control characters escaped; --follow: what is written, as it comes
   sandbox-ai logs NAME --list    which logs the start NAME has, where, and why not
-  sandbox-ai logs [DIR] --connections [--as-sent | --upstream] [-n N]
+  sandbox-ai logs [DIR] --connections [--as-sent | --upstream | --response | --proxy] [-n N]
                                  the newest N records of the proxy's newest log (default 20), one JSON object per line:
                                  as recorded, as the agent sent them (--as-sent: its own request, none of sandbox-ai's
                                  own fields, none of the proxy's additions), or as forwarded upstream (--upstream:
-                                 with the proxy's changes named); what is always masked stays masked in every view
+                                 with the proxy's changes named); --response: the server's answer (status, headers,
+                                 the body readable: JSON indented, events assembled, media only by type and hash unless
+                                 stored); --proxy: the TLS proxy's debug record (the setting tls_debug); what the record masked
+                                 stays masked in every view
 
 Suggestions are options to review, not to apply blindly: every one widens the sandbox.
 """
@@ -159,14 +162,14 @@ def jsonltail():
     return _tails
 
 
-def iter_records(path, budget=None, tail=None, needs=None):
+def iter_records(path, budget=None, tail=None, needs=None, line_bytes=None):
     """The JSON objects of the newest lines of PATH (iter_lines), one at a time. Damaged lines are skipped (the
     agent cannot write these files, but a crash can cut a line). NEEDS (bytes, ASCII): only the lines that hold it are
     parsed, and those with a \\u escape or a NUL (which could spell it: an escape, UTF-16 or UTF-32): a caller that
     wants only records with that text in a value reads the same records and skips parsing the rest; the budget counts
-    every line all the same."""
+    every line all the same. LINE_BYTES: the longest line read (LINE_BYTES here without it)."""
     loads = jsonltail().loads
-    for line in iter_lines(path, budget, tail):
+    for line in iter_lines(path, budget, tail, line_bytes):
         if needs is not None and needs not in line and b"\\u" not in line and b"\x00" not in line:
             continue
         try:
@@ -901,9 +904,41 @@ def show_connections(directory, count, mode):
     if not logs:
         print(f"sandbox-ai logs: no connection log in {safe(str(directory))}", file=sys.stderr)
         return 1
-    records = deque(iter_records(logs[0]), maxlen=max(1, count))
+    # (a record that holds an answer is longer than a line of the other logs: the answer's body up to response_body_limit,
+    # 64 MiB at most - lines up to the tail's size are read, the rest is no record of the newest 32 MiB anyway)
+    records = deque(iter_records(logs[0], line_bytes=TAIL_BYTES), maxlen=max(1, count))
+    if mode in ("response", "proxy"):
+        return show_answers(records, mode)
     for record in records:
         print(json.dumps(views.view(record, mode), ensure_ascii=True))
+    return 0
+
+
+def response_view():
+    spec = importlib.util.spec_from_file_location("sandbox_response_view", HERE / "response_view.py")
+    loaded = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(loaded)
+    return loaded
+
+
+def show_answers(records, mode):
+    """RECORDS (connection log records) as their answers (MODE "response": response_view) or their TLS debug records
+    (MODE "proxy": the record's tls_proxy), one JSON object per line: which request (time, method, url, status) and the
+    view. A record without one (a refusal has no answer; a log written without the setting tls_debug no debug record)
+    is left out; if none has any, stderr says why."""
+    views, shown = response_view(), 0
+    for record in records:
+        view = views.response_view(record) if mode == "response" else views.proxy_view(record)
+        if view is None:
+            continue
+        shown += 1
+        line = {key: record[key] for key in ("time", "connection", "method", "url", "status") if key in record}
+        line["response" if mode == "response" else "tls_proxy"] = view
+        print(json.dumps(line, ensure_ascii=True))
+    if not shown:
+        print("sandbox-ai logs: " + ("none of these records has an answer (refusals have none)" if mode == "response" else
+              "none of these records has a TLS debug record: it is written only when the defaults setting tls_debug "
+              "is true (sandbox-ai defaults set tls_debug true; it applies from the next start)"), file=sys.stderr)
     return 0
 
 
@@ -938,6 +973,13 @@ def cli(argv):
     views.add_argument("--upstream", action="store_const", const="upstream", dest="view",
                        help="with --connections: the request as the proxy forwarded it, with its changes named "
                             "(proxy_changes, proxy_headers; a login's value never)")
+    views.add_argument("--response", action="store_const", const="response", dest="view",
+                       help="with --connections: the server's answer - status line, headers and the body readable "
+                            "(JSON indented, server-sent events assembled; images, video and audio only by type, size "
+                            "and SHA-256 unless the setting response_media stored them)")
+    views.add_argument("--proxy", action="store_const", const="proxy", dest="view",
+                       help="with --connections: the TLS proxy's debug record (TLS details, the decisions, what it "
+                            "changed, the timings, who answered the agent); written only with the setting tls_debug")
     parser.add_argument("-f", "--follow", action="store_true",
                         help="with --supervisor, --launcher or --mcp-calls: go on printing what is written (Ctrl+C "
                              "ends)")
@@ -953,9 +995,9 @@ def cli(argv):
     if a.since is not None and a.since < 0:
         parser.error("--since is a byte offset, 0 or more")
     if a.view and not a.connections:
-        parser.error("--as-sent and --upstream go with --connections")
+        parser.error("--as-sent, --upstream, --response and --proxy go with --connections")
     if a.connections and (a.which is not None or a.follow or a.since is not None or a.json):
-        parser.error("--connections takes only --as-sent, --upstream and --lines")
+        parser.error("--connections takes only --as-sent, --upstream, --response, --proxy and --lines")
     if a.which is None and not a.connections and (a.follow or a.since is not None or a.lines is not None):
         parser.error("--follow, --lines and --since go with --supervisor, --launcher or --mcp-calls")
     if a.which is not None and a.user is None:

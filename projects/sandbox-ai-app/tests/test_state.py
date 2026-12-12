@@ -182,6 +182,8 @@ def test_window_page_navigation_and_panels_come_back(window, monkeypatch, qapp):
         close(again)
     window = make_window(monkeypatch)
     window.show()
+    window.resize(1200, 760)  # (below 840 px the navigation is the strip of icons, which shows every page: unfolded)
+    qapp.processEvents()
     window.show_page("statistics")
     window.toggle_section("Monitoring")
     window.toggle_section("Manage")
@@ -195,9 +197,16 @@ def test_window_page_navigation_and_panels_come_back(window, monkeypatch, qapp):
         again.show()
         qapp.processEvents()
         assert again.current_page() == "statistics" and again.isMaximized()
-        assert again.collapsed == {"Monitoring"} and all(again.nav.isRowHidden(r) for r in insight)
+        # (the fold is kept; a maximized window narrower than 840 px - the offscreen screen - shows the strip of
+        # icons, which shows every page, so its rows are hidden only with the titles)
+        assert again.collapsed == {"Monitoring"}
+        assert all(again.nav.isRowHidden(r) != again.compact_nav for r in insight), again.width()
         assert not any(again.nav.isRowHidden(r) for r in again.section_rows["Manage"][1])
-        # A click on a section's header folds it (and unfolds it).
+        # A click on a section's header folds it (and unfolds it) - with the titles shown (840 px or wider).
+        again.showNormal()
+        again.resize(1200, 760)
+        qapp.processEvents()
+        assert not again.compact_nav
         header = again.nav.item(again.section_rows["Manage"][0])
         position = again.nav.visualItemRect(header).center()
         from PySide6.QtGui import QMouseEvent

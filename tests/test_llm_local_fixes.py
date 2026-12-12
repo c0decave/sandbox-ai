@@ -1030,11 +1030,13 @@ KEY = "sk-local-0123456789abcdef"
 
 @pytest.mark.skipif(not shutil.which("openssl"), reason="needs openssl")
 @pytest.mark.parametrize("key", [None, KEY])
-def test_e2e_codex_calls_an_mcp_tool_of_a_local_model_through_the_proxy(tmp_path, model, key):
+def test_e2e_codex_calls_an_mcp_tool_of_a_local_model_through_the_proxy(tmp_path, model, key, monkeypatch):
     """runs/mock_codex_ns and smoke__codex-hfns__qcn, through the real proxy: Codex's request offers three
     namespaces; the server gets ten functions; the model calls mcp__files__write_file; Codex gets write_file of
     mcp__files, sends its result back with that call in the conversation, and the server gets the flat name again.
-    With the server's key added by the proxy as well (the answer is scrubbed of it on the same way back)."""
+    With the server's key added by the proxy as well (the answer is scrubbed of it on the same way back; the log
+    holds it as it went out unless redaction is on - since 0.2.77 off masks nothing - so this one runs with it on)."""
+    monkeypatch.setitem(rt.ACTIVITY_REDACTION, "on", True)
     relay = live.Relay(tmp_path, model.server_address[1])
     try:
         if key:

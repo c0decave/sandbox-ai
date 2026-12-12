@@ -16,6 +16,15 @@ from test_proxy import Handler, Proxy, pki, rt, serve  # noqa: E402,F401
 pytestmark = tp.pytestmark
 
 
+@pytest.fixture(autouse=True)
+def _records_redacted():
+    """The records as redacted (redact_activity on: off, the default since 0.2.77, masks nothing - the proxy's own key
+    too; the tests of the default are in test_redact_activity.py)."""
+    rt.set_activity_redaction(True)
+    yield
+    rt.set_activity_redaction(False)
+
+
 class CountingServer(tp.Server):
     """An upstream that counts its TCP connections and TLS handshakes (and the resumed ones) and, like a far away
     server, waits DELAY seconds for each new connection and for each handshake."""

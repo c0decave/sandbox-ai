@@ -747,7 +747,18 @@ def weakening_options(l, tokens):
     """[(long name, value or None)] of the options in TOKENS that weaken the sandbox (WEAKENING_OPTIONS; --decide only
     where it allows: ...=allow), however they are written (option_items)."""
     return [(name, value) for name, value in option_items(l, tokens)
-            if name in WEAKENING_OPTIONS or (name == "--decide" and loosening_decision(l, value))]
+            if name in WEAKENING_OPTIONS or (name == "--decide" and loosening_decision(l, value))
+            or (name == "--pentest-profile" and loosening_profile(l, value))]
+
+
+def loosening_profile(l, name):
+    """Whether the pentest profile NAME (--pentest-profile) loosens what the run does by default: any of its decisions does
+    (loosening_decision's reading), or it cannot be read - a profile that is not known here is held to loosen."""
+    try:
+        profile = l.load_pentest_profiles_module().find(str(name))["profile"]
+        return any(l.RUNTIME.decide_lax(kind, value) for kind, value in profile["decide"].items())
+    except (ValueError, AttributeError, TypeError, OSError):
+        return True
 
 
 def loosening_decision(l, value):

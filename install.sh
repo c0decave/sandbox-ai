@@ -154,12 +154,16 @@ done
 command -v python3 >/dev/null || die "python3 is required (3.9 or newer)"
 python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 9))' || die "python3 3.9 or newer is required"
 
+# The real path of a file (through links): Python's, as `readlink -f` is GNU's (macOS has it only from 12.3; where it
+# fails, `dirname ""` would make the folder the script runs in its own).
+real_path() { python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
+
 # Run from an installation (its sandbox-ai-update link: DATA/versions/X/install.sh) and told no other: that
 # installation - a system one under its prefix, whoever runs it (a user's --check reads it; a change needs root), a
 # user's own as theirs (root updating it does not make a system one). Else root makes a system installation, anyone
 # else one of their own.
 if [[ -z "$mode" && $prefix_given == 0 && -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
-  own=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
+  own=$(dirname -- "$(real_path "${BASH_SOURCE[0]}")")
   own_data=$(dirname -- "$(dirname -- "$own")")
   if [[ $(basename -- "$(dirname -- "$own")") == versions && -L "$own_data/current" &&
         -f "$own/sandbox/agent_sandbox.py" ]]; then
@@ -205,7 +209,7 @@ installed_version() {
 script_signers=""
 if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
   # Through the sandbox-ai-update link: the tree the link points into.
-  script_signers="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/$SIGNERS"
+  script_signers="$(dirname -- "$(real_path "${BASH_SOURCE[0]}")")/$SIGNERS"
 fi
 state_file="$data_dir/release-state.json"
 
@@ -958,7 +962,8 @@ app_dependencies() {
   else
     note "installing PySide6 for sandbox-ai-app into $env (from PyPI, about 100 MB)"
   fi
-  if ! "$env/bin/python3" -I -m pip install --disable-pip-version-check -q --upgrade "${want[@]}"; then
+  # (--only-binary: wheels only - no setup.py of a source package runs, as root in a system installation too)
+  if ! "$env/bin/python3" -I -m pip install --disable-pip-version-check -q --only-binary :all: --upgrade "${want[@]}"; then
     note "pip could not install PySide6; sandbox-ai is installed, the app needs: sandbox-ai-update --force --app-deps"
     return 0
   fi
@@ -1046,6 +1051,7 @@ sys.exit(instance_probe.main(sys.argv[2:]))' "$tree/projects/sandbox-ai-app" ${s
 app_desktop_entry() {
   local file="${XDG_DATA_HOME:-$HOME/.local/share}/applications/sandbox-ai-app.desktop"
   [[ $mode == user ]] || return 0
+  [[ $(uname -s) != Darwin ]] || return 0  # (a Mac has no desktop menu of .desktop files: the app is sandbox-ai.app there)
   if ! app_linked; then rm -f -- "$file"; return 0; fi
   mkdir -p "$(dirname -- "$file")"
   printf '%s\n' "[Desktop Entry]" "Type=Application" "Name=sandbox-ai" "GenericName=AI agent sandboxes" \
@@ -1068,15 +1074,17 @@ path_hint() {
 RC_BEGIN="# >>> sandbox-ai >>>"
 RC_END="# <<< sandbox-ai <<<"
 shell_rc_files() {
+  local zshrc="${ZDOTDIR:-$HOME}/.zshrc"  # (ZDOTDIR moves zsh's start files; zsh reads no other)
   if [[ $(uname -s) == Darwin ]]; then
     # macOS: zsh is the default shell (a new Mac has no ~/.zshrc yet); bash reads ~/.bash_profile at login.
-    printf '%s\n' "$HOME/.zshrc"
+    printf '%s\n' "$zshrc"
     [[ -f "$HOME/.bash_profile" ]] && printf '%s\n' "$HOME/.bash_profile"
     [[ -f "$HOME/.bashrc" ]] && printf '%s\n' "$HOME/.bashrc"
     return 0
   fi
   printf '%s\n' "$HOME/.bashrc"
-  [[ -f "$HOME/.zshrc" ]] && printf '%s\n' "$HOME/.zshrc"
+  # zsh reads no ~/.bashrc: one is made for a user whose login shell it is (as on macOS), else only when there is one.
+  if [[ -f "$zshrc" || "${SHELL:-}" == */zsh ]]; then printf '%s\n' "$zshrc"; fi
   return 0
 }
 
@@ -1144,6 +1152,8 @@ except FileNotFoundError:
     if not directory:
         sys.exit(0)
     text = ""
+except OSError as exc:
+    sys.exit(f"install.sh: {path}: {exc.strerror or exc}")
 lines, kept, inside = text.splitlines(keepends=True), [], False
 for line in lines:
     if line.rstrip("\n") == begin:
@@ -1153,7 +1163,7 @@ for line in lines:
     elif not inside:
         kept.append(line)
 if inside:  # a begin without its end: change nothing, say so
-    sys.exit(f"{path}: a {begin!r} line without {end!r}; fix it by hand")
+    sys.exit(f"install.sh: {path}: a {begin!r} line without {end!r}; fix it by hand")
 new = "".join(kept)
 if directory:
     quoted = shlex.quote(directory)
@@ -1173,19 +1183,30 @@ if directory:
             "fi\n"
             f"{end}\n")
 if new != text:
-    with open(path, "w", encoding="utf-8", errors="surrogateescape") as stream:
-        stream.write(new)
+    try:
+        with open(path, "w", encoding="utf-8", errors="surrogateescape") as stream:
+            stream.write(new)
+    except OSError as exc:
+        sys.exit(f"install.sh: {path}: {exc.strerror or exc}")
     print("changed")
 PY
 }
 
-rc_changed=()
+rc_changed=() rc_failed=()
 shell_rc_setup() {
   [[ $mode == user && $modify_rc == 1 ]] || { path_hint; return 0; }
-  local rc
+  local rc out
   while IFS= read -r rc; do
-    if [[ $(shell_rc_block "$rc" "${bin_dirs[0]}") == changed ]]; then rc_changed+=("${rc/#$HOME/\~}"); fi
+    if out=$(shell_rc_block "$rc" "${bin_dirs[0]}"); then
+      if [[ $out == changed ]]; then rc_changed+=("${rc/#$HOME/\~}"); fi
+    else  # (said by shell_rc_block: a file that cannot be read or written, a block without its end)
+      rc_failed+=("${rc/#$HOME/\~}")
+    fi
   done < <(shell_rc_files)
+  if [[ ${#rc_failed[@]} -gt 0 ]]; then
+    note "warning: could not put ${bin_dirs[0]} on PATH in ${rc_failed[*]}; no new terminal finds the commands until you do:"
+    path_hint
+  fi
   [[ ${#rc_changed[@]} -gt 0 ]] || return 0
   note "PATH: ${bin_dirs[0]} in ${rc_changed[*]} (a marked block; --no-modify-rc leaves the files alone)"
 }
@@ -1197,12 +1218,14 @@ running_shell_hint() {
   case ":$PATH:" in *":${bin_dirs[0]}:"*) ;; *) on_path=0 ;; esac
   if [[ ${#rc_changed[@]} -eq 0 && $completion_changed == 0 && ( $on_path == 1 || $mode == system ) ]]; then return 0; fi
   if [[ $mode == user && $modify_rc == 1 ]]; then
+    # (every start file refused: "source" one of them would change nothing - shell_rc_setup said what to do)
+    if [[ ${#rc_failed[@]} -gt 0 && ${#rc_changed[@]} -eq 0 ]]; then return 0; fi
     while IFS= read -r file; do
       file=${file/#$HOME/\~}
       [[ -z "$rc" ]] && rc=$file
       if [[ $shell_name == zsh && $file == *zshrc ]] || [[ $shell_name != zsh && $file == *bash* ]]; then rc=$file; break; fi
     done < <(shell_rc_files)
-    if [[ ${#rc_changed[@]} -gt 0 || $completion_changed == 1 || $on_path == 0 ]]; then
+    if [[ ${#rc_changed[@]} -gt 0 || $completion_changed == 1 || ( $on_path == 0 && ${#rc_failed[@]} -eq 0 ) ]]; then
       say hint "in a terminal open now run: source $rc (new terminals have it; a program cannot change a shell that already runs)"
     fi
     return 0
@@ -1244,9 +1267,10 @@ uninstall_targets() {
     done
   fi
   if [[ $mode == user && $modify_rc == 1 ]]; then
+    # (and ~/.zshrc, where an earlier install wrote it before ZDOTDIR moved zsh's start files)
     while IFS= read -r rc; do
       if [[ -f "$rc" ]] && grep -qxF -- "$RC_BEGIN" "$rc"; then printf 'rc\t%s\n' "$rc"; fi
-    done < <(shell_rc_files)
+    done < <({ shell_rc_files; printf '%s\n' "$HOME/.zshrc"; } | awk '!seen[$0]++')
   fi
   while IFS= read -r file; do
     if [[ -f $file && ! -L $file ]] && grep -q "sandbox-ai __complete" "$file"; then printf 'completion\t%s\n' "$file"; fi
@@ -1286,6 +1310,11 @@ case "$action" in
     # Only what this script made (uninstall_targets). In a user install $data_dir is also where sandbox-ai keeps your
     # secrets (file store), saved logins, kits, plugins, VPN keys and MCP rootfs trees: those stay (sandbox-ai
     # uninstall --purge removes them).
+    # The timers of sandbox-ai update mode and of schedules (a systemd user timer, a LaunchAgent) off first: they would
+    # run the installation that goes every few minutes. (sandbox-ai uninstall did it before it called this script.)
+    if [[ $mode == user && -f "$data_dir/current/sandbox/uninstall.py" ]]; then
+      python3 -I "$data_dir/current/sandbox/uninstall.py" --timers-off >/dev/null 2>&1 || true
+    fi
     targets=()
     while IFS= read -r line; do targets+=("$line"); done < <(uninstall_targets)
     for line in ${targets[@]+"${targets[@]}"}; do

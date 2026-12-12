@@ -31,12 +31,13 @@ import json
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
-    QRadioButton, QScrollArea, QVBoxLayout, QWidget,
+    QRadioButton, QScrollArea, QTabWidget, QVBoxLayout, QWidget,
 )
 
-from . import decide_field
+from . import decide_field, widgets
 from .files import printable, printable_text
 from .i18n import N_, tr
+from .test_actions_profiles import ProfilePanel
 from .name_fields import alive
 from .widgets import background, enter_goes_nowhere, explanation, plain_label, set_enabled, show_modeless
 
@@ -164,10 +165,19 @@ class TestActionsWindow(QDialog):
                                         "by default and never a dead end: allow it here, for this run, now - no restart.")
                                      + " " + tr("The security test patterns (SQL injection, XSS ...) are looked for only "
                                                 "where you choose Report, Ask or Block; a block is lifted here the same way.")))
+        # Two tabs: the pentest profile (a named set of these choices with a scope, a rate limit and a window, and the
+        # decisions per host), and the test actions' own choices.
+        self.tabs = QTabWidget()
+        self.profile_fields_follow = True  # the profile's scope, rate and window fields show the applied profile's
+        self.profiles = ProfilePanel(self)
+        self.tabs.addTab(self.profiles, tr("Pentest profile"))
+        actions = QWidget()
+        page = QVBoxLayout(actions)
+        page.setContentsMargins(0, 0, 0, 0)
         self.all_switch = QCheckBox(tr("Allow all test actions"))
         self.all_switch.setToolTip(tr(ALL_TEXT))
-        layout.addWidget(self.all_switch)
-        layout.addWidget(explanation(tr(ALL_TEXT)))
+        page.addWidget(self.all_switch)
+        page.addWidget(explanation(tr(ALL_TEXT)))
         grid = QGridLayout()
         self.boxes, self.rows, self.ticks = {}, {}, {}
         line = 0
@@ -205,7 +215,7 @@ class TestActionsWindow(QDialog):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setWidget(rows_box)
         scroll.setAccessibleName(tr("The test actions and their choices"))
-        layout.addWidget(scroll, 1)
+        page.addWidget(scroll, 1)
         self.all_switch.toggled.connect(lambda _=False: self.edited())
         self.oob.toggled.connect(lambda _=False: self.edited())
         # The scope: the whole run, or these hosts (the run's allowed hosts, and others typed).
@@ -216,28 +226,26 @@ class TestActionsWindow(QDialog):
         scope.addWidget(self.scope_run)
         scope.addWidget(self.scope_hosts)
         scope.addStretch(1)
-        layout.addLayout(scope)
+        page.addLayout(scope)
         self.host_list = QListWidget()
         self.host_list.setAccessibleName(tr("The hosts the choices hold for"))
         self.host_list.setMaximumHeight(110)
-        layout.addWidget(self.host_list)
+        page.addWidget(self.host_list)
         self.extra = QLineEdit()
         self.extra.setPlaceholderText(tr("other hosts, separated by spaces (names in lower case; the names below them too)"))
         self.extra.setAccessibleName(tr("More hosts"))
-        layout.addWidget(self.extra)
+        page.addWidget(self.extra)
         self.scope_run.toggled.connect(lambda _=False: self.edited())
         self.host_list.itemChanged.connect(lambda _=None: self.edited())
         self.extra.textChanged.connect(lambda _=None: self.edited())
         # What the choices open, said before anything is applied, and the confirmation.
         self.opens = plain_label("", selectable=True)
         self.opens.setAccessibleName(tr("What this opens"))
-        layout.addWidget(self.opens)
-        layout.addWidget(plain_label(tr(TARGET_NOTE), role="secondary"))
+        page.addWidget(self.opens)
+        page.addWidget(plain_label(tr(TARGET_NOTE), role="secondary"))
         self.understood = QCheckBox(tr("I understand what this opens, for the hosts and the run named above"))
-        layout.addWidget(self.understood)
+        page.addWidget(self.understood)
         self.understood.toggled.connect(lambda _=False: self.update_buttons())
-        self.message = plain_label("", selectable=True, log="test-actions")
-        layout.addWidget(self.message)
         buttons = QHBoxLayout()
         self.preset = QPushButton(tr("Pentest preset"))
         self.preset.setToolTip(tr("URLs in requests allowed and proxy requests allow-inner for the run's hosts, SQL injection "
@@ -249,17 +257,28 @@ class TestActionsWindow(QDialog):
         self.keep_button = QPushButton(tr("Keep for later starts"))
         self.keep_button.setToolTip(tr("Apply now and write it into the project file as --decide, so that every later start "
                                        "of the project has it"))
-        close = QPushButton(tr("Close"))
         for button in (self.preset, self.apply_button, self.keep_button):
             buttons.addWidget(button)
         buttons.addStretch(1)
-        buttons.addWidget(close)
-        layout.addLayout(buttons)
+        page.addLayout(buttons)
+        self.tabs.addTab(actions, tr("Test actions"))
+        layout.addWidget(self.tabs, 1)
+        self.message = plain_label("", selectable=True, log="test-actions")
+        layout.addWidget(self.message)
+        bottom = QHBoxLayout()
+        close = QPushButton(tr("Close"))
+        bottom.addStretch(1)
+        bottom.addWidget(close)
+        layout.addLayout(bottom)
+        close.clicked.connect(lambda _=False: self.close())
         self.preset.clicked.connect(lambda _=False: self.pentest_preset())
         self.apply_button.clicked.connect(lambda _=False: self.send(keep=False))
         self.keep_button.clicked.connect(lambda _=False: self.send(keep=True))
         close.clicked.connect(lambda _=False: self.close())
         self.preselect = preselect if isinstance(preselect, dict) else None
+        if self.preselect:  # (a refusal's Allow this…: its row is on the other tab)
+            self.tabs.setCurrentWidget(actions)
+        self.profiles.refresh()
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
         self.timer.start(FOLLOW_MS)
@@ -426,10 +445,9 @@ class TestActionsWindow(QDialog):
             box = self.boxes[kind]
             lax = decide_field.GUARD_LAX.get(kind, ())
             for index, (value, _) in enumerate(values):
-                item = box.model().item(index)
                 blocked = self.forbids(kind) and value in lax
-                item.setEnabled(not blocked)
-                item.setToolTip(tr(POLICY_FORBIDS) if blocked else "")
+                widgets.set_row_enabled(box, index, not blocked)
+                widgets.set_row_tip(box, index, tr(POLICY_FORBIDS) if blocked else "")
             if self.forbids(kind):
                 held.append(tr(label))
                 if box.currentData() in lax:
@@ -479,6 +497,8 @@ class TestActionsWindow(QDialog):
         try:
             document = json.loads(out)
             decided = {str(k): str(v) for k, v in (document.get("decide") or {}).items()}
+            self.profiles.show_state(document)
+            self.show_profile_in_rows(document.get("profile") if isinstance(document.get("profile"), dict) else None)
             self.set_policy(document.get("forbidden") or [], document.get("max_scope") or "always")
             # (the answer of 0.2.76 and later always names what the policy holds back: one of a host before it does
             # not, and knows no URL guard - its Apply would end in the usage of the old command)
@@ -523,6 +543,17 @@ class TestActionsWindow(QDialog):
         if self.preselect:
             self.apply_preselect()
         self.edited()
+
+    def show_profile_in_rows(self, profile):
+        """Each row's title says what the run's pentest profile sets for it (the row itself shows the run's own choice: the
+        profile sits under it)."""
+        for ident, label, kind, _, _, _ in ROWS:
+            value = (profile or {}).get("decide", {}).get(kind)
+            self.rows[ident][0].setText(tr(label) + (f"  [{tr('profile')}: {printable(value)}]" if value else ""))
+
+    def say(self, text):
+        """A line in the window's message (the profile tab says what it did here too)."""
+        self.message.setText(text)
 
     def dirty(self):
         """What is chosen differs from what was shown of the run's decisions last (so a read must not overwrite it)."""
@@ -604,6 +635,7 @@ class TestActionsWindow(QDialog):
         if self.ended:
             return
         self.ended = True
+        self.profiles.update_buttons()
         self.timer.stop()
         self.notice.setText(tr("{run} has ended: nothing can be changed any more.", run=printable(self.run_name)))
         self.notice.show()

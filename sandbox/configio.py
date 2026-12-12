@@ -17,6 +17,9 @@ DEFAULTS_KEYS = {"version", "subnet", "subnet6", "mode", "canaries", "keep_days"
                  "update_window", "update_source", "hide_secrets",
                  # true: the records (connection log, LLM traffic, MCP calls, processes, Activity) are redacted
                  "redact_activity",
+                 # the connection log's answers (the Connections page's Response pane): the KiB of a body kept (1 to
+                 # 65536, default 512), whether images, video and audio are stored too, and the TLS proxy's debug record
+                 "response_body_limit", "response_media", "tls_debug",
                  # the folder of your own privacy rules (privacy.py) for every start without --privacy-rules
                  "privacy_rules",
                  # which writes the privacy check's warnings are asked about (--privacy-writes): every, publish
@@ -32,6 +35,8 @@ DEFAULTS_KEYS = {"version", "subnet", "subnet6", "mode", "canaries", "keep_days"
                  "prune_caches",
                  # one decision per kind of question (--decide): {"young-packages": "allow", "pushes": "deny"}
                  "decide",
+                 # the pentest profile of every start (--pentest-profile), by name (pentest_profiles.py)
+                 "pentest_profile",
                  # what a start lacks (fixes.py): one question for everything (all, the default) or one per fix (each)
                  "fix_questions",
                  # the agent's intro (intro.py): false starts without it (--intro turns it on for a start)
@@ -46,7 +51,9 @@ DEFAULTS_KEYS = {"version", "subnet", "subnet6", "mode", "canaries", "keep_days"
                  "dns_lists",
                  # the copy of the known malicious packages (packages.py): daily (the default: built at the
                  # installation, refreshed once a day by the update timer) or off
-                 "packages_sync"}
+                 "packages_sync",
+                 # the limits an account or key has left (limits.py): {"passive", "warn", "interval", "poll", ...}
+                 "usage_limits"}
 
 
 def defaults_file():

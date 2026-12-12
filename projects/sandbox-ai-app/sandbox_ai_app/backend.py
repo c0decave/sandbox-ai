@@ -106,7 +106,7 @@ GROUPS = {
                 "--frontier", "--no-provider-defaults", "--dns", "--nameserver", "--egress-all-allow", "--offline",
                 "--network", "--ip", "--ip6", "--subnet", "--subnet6", "--vpn", "--vpn-check", "--vpn-bypass-host-ports", "--vpn-bypass-tcp", "--llm", "--llm-via", "--use-case", "--llm-models", "--llm-param", "--llm-tools", "--no-llm-profile", "--llm-for", "--llm-traffic", "--llm-traffic-limit"],
     "Proxy & privacy": ["--mode", "--mode-at-least", "--no-proxy", "--no-inspect", "--rules", "--privacy-check", "--privacy-rules",
-                        "--privacy-writes", "--address-by-name", "--canaries", "--no-canaries", "--allow-package", "--no-package-guard", "--decide", "--dns-lists", "--no-dns-lists",
+                        "--privacy-writes", "--address-by-name", "--canaries", "--no-canaries", "--allow-package", "--no-package-guard", "--decide", "--pentest-profile", "--pentest-scope", "--pentest-rate", "--pentest-window", "--dns-lists", "--no-dns-lists",
                         "--allow-send",
                         "--telemetry", "--redact-activity", "--no-redact-activity",
                         "--log-dir", "--log-debug", "--budget"],
@@ -735,6 +735,22 @@ class SandboxAI:
         """[[name, agent, backend, status, workspace, created]] of the named sessions."""
         return self.module("sessions").rows()
 
+    def session_runs(self):
+        """{run id: session name} of the current run of each session (the run its timeline and canaries are kept
+        under), {} for a sandbox-ai that cannot say."""
+        found = {}
+        try:
+            sessions = self.module("sessions")
+            for row in sessions.rows():
+                try:
+                    key = sessions.resolve(row[0])
+                    found[sessions.current_run(key, sessions.load(key))] = row[0]
+                except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+                    continue
+        except Exception as _exc:  # noqa: BLE001 - the page lists what it can
+            applog.swallowed("backend", "SandboxAI.session_runs: the page lists what it can", _exc)
+        return found
+
     def session_terminal(self, ident):
         """{"terminal": "ready"|"starting"|"missing"|"ended", "terminal_log": the end of its supervisor.log (missing and
         ended only: no terminal, or its tmux session has ended)} of
@@ -1307,24 +1323,22 @@ class SandboxAI:
                 args.append(f"{option}={value}")
         return args
 
-    def vpn_add(self, name, kind, secret_value=None, **fields):
+    def vpn_add(self, name, kind, secret_value=None, existed=None, **fields):
         """Add a VPN profile; SECRET_VALUE (a key or password typed in the app) is kept as the secret fields["secret"]
-        with `sandbox-ai secrets set` (standard input), never passed on a command line - after `vpn add` succeeded (a
-        profile refused keeps no key), but for Mullvad, whose account number `vpn add` reads, before it."""
+        with `sandbox-ai secrets set` (standard input), never passed on a command line - BEFORE `vpn add`: a profile
+        never names a key that was not kept (a locked store or one without a primary password asks, set_secret). A
+        profile refused removes the key again when the secret was not there before (EXISTED False)."""
         args = self.vpn_add_argv(name, kind, **fields)
         if secret_value and not fields.get("secret"):
             raise ValueError("a typed key or password needs the name of the secret to keep it as")
-        first = bool(secret_value) and kind == "mullvad"
-        if first:
+        if secret_value:
             status, out, err = self.set_secret(fields["secret"], secret_value)
             if status != 0:
                 return status, out, err
         status, out, err = self.call(*args, timeout=180)
-        if status != 0 or not secret_value or first:
-            return status, out, err
-        kept, kept_out, kept_err = self.set_secret(fields["secret"], secret_value)
-        if kept != 0:
-            return kept, out + kept_out, err + kept_err
+        if status != 0 and secret_value and existed is False:
+            err = f"{(err or out).strip()}\n{self.remove_orphan_secret(fields['secret'])}".strip()
+            out = ""
         return status, out, err
 
     def vpn_remove(self, name):
@@ -2713,11 +2727,40 @@ class SandboxAI:
             return True
         return status == 1 and "no primary password is set" in f"{err or ''}{out or ''}"
 
-    def set_secret(self, name, value, host="local", plain=False):
+    @staticmethod
+    def secrets_locked(result):
+        """Whether RESULT ((status, out, err) of a command that keeps a secret) says the encrypted store is locked
+        (secret_store.Locked: exit status 1 and "the secrets are locked (encrypted with the primary password): ...
+        sandbox-ai secrets unlock"): the primary password has to be typed first."""
+        status, out, err = result
+        return status != 0 and "the secrets are locked" in f"{err or ''}{out or ''}"
+
+    def unlock_for_store(self, host):
+        """The unlock the locked question tries with the password typed: PASSWORD -> (words of a failure or None when
+        the secrets are unlocked now, whether trying again is pointless: a sandbox-ai on HOST that has no
+        `secrets unlock --password-stdin`, said as the update to do). The password never leaves secrets_unlock's
+        standard input."""
+        def unlock(password):
+            result = self.secrets_unlock(password, host)
+            if result[0] == 0:
+                return None, False
+            old = self.too_old_text(host, result, ("secrets", "unlock", "--password-stdin"))
+            if old:
+                return old, True
+            # ("wrong primary password", "too many wrong passwords: wait N s ...": the CLI's words, without its prefix)
+            lines = printable_text(f"{result[2] or ''}{result[1] or ''}".strip()).splitlines()
+            words = re.sub(r"^sandbox-ai secrets:\s*", "", lines[-1] if lines else "")
+            return (words or f"exit status {result[0]}")[:300], False
+        return unlock
+
+    def set_secret(self, name, value, host="local", plain=False, unlocked=False):
         """Keep VALUE as secret NAME with `sandbox-ai secrets set NAME` (on HOST: over SSH), the value on standard
         input - never an argument. Private files without a primary password there: the human is asked (secret_asker:
         set one now, keep it unencrypted, or cancel) and the store is repeated - this call only, whatever else the
-        caller did before it (an LLM server added, a profile made) is not done twice. PLAIN: unencrypted, chosen."""
+        caller did before it (an LLM server added, a profile made) is not done twice. The store locked (a primary
+        password is set and not typed yet): the human is asked for it (secret_asker with an unlock: a wrong password
+        stays in the question), `secrets unlock --password-stdin` there, and the store is repeated, once. PLAIN:
+        unencrypted, chosen. UNLOCKED: the question about the lock was asked already."""
         argv = self.set_secret_argv(name, value, plain)
         if argv is None:
             return 2, "", "invalid name or value"
@@ -2728,6 +2771,15 @@ class SandboxAI:
                 return 2, "", too_old
         else:
             result = self.call(*argv[3:], input=value + "\n", timeout=60)
+        if self.secrets_locked(result) and not unlocked and not plain and self.secret_asker is not None:
+            where = host if host != "local" else "this machine"
+            answer = self.secret_asker(host, name, unlock=self.unlock_for_store(host))
+            if not answer:
+                return 1, "", (f"the secrets are locked on {where} (encrypted with the primary password): {name} was "
+                               "not kept (the primary password was not typed)")
+            if answer[0] == "failed":
+                return 2, "", answer[1]
+            return self.set_secret(name, value, host, unlocked=True)
         if plain or not self.no_primary_password(result) or self.secret_asker is None:
             return result
         answer = self.secret_asker(host, name)
@@ -3649,6 +3701,11 @@ class SandboxAI:
             known = self.__dict__["_session_inspect_supported"] = (self.directory / "session_inspect.py").is_file()
         return known
 
+    def tls_debug_here(self):
+        """Settings > Privacy: the TLS proxy's debug record is on (tls_debug of this machine's defaults): the Connections
+        page offers its TLS proxy pane then."""
+        return self.sandbox_defaults()[0].get("tls_debug") is True
+
     def redact_activity_here(self):
         """Settings > Privacy: Redact the activity records (redact_activity of this machine's defaults)."""
         return self.sandbox_defaults()[0].get("redact_activity") is True
@@ -4393,6 +4450,16 @@ class SandboxAI:
                 raise ValueError("this sandbox-ai has no default redact_activity yet; update it")
             if value is not None and value is not True:
                 raise ValueError("redact_activity is true, or unset (the records keep what the agent sent: the default)")
+        elif key in ("response_body_limit", "response_media", "tls_debug"):
+            # Settings > Privacy: what the connection log keeps of each answer (the Connections page's Response pane)
+            if key not in getattr(self.launcher, "DEFAULTS_KEYS", ()):
+                raise ValueError(f"this sandbox-ai has no default {key} yet; update it")
+            low, high = getattr(getattr(self.launcher, "RUNTIME", None), "RESPONSE_LIMIT_RANGE", (1, 65536))
+            if key == "response_body_limit" and value is not None and (
+                    not isinstance(value, int) or isinstance(value, bool) or not low <= value <= high):
+                raise ValueError(f"response_body_limit is a number of KiB, {low} to {high}, or unset (512: the default)")
+            if key != "response_body_limit" and value is not None and value is not True:
+                raise ValueError(f"{key} is true, or unset (false: the default)")
         elif key == "hide_secrets":
             # Settings > Privacy: Hide logins and keys in file views (session_inspect.py reads it)
             if "hide_secrets" not in getattr(self.launcher, "DEFAULTS_KEYS", ()):
@@ -4413,6 +4480,12 @@ class SandboxAI:
                 raise ValueError("this sandbox-ai has no default prune_caches yet; update it")
             if value is not None and value is not False:
                 raise ValueError("prune_caches is false, or unset (the caches are dropped: the default)")
+        elif key == "usage_limits":
+            # Settings > Usage limits: the limits an account or key has left (limits.py checks the object)
+            if "usage_limits" not in getattr(self.launcher, "DEFAULTS_KEYS", ()):
+                raise ValueError("this sandbox-ai has no default usage_limits yet; update it")
+            if value is not None:
+                value = self.module("limits").check_setting(value)
         elif key == "agent_intro":
             # Settings > New projects: Tell the agent what its sandbox has (intro.py; the default: true)
             if "agent_intro" not in getattr(self.launcher, "DEFAULTS_KEYS", ()):
@@ -5124,9 +5197,9 @@ class SandboxAI:
             raise ValueError("sandbox-ai canaries log --json: not a log")
         return document
 
-    def canary_runs(self, host):
+    def canary_runs(self, host, timeout=60):
         """[{run, started, status, canaries, events, alerts}] of `sandbox-ai canaries list --json` on HOST."""
-        return [e for e in self.host_listing(host, "canaries", "list") if isinstance(e.get("run"), str)]
+        return [e for e in self.host_listing(host, "canaries", "list", timeout=timeout) if isinstance(e.get("run"), str)]
 
     def canary_run(self, host, run, tokens=False):
         """`sandbox-ai canaries list [--tokens] --json -- RUN` on HOST: the run's canaries and events; the tokens
@@ -7493,6 +7566,18 @@ def valid_run(run):
     return isinstance(run, str) and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", run))
 
 
+# The states of a start whose sandbox is there now (a paused one is frozen, an orphaned one lost its supervisor, its pod
+# still runs): the pickers of a start put these above the stopped ones.
+ALIVE_STATES = ("running", "paused", "orphaned", "starting")
+
+
+def runs_now(state):
+    """Whether a start's STATE (`sandbox-ai list`'s, a session's status) says its sandbox is there: running, paused,
+    orphaned (its pod runs) or starting."""
+    words = str(state or "").split()
+    return bool(words) and words[0] in ALIVE_STATES
+
+
 def plain_line(value):
     """VALUE is one printable line of at most 4096 characters, never read as an option."""
     return isinstance(value, str) and 0 < len(value) <= 4096 and value.isprintable() and not value.startswith("-")
@@ -7920,6 +8005,9 @@ APP_NEEDS_CONFIRM = {
                     "deleted)",
     # sandbox-ai session copy|move --replace: a session of that name on the other host is deleted first
     "session-replace": "replacing deletes the session of that name on the other host first, its HOME there too",
+    # the Security test allowances' Pentest profile tab: Delete removes a profile of your own (the built-in ones stay)
+    "pentest-profile-delete": "deleting a pentest profile of your own removes it for good: starts that name it will "
+                              "not find it (export it first to keep a copy)",
     "preset-delete": "deleting a preset of your own removes it for good (export it first to keep a copy)",
     "preset-replace": "replacing a preset of your own overwrites it with the board shown now (export it first to keep "
                       "a copy)",

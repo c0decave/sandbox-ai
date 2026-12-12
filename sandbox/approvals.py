@@ -16,6 +16,11 @@
                                                  writes --decide pushes@HOST=allow into the run's project file
   sandbox-ai approvals kinds [RUN] [CATEGORY=ask|allow|deny ...] [--keep] [--json]   the run's decisions per kind
                                                  (pushes@HOST=...: one host), or set them; --keep: into the project file
+  sandbox-ai approvals profile [RUN] [NAME] [--scope P] [--rate N] [--window F,U] [--off] [--dry-run] [--keep] [--json]
+                                                 the run's pentest profile: apply NAME (a named set of decisions with a
+                                                 scope, a rate limit per target host and an engagement window; the diff
+                                                 says what changes), change its scope/rate/window, take it off, or show it
+  sandbox-ai approvals profiles list|show|save|delete|export|import ...   the built-in profiles and your own
   sandbox-ai approvals history [RUN]             questions and their answers
   sandbox-ai approvals remembered [--json]        what was allowed "always", per project
   sandbox-ai approvals forget PROJECT ENTRY       forget one of them (a host name, IP:PORT, privacy:RULE@HOST,
@@ -3632,7 +3637,7 @@ REASON_KINDS = (("proxy request ", "proxy-request"), ("embedded URL ", "embedded
                 ("an incomplete ", "malformed"), ("HTTP/2 ", "malformed"), ("neither HTTP nor TLS", "malformed"),
                 ("not HTTP inside TLS", "malformed"), ("the server switched to another protocol", "malformed"),
                 ("SSH ", "network"), ("the connection passed because its address proved", "rule"),
-                ("a request that", "malformed"))
+                ("a request that", "malformed"), ("a Connection header that names ", "malformed"))
 # What lifts a refusal of the URL guard: the decision it names (the kind's value that allows it).
 GUARD_ALLOWS = {"proxy-request": ("proxy-requests", "allow-inner"), "embedded-url": ("embedded-urls", "allow"),
                 "relay": ("relays", "allow"), "exfil": ("exfil", "allow"), "test-action": (None, "allow")}
@@ -4659,8 +4664,12 @@ def kinds(record, settings=(), out=print, as_json=False, keep=False):
             scope = policy_scope()
         except (OSError, ValueError):
             scope = "once"
+        # (the run's pentest profile, where it has one: what it sets reads as decisions for its scope in "effective")
+        profile = (decide_kind(record, {"action": "list"}) or {}).get("profile")
         out(json.dumps({"decide": result, "answered": changed.get("answered", 0), "forbidden": forbidden,
                         "max_scope": scope, **({"policy_unreadable": unreadable} if unreadable else {}),
+                        **({"profile": profile, "profile_state": profile_state(profile),
+                            "effective": runtime().profile_view(current, profile)} if profile else {}),
                         **({"kept": kept} if keep else {})}, indent=2))
         return result
     width = max(len(category) for category in result)
@@ -4669,6 +4678,245 @@ def kinds(record, settings=(), out=print, as_json=False, keep=False):
     for line in kept:
         out(line)
     return result
+
+
+_profiles_module = None
+
+
+def profiles_module():
+    """pentest_profiles.py (the profiles' store: built-in, kept, import and export), loaded once; it shares this module's
+    runtime."""
+    global _profiles_module
+    if _profiles_module is None:
+        spec = importlib.util.spec_from_file_location("sandbox_pentest_profiles_for_approvals", HERE / "pentest_profiles.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module._runtime = runtime()
+        _profiles_module = module
+    return _profiles_module
+
+
+UNSET = object()  # (an option of `approvals profile` that was not given: "none" is a value)
+PROFILE_KEEP_HELP = ("--keep writes --pentest-profile NAME (with --pentest-scope, --pentest-rate and --pentest-window as "
+                     "they are now) into the run's project file, trusted as written: every later start of the project "
+                     "applies it. NAME is looked up at each start, among your own profiles and the built-in ones: editing "
+                     "a kept profile changes those starts, so save a copy under a name of its own for a fixed one")
+
+
+def profile_state(profile, now=None):
+    """The state of the pentest PROFILE's window now: "active" (no window, or it is open), "before" or "after"."""
+    return runtime().profile_window_state((profile or {}).get("window"), now)
+
+
+def profile_summary(profile, now=None):
+    """The lines that say what the pentest PROFILE is (None: the run has none): its name, scope, rate, window and where the
+    window stands, and each decision it sets."""
+    if profile is None:
+        return ["no pentest profile is applied (sandbox-ai approvals profile RUN NAME applies one)"]
+    window = profile.get("window")
+    state = profile_state(profile, now)
+    text = "none" if not window else " until ".join(f"{label} {window[label]}" for label in ("from", "until") if label in window)
+    if window and state != "active":
+        text += " - " + ("not open yet: its allowances are off until it opens" if state == "before"
+                         else "closed: its allowances are off")
+    lines = [f"pentest profile: {shown(profile['name'], 80)}",
+             f"  scope:  {shown(', '.join(profile['scope']) or 'every host', 400)}",
+             f"  rate:   {'none' if not profile.get('rate') else format(profile['rate'], 'g') + ' requests a second per target host'}",
+             f"  window: {shown(text, 300)}"]
+    width = max([len(kind) for kind in profile["decide"]] or [0])
+    lines += [f"  {kind:<{width}}  {value}" for kind, value in profile["decide"].items()]
+    return lines
+
+
+def profile_diff_lines(plan):
+    """The lines that say what a plan of the supervisor ({"diff", "held"}) changes or would change, and what is held back."""
+    lines = []
+    width = max([len(item["what"]) for item in plan.get("diff") or []] or [0])
+    for item in plan.get("diff") or []:
+        after = item["after"] or "(taken off)"
+        lines.append(f"  {shown(item['what']):<{width}}  {shown(item['before'], 300)} -> {shown(after, 300)}")
+    for kind, why in sorted((plan.get("held") or {}).items()):
+        lines.append(f"  held back: {shown(kind)} - " + (
+            "the administrator's policy approves at most once (max_approval_scope), so it is not loosened for the run"
+            if why == "max_approval_scope" else
+            f"the administrator's policy forbids loosening {shown(why)} (forbid_decide): only the administrator can change that"))
+    return lines
+
+
+def profile_keep_tokens(profile):
+    """The start options that apply PROFILE (a run's) again: --pentest-profile NAME and its scope, rate and window as they
+    are (none where there are none), so that what an earlier keep wrote is replaced."""
+    window = profile.get("window")
+    return ["--pentest-profile", profile["name"], "--pentest-scope", ",".join(profile["scope"]) or "none",
+            "--pentest-rate", "none" if not profile.get("rate") else format(profile["rate"], "g"),
+            "--pentest-window", f"{window.get('from', '')},{window.get('until', '')}" if window else "none"]
+
+
+def profile_change(record, name=None, scope=UNSET, rate=UNSET, window=UNSET, off=False, dry=False, keep=False,
+                   out=print, as_json=False):
+    """`approvals profile [RUN] [NAME] [--scope ..] [--rate ..] [--window ..] [--off] [--dry-run] [--keep]`: apply the
+    pentest profile NAME to the running sandbox RECORD (its decisions replace the run's own for the kinds it sets; the
+    diff says what changes), or - without a NAME - change the applied profile's scope, rate or window and nothing else, or
+    take it off (OFF), or - with nothing - show it. DRY: only say what would change. KEEP: also write it into the run's
+    project file. The supervisor's answer; ValueError says why not."""
+    store = profiles_module()
+    given = {key: value for key, value in (("scope", scope), ("rate", rate), ("window", window)) if value is not UNSET}
+    if off and (name or given):
+        raise ValueError("--off takes the profile off: no name and no --scope, --rate or --window beside it")
+    if off and keep:
+        raise ValueError("--keep does not go with --off: take --pentest-profile and its options out of the project file")
+    if dry and not (name or given or off):
+        raise ValueError("--dry-run goes with a profile to apply or something to change")
+    if keep:
+        keep_checked(record)  # (before anything changes: a --keep that cannot be done changes nothing)
+    request = {"action": "list"}
+    if off:
+        request = {"action": "off"}
+    elif name:
+        request = {"action": "apply", "profile": store.resolve(
+            name, scope=None if scope is UNSET else ",".join(scope) if isinstance(scope, list) else scope,
+            rate=False if rate is UNSET else rate, window=False if window is UNSET else window)}
+    elif given:
+        request = {"action": "adjust", **given}
+    if dry and request["action"] != "list":
+        request["dry"] = True
+    answer = net().ask(record["directory"], {"op": "pentest-profile", **request})
+    profile = answer.get("profile")
+    result = {key: answer[key] for key in ("applied", "diff", "held") if key in answer}
+    result.update(profile=profile, decide=answer.get("decide") or {}, run=record.get("run"),
+                  state={"window": profile_state(profile) if profile else None})
+    kept = []
+    if keep and profile and not dry:
+        try:
+            tokens = profile_keep_tokens(profile)
+            store.find(profile["name"])  # (kept by name: it must be one the next start finds)
+            made = net().new_project_file_note(record)
+            path, added = net().keep_in_project(record, tokens, replace=("--pentest-profile", "--pentest-scope",
+                                                                         "--pentest-rate", "--pentest-window"))
+            kept.append(f"kept in {shown(path, 300)} (trusted): {' '.join(shown(token, 100) for token in added)}{made}"
+                        if added else f"{shown(path, 300)} already has it")
+        except (OSError, ValueError) as exc:  # (it holds for the run: said, not undone)
+            kept.append(f"not kept for the project's later starts: {shown(exc, 400)}")
+    elif keep and not profile:
+        kept.append("nothing to keep: no profile is applied")
+    if as_json:
+        out(json.dumps({**result, **({"kept": kept} if keep else {})}, indent=2))
+        return result
+    name_ = shown(record.get("run") or "?", 80)
+    if answer.get("diff") is not None or answer.get("held"):
+        lines = profile_diff_lines(answer)
+        verb = "would change" if dry else "changed"
+        out(f"{name_}: " + (f"{verb}:" if lines else "nothing changes"))
+        for line in lines:
+            out(line)
+    if request["action"] == "off":
+        out(f"{name_}: the pentest profile is off (the run's own decisions are as they were)")
+    for line in profile_summary(profile):
+        out(line)
+    for line in kept:
+        out(line)
+    return result
+
+
+def profile_listing(as_json=False, out=print):
+    """`approvals profiles list`: the built-in profiles and your own."""
+    store = profiles_module()
+    found = store.listing()
+    if as_json:
+        out(json.dumps({"profiles": found, "problems": [{"file": path, "why": why} for path, why in store.problems()]},
+                       indent=2))
+        return found
+    textout().table(["NAME", "ID", "KIND", "SCOPE", "RATE", "WINDOW"],
+                    [[shown(item["name"], 60), item["id"], "built-in" if item["builtin"] else "yours",
+                      shown(", ".join(item["profile"]["scope"]) or "every host", 60),
+                      format(item["profile"]["rate"], "g") if item["profile"]["rate"] else "-",
+                      "yes" if item["profile"]["window"] else "-"] for item in found], out, indent=0)
+    for path, why in store.problems():
+        out(f"not a profile: {shown(why, 400)}")
+    return found
+
+
+def profile_save(args, out=print):
+    """`approvals profiles save NAME [--from NAME2 | --from-run RUN] [--scope ..] [--rate ..] [--window ..] [--set KIND=VALUE]
+    [--unset KIND] [--description TEXT]`: keep a profile of your own. The base is the profile --from names, or what the
+    running sandbox --from-run holds (its profile's scope, rate and window, and for each kind what the run decides), or - with
+    neither - an empty one; then the options edit it."""
+    store, loaded = profiles_module(), runtime()
+    if args.from_ and args.from_run:
+        raise ValueError("--from or --from-run, not both")
+    if args.from_run is not None:
+        record = net().choose(net().running(), args.from_run or None, command="approvals profiles save")
+        state = decide_kind(record, {"action": "list"})
+        document = store.capture(state.get("decide") or {}, state.get("profile"), args.name, args.description or "")
+    elif args.from_:
+        document = dict(store.find(args.from_)["profile"])
+        document["name"] = args.name
+        if args.description is not None:
+            document["description"] = args.description
+    else:
+        document = {"format": loaded.PROFILE_FORMAT, "version": loaded.PROFILE_VERSION, "name": args.name, "decide": {},
+                    **({"description": args.description} if args.description else {})}
+    if args.description is not None and args.from_run is not None:
+        document["description"] = args.description
+    decide = dict(document["decide"])
+    for word in args.set or []:
+        kind, equals, value = word.partition("=")
+        if not equals or kind not in loaded.PROFILE_KINDS or not loaded.decide_value_ok(kind, value):
+            raise ValueError(f"--set KIND=VALUE with KIND one of {', '.join(loaded.PROFILE_KINDS)} and a value it takes; "
+                             f"not {shown(word, 100)}")
+        decide[kind] = value
+    for kind in args.unset or []:
+        if kind not in loaded.PROFILE_KINDS:
+            raise ValueError(f"--unset KIND with KIND one of {', '.join(loaded.PROFILE_KINDS)}; not {shown(kind, 60)}")
+        decide.pop(kind, None)
+    document["decide"] = decide
+    for key in ("scope", "rate", "window"):
+        value = getattr(args, key)
+        if value is not None:
+            document[key] = store.override(key, value)
+    path = store.save(document, replace=args.replace)
+    out(f"kept {shown(document['name'], 80)} as {shown(path, 300)}")
+    return path
+
+
+def profiles_command(args, out=print):
+    """`sandbox-ai approvals profiles list|show|save|delete|export|import`: the built-in pentest profiles and your own."""
+    store, action = profiles_module(), args.profiles_command
+    if action == "list":
+        profile_listing(args.json, out)
+    elif action == "show":
+        entry = store.find(args.name)
+        if args.json:
+            out(json.dumps(entry, indent=2))
+        else:
+            out(f"{shown(entry['name'], 80)} ({'built-in, read-only' if entry['builtin'] else 'yours'}): "
+                f"{shown(entry['description'], 300)}")
+            for line in profile_summary(entry["profile"])[1:]:
+                out(line)
+    elif action == "save":
+        profile_save(args, out)
+    elif action == "delete":
+        out(f"deleted {shown(store.delete(args.name), 80)}")
+    elif action == "export":
+        text = store.export_text(args.name)
+        if args.file in (None, "-"):
+            out(text.rstrip("\n"))
+        else:
+            target = Path(args.file).expanduser()
+            if target.is_symlink():
+                raise ValueError(f"{shown(target, 300)} is a symlink; refusing to write through it")
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+            with os.fdopen(fd, "w") as stream:
+                stream.write(text)
+            out(f"exported {shown(args.name, 80)} to {shown(target, 300)}")
+    elif action == "import":
+        if args.file == "-":  # (standard input: the app sends a file of this machine to another host this way)
+            name = store.import_file("standard input", name=args.name, replace=args.replace,
+                                     data=sys.stdin.buffer.read(store.FILE_LIMIT + 1))
+        else:
+            name = store.import_file(Path(args.file).expanduser(), name=args.name, replace=args.replace)
+        out(f"imported {shown(name, 80)} (kept as your own profile)")
+    return 0
 
 
 def show(ident, out=print, runs=None):
@@ -4828,6 +5076,69 @@ def main(argv, out=print):
                               "into this run's project file as --decide (trusted as written): later starts of "
                               "the project decide it without asking")
     by_kind.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
+    pentest = commands.add_parser(
+        "profile", help="a pentest profile on a running sandbox: apply, adjust, take off",
+        description="The pentest profile of a running sandbox: with a NAME, apply that profile (its decisions replace the "
+                    "run's own for the kinds it sets - the diff says what changes -, with its scope, rate limit and "
+                    "engagement window); without one, --scope, --rate and --window change the applied profile and "
+                    "nothing else; --off takes it off; with nothing, show it. Your own decisions "
+                    "(approvals kinds RUN KIND@HOST=VALUE) stay adjustable and win over the profile. The built-in "
+                    "profiles and your own: sandbox-ai approvals profiles list. " + PROFILE_KEEP_HELP + ".")
+    pentest.add_argument("words", nargs="*", metavar="[RUN] [NAME]",
+                         help="the running sandbox (optional where one runs) and the profile to apply")
+    pentest.add_argument("--scope", metavar="PATTERNS",
+                         help="the hosts it applies to: names (example.org: it and the names below it), *.example.org "
+                              "(below it), addresses, networks (192.0.2.0/24, 2001:db8::/32), ranges "
+                              "(192.0.2.5-192.0.2.9), separated by commas; none: every host")
+    pentest.add_argument("--rate", metavar="N",
+                         help="at most N requests a second to each target host (over it: delayed, never dropped "
+                              "silently, the log says so); none: no limit")
+    pentest.add_argument("--window", metavar="FROM,UNTIL",
+                         help="the engagement window, date and time with a timezone, either may be empty "
+                              "(2026-12-12T09:00:00+01:00,2026-12-14T18:00:00+01:00); outside it the profile's "
+                              "allowances are off by themselves; none: no window")
+    pentest.add_argument("--off", action="store_true", help="take the profile off (the run's own decisions stay)")
+    pentest.add_argument("--dry-run", action="store_true", help="only say what would change")
+    pentest.add_argument("--keep", action="store_true",
+                         help="also write it into this run's project file as --pentest-profile (trusted as written)")
+    pentest.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
+    stored = commands.add_parser(
+        "profiles", help="the pentest profiles: built-in, your own, import and export",
+        description="The pentest profiles of this user (all projects): the built-in templates (read-only: save one under "
+                    "another name to adapt it) and your own, in ~/.config/sandbox-ai/pentest-profiles (user-only "
+                    "permissions). A profile is a named set of decisions per category, a scope, a rate limit per target "
+                    "host and an engagement window; apply one with --pentest-profile NAME at a start or "
+                    "approvals profile RUN NAME in a running sandbox.")
+    stored_commands = stored.add_subparsers(dest="profiles_command", metavar="COMMAND", required=True)
+    for action_, help_ in (("list", "the built-in profiles and your own"), ("show", "one profile in full")):
+        part = stored_commands.add_parser(action_, help=help_)
+        if action_ == "show":
+            part.add_argument("name")
+        part.add_argument("-j", "--json", action="store_true", help="as JSON, for programs")
+    saving = stored_commands.add_parser(
+        "save", help="keep a profile of your own",
+        description="Keep a profile of your own. The base is --from NAME (a built-in or your own), or --from-run [RUN] "
+                    "(what a running sandbox holds for every host it does not decide on its own: its profile's scope, "
+                    "rate and window, and each kind's value), or empty; --set and --unset edit its decisions.")
+    saving.add_argument("name", help="its name (letters, digits, spaces and . _ : ( ) + -; at most 60)")
+    saving.add_argument("--from", dest="from_", metavar="NAME", help="start from this profile")
+    saving.add_argument("--from-run", nargs="?", const="", metavar="RUN", help="start from what this running sandbox holds")
+    saving.add_argument("--description", help="one line about it")
+    saving.add_argument("--scope", metavar="PATTERNS", help="its scope (none: every host)")
+    saving.add_argument("--rate", metavar="N", help="its rate limit, requests a second per target host (none: no limit)")
+    saving.add_argument("--window", metavar="FROM,UNTIL", help="its engagement window (none: no window)")
+    saving.add_argument("--set", action="append", metavar="KIND=VALUE", help="a decision to set in it (repeatable)")
+    saving.add_argument("--unset", action="append", metavar="KIND", help="a decision to take out of it (repeatable)")
+    saving.add_argument("--replace", action="store_true", help="overwrite a profile of that name that is kept already")
+    deleting = stored_commands.add_parser("delete", help="delete a profile of your own")
+    deleting.add_argument("name")
+    exporting = stored_commands.add_parser("export", help="write a profile as a JSON file (with its version)")
+    exporting.add_argument("name")
+    exporting.add_argument("file", nargs="?", help="the file to write (it must not exist); - or none: print it")
+    importing = stored_commands.add_parser("import", help="keep a profile from a JSON file (checked strictly, never executed)")
+    importing.add_argument("file", help="the file to read; - reads standard input")
+    importing.add_argument("--name", help="keep it under this name instead of its own")
+    importing.add_argument("--replace", action="store_true", help="overwrite a profile of that name that is kept already")
     again = commands.add_parser("ask-again", help="ask question ID again: forget what the run decided about it",
                                 description="Forget what the run decided about question ID (its answer): its next "
                                             "request is asked again. A question still open (also one nobody "
@@ -4845,6 +5156,28 @@ def main(argv, out=print):
                 args.settings, args.run = [args.run, *args.settings], None
             record = net().choose(runs, args.run, command="approvals kinds")
             kinds(record, args.settings, out, args.json, keep=args.keep)
+            return 0
+        if args.command == "profiles":
+            return profiles_command(args, out)
+        if args.command == "profile":
+            runs = net().running()
+            words = list(args.words)
+            if len(words) > 2:
+                raise ValueError("approvals profile [RUN] [NAME]")
+            name_ = run_ = None
+            if len(words) == 2:
+                run_, name_ = words
+            elif words:  # (one word: a profile where one of that name is kept or built in, else the run)
+                try:
+                    profiles_module().find(words[0])
+                    name_ = words[0]
+                except ValueError:
+                    run_ = words[0]
+            record = net().choose(runs, run_, command="approvals profile")
+            options = {key: UNSET if getattr(args, key) is None else profiles_module().override(key, getattr(args, key))
+                       for key in ("scope", "rate", "window")}
+            profile_change(record, name_, off=args.off, dry=args.dry_run, keep=args.keep, out=out, as_json=args.json,
+                           **options)
             return 0
         if args.command in ("allow", "deny") and (args.host or args.keep) and not args.all_of_kind:
             raise ValueError("--host and --keep go with --all-of-kind (the decision for the kind)")

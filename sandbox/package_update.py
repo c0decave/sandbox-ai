@@ -919,7 +919,7 @@ def pip_command(site, wheel):
     command.append(str(wheel))
     # The app's PySide6: only what the new release pins differently is fetched (a second run, with dependencies).
     extras = [sys.executable, "-E" if user else "-I", "-m", "pip", "install", "--disable-pip-version-check",
-              "--no-input", *(["--user"] if user else []), f"{wheel}[gui]"] if gui else None
+              "--no-input", "--only-binary", ":all:", *(["--user"] if user else []), f"{wheel}[gui]"] if gui else None
     return command, extras
 
 

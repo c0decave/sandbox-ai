@@ -585,7 +585,7 @@ NAME_STYLES = ("codename", "project")  # starts.NAME_STYLES: how a start without
 SESSION_NAME = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,39}"
 # The directory of a start: its first name, with a suffix when that directory is taken (sessions.new_key).
 START_ID = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,47}"
-__version__ = "0.2.76"
+__version__ = "0.2.77"
 CONFIG_NAME = ".sandbox-ai.json"
 RULES_NAME = "rules.json"  # ~/.config/sandbox-ai/rules.json: your own rules, for every start
 # Label on session pods: the session's tmux directory, so a stale pod can be told apart from someone else's.
@@ -748,6 +748,7 @@ SHORT_OPTIONS = {
     "--log-debug": "-ld", "--llm": "-lm", "--llm-param": "-lp", "--no-llm-profile": "-nl", "--use-case": "-uc", "--llm-models": "-lo", "--llm-via": "-lv", "--llm-tools": "-lw", "--llm-for": "-lf", "--vpn": "-vp", "--vpn-check": "-vc",
     "--vpn-bypass-host-ports": "-vb", "--vpn-bypass-tcp": "-vt", "--mode": "-mo",
     "--canaries": "-cn", "--no-canaries": "-nn", "--allow-package": "-ap", "--no-package-guard": "-ng", "--decide": "-dk",
+    "--pentest-profile": "-pf", "--pentest-scope": "-pz", "--pentest-rate": "-pq", "--pentest-window": "-pj",
     "--dns-lists": "-dl", "--no-dns-lists": "-nz",
     "--allow-send": "-sd",
     "--telemetry": "-tm", "--hermes-enable": "-he", "--qwen-enable": "-qe",
@@ -813,7 +814,9 @@ HELP_GROUPS = [  # --help: options by topic, in this order
                                                  "--address-by-name", "--no-proxy", "--canaries",
                                                  "--no-canaries", "--allow-package", "--no-package-guard",
                                                  "--dns-lists", "--no-dns-lists",
-                                                 "--decide", "--allow-send", "--telemetry", "--budget",
+                                                 "--decide", "--pentest-profile", "--pentest-scope",
+                                                 "--pentest-rate", "--pentest-window", "--allow-send", "--telemetry",
+                                                 "--budget",
                                                  "--redact-activity", "--no-redact-activity"]),
     ("Git", ["--identity", "--git-identity", "--git-token-env", "--git-token-file", "--git-token-secret", "--git-logins", "--token-proxy",
              "--git-credentials"]),
@@ -1270,6 +1273,26 @@ def build_parser(agent=None):
                         "destructive-http, destructive-sql). A security test is never left "
                         "without a way on: every refusal names its decision; sandbox-ai approvals kinds RUN "
                         "KIND@HOST=VALUE changes it in a running sandbox, the app's Security test allowances too")
+    p.add_argument("--pentest-profile", metavar="NAME", default=None,
+                   help="A pentest profile for the run: a named set of decisions per category with their sub-rules (the "
+                        "URL guard's kinds and the attack patterns), a scope, a rate limit per target host and an "
+                        "engagement window - the built-in ones (recon-passive, web-app-standard, web-app-aggressive, "
+                        "lab-everything, pentest-everything) and your own (sandbox-ai approvals profiles list). It sits "
+                        "under your own --decide (those are more specific and win). Everything stays adjustable while it "
+                        "runs: sandbox-ai approvals profile RUN, the app's Security test allowances. Also in a project "
+                        "file, a preset and your defaults (pentest_profile)")
+    p.add_argument("--pentest-scope", metavar="PATTERNS", default=None, type=pentest_option("scope"),
+                   help="The hosts the --pentest-profile applies to, instead of its own: names (example.org: it and the "
+                        "names below it), *.example.org (the names below it), addresses, networks (192.0.2.0/24, "
+                        "2001:db8::/32), address ranges (192.0.2.5-192.0.2.9), separated by commas; none: every host. "
+                        "Outside it the strict defaults stay")
+    p.add_argument("--pentest-rate", metavar="N", default=None, type=pentest_option("rate"),
+                   help="At most N requests a second to each target host of the --pentest-profile's scope (a request over "
+                        "it is delayed, never dropped silently; the log says so); none: no limit")
+    p.add_argument("--pentest-window", metavar="FROM,UNTIL", default=None, type=pentest_option("window"),
+                   help="The engagement window of the --pentest-profile: date and time with a timezone, "
+                        "2026-12-12T09:00:00+01:00,2026-12-14T18:00:00+01:00 (either may be left empty); outside it the "
+                        "profile's allowances are off by themselves, recorded and shown; none: no window")
     p.add_argument("--no-package-guard", action="store_true",
                    help="Without the package guard: the proxy does not judge what npm, pip, cargo and go download "
                         "(known malicious versions refused, versions younger than 14 days and brand-new names asked "
@@ -1466,12 +1489,13 @@ def build_parser(agent=None):
     p.add_argument("--redact-activity", action="store_const", const=True, default=None,
                    help="Redact the records of this start (the connection log, the LLM traffic log, the MCP calls, the "
                         "processes, the Activity timeline): token shapes, values under key names such as api_key or "
-                        "session_id, login headers. Your default redact_activity; off without it. The credentials the "
-                        "proxy adds, the secrets of the start and the canary tokens are masked either way. Turning it "
-                        "on hides more from then on; records already written stay as they were")
+                        "session_id, login headers, and the credentials the proxy adds, the secrets of the start and the "
+                        "canary tokens. Your default redact_activity; off without it (then the connection log, the LLM traffic and the MCP calls mask nothing). Turning "
+                        "it on hides more from then on; records already written stay as they were")
     p.add_argument("--no-redact-activity", action="store_const", const=False, dest="redact_activity",
                    help="Keep what the agent sent and received in the records of this start (the default; for a "
-                        "start of a host whose default redact_activity is true). Only what is always masked is masked")
+                        "start of a host whose default redact_activity is true). The connection log, the LLM traffic and the MCP calls mask nothing: the proxy's own keys, the start's "
+                        "secrets and the canary tokens are kept as sent too")
     p.add_argument("--env", action="append", default=[], metavar="NAME", help="Pass named host variable to agent only; values never printed")
     p.add_argument("--secret-env", action="append", default=[], metavar="NAME[=SECRET]",
                    help="Give the agent the environment variable NAME with the value of the secret SECRET (default: "
@@ -1513,12 +1537,12 @@ def build_parser(agent=None):
     p.add_argument("--log-debug", action="store_true",
                    help="Log more of what is refused: the bodies of refused requests, the TLS ClientHello's "
                         "versions, ciphers and extensions, and the whole process tree and open sockets of the "
-                        "process behind a connection (credentials stay redacted)")
+                        "process behind a connection (credentials redacted with redact_activity on)")
     p.add_argument("--llm-traffic", choices=RUNTIME.LLM_TRAFFIC_MODES,
                    help="What the LLM traffic log (llm-traffic-*.jsonl in the log directory; sandbox-ai llm traffic) "
                         "records: llm (the default) the requests to --llm's server, all also the agent's cloud "
                         "provider (Anthropic, OpenAI: the whole conversation, after TLS inspection), off nothing; "
-                        "credentials redacted; \"llm_traffic\" in ~/.config/sandbox-ai/defaults.json")
+                        "credentials redacted with redact_activity on; \"llm_traffic\" in ~/.config/sandbox-ai/defaults.json")
     p.add_argument("--budget", type=budget_usd, metavar="USD",
                    help="The most this run's model requests may cost (priced per token by the connection proxy: "
                         "sandbox-ai spend; not with --no-proxy); at 80 %% you are told, at 100 %% its next request to a "
@@ -1995,6 +2019,13 @@ def check_policy(a, policy, path=None):
         if held:
             raise ValueError(f"--decide {key}={value} is not allowed by the administrator's policy ({where}){note}: "
                              f"forbid_decide holds back loosening {held} (a stricter value is still yours)")
+    profile = getattr(a, "pentest_profile_doc", None)  # a pentest profile that loosens what the policy holds
+    for key, value in (profile["decide"] if profile else {}).items():
+        held = RUNTIME.decide_forbidden(policy.get("forbid_decide", []), key, value)
+        if held:
+            raise ValueError(f"--pentest-profile {profile['name']} sets {key}={value}, which is not allowed by the "
+                             f"administrator's policy ({where}){note}: forbid_decide holds back loosening {held} (a "
+                             "stricter profile is still yours)")
     if policy.get("forbid_shared_wildcards") is True or "--allow-shared-wildcard" in policy.get("forbid", []):
         # Every way to one: --allow-shared-wildcard, --allow-host '*.DOMAIN' with its question or --yes, a project
         # file, and `sandbox-ai net allow` (the supervisor holds it as the forbidden --allow-shared-wildcard).
@@ -3842,6 +3873,10 @@ def load_user_defaults(a):
                 or not low <= document["package_min_age_days"] <= high:
             raise ValueError(f"{path}: package_min_age_days is a number of days, {low}-{high} (the package guard asks "
                              "before a download of a version younger than that; 0: no age check)")
+    if "pentest_profile" in document:  # the pentest profile of every start (--pentest-profile), by name
+        if not isinstance(document["pentest_profile"], str) or not RUNTIME.PROFILE_NAME.fullmatch(document["pentest_profile"]):
+            raise ValueError(f"{path}: pentest_profile is the name of a pentest profile (sandbox-ai approvals profiles list); "
+                             "every start without --pentest-profile applies it")
     if "decide" in document:  # one decision per kind of question (--decide)
         try:
             RUNTIME.decide_settings(document["decide"])
@@ -3865,8 +3900,23 @@ def load_user_defaults(a):
         if key in document:
             load_checkpoints_module().check_setting(key, document[key], str(path))
     if "connection_bodies" in document and document["connection_bodies"] not in RUNTIME.CONNECTION_BODIES:
-        raise ValueError(f"{path}: connection_bodies is one of {', '.join(RUNTIME.CONNECTION_BODIES)} (text: a binary "
-                         "answer is logged by its size, digest and first bytes; all: its first 64 KiB too)")
+        raise ValueError(f"{path}: connection_bodies is one of {', '.join(RUNTIME.CONNECTION_BODIES)} (all, the "
+                         "default: a binary answer is logged up to response_body_limit, as the text ones are, images, "
+                         "video and audio apart: response_media; text: only by its size, digest and first bytes)")
+    low, high = RUNTIME.RESPONSE_LIMIT_RANGE
+    if "response_body_limit" in document and (not isinstance(document["response_body_limit"], int)
+                                              or isinstance(document["response_body_limit"], bool)
+                                              or not low <= document["response_body_limit"] <= high):
+        raise ValueError(f"{path}: response_body_limit is a number of KiB, {low} to {high} (the answer body the "
+                         f"connection log keeps of each request; without it {RUNTIME.RESPONSE_LIMIT >> 10})")
+    for key in ("response_media", "tls_debug"):
+        if key in document and not isinstance(document[key], bool):
+            raise ValueError(f"{path}: {key} is true or false ("
+                             + ("true: images, video and audio answers are stored in the connection log too; false, the "
+                                "default: only their type, size and SHA-256" if key == "response_media" else
+                                "true: the connection log's records carry the TLS proxy's debug record - TLS details, "
+                                "decisions, timings, its own answers; false, the default: none") + "; applies from the "
+                             "next start)")
     if "mcp_auto_update" in document and not isinstance(document["mcp_auto_update"], bool):
         raise ValueError(f"{path}: mcp_auto_update is true or false (false: a start does not update an MCP server to "
                          "the image its signed catalog pins; sandbox-ai mcp update does it when you ask)")
@@ -3885,6 +3935,8 @@ def load_user_defaults(a):
                          "values under key names like api_key, login headers; false, the default: they keep what the "
                          "agent sent and received; what the proxy adds and the secrets of the start are masked "
                          "either way; applies from the next start)")
+    if "usage_limits" in document:  # (limits.py: the limits an account or key has left)
+        load_limits_module().check_setting(document["usage_limits"], f"{path}: usage_limits")
     if "hide_secrets" in document and not isinstance(document["hide_secrets"], bool):
         # (session_inspect.py: true leaves logins and keys out of the file views; false or none: listed and marked)
         raise ValueError(f"{path}: hide_secrets is true or false (true: files that look like logins or keys are left "
@@ -11732,12 +11784,24 @@ INTRO_VARIABLE = "SANDBOX_AI_INTRO"  # =0: no start of this environment tells it
 
 def redact_activity(a):
     """The records of this start are redacted (runtime.record_text): --redact-activity or --no-redact-activity, else
-    your default redact_activity; off without either. What the proxy adds, the start's secrets and the canary tokens
-    are masked in every record either way."""
+    your default redact_activity; off without either. Off, the connection log, the LLM traffic and the MCP calls keep what the proxy adds, the
+    start's secrets and the canary tokens as sent (the timeline and the process lines still mask the secrets)."""
     chosen = getattr(a, "redact_activity", None)
     if chosen is not None:
         return chosen is True
     return getattr(a, "redact_activity_default", None) is True
+
+
+def answer_settings(a):
+    """The proxy's keys for the answers its connection log keeps, from your defaults (response_body_limit in KiB,
+    response_media, tls_debug): {"response_limit": bytes (RESPONSE_LIMIT, 512 KiB, without a valid one),
+    "response_media": bool, "tls_debug": bool}. A change applies from the next start."""
+    given = getattr(a, "answer_defaults", None)
+    given = given if isinstance(given, dict) else {}
+    kib, (low, high) = given.get("response_body_limit"), RUNTIME.RESPONSE_LIMIT_RANGE
+    valid = isinstance(kib, int) and not isinstance(kib, bool) and low <= kib <= high
+    return {"response_limit": kib << 10 if valid else RUNTIME.RESPONSE_LIMIT,
+            "response_media": given.get("response_media") is True, "tls_debug": given.get("tls_debug") is True}
 
 
 def intro_on(a):
@@ -11901,6 +11965,128 @@ def decide_option(value):
             + f"; test-actions: all, none or ids ({', '.join(RUNTIME.TEST_ACTION_KIND)}); not {printable(value)}"
             f"{bad or ''}")
     return f"{category}={setting}"
+
+
+def pentest_option(kind):
+    """The argparse type of --pentest-scope, --pentest-rate or --pentest-window (KIND scope, rate, window): the value checked
+    and written in its normal form - patterns separated by commas, a number, "FROM,UNTIL" - or "none"; ArgumentTypeError
+    says what it takes."""
+    def parse(value):
+        text = str(value).strip()
+        if text.lower() == "none":
+            return "none"
+        try:
+            if kind == "scope":
+                return ",".join(RUNTIME.scope_patterns(text)) or "none"
+            if kind == "rate":
+                rate = float(text)
+                RUNTIME.profile_check({"format": RUNTIME.PROFILE_FORMAT, "version": 1, "name": "x", "decide": {}, "rate": rate})
+                return f"{rate:g}"
+            start, comma, end = text.partition(",")
+            window = RUNTIME.profile_window({"from": start.strip() or None, "until": end.strip() or None})
+            if window is None or not comma:
+                raise ValueError("a window is FROM,UNTIL: date and time with a timezone, either may be left empty "
+                                 "(2026-12-12T09:00:00+01:00,2026-12-14T18:00:00+01:00)")
+            return f"{window.get('from', '')},{window.get('until', '')}"
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(f"--pentest-{kind}: {exc}") from None
+    return parse
+
+
+_pentest_profiles_module = None
+
+
+def load_pentest_profiles_module():
+    """pentest_profiles.py (the pentest profiles' host side), loaded once and handed this launcher's runtime."""
+    global _pentest_profiles_module
+    if _pentest_profiles_module is None:
+        spec = importlib.util.spec_from_file_location("sandbox_pentest_profiles", HERE / "pentest_profiles.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module._runtime = RUNTIME  # the running one: never loaded a second time
+        _pentest_profiles_module = module
+    return _pentest_profiles_module
+
+
+def pentest_profile_given(a, user_defaults=None):
+    """The pentest profile of this start - --pentest-profile NAME (the command line's, the project file's, a preset's), else
+    your defaults' "pentest_profile" - with --pentest-scope, --pentest-rate and --pentest-window laid over it: the checked
+    document, or None where none was named. ValueError says what is wrong (an unknown name, an option without a profile)."""
+    name = getattr(a, "pentest_profile", None) or (user_defaults or {}).get("pentest_profile")
+    given = {key: getattr(a, f"pentest_{key}", None) for key in ("scope", "rate", "window")}
+    if not name:
+        if any(value is not None for value in given.values()):
+            raise ValueError("--pentest-scope, --pentest-rate and --pentest-window go with --pentest-profile NAME")
+        return None
+    window = False if given["window"] is None else None if given["window"] == "none" else dict(zip(
+        ("from", "until"), ((part or None) for part in given["window"].partition(",")[::2])))
+    try:
+        return load_pentest_profiles_module().resolve(
+            name, scope=None if given["scope"] is None else "" if given["scope"] == "none" else given["scope"],
+            rate=False if given["rate"] is None else None if given["rate"] == "none" else float(given["rate"]),
+            window=window)
+    except ValueError as exc:
+        if getattr(a, "pentest_profile", None):
+            raise
+        # (named by no option: the start says where the name comes from, and how to end it)
+        raise ValueError(f"{exc} - your default pentest_profile names it (sandbox-ai defaults unset pentest_profile, "
+                         "or --pentest-profile NAME)") from None
+
+
+def pentest_effective(a):
+    """(PROFILE, [(level, text)]) of this start: the pentest profile as the run takes it - what the administrator's policy
+    holds back is left out by the start (pentest_profile_given's decisions are checked by check_policy: a refusal) - and what
+    the start says about it, level "warning" or "note": a policy that approves at most once keeps the loosening of its
+    decisions out (they stay as asked, one by one), a strict security mode is overridden (you chose it: said, never refused),
+    and one line says what it is. Without the connection proxy it does nothing. Kept in a.pentest_done."""
+    done = getattr(a, "pentest_done", None)
+    if done is not None:
+        return done
+    profile, notes = getattr(a, "pentest_profile_doc", None), []
+    if profile is not None:
+        name = profile["name"]
+        if not proxy_enabled(a):
+            notes.append(("note", f"--pentest-profile {name} does nothing here: without the connection proxy (--no-proxy, "
+                                  "--offline) nothing is judged"))
+            profile = None
+        else:
+            decide = dict(profile["decide"])
+            if getattr(a, "policy_approval_scope", "always") == "once":
+                for kind in [kind for kind, value in decide.items() if RUNTIME.decide_lax(kind, value)]:
+                    notes.append(("warning", f"--pentest-profile {name}: {kind}={decide.pop(kind)} is not applied: the "
+                                             "administrator's policy approves at most once (max_approval_scope), so "
+                                             f"{kind} stays as it is by default"))
+            profile = {**profile, "decide": decide}
+            mode = getattr(a, "mode", None)
+            if mode in MODES.STRICT and any(RUNTIME.decide_lax(kind, value) for kind, value in decide.items()):
+                notes.append(("warning", f"--pentest-profile {name} in the security mode {mode}: this run passes what that "
+                                         "mode would have you answer one by one (what it refuses stays refused; every pass "
+                                         "is recorded)"))
+            scope = ", ".join(profile["scope"]) or "every host"
+            rate = f", at most {profile['rate']:g} requests a second per host" if profile["rate"] else ""
+            window = (" in the window " + " until ".join(f"{label} {profile['window'][label]}"
+                                                           for label in ("from", "until") if label in profile["window"])
+                      if profile["window"] else "")
+            notes.append(("note", f"--pentest-profile {name}: {len(decide)} decisions for {scope}{rate}{window}; your own "
+                                  "--decide wins over it, and all of it can be changed while the run goes "
+                                  "(sandbox-ai approvals profile RUN, the app's Security test allowances)"))
+    a.pentest_done = (profile, notes)
+    return a.pentest_done
+
+
+def pentest_config(a):
+    """proxy.json's "profile": the pentest profile the run starts with (pentest_effective), or None."""
+    return pentest_effective(a)[0]
+
+
+def pentest_plan(a):
+    """The dry run's and the Board's view of the pentest profile: {"profile": the profile as the run takes it, "warnings":
+    [text], "notes": [text]}; None where none was named."""
+    profile, notes = pentest_effective(a)
+    if getattr(a, "pentest_profile_doc", None) is None:
+        return None
+    return {"profile": profile, "warnings": [printable(text) for level, text in notes if level == "warning"],
+            "notes": [printable(text) for level, text in notes if level == "note"]}
 
 
 def decide_given(a, user_defaults=None):
@@ -12518,8 +12704,10 @@ def proxy_config(a, hosts, log_name):
             **({"tor_browser": {"socks_port": load_vpn_module().runtime().TOR_BROWSER_SOCKS_PORT}}
                if getattr(a, "browser", None) == "torbrowser" else {}),
             "debug": a.log_debug,
-            # binary answers by their digest and first bytes (runtime.binary_answer), or "all": whole up to the limit
-            "connection_bodies": getattr(a, "connection_bodies", None) or "text",
+            # binary answers by their digest and first bytes (runtime.binary_answer, "text"), or "all": up to the limit
+            "connection_bodies": getattr(a, "connection_bodies", None) or "all",
+            # the answers the log keeps: the size of a body, images and video or not, the TLS proxy's debug record
+            **answer_settings(a),
             # the records redacted (runtime.record_text, record_headers, llm_redacted), or as the agent sent them
             "redact_activity": redact_activity(a),
             # The agent's own provider: never a source of untrusted content, never held by a rule for tainted runs.
@@ -12547,6 +12735,8 @@ def proxy_config(a, hosts, log_name):
             **({"packages": package_guard_config(a)} if package_guard(a) else {}),
             # The decisions per kind of question (--decide): what the run passes or refuses without a question.
             **({"decide": decide_config(a)} if decide_config(a) else {}),
+            # The pentest profile (--pentest-profile): decisions, scope, rate limit and window the proxy reads under them.
+            **({"profile": pentest_config(a)} if pentest_config(a) else {}),
             # The URL guard: the relay and exfiltration lists, the names the run may reach, whether the mode blocks.
             "url_guard": url_guard_config(a, hosts),
             # The human's DNS blocklists: a name or address on one is refused before anything is asked.
@@ -13551,6 +13741,27 @@ def load_spend_module():
     return _spend_module
 
 
+_limits_module = None
+
+
+def load_limits_module():
+    """limits.py (the limits an account or key has left: the store, the warnings, the active polls), loaded once."""
+    global _limits_module
+    if _limits_module is None:
+        spec = importlib.util.spec_from_file_location("sandbox_limits", HERE / "limits.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module._modules["runtime"] = RUNTIME
+        _limits_module = module
+    return _limits_module
+
+
+def usage_limits_settings(a):
+    """Your default usage_limits (limits.settings: passive, warn, interval, poll, subscription, admin) over the built-in
+    values - after the defaults were read (a.usage_limits_default)."""
+    return load_limits_module().settings(getattr(a, "usage_limits_default", None))
+
+
 def spend_config(a):
     """proxy.json's "spend": the prices and the budgets of this run (spend.proxy_config); your damaged spend.json
     stops the start (its limits could not hold)."""
@@ -13564,6 +13775,7 @@ def spend_config(a):
     except ValueError as exc:
         raise ValueError(f"{exc} (sandbox-ai spend: fix or remove it - its limits must hold for this start)") from None
     a.spend_budgets = config["budgets"]  # (start_spend_watch)
+    config["limits"] = usage_limits_settings(a)["passive"]  # (the proxy reads the limits of the answers' headers)
     return config
 
 
@@ -13599,6 +13811,57 @@ def start_spend_watch(a):
             load_starts_module().module("net").ask(a.control_dir, {"op": "spend", "others": others})
     return spend.SpendWatch(Path(a.log_dir).expanduser() / name, getattr(a, "run_id", None), budgets, notify,
                             tell).start()
+
+
+def start_limits_watch(a, safeguard=None):
+    """The limits the proxy read out of this run's answers (usage_limits): kept, told at the threshold, when a window is
+    reached, resets or a 429 comes (Activity, desktop notification, phone) - and the active polls you allowed, from
+    this host, for what the run uses. SAFEGUARD: the safeguards' report (safeguards.Watch.report), which tells the
+    human - the app's popup, the desktop, the phone - and keeps it in the Safeguards list; without it the desktop
+    notification and the phone channel say it. An object with stop(), or None without a spend log or with the
+    setting off."""
+    name = getattr(a, "spend_log_name", None)
+    settings = usage_limits_settings(a)
+    if not name or not a.log_dir or not settings["passive"]:
+        return None
+    limits = load_limits_module()
+    run = getattr(a, "start_name", None) or getattr(a, "run_id", None)
+    log_dir = Path(a.log_dir).expanduser()
+
+    def notify(title, text, event):
+        if safeguard is not None:
+            safeguard("usage-limit", text, "the " + {"warn": "limit is nearly used up", "reached": "limit is used up",
+                                                      "reset": "limit has reset", "limited": "provider refused (429)"
+                                                      }.get(event.get("type"), "limit changed"),
+                      "sandbox-ai llm limits", target=limits.account_label(event.get("provider"), event.get("kind"),
+                                                                           event.get("alias")),
+                      details={k: event[k] for k in ("type", "provider", "alias", "window", "used_pct") if k in event})
+            return
+        approvals = load_approvals_module()
+        if hasattr(approvals, "phone"):
+            approvals.phone("budget", text, run=run)
+        approvals.desktop_notification(title, text)
+    report = limits.Reporter(log_dir, notify, getattr(a, "run_id", None))
+    started = [limits.LimitsWatch(log_dir / name, report, warn=settings["warn"]).start()]
+    endpoints, key_of = [], None
+    if a.llm:
+        llm = load_llm_module()
+        with contextlib.suppress(ValueError):
+            endpoints = [llm.selection(a)[0]]
+        key_of = lambda found: llm.secret_values(found)[0]  # noqa: E731 - read when a poll runs, never kept here
+    secret = None
+    with contextlib.suppress(Exception):
+        secret = load_secret_store_module().get
+    jobs = limits.jobs_for(settings, endpoints, key_of, [] if a.llm else [a.agent], secret)
+    if jobs:
+        started.append(limits.Poller(jobs, settings["interval"] * 60, report, warn=settings["warn"]).start())
+
+    class Started:
+        def stop(self):
+            for each in reversed(started):
+                with contextlib.suppress(Exception):
+                    each.stop()
+    return Started()
 
 
 def check_log_days(value, origin):
@@ -13745,7 +14008,7 @@ def llm_traffic_notes(a):
     if not config or config["mode"] != "all":
         return []
     return [f"the LLM traffic log records the model requests to your cloud provider too (--llm-traffic all): the "
-            f"whole conversation, credentials redacted, up to {config['record_limit'] >> 20} MiB a request, in "
+            f"whole conversation (credentials redacted with redact_activity on), up to {config['record_limit'] >> 20} MiB a request, in "
             f"llm-traffic-*-{a.run_id}.jsonl in "
             f"{printable(str(Path(a.log_dir).expanduser())) if a.log_dir else 'the log directory'} "
             "(sandbox-ai llm traffic)"]
@@ -18995,14 +19258,19 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
     a.redact_activity_default = user_defaults.get("redact_activity")  # redact_activity(): after the options
     a.mcp_auto_update_default = user_defaults.get("mcp_auto_update")  # mcp_auto_update_on(): false keeps the images
     a.budget_default = user_defaults.get("budget")  # run_budget(): after --budget (and the project file's)
+    a.usage_limits_default = user_defaults.get("usage_limits")  # usage_limits_settings(): the limits of the answers
     a.file_reads = user_defaults.get("file_reads") or "folders"  # the file log's reads (runtime.FileReads)
-    a.connection_bodies = user_defaults.get("connection_bodies") or "text"  # runtime.binary_answer
+    a.connection_bodies = user_defaults.get("connection_bodies") or "all"  # runtime.binary_answer
+    # the answers the connection log keeps (answer_settings): body size, media, the TLS debug record
+    a.answer_defaults = {key: user_defaults[key] for key in ("response_body_limit", "response_media", "tls_debug")
+                         if key in user_defaults}
     # the workspace checkpoints (checkpoint_plan): after the options
     a.checkpoint_defaults = {key: user_defaults[key] for key in CHECKPOINT_KEYS if key in user_defaults}
     if getattr(a, "ask_timeout", None) is None:  # the option (also the project file's) first, then your default
         a.ask_timeout = user_defaults.get("ask_timeout") or ASK_TIMEOUT_DEFAULT
     a.package_min_age_default = user_defaults.get("package_min_age_days")  # package_guard_config(): your own floor
     a.decide_settings, a.decide_origins = decide_given(a, user_defaults)  # decide_notes(): after the policy and the mode
+    a.pentest_profile_doc = pentest_profile_given(a, user_defaults)  # pentest_effective(): after the policy and the mode
     a.dns_lists_default = user_defaults.get("dns_lists")  # dns_lists_plan(): False, a list of ids, or none (the ticked)
     a.privacy_rules_default = user_defaults.get("privacy_rules")  # privacy_rules_dir(): after --privacy-rules
     if getattr(a, "privacy_writes", None) is None:  # the option (the project file's, the mode's) first, then yours
@@ -19055,7 +19323,7 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
     for note in remembered + notes + ask_allow_notes(a) + preset_bridge_notes(a) + \
             ([] if detachable(a) and not a.dry_run else toolchain_notes):
         print(f"agent-sandbox: {printable(note)}", file=sys.stderr)
-    for level, note in [] if relayed else decide_notes(a):  # (a session's supervisor says them: relayed to its terminal)
+    for level, note in [] if relayed else [*decide_notes(a), *pentest_effective(a)[1]]:  # (a session's supervisor says them: relayed to its terminal)
         print(f"agent-sandbox: {'warning: ' if level == 'warning' else 'note: '}{printable(note)}", file=sys.stderr)
     a.run_id = getattr(a, "run_id", None) or (a.pod_name[len("agent-"):] if a.pod_name
                                               else f"{a.agent}-{os.urandom(4).hex()}")
@@ -19214,7 +19482,7 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                           "proxy": {"enabled": proxy_enabled(a), "no_inspect": a.no_inspect,
                                     "log_dir": str(Path(a.log_dir).expanduser()) if proxy_enabled(a) else None,
                                     # binary answers by digest ("text") or whole ("all"): defaults connection_bodies
-                                    "connection_bodies": getattr(a, "connection_bodies", None) or "text"},
+                                    "connection_bodies": getattr(a, "connection_bodies", None) or "all"},
                           # files.jsonl (an explicit --log-dir): reads summed per folder, each file, none (file_reads)
                           "file_log": {"watched": bool(a.log_explicit),
                                        "reads": getattr(a, "file_reads", None) or "folders"},
@@ -19224,6 +19492,7 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
                           "telemetry": telemetry_plan(a),
                           "package_guard": package_guard_config(a) if package_guard(a) else None,
                           "decide": decide_plan(a),
+                          "pentest_profile": pentest_plan(a),
                           "dns_lists": {"ids": dns_lists_plan(a)["ids"], "missing": dns_lists_plan(a)["missing"],
                                         "exceptions": dns_lists_plan(a)["exceptions"]},
                           "secret_guard": secret_guard_plan(a),
@@ -19746,6 +20015,11 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
         except Exception as exc:  # noqa: BLE001 - the proxy holds the budgets anyway; only the warnings are missing
             print(f"agent-sandbox: spend: no budget warnings this run: {printable(str(exc))[:300]}", file=sys.stderr)
             spend_watch = None
+        try:
+            limits_watch = start_limits_watch(a, safeguard_watch.report if safeguard_watch else None)
+        except Exception as exc:  # noqa: BLE001 - the answers' limits are an extra: never in the way of the run
+            print(f"agent-sandbox: limits: not watched this run: {printable(str(exc))[:300]}", file=sys.stderr)
+            limits_watch = None
         begun, end_watch = None, None
         try:
             with contextlib.suppress(Exception):  # (its network helper: why the run ended, never in the way)
@@ -19798,6 +20072,8 @@ def launch_once(argv, floor_by=None, preset_bridge=None, state=None, preset_cata
             try:
                 if spend_watch is not None:
                     spend_watch.stop()
+                if limits_watch is not None:
+                    limits_watch.stop()
             except Exception as exc:  # noqa: BLE001
                 print(f"agent-sandbox: spend: {printable(str(exc))[:300]}", file=sys.stderr)
             try:

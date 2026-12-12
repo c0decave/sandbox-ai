@@ -716,6 +716,8 @@ ACTIONS = [
     ("GET", "/llm/gpu", None, [["llm", "show", "gpu", "--json"]]),
     ("GET", "/vpn/mv", None, [["vpn", "show", "mv", "--json"]]),
     ("POST", "/logs", {"directory": "/srv/logs"}, [["logs", "--json", "/srv/logs"]]),
+    ("POST", "/connections", {"directory": "/srv/logs", "show": "proxy", "count": 3},
+     [["logs", "/srv/logs", "--connections", "--proxy", "-n", "3"]]),
     ("POST", "/privacy-check", {"paths": ["/srv/project"]}, [["privacy-check", "--json", "/srv/project"]]),
     ("POST", "/activity", {"tail": 20, "kinds": ["tool"], "session": "web"},
      [["activity", "--json", "--tail=20", "--kind=tool", "--session=web"]]),

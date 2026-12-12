@@ -57,7 +57,7 @@ def test_events_are_shown_in_the_bad_colour_with_their_links(qapp, wait):
     assert newest.text(2).startswith("netrc") and first.text(2) == "aws  /root/.aws/credentials"
     assert first.text(1) == "read (report)"
     assert first.text(3) == "cat (pid 41, 21 in the sandbox): cat /root/.aws/credentials ← bash ← claude"
-    assert newest.text(3).startswith("unknown (no process held the file open")
+    assert newest.text(3) == "unknown (the program had already ended)"  # (an older record: the same reason)
     bad = theme.color("bad")
     assert all(first.foreground(column).color() == bad for column in range(5))
     lines = texts(first)

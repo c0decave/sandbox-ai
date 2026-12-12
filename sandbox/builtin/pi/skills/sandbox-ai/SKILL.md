@@ -142,12 +142,12 @@ busy on their side, use the device-code login.
 
 Every TCP connection passes a proxy that opens TLS with a CA made for this run. The variables `SSL_CERT_FILE`,
 `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`, `NODE_EXTRA_CA_CERTS` and the system bundle point at it.
-Each request is logged on the host with headers and bodies (logins and this run's secrets masked; the rest as sent
-unless `redact_activity`): the human can see what you call.
+Each request and its answer is logged on the host, headers and bodies as sent and received (the human may mask them
+with `redact_activity`; you cannot read the logs).
 
 - A certificate error ("unknown CA", "certificate verify failed", "self signed certificate in chain") for an allowed
   host means the tool ignores those variables or pins its certificates. Try its own CA option with `$SSL_CERT_FILE`
-  (`pip --cert`, `npm config set cafile`, `CARGO_HTTP_CAINFO`); else the human starts with `--no-inspect HOST`.
+  (`pip --cert`, `npm config set cafile`, `CARGO_HTTP_CAINFO`); else the human adds `--no-inspect HOST`.
 - HTTP/2 is not offered (HTTP/1.1 and WebSockets work); QUIC/HTTP3 is not proxied.
 - A `403` whose text starts with `sandbox-ai:` comes from the human's rules (allow, ask or deny per request); the
   text names the rule. Do not try other paths, encodings, headers or hosts: the rules read requests the way servers
@@ -166,9 +166,10 @@ unless `redact_activity`): the human can see what you call.
 - SSH is refused except to destinations allowed with `--allow-net` or `--allow-tcp IP:22`, or via the human's
   `--ssh-key NAME` (below). Push over HTTPS (SSH skips the privacy check).
 - A `403` starting `proxy request`, `embedded URL`, `relay service`, `exfil...` or `security test pattern` is the
-  URL guard (a URL in a request, a paste or tunnel service, a pentest's SQLi, XSS, DELETE), looked for only where
-  the human's start, a `pentest-*` preset or a live decision names it; its text names the decision
-  (`--decide KIND@HOST=VALUE`, `sandbox-ai approvals kinds`, the app) that only the human sets.
+  URL guard (a URL in a request, a paste or tunnel service, a pentest's SQLi, XSS), looked for only where the
+  human's start, a `pentest-*` preset, a pentest profile or a live decision names it; its text names the decision
+  (`--decide KIND@HOST=VALUE`, `sandbox-ai approvals kinds`, the app) that only the human sets. A `429`
+  `sandbox-ai: rate limit of the pentest profile` is the human's rate, not the server's: slow down.
 - A `403` with `package guard:` is about a package download (npm, PyPI, crates.io, Go's module proxy): a known
   malicious version (the text names the advisory; its list is refreshed daily), one released less than 14 days ago,
   or a brand-new name. Do not fetch it another way (another registry, a Git or tarball URL). An older release
@@ -187,8 +188,7 @@ unless `redact_activity`): the human can see what you call.
 
 - `git commit` warns and `git push` refuses when commits would publish private data: home paths, private addresses,
   internal host names, account names, e-mail addresses, tokens and the human's own rules. The proxy checks every
-  push again, so hooks or `--no-verify` do not matter (`sandbox-ai privacy-check` on the host shows what the next
-  push would publish).
+  push again: hooks and `--no-verify` do not matter (`sandbox-ai privacy-check`: what a push shows).
 - Every write you send to a public host (POST, PUT, PATCH, DELETE with a body; not the model API) meets the same
   rules - an issue, PR, comment, release, gist, a file through the contents API, a package's README, a search or a
   form too. `sandbox-ai: privacy: this issue ... was not sent` names the rule and the line of your text: change the
@@ -243,24 +243,24 @@ unless `redact_activity`): the human can see what you call.
 
 ## Budgets, checkpoints, unattended runs, what the human sees
 
-- **Budgets:** at 100 % of a start's budget (`--budget`, or per day or month) the proxy refuses your next request to
-  a paid model with `sandbox-ai: budget used up` (local models and subscriptions go on). Do not retry or switch
-  provider or key: say what is left to do and wait. Only the human raises it
-  (`sandbox-ai spend raise $SANDBOX_AI_RUN 10`, the app, the web interface).
+- **Budgets and limits:** at 100 % of a budget (`--budget`, daily, monthly) the proxy refuses your next request to a
+  paid model (`sandbox-ai: budget used up`; local models and plans go on); a 429 or a full plan limit is told to the
+  human. Do not retry or switch provider or key: say what is left and wait. Only the human raises a budget
+  (`sandbox-ai spend raise $SANDBOX_AI_RUN 10`).
 - **Checkpoints:** the host took a checkpoint of your writable workspaces before you started (more on a timer), out
   of your reach; the human can see what you changed and undo it (`sandbox-ai checkpoint diff`,
-  `sandbox-ai checkpoint restore`). Still say what you changed, and ask before deleting what you did not make.
+  `sandbox-ai checkpoint restore`). Say what you changed; ask before deleting what you did not make.
 - **Unattended runs:** in a scheduled run (`sandbox-ai schedule`) nobody is at the screen and questions are usually
-  off: what is not allowed is refused at once. Finish what you can and write in your final answer what was refused
-  and what the human has to allow. The host makes the pushes and commits after the run.
-- **Questions on the human's phone** (`sandbox-ai notify`): say in one line what you need and why.
+  off: what is not allowed is refused. Finish what you can and write in your final answer what was refused and what
+  the human has to allow. The host pushes and commits after the run.
+- **Questions on the human's phone** (`sandbox-ai notify`): say in one line what you need, and why.
 - **What the human can read:** your memory, auto memory and session files (the whole conversation, tool calls and
   results) - `sandbox-ai session memory NAME`, `sandbox-ai session files NAME`, the app, the web interface - and a
   report of the run (`sandbox-ai report $SANDBOX_AI_RUN`) with every destination tried and why it was allowed or
-  refused. Keep your notes accurate and free of secrets.
+  refused. Keep your notes accurate, free of secrets.
 - **Updates:** the human updates sandbox-ai on the host, only to signed releases (`sandbox-ai update`); a running
   sandbox keeps its version, and this skill comes with it. You are updated with your image (`sandbox-ai build pi`):
-  do not try to update yourself.
+  do not update yourself.
 
 ## Other agents: helpers, companions, teams
 
@@ -518,7 +518,7 @@ own settings stay in `~/.pi/agent/` and, once the project is trusted, its `.pi/`
 | A tool rejecting the proxy's CA | `--no-inspect HOST` | `sandbox-ai resume NAME --restart --no-inspect HOST` |
 | A package the package guard refused (many, or pushes: one decision) | `--allow-package ECOSYSTEM:NAME@VERSION` (many: `--decide young-packages=allow`) | `sandbox-ai packages allow ECOSYSTEM:NAME@VERSION` (many: `sandbox-ai approvals kinds $SANDBOX_AI_RUN young-packages=allow`) |
 | A secret in a request the secret guard refused | `--allow-send WHAT@HOST` | `sandbox-ai secret-guard allow WHAT@HOST` |
-| A request the URL guard refused (proxy request, URL in a request, relay, paste or tunnel service) | `--decide KIND@HOST=VALUE` | `sandbox-ai approvals kinds $SANDBOX_AI_RUN embedded-urls@app.example.org=allow` |
+| A request the URL guard refused (proxy request, URL in a request, relay, paste or tunnel service) | `--decide KIND@HOST=VALUE` or `--pentest-profile NAME` | `sandbox-ai approvals kinds $SANDBOX_AI_RUN embedded-urls@app.example.org=allow` or `approvals profile $SANDBOX_AI_RUN NAME` |
 | Pushing to GitHub or another Git server | `sandbox-ai git-logins add URL --secret NAME` (the secret holds the token alone; a user goes into the URL), or `--git-token-env https://github.com=VAR` | `sandbox-ai git-logins give $SANDBOX_AI_RUN URL --env VAR` (or `--secret NAME`) |
 | A device | `--device PATH` or `--device usb:VID:PID` | `sandbox-ai devices add $SANDBOX_AI_RUN PATH` |
 | The GPU | `--gpu KIND` | `sandbox-ai resume NAME --restart --gpu nvidia` (or `rocm`) |

@@ -57,9 +57,12 @@ PI_COMBOS = [("pi", backend) for backend in BACKENDS]
 # when called, not when loaded), and keeps the matrix fast. (Not the parser: parse_args extends its list defaults.)
 def thread_name(target):
     """The name a recorded thread is known by: its function's; the safeguard watch's (Watch.watch) is "safeguards",
-    not "watch", which is the approvals' watcher."""
+    not "watch", which is the approvals' watcher; the usage limits' (limits.py, 0.2.77: a watcher of the LLM answers'
+    limit records, asks nothing) is "limits", not "serve"."""
     if getattr(target, "__qualname__", "") == "Watch.watch":
         return "safeguards"
+    if getattr(target, "__module__", "") == "sandbox_limits":
+        return "limits"
     return getattr(target, "__name__", str(target))
 
 
@@ -629,7 +632,7 @@ APPROVALS, approvals = scenarios()
 # Threads of every start that ask nothing: the memory watch, the safeguards, the system monitor's sampler
 # (monitor.Recorder.loop), the workspaces' start checkpoint (checkpoints.Pending.checkpoint) and the watch of its
 # network helper (endcause.EndWatch.watch_end: why the run ended).
-ASKS_NOTHING = ("watch_memory", "safeguards", "loop", "checkpoint", "watch_end")
+ASKS_NOTHING = ("watch_memory", "safeguards", "loop", "checkpoint", "watch_end", "limits")
 
 
 @approvals

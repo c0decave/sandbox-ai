@@ -818,7 +818,17 @@ def question(args, copy=None):
     return text + "? [y/N] "
 
 
+def timers_off():
+    """`install.sh --uninstall` run by hand (not through this command): the schedules' timer and the update timer off, their
+    files removed (only those sandbox-ai wrote) - or they would run the removed installation every few minutes."""
+    turn_off_timer(lambda line: None)
+    turn_off_update_timer()
+    return 0
+
+
 def main(argv, out=print, ask=None, isatty=None):
+    if argv == ["--timers-off"]:  # (install.sh --uninstall's call: no table, no question)
+        return timers_off()
     parser = argparse.ArgumentParser(prog="sandbox-ai uninstall", description=__doc__.split("\n\n")[0],
                                      formatter_class=argparse.RawDescriptionHelpFormatter,
                                      epilog="\n\n".join(__doc__.split("\n\n")[2:5]))

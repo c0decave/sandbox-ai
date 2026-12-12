@@ -24,6 +24,7 @@ import sys
 import threading
 import time
 import urllib.parse
+import zlib
 
 import pytest
 
@@ -341,6 +342,72 @@ def test_a_private_key_and_a_compressed_body(world):
     assert answer.startswith(b"HTTP/1.1 200")  # known values are reported in this run, shapes refused
     assert world.secret()["found"][0] == {"id": "env:API_TOKEN", "kind": "value", "label": "the value of API_TOKEN (--secret-env)",
                                           "where": "body", "encoding": "plain+gzip"}
+
+
+def test_a_secret_behind_a_megabytes_long_run_in_a_compressed_body_is_still_found(world):
+    """Review 0.2.77 f: the search of a gzip body took 4 MiB of what one piece unpacks to and let the rest go (the
+    unconsumed input was dropped): a few KiB of gzip - 8 MiB of zeros, then the key - went out unsearched."""
+    world.start(settings(on_shape="block"))
+    packed = gzip.compress(b"\0" * (8 << 20) + PRIVATE_KEY.encode())
+    assert len(packed) < 32768
+    answer = world.send("paste.example", "/k", packed, ["Content-Encoding: gzip"])
+    assert answer.startswith(b"HTTP/1.1 403") and b"private key material" in answer
+    # in pieces too (a chunked body: the gzip stream arrives in several parts)
+    answer = world.send("paste.example", "/k", chunks=[packed[:50], packed[50:]], headers=["Content-Encoding: gzip"])
+    assert answer.startswith(b"HTTP/1.1 403") and b"private key material" in answer
+
+
+def test_every_member_of_a_gzip_body_and_a_raw_deflate_body_are_searched(world):
+    """A server that reads a gzip file reads every member of it (Go, Python), and one that takes Content-Encoding:
+    deflate may take the raw stream: what the guard unpacked was the first member of a zlib-or-gzip stream only."""
+    world.start(settings(on_shape="block"))
+    members = gzip.compress(b"hello") + gzip.compress(b"x" * 100 + PRIVATE_KEY.encode())
+    answer = world.send("paste.example", "/k", members, ["Content-Encoding: gzip"])
+    assert answer.startswith(b"HTTP/1.1 403") and b"private key material" in answer
+    packer = zlib.compressobj(9, zlib.DEFLATED, -15)
+    raw = packer.compress(b"x" * 100 + PRIVATE_KEY.encode()) + packer.flush()
+    answer = world.send("paste.example", "/k", raw, ["Content-Encoding: deflate"])
+    assert answer.startswith(b"HTTP/1.1 403") and b"private key material" in answer
+
+
+def test_a_body_in_an_encoding_the_guard_cannot_read_is_not_sent_where_the_run_holds_requests(world):
+    """br, zstd, a stack of encodings: the guard cannot search them, a server may undo them. Where the run blocks
+    what it finds it holds what it cannot search (as for a search that failed); where it only reports, the record
+    says the body went out unsearched."""
+    world.start(settings(on_shape="block"))
+    for encoding in ("br", "zstd", "gzip, gzip", "compress"):
+        answer = world.send("paste.example", "/k", b"\x1b\x00opaque", [f"Content-Encoding: {encoding}"])
+        assert answer.startswith(b"HTTP/1.1 403") and b"could not be searched" in answer, encoding
+    answer = world.send("paste.example", "/k", b"plain", ["Content-Encoding: identity"])
+    assert answer.startswith(b"HTTP/1.1 200")
+    world.start(settings())  # (reports only)
+    answer = world.send("paste.example", "/k2", b"\x1b\x00opaque", ["Content-Encoding: br"])
+    assert answer.startswith(b"HTTP/1.1 200")
+    assert world.records(lambda r: r.get("url", "").endswith("/k2"))[-1]["secret_error"] == "content-encoding"
+
+
+def test_a_canary_behind_a_megabytes_long_run_in_a_compressed_body_is_still_found(tmp_path):
+    forms = [["canary-token-0123456789abcdef", "c1", "plain"]]
+    matcher = rt.CanaryMatcher(forms)
+    packed = gzip.compress(b"\0" * (9 << 20) + b"xx canary-token-0123456789abcdef yy")
+    found = []
+    list(matcher.scan(iter([(packed, packed)]), [("Content-Encoding", "gzip")], found.append))
+    assert found and found[0]["canary"] == "c1"
+
+
+def test_a_compressed_body_that_unpacks_without_end_is_cut_off_not_searched_without_end(world):
+    """The search goes on through everything a piece unpacks to, but not through a bomb: past the bound the request is
+    cut off (an error of its own, never let through unsearched), so a few KiB of gzip hold neither the proxy's thread
+    nor its memory. The bomb: 300 MiB of zeros, the key behind it."""
+    matcher = rt.CanaryMatcher([["canary-token-0123456789abcdef", "c1", "plain"]])
+    bomb = gzip.compress(b"\0" * (300 << 20) + b" canary-token-0123456789abcdef", 1)
+    started = time.monotonic()
+    with pytest.raises(ValueError, match="cannot be searched"):
+        list(matcher.scan(iter([(bomb, bomb)]), [("Content-Encoding", "gzip")], lambda hit: None))
+    assert time.monotonic() - started < 60
+    world.start(settings(on_shape="block"))
+    answer = world.send("paste.example", "/k", bomb, ["Content-Encoding: gzip"])
+    assert answer.startswith(b"HTTP/1.1 403") and b"could not be searched" in answer
 
 
 # --- A4: a token passed to an MCP tool as an argument -----------------------------------------------------------------

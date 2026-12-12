@@ -409,7 +409,7 @@ def notes(a):
     else:
         found.append("browser: its connections take the agent's exit - firewall, allow-list, kill switch, VPN or Tor, "
                      "the connection proxy: what you type in it (passwords too) passes the proxy, logged with "
-                     "credentials redacted")
+                     "credentials redacted only with redact_activity on")
     if launcher_tor(a):
         found.append("browser: " + TOR_NOTE.format(name=name))
     if getattr(a, "agent", None) == "openhands" and not getattr(a, "cairn_container", None):

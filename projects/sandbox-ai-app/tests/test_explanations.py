@@ -302,6 +302,7 @@ KEPT = {
     "The sandbox-ai on {host} is {version}: sandbox-ai shell needs": "why a pane is empty (a host to update)",
     # the question of a secret kept where no primary password is set (secret_ask.SecretStrip): what must be read to answer it
     "No system keyring on {host}, and no primary password": "the question itself (what is asked, and what the answer risks)",
+    "The secrets on {host} are locked. Type the primary password": "the locked question itself (what is asked, for how long it unlocks)",
     "A primary password encrypts the secrets kept on {host}.": "what setting it means before it is set (cannot be recovered)",
     "{name} will be a private file only your user can read": "the warning of storing it unencrypted (shown in the warning colour)",
     # Security test allowances (test_actions_window.py): what the loosening does not cover - to be read before it is applied
@@ -317,6 +318,7 @@ KEPT = {
     "{name} will be a private file only your user can read": "a warning: what an unencrypted secret file exposes",
     # the test actions window (test_actions_window.py): where a target's own connections stop being judged
     "No bridge between running sessions.": "empty list",
+    "No decision for one host: the choices hold for the whole run.": "empty list (the decisions per host of a run)",
     "No kits yet: create one on the Kits": "empty list",
     "None yet: “Save the board as a preset": "empty list",
     "No host yet: add one on the Hosts page": "empty list (nothing to choose)",

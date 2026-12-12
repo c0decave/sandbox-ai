@@ -2,7 +2,7 @@
 
 Part of the [sandbox-ai-app README](../README.md).
 
-Nineteen looks, chosen on the System page or in *All settings…* and applied at once - the window, the navigation
+Twenty-two looks, chosen on the System page or in *All settings…* and applied at once - the window, the navigation
 with its icons, the board's canvas and nodes, and the terminal tabs:
 
 | Theme | Look |
@@ -14,6 +14,8 @@ with its icons, the board's canvas and nodes, and the terminal tabs:
 | amber | an amber monochrome terminal |
 | unicorn | pastel gradient navigation, purple accent, round corners |
 | Windows 3.11 | grey bevelled buttons, navy selections and node title bars, a teal canvas |
+| Windows 3.11 dark | the same bevels on a dark grey face, royal-blue selections, a dark teal canvas |
+| Windows 2000, Windows 2000 dark | the classic warm grey (dark: a warm dark grey), navy (dark: steel blue) selections, title bars fading from navy to steel blue, Tahoma where installed |
 | Mac | macOS-like: system blue, light grey sidebar, rounded controls |
 | Fallout | a green Pip-Boy-like screen with inverted selection bars |
 | Solarized Dark, Solarized Light, Dracula, Nord, Gruvbox Dark, One Dark, Catppuccin Mocha, Catppuccin Latte, Tokyo Night | the editor themes in their upstream palettes; where an upstream colour is below 4.5:1 for status text (e.g. Solarized's red, Catppuccin Latte's green and yellow), the nearest shade of the same hue that reaches it, named in a comment in `theme.py` |
@@ -22,6 +24,12 @@ Every theme is a set of tokens in `sandbox_ai_app/theme.py` (colours, font, corn
 terminal colours); `tests/test_theme.py` checks that text in every theme has a contrast of at least 4.5:1
 on every background it is drawn on and borders and the canvas grid at least 3:1 (WCAG 2.1), and that Qt
 accepts each stylesheet. Fonts fall back to what is installed (e.g. JetBrains Mono, then DejaVu Sans Mono).
+
+`tests/test_theme_contrast.py` checks every state of every theme:
+
+- the navigation's hover (token `nav_hover`) and selection differ from its background by 1.3:1 or more, their text is 4.5:1
+- the selection of lists, tables and menus likewise; the keyboard focus is 3:1; a bevelled button's hover is seen
+- a grab of the real rows, the pointer over one, shows those colours (no white on white)
 
 *All settings… > Appearance* also chooses the **interface font** (Inter, IBM Plex Sans, Noto Sans, Cantarell, …)
 and the **monospace font** of the terminal tabs, code and logs (JetBrains Mono, Fira Code, Cascadia Code, Source

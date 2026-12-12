@@ -125,6 +125,9 @@ KINDS = {
     # The system monitor (monitor.py): memory near the limit, the CPU limit holding back, IO pressure, an idle run
     # holding memory, processes near the limit, the host low on memory or swapping; {target} is which.
     "resources": ("warning", "resource warning", "{count} resource warnings ({target}) in the last minute"),
+    # The limits of the account or key the agents use (limits.py): a window at its threshold (80 %), reached or reset,
+    # a request refused with a 429 - told, never a refusal of sandbox-ai's (the end-of-run line leaves it out).
+    "usage-limit": ("warning", "usage limit", "{count} usage limit notices ({target}) in the last minute"),
 }
 # What the supervisor may report itself (it runs beside the agent: nothing else is taken from its file).
 SUPERVISOR_KINDS = {"mode", "policy", "guard"}
@@ -1242,7 +1245,8 @@ class Watch:
                     lines.append(line)
         if not self.counts:
             return lines
-        others = collections.Counter({kind: count for kind, count in self.counts.items() if kind != "dns-list"})
+        others = collections.Counter({kind: count for kind, count in self.counts.items()
+                                      if kind not in ("dns-list", "usage-limit")})
         if not others:
             return lines
         parts = ", ".join(f"{count} {kind}" for kind, count in others.most_common())
@@ -1252,7 +1256,7 @@ class Watch:
 
 # The safeguards' kinds that are a limit reached, as the phone channels (sandbox-ai notify) take them; a canary's
 # alarm is sent by the canary itself.
-LIMIT_KINDS = {"memory", "oom", "resources", "supervisor-memory"}
+LIMIT_KINDS = {"memory", "oom", "resources", "supervisor-memory", "usage-limit"}
 
 
 def phone_event(notification):

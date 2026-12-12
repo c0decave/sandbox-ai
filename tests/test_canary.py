@@ -941,12 +941,12 @@ def test_the_supervisor_names_the_processes_holding_a_canary_open(canary_proc):
     # Honest when nobody is found: closed already, the name changed, no lookup, or too many lookups.
     shutil.rmtree(proc / "41")
     shutil.rmtree(proc / "42")
-    assert "closed already" in watcher.opened_by(watcher.files[0], "read")["process"]["unknown"]
-    assert "inotify does not say" in watcher.opened_by(watcher.files[0], "delete")["process"]["unknown"]
+    assert watcher.opened_by(watcher.files[0], "read")["process"] == {"unknown": rt.CANARY_WHY["closed"]}
+    assert watcher.opened_by(watcher.files[0], "delete")["process"] == {"unknown": rt.CANARY_WHY["renamed"]}
     assert rt.Canaries({"files": []}).opened_by({"path": str(canary)}, "read")["process"] == \
         {"unknown": "no process lookup here"}
     limited = rt.Canaries({"files": []}, proc, rt.Attribution(proc=proc, rate=0))
-    assert limited.opened_by({"path": str(canary)}, "read")["process"] == {"unknown": "too many lookups"}
+    assert limited.opened_by({"path": str(canary)}, "read")["process"] == {"unknown": rt.CANARY_WHY["busy"]}
 
 
 def test_a_watched_read_carries_the_process_found(canary_proc, tmp_path):
@@ -1036,7 +1036,7 @@ def test_the_canary_log_links_each_event_to_its_process_tool_call_turn_and_model
     assert [r["time"] for r in carried] == ["2026-11-07T10:00:07Z"]
     assert context["process"]["unknown"].startswith("the process ended")
     # An event without a tool call in its window, and without a process recorded (an older supervisor).
-    assert netrc["tool_calls"] == [] and netrc["process"]["unknown"].startswith("inotify does not say who")
+    assert netrc["tool_calls"] == [] and netrc["process"] == {"unknown": c.WHY["unrecorded"]}
     # The run's canary tokens never show, wherever they were (an argv, a command in the timeline).
     assert token not in out[0]
     plan.finish()

@@ -140,10 +140,65 @@ a set. The property "what a decision set holds back is lifted by the decision th
 (`tests/test_test_actions_unblock.py`).
 
 Left: the agent sees a reset, not a text, where an exfiltration service is refused at the TLS handshake (the log and the
-Blocked list carry the words); the window shows the run's decisions, not those of single hosts; `--keep` needs a policy that
+Blocked list carry the words); (the window's per-host view came with the pentest profiles, below); `--keep` needs a policy that
 approves answers *always* even for a stricter value; the app does not say "update that host" for a host older than 0.2.76.
 
 ## Not covered
 
 - What the target itself connects to after it got a URL (what an SSRF makes it do) leaves the target, not the sandbox:
   sandbox-ai neither sees nor limits it. Only the agent's own request that carries the URL is judged.
+
+## Pentest profiles (0.2.77, 2026-12-11)
+
+The test actions were decided per category. A **profile** is a named set of them for a whole test (the user's decisions of
+2026-12-11, binding):
+
+- **What a profile is:** decisions per category with their sub-rules (`decide`: the URL guard's kinds and the six attack
+  patterns, never a push or `test-actions`), a **scope** (names, `*.names`, addresses, CIDR networks, address ranges; empty: every
+  host - outside it the strict defaults stay), a **rate limit** per target host (requests a second) and an **engagement window**
+  (`from`/`until`: date and time with a timezone; outside it the allowances are off by themselves, recorded and shown).
+- **In the proxy, from `runtime.py` alone:** `scope_patterns`/`scope_covers` (decide_host stays DNS name and IPv4 for `pushes`;
+  the scope has its own parser, so `decide_host` and tests/test_decide_host*.py are untouched), `profile_window_state`,
+  `profile_active`, `ProfileRate`. A profile sits **under** the run's own decisions in `guard_scope` (`KIND@HOST`,
+  `test-actions@HOST`, `KIND`, `test-actions`, then the profile's decision for a host in scope inside the window, then the
+  default): what the human decides for a kind or host wins, so every rule stays adjustable at runtime after a profile was applied.
+  The setting a decision names in a record is `profile:NAME`.
+- **Rate limit:** `ProfileRate.reserve` spaces the requests to one host `1/rate` apart; the request waits (`time.sleep` in its
+  connection's thread) and the record says `pentest_profile: {rate, delayed_ms}`. Never dropped silently: a queue longer than
+  `PROFILE_RATE_WAIT` (30 s) is refused with a `429` whose text says so and names `approvals profile RUN --rate`. The run's own
+  model provider (`provider_request`) is never limited. One request is counted where the proxy judges it (`profile_gate`, before
+  the URL guard reads the body); a tunnel the proxy does not open is one request.
+- **Window:** `pentest_profile: {name, inactive: before|after, from, until}` in the record of every request to the scope while it
+  is closed; `approvals profile RUN` and the app say where it stands. Nothing needs a timer: the proxy reads the clock per request.
+- **State:** the supervisor's `RunDecisions` holds the run's decisions *and* its profile and writes both into `decide.json`
+  (`profile`, read by `read_profile`; the file is the run's whole state, so a write without a profile takes it off). The start's
+  profile is `proxy.json` `profile` (`--pentest-profile`). Control op `pentest-profile`: `list`, `apply` (with `scope`, `rate`,
+  `window` overrides, `dry`), `adjust` (only those three: the run's decisions stay), `off`. `profile_plan` is the one function that
+  says what a change does: the new decisions, the diff, and what is **held back** - the administrator's `forbid_decide` (the kind
+  is named) or a policy that approves at most once (`max_approval_scope`); a stricter value is never held. A stricter security mode
+  (`forget_allows`) takes the profile's loosening of the URL guard's kinds back as it does a `--decide`'s.
+- **Applying replaces:** the run's own decisions for the kinds the profile sets (and a `test-actions` set that covers them) go,
+  listed as `dropped` in the diff; everything else stays. At a start the order is the other way: a `--decide` beside
+  `--pentest-profile` wins over it.
+- **Storage** (`sandbox/pentest_profiles.py`): the five built-in profiles (read-only templates: `recon-passive`,
+  `web-app-standard` = today's pentest preset, `web-app-aggressive`, `lab-everything`, `pentest-everything`) and the user's own in
+  `~/.config/sandbox-ai/pentest-profiles/SLUG.json` (folder `0700`, files `0600`, all projects). Export and import are one JSON
+  file `{"format": "sandbox-ai pentest profile", "version": 1, "name", "description"?, "decide", "scope", "rate", "window"}`, checked
+  by `runtime.profile_check` (an unknown key, another version, a repeated key, a kind a profile may not set or a value it does not
+  take is refused; at most 256 KiB; never a link): a profile is data, nothing in it runs.
+- **Project:** `approvals profile RUN NAME --keep` writes `--pentest-profile NAME --pentest-scope .. --pentest-rate ..
+  --pentest-window ..` into the project file (replacing earlier ones; trusted as written). `--pentest-profile` that loosens is a
+  weakening option for the trust question (`modes.loosening_profile`). Also a preset's option and defaults' `pentest_profile`.
+- **No nanny** (the user: "allow all also destructive ... without many hurdles or nanny stuff"): *everything* is one profile, one
+  option, one click: no confirmation, no required scope, not lab-only. The start prints one line; only the administrator's policy
+  holds something back, and the answer says exactly that.
+- **CLI:** `sandbox-ai approvals profile [RUN] [NAME] [--scope P] [--rate N] [--window F,U] [--off] [--dry-run] [--keep] [--json]`;
+  `approvals profiles list|show|save|delete|export|import`; `approvals kinds RUN --json` carries `profile`, `profile_state` and
+  `effective` (the profile read as decisions for its scope). `save --from-run` keeps what the run holds for every host it does not
+  decide on its own.
+- **App:** Security test allowances… has a *Pentest profile* tab (chooser, Apply profile with the diff beside it and nothing to tick,
+  scope/rate/window fields with Change, Take the profile off, Save as…, Export…, Import…, Delete, the decisions per host with a
+  way to take your own back) and the *Test actions* tab as before. Import sends the file over standard input, so a profile of this
+  machine reaches another host.
+- **Not done:** the web interface has no profile page yet; a profile's rate is not counted for a tunnel's bytes; `host`-specific
+  decisions are not part of a saved profile.

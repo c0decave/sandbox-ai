@@ -32,6 +32,7 @@ from . import (
     reading_fonts, theme,
 )
 from .board_view import PathEdit
+from . import limits_text
 from .files import printable, printable_text
 from .i18n import tr
 from .short_notices import short_notice
@@ -501,7 +502,7 @@ class SettingsDialog(QDialog):
                     ("off", tr("never"))), current)
         forget = QPushButton(tr("Forget the login browser's cookies and data"))
         forget.clicked.connect(self.forget_login_browser)
-        form.addRow("", forget)
+        form.addRow(forget)  # (the whole row: in the field column alone its text was cut at the smallest window)
         form.addRow(explanation(tr("Copy: select with the mouse (double click: a word, triple: a line; Shift - Option "
                                    "on macOS - selects when the program takes the mouse), then Ctrl+Shift+C (Cmd+C), "
                                    "Ctrl+Insert or the right-click menu. Paste: Ctrl+Shift+V (Cmd+V), Shift+Insert "
@@ -733,10 +734,43 @@ class SettingsDialog(QDialog):
         self.redact_activity.toggled.connect(lambda on: self.save_redact_activity(bool(on)))
         self.fields["redact_activity"] = self.redact_activity
         form.addRow("", self.redact_activity)
-        form.addRow(explanation(tr("Off (the default): the records of a start keep what the agent sent and received. "
-                                   "On: token shapes, secret-looking values and login headers become [redacted]. The "
-                                   "start's own secrets are masked either way. Applies from the next start; records "
-                                   "already written stay (redact_activity in {path}).",
+        form.addRow(explanation(tr('Off (the default): records keep exactly what the agent sent and received, logins too - the logs then hold credentials in clear text, in files no sandbox can reach. On: tokens and login headers become [redacted]. Applies from the next start (redact_activity in {path}).',
+                                   path=breakable(printable(str(sai.sandbox_defaults_file()))))))
+        # What the connection log keeps of each answer (the Connections page's Response pane): the size of a body, whether
+        # images, video and audio are stored, and the TLS proxy's debug record (user 2026-12-11).
+        self.response_body_limit = QSpinBox()
+        self.response_body_limit.setRange(1, 65536)
+        self.response_body_limit.setSuffix(" KiB")
+        value = defaults.get("response_body_limit")
+        self.response_body_limit.setValue(value if isinstance(value, int) and not isinstance(value, bool) and
+                                          1 <= value <= 65536 else 512)
+        self.response_body_limit.setEnabled(not problem)
+        self.response_body_limit.setAccessibleName(tr("Size of an answer's body in the log"))
+        self.response_body_limit.editingFinished.connect(
+            lambda: self.save_response_default("response_body_limit", self.response_body_limit.value()))
+        self.fields["response_body_limit"] = self.response_body_limit
+        form.addRow(tr("Size of an answer's body in the log"), self.response_body_limit)
+        form.addRow(explanation(tr("How much of the server's answer to each request the connection log keeps (Connections: "
+                                   "Response). Up to 512 KiB by default; a longer body is cut and says so, its size "
+                                   "kept. Applies from the next start (response_body_limit in {path}).",
+                                   path=breakable(printable(str(sai.sandbox_defaults_file()))))))
+        self.response_media = WrapCheckBox(tr("Store images, video and audio"))
+        self.response_media.setChecked(defaults.get("response_media") is True)
+        self.response_media.setEnabled(not problem)
+        self.response_media.toggled.connect(lambda on: self.save_response_default("response_media", True if on else None))
+        self.fields["response_media"] = self.response_media
+        form.addRow("", self.response_media)
+        form.addRow(explanation(tr("Off (the default): an answer that is an image, a video or audio is not stored, only its "
+                                   "type, size and SHA-256 (and why). Other binary bodies are stored up to the size "
+                                   "above, as text is. Applies from the next start (response_media in {path}).",
+                                   path=breakable(printable(str(sai.sandbox_defaults_file()))))))
+        self.tls_debug = WrapCheckBox(tr("Debug the TLS proxy"))
+        self.tls_debug.setChecked(defaults.get("tls_debug") is True)
+        self.tls_debug.setEnabled(not problem)
+        self.tls_debug.toggled.connect(lambda on: self.save_response_default("tls_debug", True if on else None))
+        self.fields["tls_debug"] = self.tls_debug
+        form.addRow("", self.tls_debug)
+        form.addRow(explanation(tr('Off (the default). On: the log keeps, per request, what the TLS proxy negotiated, decided and changed, the timings and its own answers; Connections then offers a TLS proxy pane. Applies from the next start (tls_debug in {path}).',
                                    path=breakable(printable(str(sai.sandbox_defaults_file()))))))
         # The file views (Memory…, Session files…): logins and keys listed and marked by default (user 2026-11-19);
         # ticked, left out (sandbox-ai's defaults: hide_secrets; also asked of other hosts' views: --hide-secrets).
@@ -868,6 +902,10 @@ class SettingsDialog(QDialog):
                                    "while it runs); each action is logged and said in the next notice. In {path}.",
                                    path=breakable(printable(str(sai.sandbox_defaults_file()))))))
 
+        # the limits an account or key has left (sandbox-ai's defaults: usage_limits; limits.py)
+        page, form = self.tab(tr("Usage limits"))
+        self.build_usage_limits(form, defaults, problem)
+
         # policy
         self.policy_page, form = self.tab(tr("Administrator policy"))
         policy, problem, text, path = sai.policy()
@@ -953,7 +991,8 @@ class SettingsDialog(QDialog):
         for index, ident in enumerate(help_texts.SETTINGS_TABS[:self.tabs.count()]):
             self.tabs.setTabToolTip(index, safe_tooltip(help_view.summary(ident)))
         for key, widget in {**self.fields, "autostart": self.autostart}.items():
-            text = help_texts.SETTING_TIPS.get(key)
+            text = help_texts.SETTING_TIPS.get(key) or (help_texts.SETTING_TIPS.get("usage_limits_poll")
+                                                         if key.startswith("usage_limits_poll_") else None)
             if text is not None:
                 help_view.hover(widget, help_texts.say(text))
                 help_view.hover(help_view.label_of(widget), help_texts.say(text))
@@ -1164,6 +1203,132 @@ class SettingsDialog(QDialog):
             return
         self.changed.emit(key)
 
+    def build_usage_limits(self, form, defaults, problem):
+        """Settings > Usage limits: what the proxy reads out of the answers (on), at which share of a window you are told,
+        and which providers may be asked - from this machine, the key never enters a sandbox - every few minutes."""
+        sai = self.sai
+        known = "usage_limits" in getattr(sai.launcher, "DEFAULTS_KEYS", ())
+        try:
+            self.usage = sai.module("limits").settings(defaults.get("usage_limits")) if known else None
+        except (OSError, ValueError, AttributeError):
+            self.usage = None
+        usable = self.usage is not None and not problem
+        if self.usage is None:
+            self.usage = {"passive": True, "warn": 80, "interval": 10, "poll": [],
+                          "subscription": {"claude": False, "codex": False}, "admin": {"anthropic": False, "openai": False}}
+            form.addRow(plain_label(tr("This sandbox-ai has no usage limits setting yet: update it."),
+                                    role="notice-error"))
+        passive = WrapCheckBox(tr("Read the limits out of the answers of the model APIs"))
+        passive.setChecked(self.usage["passive"])
+        passive.setEnabled(usable)
+        passive.toggled.connect(lambda on: self.save_usage_limits("passive", bool(on)))
+        self.fields["usage_limits_passive"] = passive
+        form.addRow("", passive)
+        form.addRow(explanation(tr("On (the default): the proxy reads what an account or API key has left from the "
+                                   "headers of the answers the agents get - a plan's 5 hour and weekly windows, a "
+                                   "key's per-minute buckets - and keeps the latest (sandbox-ai llm limits). Never the "
+                                   "key.")))
+        for key, label, low, high in (("warn", tr("Tell me at this share of a window used (%)"), 1, 100),
+                                      ("interval", tr("Minutes between two active polls"), 1, 1440)):
+            field = QSpinBox()
+            field.setRange(low, high)
+            field.setValue(self.usage[key])
+            field.setEnabled(usable)
+            field.setKeyboardTracking(False)  # (typing 90 keeps 90, not 9 first: the value is kept when it is entered)
+            field.valueChanged.connect(lambda number, k=key: self.save_usage_limits(k, int(number)))
+            self.fields[f"usage_limits_{key}"] = field
+            form.addRow(label, field)
+        form.addRow(explanation(tr("You are told - popup, Activity page, phone - at that share of a 5 hour, weekly or "
+                                   "monthly window, when it is reached and when it has reset; a refused request (429) "
+                                   "says which limit it was and when it resets.")))
+        # The LLM servers that can be asked are read in the background (sai.llm_endpoints runs a command: never on the
+        # GUI thread); their boxes and the note under them come in when it has answered.
+        self.usage_polls = {}
+        polls_box = QWidget()
+        polls_layout = QVBoxLayout(polls_box)
+        polls_layout.setContentsMargins(0, 0, 0, 0)
+        form.addRow("", polls_box)
+        polls_note = explanation("")
+        form.addRow(polls_note)
+
+        def polls_listed(result, error):
+            polled = []
+            if error is None and usable:
+                try:
+                    polled = [e for e in result if limits_text.pollable(e)]
+                except (TypeError, ValueError, KeyError):
+                    polled = []
+            for entry in polled:
+                box = WrapCheckBox(tr("Ask the limits of the LLM server {name}", name=printable(entry["name"])))
+                box.setChecked(entry["name"] in self.usage["poll"])
+                box.toggled.connect(lambda on, name=entry["name"]: self.save_usage_limits(("poll", name), bool(on)))
+                self.usage_polls[entry["name"]] = box
+                self.fields[f"usage_limits_poll_{entry['name']}"] = box
+                tip = help_texts.SETTING_TIPS.get("usage_limits_poll")  # (explain() ran before this answer came in)
+                if tip is not None:
+                    help_view.hover(box, help_texts.say(tip))
+                polls_layout.addWidget(box)
+            polls_note.setText(tr("Off (the default) for each: only while a sandbox that uses it runs, one request "
+                                  "for all runs, every few minutes, from this machine with the server's key (it never "
+                                  "enters the sandbox). Melious' billing is an unofficial endpoint.")
+                               if polled else
+                               tr("No LLM server of OpenRouter, OpenCode Go, DeepSeek or Melious is added here: "
+                                  "their limits can be asked once one is (sandbox-ai llm add)."))
+        if usable:
+            background(sai.llm_endpoints, owner=self, timeout=60, done=polls_listed)
+        else:
+            polls_listed(None, None)
+        for group, key, label in (
+                ("subscription", "claude", tr("Ask the limits of the Claude plan login")),
+                ("subscription", "codex", tr("Ask the limits of the ChatGPT plan login")),
+                ("admin", "anthropic", tr("Ask the month's spend through an Anthropic admin key")),
+                ("admin", "openai", tr("Ask the month's spend through an OpenAI admin key"))):
+            box = WrapCheckBox(label)
+            box.setChecked(self.usage[group][key])
+            box.setEnabled(usable)
+            box.toggled.connect(lambda on, g=group, k=key: self.save_usage_limits((g, k), bool(on)))
+            self.fields[f"usage_limits_{group}_{key}"] = box
+            form.addRow("", box)
+        form.addRow(explanation(tr("The plan endpoints are undocumented: they may change or limit your account. The "
+                                   "login comes only from sandbox-ai's own login store (sandbox-ai login AGENT), never "
+                                   "from an agent's files; without one only the headers say the limits.")))
+        form.addRow(explanation(tr("An admin key is a secret of sandbox-ai (ANTHROPIC_ADMIN_KEY, OPENAI_ADMIN_KEY) used "
+                                   "from this machine only (usage_limits in {path}).",
+                                   path=breakable(printable(str(sai.sandbox_defaults_file()))))))
+
+    def usage_limits_object(self):
+        """The usage_limits object that holds what differs from sandbox-ai's own values (None: none does)."""
+        found, usage = {}, self.usage
+        for key, default in (("passive", True), ("warn", 80), ("interval", 10)):
+            if usage[key] != default:
+                found[key] = usage[key]
+        if usage["poll"]:
+            found["poll"] = sorted(usage["poll"])
+        for group in ("subscription", "admin"):
+            if any(usage[group].values()):
+                found[group] = dict(usage[group])
+        return found or None
+
+    def save_usage_limits(self, key, value):
+        """One change of the setting usage_limits: KEY (passive, warn, interval), ("poll", server name) or (group, name)."""
+        before = {k: (dict(v) if isinstance(v, dict) else list(v) if isinstance(v, list) else v)
+                  for k, v in self.usage.items()}
+        if isinstance(key, tuple) and key[0] == "poll":
+            polled = set(self.usage["poll"])
+            polled.add(key[1]) if value else polled.discard(key[1])
+            self.usage["poll"] = sorted(polled)
+        elif isinstance(key, tuple):
+            self.usage[key[0]][key[1]] = value
+        else:
+            self.usage[key] = value
+        try:
+            self.sai.save_sandbox_default("usage_limits", self.usage_limits_object())
+        except (OSError, ValueError) as exc:
+            self.usage = before
+            warn(self, tr("Usage limits"), printable_text(exc))
+            return
+        self.changed.emit("usage_limits")
+
     def save_agent_intro(self, on):
         try:
             self.sai.save_sandbox_default("agent_intro", None if on else False)
@@ -1179,6 +1344,15 @@ class SettingsDialog(QDialog):
             warn(self, tr("Privacy"), printable_text(exc))
             return
         self.changed.emit("redact_activity")
+
+    def save_response_default(self, key, value):
+        """KEY (response_body_limit, response_media or tls_debug) of sandbox-ai's defaults; the default value: unset."""
+        try:
+            self.sai.save_sandbox_default(key, None if value == 512 and key == "response_body_limit" else value)
+        except (OSError, ValueError) as exc:
+            warn(self, tr("Privacy"), printable_text(exc))
+            return
+        self.changed.emit(key)
 
     def save_hide_secrets(self, on):
         try:

@@ -53,6 +53,17 @@ def test_the_app_gets_the_same_version(tmp_path, capsys):
     assert '__version__ = "0.2.0"' in app.read_text()
 
 
+def test_an_app_file_without_a_version_changes_nothing(tmp_path):
+    """Both files or none: an app file the bump cannot read stopped it after sandbox-ai's own version was written (the
+    two then said different versions until fixed by hand)."""
+    path = write(tmp_path, "0.1.94")
+    app = tmp_path / "__init__.py"
+    app.write_text('"""app without a version."""\n')
+    with pytest.raises(SystemExit, match="no __version__ line"):
+        bump.main(["--file", str(path), "--app-file", str(app)])
+    assert 'version__ = "0.1.94"' in path.read_text() and app.read_text() == '"""app without a version."""\n'
+
+
 def test_repository_app_has_the_version_of_sandbox_ai():
     app = ROOT / "projects/sandbox-ai-app/sandbox_ai_app/__init__.py"
     assert bump.APP_LINE.search(app.read_text())[1] == bump.LINE.search((ROOT / "sandbox/agent_sandbox.py").read_text())[1]

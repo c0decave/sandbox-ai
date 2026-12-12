@@ -279,7 +279,7 @@ directory of the same kind; a broken or unsafe file stops every start):
 | `rules` | a [ruleset](approvals.md#rulesets) every run applies first; no other can widen it; a broken one stops every start; its `canary` section sets the least that follows a canary's read or a token leaving |
 | `require_canaries` | `true` (default categories) or a list: adds [canary files](#canary-files) to every agent sandbox and refuses `--no-canaries` |
 | `require_signed_updates` | `install.sh` and `sandbox-ai update` accept only releases signed by a trusted key ([signed updates](install.md#installation-and-updates)) |
-| `forbid_decide` | a list of `proxy-requests`, `embedded-urls`, `relays`, `exfil`, `xss`, `sqli`, `path-traversal`, `command-injection`, `destructive-http`, `destructive-sql`, `test-actions`: loosening those [decisions of the URL guard](network.md#proxy-requests-urls-in-requests-relays-and-exfiltration-services) is refused (a start's `--decide`, a live `approvals kinds`, the app's Security test allowances), saying it is the policy; tightening stays free |
+| `forbid_decide` | a list of `proxy-requests`, `embedded-urls`, `relays`, `exfil`, `xss`, `sqli`, `path-traversal`, `command-injection`, `destructive-http`, `destructive-sql`, `test-actions`: loosening those [decisions of the URL guard](network.md#proxy-requests-urls-in-requests-relays-and-exfiltration-services) is refused (a start's `--decide`, a live `approvals kinds`, the app's Security test allowances, a pentest profile's decisions), saying it is the policy and which kind; tightening stays free |
 | `forbid_keep` | `true`: every start discards its HOME at the end as `--no-keep` does; `--keep` (and a project file's `"keep": true`) is ignored with a note, `--session` is refused, kept starts from before cannot be brought back (`sandbox-ai resume` refuses; `delete` removes them) |
 | `mcp_auto_update` | `false` stops a start from updating its MCP servers to the image their signed catalog pins ([a start updates its servers itself](mcp.md#servers-from-an-mcp-catalog)); `sandbox-ai mcp update` still works |
 | `forbid_shared_wildcards` | `true` refuses every host wildcard below a shared service (`*.blob.core.windows.net`), confirmed or not: `--allow-shared-wildcard`, `--allow-host` with its question or `--yes`, a project file, `sandbox-ai net allow` (the supervisor holds the run to it too) |
@@ -368,7 +368,7 @@ Changes (`modify`, `move`, `delete`, `replace`) are always reported, never acted
 - Every event is written to `canaries.jsonl` in the log directory and shown by `sandbox-ai canaries list RUN`; a report is a desktop notification (once a minute per canary and kind), an entry in `sandbox-ai approvals history`, the app and the [activity](observe.md#agent-activity) timeline (kind `canary`); a refused request is a `denied` record with `canary` in the connection log.
 - `ask` is a question of kind `canary` (`sandbox-ai approvals allow ID` continues, `deny ID` stops; the notification has buttons); unanswered after 5 minutes the sandbox stays paused. A pause freezes the Podman pod or every Bubblewrap process; `sandbox-ai canaries resume RUN` (run id or start's name; `sandbox-ai resume NAME` works too) continues it, `sandbox-ai stop NAME` ends it.
 
-**The canary log.** `sandbox-ai canaries log [RUN] [--json]` (app: Activity, tab Canaries; web interface: Canaries) lists every event with time, canary, path, action and who did it: for a token that left, the process the proxy or DNS stub found; for a file event, the processes holding the file open right after inotify reported it (inotify names nobody: a reader that already closed it is shown as `unknown`). Each event is linked to the agent's tool call in the same window, its prompt turn and the model-provider requests just before and after, by the ids of their [activity](observe.md#agent-activity) records. Everything is redacted as the activity log is; the run's tokens never show.
+**The canary log.** `sandbox-ai canaries log [RUN] [--json]` (app: Activity, tab Canaries; web interface: Canaries) lists every event with time, canary, path, action and who did it: for a token that left, the process the proxy or DNS stub found; for a file event, the processes holding the file open right after inotify reported it (inotify names nobody: a reader that already closed it - a `cat` is done in under a millisecond - is shown as `unknown`, with the reason in plain words; the tool call that names the file is listed below it). Each event is linked to the agent's tool call in the same window, its prompt turn and the model-provider requests just before and after, by the ids of their [activity](observe.md#agent-activity) records. Everything is redacted as the activity log is; the run's tokens never show.
 
 **Choosing.** `--canaries CATEGORIES` / `--no-canaries` on the command line
 or in the project file's `"options"`; the project file's key `"canaries":
@@ -423,8 +423,8 @@ A sandbox gets a secret only when it is named: `--secret-env NAME[=SECRET]`
 (an environment variable for the agent), `--api-key HOST=NAME[=SECRET]` (see
 below), `--git-token-secret URL=SECRET` (like `--git-token-env`) or an MCP
 server's variable. Values are never printed, not in the dry-run plan and not
-in logs (the proxy masks them by value in every record, whatever
-[`redact_activity`](observe.md#redaction-of-the-records) says).
+in logs (the proxy masks them by value in every record with
+[`redact_activity`](observe.md#redaction-of-the-records) on; off, the logs hold what was sent).
 
 **Changing one.** A value is replaced by keeping the name again (`secrets set
 NAME`: it is never shown, not to compare it either). `sandbox-ai secrets

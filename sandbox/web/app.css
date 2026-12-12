@@ -3,7 +3,7 @@
   --window: #f5f6f8; --base: #ffffff; --alternate: #f7f8fa; --text: #1d1f23; --secondary: #575c66;
   --placeholder: #6b707a; --button: #ffffff; --border: #828893; --highlight: #2563eb; --highlight_text: #fff;
   --accent: #2563eb; --accent_text: #ffffff; --danger: #b42318; --nav: #eceef2; --nav_text: #2b2f36;
-  --nav_selected: #dbe6ff; --nav_selected_text: #1d3f99; --title: #111318;
+  --nav_selected: #b9cffb; --nav_selected_text: #16358a; --nav_hover: #cbd1dd; --nav_hover_text: #2b2f36; --title: #111318;
   --ok: #16692b; --warn: #8a5300; --bad: #b42318; --muted: #575c66;
   --radius: 8px; --font: Inter, Cantarell, "Noto Sans", "Segoe UI", Ubuntu, "DejaVu Sans", sans-serif;
   --size: 14px; --mono: "JetBrains Mono", "Fira Code", "DejaVu Sans Mono", monospace;
@@ -65,7 +65,9 @@ nav button {
   display: block; width: 100%; text-align: left; margin: 2px 0; background: transparent; border-color: transparent;
   color: var(--nav_text);
 }
+nav button:hover { background: var(--nav_hover); color: var(--nav_hover_text); }
 nav button.selected { background: var(--nav_selected); color: var(--nav_selected_text); }
+nav button.selected:hover { background: var(--nav_selected); color: var(--nav_selected_text); }
 nav .badge { float: right; background: var(--danger); color: var(--base); border-radius: 9px; padding: 0 7px; }
 main { padding: 18px 22px; overflow: auto; }
 h1 { font-size: 1.35em; margin: 0 0 12px; color: var(--title); }

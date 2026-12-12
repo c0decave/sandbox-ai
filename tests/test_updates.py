@@ -477,6 +477,7 @@ def test_pip_installs_the_checked_file_and_the_apps_pyside_only_where_it_is(home
     (site / "PySide6_Essentials-6.12.0.dist-info").mkdir()
     command, extras = P.pip_command(site, wheel)
     assert extras[-1] == f"{wheel}[gui]" and "--no-deps" not in extras
+    assert extras[extras.index("--only-binary") + 1] == ":all:", "wheels only: no setup.py of a source package runs"
     import site as site_module
     monkeypatch.setattr(site_module, "getusersitepackages", lambda: str(site))
     command, extras = P.pip_command(site, wheel)

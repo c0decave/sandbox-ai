@@ -743,7 +743,7 @@ const SAFEGUARD_TITLES = {
   "supervisor-memory": N_("the supervisor dropped its caches"), guard: N_("a safety check failed"), canary: N_("a canary went off"),
   oom: N_("out of memory: the kernel ended a process"),
   "mcp-server": N_("an MCP server's process ended or failed"), loop: N_("loop guard intervened"),
-  resources: N_("resource warning"), "hidden-text": N_("hidden text in what the agent reads"),
+  resources: N_("resource warning"), "usage-limit": N_("usage limit"), "hidden-text": N_("hidden text in what the agent reads"),
   "workspace-review": N_("the agent changed a file your host runs or trusts"),
   package: N_("package guard"),
   "secret-send": N_("a secret on its way to another host"), "secret-context": N_("a secret entered the model's context"),
@@ -761,6 +761,7 @@ const SAFEGUARD_GROUPED = {
   "hidden-text": N_("hidden text found {count} times in the last minute ({target})"),
   "workspace-review": N_("{count} workspace reviews with changes in the last minute ({target})"),
   package: N_("{count} package guard findings ({target}) in the last minute"),
+  "usage-limit": N_("{count} usage limit notices ({target}) in the last minute"),
   "secret-send": N_("{count} requests carried a secret to {target} in the last minute"),
   "secret-context": N_("secrets entered the model's context {count} times in the last minute ({target})"),
   "privacy-publish": N_("{count} texts to {target} stopped or flagged by the privacy check in the last minute"),
@@ -909,6 +910,7 @@ function applyTheme(name) {
   for (const [key, value] of Object.entries(theme.colors || {})) root.setProperty(`--${key}`, value);
   for (const [key, value] of Object.entries(theme.status || {})) root.setProperty(`--${key}`, value);
   const colors = theme.colors || {}, status = theme.status || {};
+  root.setProperty("--nav_hover_text", colors.nav_hover_text || colors.nav_text || "");
   for (const [key, value] of [["accent", colors.accent], ["ok", status.ok], ["warn", status.warn], ["bad", status.bad]]) {
     if (value) root.setProperty(`--on-${key}`, readableOn(value, [colors.accent_text, colors.base, colors.text, "#000000", "#ffffff"]));
   }
@@ -6011,6 +6013,7 @@ pages.logs = async (main) => {
   privacyCard(main, host);
   if (!where) { box.append(notice(t("Choose a start's project, a log folder or a project folder on {host}.", { host }), "info")); return; }
   const shown = where.directory || where.project;
+  main.append(requestsCard(host, where, live));
   box.append(el("p", { class: "hint" }, t("Loading…")));
   let data;
   try { data = await api("POST", hostPath("/logs", host), { directory: where.directory, project: where.project }); }
@@ -6035,6 +6038,59 @@ pages.logs = async (main) => {
       el("details", {}, el("summary", {}, t("All of it (JSON)")), el("pre", {}, JSON.stringify(s, null, 2)))));
   }
 };
+
+// The newest requests of a log folder's connection log with the server's answer (sandbox-ai logs --connections --response)
+// or the TLS proxy's debug record (--proxy): status, headers and the body as a document; a search narrows the list.
+const ANSWER_NOTES = {
+  truncated: (n) => n.memory ? t("Cut: the proxy held too many answers at once ({size} bytes in all).", { size: n.size })
+    : Number.isInteger(n.limit) ? t("Cut at {limit} KiB of {size} bytes (Settings > Privacy: the size of an answer's body).", { limit: n.limit >> 10, size: n.size }) : t("Cut ({size} bytes in all).", { size: n.size }),
+  decoded: (n) => t("Decoded from {encoding}; {size} bytes came over the wire.", { encoding: n.encoding, size: n.size }),
+  encoded: (n) => t("{encoding}: not decoded here, shown as received.", { encoding: n.encoding }),
+  lossy: () => t("Text with a few bytes that are no UTF-8."),
+  reference: (n) => t("The same body as connection {connection}, logged once in this part of the log.", { connection: n.connection }),
+};
+function answerBody(body) {
+  if (!body || body.kind === "none") return t("No body.");
+  if (body.kind === "media") { const m = body.media || {}; return t("{kind} ({type}), {size} bytes.\nSHA-256: {sha}\nNot stored: images, video and audio are kept in the connection log only with Settings > Privacy: Store images, video and audio.", { kind: m.kind, type: m.type || "?", size: body.size, sha: m.sha256 || "?" }); }
+  if (body.kind === "binary" && body.text === null) return t("Binary, {size} bytes; the log kept only the SHA-256 of what it held ({sha}) and its first bytes (connection_bodies is text).", { size: body.size, sha: (body.binary || {}).sha256 || "?" });
+  if (body.kind === "reference") return t("The body is the same as an earlier record's, logged once; it is not in what was read.");
+  return String(body.text || "");
+}
+function requestsCard(host, where, live) {
+  const show = el("select", { id: "requests-show" }, [["response", N_("Answers of the servers")], ["proxy", N_("Debug records of the TLS proxy")]].map(([v, label]) => el("option", { value: v }, t(label))));
+  const count = el("input", { id: "requests-count", type: "number", min: 1, max: 200, value: 20 });
+  const search = el("input", { id: "requests-search", placeholder: t("search in the bodies") });
+  const list = el("div"), result = el("div");
+  let found = [];
+  const draw = () => {
+    const needle = search.value.trim().toLowerCase();
+    const rows = found.filter(x => !needle || JSON.stringify(x).toLowerCase().includes(needle));
+    clear(list).append(...(rows.length ? rows.slice().reverse().map(x => {
+      const answer = x.response, debug = x.tls_proxy;
+      const head = `${String(x.time || "").replace("T", " ").replace("Z", "")}  ${x.method || ""} ${x.url || ""}  ${x.status ?? ""}`;
+      const parts = answer ? [
+        el("pre", { class: "mono" }, [answer.status_line || "", ...answer.headers.map(([k, v]) => `${k}: ${v}`)].join("\n")),
+        ...(answer.body.notes || []).map(n => el("p", { class: "hint" }, (ANSWER_NOTES[n.kind] || (() => n.text))(n))),
+        el("pre", { class: "mono" }, answerBody(answer.body))] : [el("pre", { class: "mono" }, JSON.stringify(debug, null, 2))];
+      return el("details", {}, el("summary", { class: "mono" }, head), ...parts);
+    }) : [el("p", { class: "hint" }, t("Nothing found."))]));
+  };
+  const load = async () => {
+    clear(result);
+    let r;
+    try { r = await api("POST", hostPath("/connections", host), { directory: where.directory, project: where.project, show: show.value, count: Number(count.value) || 20 }); }
+    catch (e) { if (live()) clear(result).append(errorNotice(e)); return; }
+    if (!live()) return;
+    found = Array.isArray(r.records) ? r.records : [];
+    if (r.note) result.append(el("p", { class: "hint" }, String(r.note)));
+    draw();
+  };
+  search.addEventListener("input", draw);
+  return el("div", {}, el("h2", {}, t("Requests and answers")), el("div", { class: "card" }, el("div", { class: "form" },
+    el("label", { for: "requests-show" }, t("Show")), show, el("label", { for: "requests-count" }, t("Newest requests")), count,
+    el("label", { for: "requests-search" }, t("Search")), search,
+    el("span"), el("button", { class: "primary", onclick: (event) => busy(event.target, load) }, t("Show"))), result), list);
+}
 
 // What a privacy check found ([{repository, checked, refused, scanned, findings, notes}]): a refused repository
 // ("checked": false, why in "refused") is "not checked: why", never clean; the all-clear only when every
@@ -6550,6 +6606,7 @@ function llmStatusText(s) {
   parts.push(...usageParts(s.usage));
   const missing = (Array.isArray(s.not_reported) ? s.not_reported : []).filter(k => NOT_REPORTED[k] && k !== "loaded" && k !== "totals").map(k => t(NOT_REPORTED[k]));
   if (missing.length) parts.push(t("not reported: {what}", { what: missing.join(", ") }));
+  for (const account of llmLimitAccounts(s).slice(0, 2)) if (limitLine(account)) parts.push(t("limits: {line}", { line: limitLine(account) }));
   return parts.join(" · ");
 }
 function llmStatusDetail(s) {
@@ -6561,7 +6618,71 @@ function llmStatusDetail(s) {
   const missing = (Array.isArray(s.not_reported) ? s.not_reported : []).filter(k => NOT_REPORTED[k]).map(k => t(NOT_REPORTED[k]));
   if (missing.length) lines.push(t("Not reported by its API: {what}", { what: missing.join(", ") }));
   if (s.kind === "llamacpp" && !(s.usage && wholeNumber(s.usage.requests_waiting))) lines.push(t("llama-server --metrics also reports the requests waiting."));
+  for (const account of llmLimitAccounts(s)) {
+    lines.push(`${limitLabel(account)}: ${limitLine(account) || t("no limits seen")}` + (limitFinite(account.seen_at) ? ` (${t("seen {time}", { time: dateTimeText(account.seen_at) })})` : ""));
+    for (const [id, probe] of Object.entries(account.probes && typeof account.probes === "object" ? account.probes : {}).slice(0, 6)) {
+      if (!probe || typeof probe !== "object") continue;
+      const when = limitFinite(probe.at) ? dateTimeText(probe.at) : "?";
+      lines.push("  " + (probe.ok ? t("active poll {name}: asked {time}", { name: id, time: when })
+        : t("active poll {name}: failed {time}: {error}", { name: id, time: when, error: String(probe.error || "?").slice(0, 200) })) + (probe.unofficial ? " " + t("(unofficial endpoint)") : ""));
+    }
+  }
   return lines.join("\n");
+}
+
+// The limits an account or API key has left (sandbox-ai llm limits; llm status --json: "limits" per server): the line as
+// the app's - windows that reset (5h, weekly) with the share used, per-minute buckets with what is left, the reset.
+const LIMIT_WORDS = { used: N_("limit|used"), resets: N_("limit|resets"), left: N_("limit|left"), reset: N_("limit|reset"), balance: N_("limit|balance"),
+  weekly: N_("limit|weekly"), monthly: N_("limit|monthly"), daily: N_("limit|daily"), rolling: N_("limit|rolling"), total: N_("limit|total"),
+  requests: N_("limit|requests"), tokens: N_("limit|tokens"), "input tokens": N_("limit|input tokens"), "output tokens": N_("limit|output tokens"),
+  subscription: N_("limit|subscription"), perMinute: N_("limit|per minute"), "weekly-opus": N_("limit|weekly-opus"), "weekly-sonnet": N_("limit|weekly-sonnet"),
+  reached: N_("limit|reached"), "spend limit": N_("limit|spend limit"), "rate limit": N_("limit|rate limit") };
+const LIMIT_KINDS = { api: N_("limit|API key"), subscription: N_("limit|plan login"), key: N_("limit|key") };
+const LIMIT_PROVIDERS = { anthropic: "Anthropic", openai: "OpenAI", openrouter: "OpenRouter", mistral: "Mistral", melious: "Melious", opencode: "OpenCode Go", deepseek: "DeepSeek", groq: "Groq", xai: "xAI", google: "Google" };
+const limitFinite = (v) => typeof v === "number" && Number.isFinite(v) && Math.abs(v) < 1e15;
+const limitWord = (w) => LIMIT_WORDS[w] ? t(LIMIT_WORDS[w]) : w;
+function llmLimitAccounts(s) { return Array.isArray(s && s.limits) ? s.limits.filter(a => a && typeof a === "object" && Array.isArray(a.windows || [])).slice(0, 8) : []; }
+function limitLabel(a) {
+  const provider = String(a.provider || ""), kind = String(a.kind || ""), alias = String(a.alias || "");
+  if (provider.startsWith("llm:")) return t("{name} (LLM server)", { name: provider.slice(4) });
+  return `${LIMIT_PROVIDERS[provider] || provider} ${LIMIT_KINDS[kind] ? t(LIMIT_KINDS[kind]) : kind}` + (["login", "key", ""].includes(alias) ? "" : ` ${alias}`);
+}
+function limitWindowLabel(w) {
+  if (w.bucket === "minute") return w.scope ? `${limitWord(String(w.scope).replace("_", " "))}/min` : t(LIMIT_WORDS.perMinute);
+  const name = limitWord(String(w.name));
+  return w.scope ? `${name} ${w.scope === "usd" ? "USD" : limitWord(String(w.scope))}` : name;
+}
+function limitMoment(epoch) {
+  const when = new Date(epoch * 1000), now = new Date();
+  return when.toDateString() === now.toDateString() ? dateTimeText(epoch, true) : dateTimeText(epoch);
+}
+function limitLine(a) {
+  const now = Date.now() / 1000, windows = (Array.isArray(a.windows) ? a.windows : []).filter(w => w && typeof w === "object").slice(0, 24);
+  windows.sort((x, y) => (x.bucket !== "window") - (y.bucket !== "window") || limitWindowLabel(x).localeCompare(limitWindowLabel(y)));
+  const parts = []; let soonest = null, used = false;
+  const gone = (w) => w.bucket === "window" && limitFinite(w.resets_at) && w.resets_at <= now;
+  for (const w of windows) {
+    const label = limitWindowLabel(w);
+    if (gone(w)) { parts.push(`${label} ${limitWord("reset")}`); continue; }
+    let text;
+    if (limitFinite(w.used_pct)) { text = `${label} ${Math.round(w.used_pct)}%`; used = true; }
+    else if (limitFinite(w.remaining)) text = `${label} ${numberText(w.remaining)} ${limitWord("left")}`;
+    else continue;
+    if (w.bucket === "minute" && limitFinite(w.remaining)) text += ` (${numberText(w.remaining)} ${limitWord("left")})`;
+    parts.push(text);
+    if (w.bucket === "window" && limitFinite(w.resets_at)) soonest = soonest === null ? w.resets_at : Math.min(soonest, w.resets_at);
+  }
+  let text = parts.join(", ");
+  if (text && used) text += " " + limitWord("used");
+  const credits = a.credits && typeof a.credits === "object" ? a.credits : null;
+  if (credits && limitFinite(credits.balance)) text += (text ? "; " : "") + `${limitWord("balance")} ${numberText(credits.balance)}` + (credits.currency ? ` ${String(credits.currency).slice(0, 8)}` : "");
+  const reached = a.status === "reached" && Array.isArray(a.reached) ? a.reached : null;  // (a 429: which limit, and when it resets)
+  if (reached && reached.length) {
+    text += (text ? "; " : "") + `${limitWord("reached")}: ` + reached.slice(0, 6).map(n => limitWord(String(n))).join(", ");
+    if (soonest === null && limitFinite(a.resets_at)) soonest = a.resets_at;
+  }
+  if (soonest !== null) text += `; ${limitWord("resets")} ${limitMoment(soonest)}`;
+  return text;
 }
 
 // For all hosts (sandbox-ai llm share): llm list --json says per server "shared" (null, or {key_to, hosts: [{host,
@@ -8451,9 +8572,81 @@ pages.settings = async (main) => {
     const on = redactActivity.checked;
     if (await save("redact_activity", on ? true : null) !== true) redactActivity.checked = !on;
   });
-  main.append(status, el("div", { class: "card" }, el("div", { class: "form" },
+  // the limits an account or key has left (usage_limits): what the proxy reads out of the answers, the threshold, the polls
+  const usage = Object.assign({ passive: true, warn: 80, interval: 10, poll: [] }, values.usage_limits && typeof values.usage_limits === "object" ? values.usage_limits : {});
+  usage.subscription = Object.assign({ claude: false, codex: false }, usage.subscription);
+  usage.admin = Object.assign({ anthropic: false, openai: false }, usage.admin);
+  const usageObject = () => {
+    const found = {};
+    if (usage.passive === false) found.passive = false;
+    if (usage.warn !== 80) found.warn = usage.warn;
+    if (usage.interval !== 10) found.interval = usage.interval;
+    if (usage.poll.length) found.poll = usage.poll;
+    for (const group of ["subscription", "admin"]) if (Object.values(usage[group]).some(Boolean)) found[group] = usage[group];
+    return Object.keys(found).length ? found : null;
+  };
+  const usageSave = async (revert) => { if (await save("usage_limits", usageObject()) !== true) revert(); };
+  const usageBox = (id, checked, apply) => {
+    const box = el("input", { type: "checkbox", id, checked });
+    box.addEventListener("change", () => { const on = box.checked; apply(on); usageSave(() => { box.checked = !on; apply(!on); }); });
+    return box;
+  };
+  const usageNumber = (id, key, low, high) => {
+    const input = el("input", { type: "number", id, min: low, max: high, value: usage[key] });
+    input.addEventListener("change", () => {
+      const before = usage[key], value = Number(input.value);
+      if (!Number.isInteger(value) || value < low || value > high) { input.value = before; return; }
+      usage[key] = value;
+      usageSave(() => { usage[key] = before; input.value = before; });
+    });
+    return input;
+  };
+  const usagePoll = el("input", { id: "usage-limits-poll", class: "mono", placeholder: "openrouter-work", value: usage.poll.join(", "), autocomplete: "off", spellcheck: "false" });
+  usagePoll.addEventListener("change", () => {
+    const before = usage.poll;
+    usage.poll = [...new Set(usagePoll.value.split(/[ ,]+/).filter(Boolean))];
+    usageSave(() => { usage.poll = before; usagePoll.value = before.join(", "); });
+  });
+  const limitsCard = el("div", { class: "card" }, el("div", { class: "form" },
+    el("label", { for: "usage-limits-passive" }, t("Read the limits out of the answers of the model APIs")),
+    el("div", {}, usageBox("usage-limits-passive", usage.passive !== false, (on) => { usage.passive = on; }), el("p", { class: "hint" }, t("On (the default): the connection proxy reads what an account or API key has left from the headers of the answers the agents get - a Claude or ChatGPT plan's 5 hour and weekly windows, an API key's per-minute buckets - and keeps the latest (sandbox-ai llm limits); never the key itself. Nothing is asked of a provider."))),
+    el("label", { for: "usage-limits-warn" }, t("Tell me at this share of a window used (%)")), usageNumber("usage-limits-warn", "warn", 1, 100),
+    el("label", { for: "usage-limits-interval" }, t("Minutes between two active polls")), usageNumber("usage-limits-interval", "interval", 1, 1440),
+    el("label", { for: "usage-limits-poll" }, t("LLM servers asked their limits")),
+    el("div", {}, usagePoll, el("p", { class: "hint" }, t("Names of LLM servers of OpenRouter, OpenCode Go, DeepSeek or Melious (empty: none). Only while a sandbox that uses that server runs, one request for all runs, every few minutes, from this host with the server's key (it never enters the sandbox); Melious' billing is an unofficial endpoint."))),
+    el("span", {}, t("Plan logins and admin keys")),
+    el("div", {}, el("div", { class: "row" },
+      el("label", {}, usageBox("usage-limits-claude", usage.subscription.claude, (on) => { usage.subscription.claude = on; }), " ", t("Claude plan login")),
+      el("label", {}, usageBox("usage-limits-codex", usage.subscription.codex, (on) => { usage.subscription.codex = on; }), " ", t("ChatGPT plan login")),
+      el("label", {}, usageBox("usage-limits-anthropic", usage.admin.anthropic, (on) => { usage.admin.anthropic = on; }), " ", t("Anthropic admin key")),
+      el("label", {}, usageBox("usage-limits-openai", usage.admin.openai, (on) => { usage.admin.openai = on; }), " ", t("OpenAI admin key"))),
+      el("p", { class: "hint" }, t("Off (the default). The plan endpoints are undocumented: they may change or limit your account. The login is taken only from sandbox-ai's own login store (sandbox-ai login AGENT), never from an agent's files; without one only the headers say the plan's limits. An admin key gives the month's spend: a secret of sandbox-ai (ANTHROPIC_ADMIN_KEY, OPENAI_ADMIN_KEY), used from this host only.")))));
+  // what the connection log keeps of each answer (the Logs page: Requests and answers): the KiB of a body, images/video/audio, the TLS proxy's debug record
+  const answerLimit = el("input", { type: "number", id: "response-body-limit", min: 1, max: 65536, value: values.response_body_limit ?? 512 });
+  answerLimit.addEventListener("change", async () => {
+    const was = values.response_body_limit ?? 512, n = Math.trunc(Number(answerLimit.value));
+    if (!(n >= 1 && n <= 65536)) { answerLimit.value = was; return; }
+    if (await save("response_body_limit", n === 512 ? null : n) !== true) answerLimit.value = was;
+    else if (n === 512) delete values.response_body_limit; else values.response_body_limit = n;
+  });
+  const answerSwitch = (key, id) => {
+    const box = el("input", { type: "checkbox", id, checked: values[key] === true });
+    box.addEventListener("change", async () => {
+      const on = box.checked;
+      if (await save(key, on ? true : null) !== true) box.checked = !on;
+    });
+    return box;
+  };
+  const answerMedia = answerSwitch("response_media", "response-media"), tlsDebug = answerSwitch("tls_debug", "tls-debug");
+  main.append(status, limitsCard, el("div", { class: "card" }, el("div", { class: "form" },
     el("label", { for: "redact-activity" }, t("Redact the activity records")),
-    el("div", {}, redactActivity, el("p", { class: "hint" }, t("Off (the default): the records of a start - the connection log, the LLM traffic, the MCP calls, the processes, the Activity - keep what the agent sent and received, so that a request to a model API reads as it was sent. On: token shapes, values under names such as api_key, session_id or signature, and login headers are replaced by [redacted]. The credentials the proxy adds, the secrets of the start and the canary tokens are masked either way. A change applies from the next start; records already written stay as they were."))),
+    el("div", {}, redactActivity, el("p", { class: "hint" }, t("Off (the default): the records of a start - the connection log, the LLM traffic, the MCP calls, the processes, the Activity - keep exactly what the agent sent and received, requests and answers, also Authorization and Cookie headers and any token in a body: the logs then hold credentials in clear text. They are files of that host's user and never reachable from inside a sandbox. On: token shapes, values under names such as api_key, session_id or signature, and login headers are replaced by [redacted]. A change applies from the next start; records already written stay as they were."))),
+    el("label", { for: "response-body-limit" }, t("Size of an answer's body in the log")),
+    el("div", {}, answerLimit, el("p", { class: "hint" }, t("KiB of an answer's body the connection log keeps for each request (default 512); a longer body is cut and says so."))),
+    el("label", { for: "response-media" }, t("Store images, video and audio")),
+    el("div", {}, answerMedia, el("p", { class: "hint" }, t("On: images, video and audio answers are stored in the connection log. Off (default): only their type, size and SHA-256."))),
+    el("label", { for: "tls-debug" }, t("Debug the TLS proxy")),
+    el("div", {}, tlsDebug, el("p", { class: "hint" }, t("On: the connection log adds the TLS proxy's debug record to each request, and the Connections page a TLS proxy pane. Off (default): none."))),
     el("label", { for: "hide-secrets" }, t("Hide logins and keys in file views")),
     el("div", {}, hideSecrets, el("p", { class: "hint" }, t("Off (the default): files that look like logins or keys (~/.git-credentials, an agent's login, a private key) are listed in Memory and Session files and marked; their text is shown only when you ask. On: they are left out of those lists (hide_secrets). An export leaves them out either way unless you take them in."))),
     el("label", { for: "telemetry" }, t("Telemetry of the agents")), telemetry, el("span"), telemetryAsk,
@@ -11063,7 +11256,7 @@ function installItemsCard(main, host) {
 }
 
 // Activity (sandbox-ai activity --json): the last events of the runs, filtered; Follow asks again every few seconds.
-const ACTIVITY_KINDS = ["prompt", "reply", "tool", "command", "file", "network", "approval", "mcp", "session", "tokens", "resources"];
+const ACTIVITY_KINDS = ["prompt", "reply", "tool", "command", "file", "network", "approval", "mcp", "session", "tokens", "resources", "limits"];
 // What the agents did (sandbox-ai activity --json): of a start of that host (a session by its name, a run by its
 // name), a project (its default log directory), a log directory, or a sandbox HOME's transcripts. Never the
 // directory the service (or the SSH login) runs in: with nothing chosen it shows the first running start's (else

@@ -21,7 +21,7 @@ A desktop front end (Python, Qt/PySide6) for [sandbox-ai](https://github.com/c0d
 - **Presets.** A gallery of ready boards (simple to complex) with placeholders for what only you know; save your own.
 - **Everything around it.** Sessions, terminal tabs, images, kits and plugins, MCP and LLM servers, credentials and secrets, teams, other hosts.
 - **Operator mode.** A window of its own per sandbox: its agents, files, network, questions and an emergency stop.
-- **Easy to learn.** Help and tours for every page, 19 themes, English, German, Polish and Finnish, accessible reading fonts.
+- **Easy to learn.** Help and tours for every page, 22 themes, English, German, Polish and Finnish, accessible reading fonts.
 
 ## Quickstart
 

@@ -50,7 +50,7 @@ new() {
   esac
   mkdir -p -m 700 -- "$(dirname -- "$file")"
   umask 077
-  ssh-keygen -q -t ed25519 -a 100 -C "sandbox-ai release key $(date +%Y-%m-%d)" -f "$file" "${passphrase[@]}"
+  ssh-keygen -q -t ed25519 -a 100 -C "sandbox-ai release key $(date +%Y-%m-%d)" -f "$file" ${passphrase[@]+"${passphrase[@]}"}
   chmod 600 -- "$file"
   echo "release_key.sh: created $file (keep it, and a backup, off the repository and off CI)" >&2
   show "$file"

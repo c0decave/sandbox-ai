@@ -647,6 +647,64 @@ def test_ambiguous_requests_and_tunnels_never_reach_the_server(tmp_path, pki, he
         upstream.shutdown()
 
 
+OBFUSCATED_FRAMING = [
+    b"Transfer-Encoding: \x0bchunked", b"Transfer-Encoding: \xa0chunked", b"Transfer-Encoding: chunked\x0c",
+    b"Transfer-Encoding:\x0bchunked", b"Transfer-Encoding: chunked\x1f", b"Transfer-Encoding: \x85chunked",
+    b"Content-Length: \x0b5", b"Content-Length: 5\x1f", b"Content-Length: \xa05", b"Content-Length: 5\x00",
+    b"Content-Length: 5\x7f", b"Transfer\x7f-Encoding: chunked", b"Content-Length\x0b: 5",
+]
+
+
+@pytest.mark.parametrize("field", OBFUSCATED_FRAMING)
+def test_a_framing_header_a_server_may_read_differently_is_refused_not_read_leniently(field):
+    """Review 0.2.77 f: Python's strip() takes \x0b, \x0c, \x1c-\x1f, \x85 and \xa0 off a header value, so "Transfer-Encoding:
+    \x0bchunked" was chunked for the proxy - and, forwarded as it came, no framing at all for a server that does not
+    take the byte for a space: the rest of the body is the next request there (the classic obfuscated Transfer-Encoding).
+    Control characters in a header are refused as bare CR, LF and NUL are; only space and tab trim a value."""
+    head = b"POST / HTTP/1.1\r\nHost: example.test\r\n" + field + b"\r\n\r\n"
+    with pytest.raises(ValueError):
+        line, headers = rt.parse_head(head, strict=True)
+        rt.request_framing(headers, line)
+
+
+def test_header_values_keep_what_is_legitimate():
+    """No false positive: a space or tab trims, a value may carry bytes above 0x7f (a cookie in UTF-8, a filename)."""
+    head = (b"POST /a HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: \t chunked \t\r\n"
+            b"Cookie: n=\xc3\xa9; m=\xc2\xa0\r\nX-Tab: a\tb\r\n\r\n")
+    line, headers = rt.parse_head(head, strict=True)
+    assert rt.request_framing(headers, line) == ("chunked",)
+    assert dict(headers)["X-Tab"] == "a\tb"
+
+
+@pytest.mark.parametrize("field", [b"Transfer-Encoding: \x0bchunked", b"Content-Length: \xa05"])
+def test_an_obfuscated_framing_header_never_reaches_the_server(tmp_path, pki, field):
+    got = []
+
+    def recorder():
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        threading.Thread(target=lambda: [got.append(listener.accept()[0].recv(65536)) for _ in range(1)],
+                         daemon=True).start()
+        return listener
+    listener = recorder()
+    proxy = Proxy(tmp_path, pki, listener.getsockname()[1])
+    try:
+        with socket.create_connection(("127.0.0.1", proxy.port)) as client:
+            client.sendall(b"POST / HTTP/1.1\r\nHost: example.test\r\n" + field + b"\r\n\r\n"
+                           b"5\r\nhello\r\n0\r\n\r\nGET /smuggled HTTP/1.1\r\nHost: example.test\r\n\r\n")
+            client.settimeout(10)
+            with contextlib.suppress(OSError):
+                while client.recv(1000):
+                    pass
+        time.sleep(0.3)
+        assert got in ([], [b""]), got
+        assert any(r.get("event") in ("error", "denied") for r in proxy.records())
+    finally:
+        proxy.close()
+        listener.close()
+
+
 def test_an_ssh_server_speaking_first_is_refused(tmp_path, pki):
     """SSH on another port, with the client waiting for the server's banner (as on ssh.github.com:443)."""
     server = socket.socket()
@@ -861,7 +919,7 @@ def test_model_usage_and_credentials_are_logged(tmp_path, pki):
             self.end_headers()
             self.wfile.write(body)
     upstream = serve(ModelAPI, pki["server"])
-    proxy = Proxy(tmp_path, pki, upstream.server_address[1])
+    proxy = Proxy(tmp_path, pki, upstream.server_address[1], {"response_limit": 65536})
     try:
         https_request(proxy.port, pki["ca"], b"POST /v1/messages HTTP/1.1\r\nHost: example.test\r\nx-api-key: sk-x\r\n"
                                              b"Content-Length: 2\r\nConnection: close\r\n\r\n{}")
@@ -1599,6 +1657,26 @@ def test_a_privacy_check_that_does_not_answer_refuses_the_push_in_time(tmp_path,
         checker.wait(5)
 
 
+def test_a_compressed_push_command_list_is_unpacked_only_as_far_as_it_may_be_long(tmp_path, pki):
+    """Review 0.2.77 f: check_push unpacked each part of a gzip push in full - 64 KiB of gzip is some 64 MB - for as many
+    connections as the proxy takes at once. The command list is read up to COMMANDS_LIMIT and no further."""
+    import gzip
+    import tracemalloc
+    proxy = Proxy(tmp_path, pki, 1, {"push_check": True})
+    bomb = gzip.compress(b"0004" * (80 << 20), 1)  # 320 MiB of empty pkt-lines, never a flush
+    pieces = [(bomb[i:i + 65536], bomb[i:i + 65536]) for i in range(0, len(bomb), 65536)]
+    try:
+        tracemalloc.start()
+        verdict = proxy.server.check_push("http://example.test/repo.git/git-receive-pack",
+                                          [("Content-Encoding", "gzip")], iter(pieces), [], set())[0]
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        assert not verdict["ok"]
+        assert peak < 3 * rt.COMMANDS_LIMIT + (8 << 20), peak
+    finally:
+        proxy.close()
+
+
 def test_the_proxys_caches_stay_bounded(monkeypatch, tmp_path):
     """Names under an allowed wildcard are endless: the TLS contexts (a certificate each in OpenSSL's memory) and
     the server checks the proxy keeps are capped, the most recently used kept."""
@@ -1952,6 +2030,49 @@ def test_a_connection_the_server_closed_while_idle_is_closed_for_the_client_too(
             except ssl.SSLZeroReturnError:
                 closed = b""
             assert closed == b""
+    finally:
+        proxy.close()
+        upstream.shutdown()
+
+
+@pytest.mark.parametrize("connection", ["Content-Length", "keep-alive, Transfer-Encoding", "close, host", "x, Expect",
+                                        "Content-Encoding"])
+def test_a_connection_header_that_names_a_header_the_proxy_relies_on_never_reaches_the_server(tmp_path, pki, connection):
+    """Review 0.2.77 f: "Connection: Content-Length" asks the next hop to drop the header (RFC 9110 7.6.1): a front end
+    behind the server (a CDN's edge) forwards the body as the next request - hop-by-hop smuggling. The proxy reads the
+    framing it forwards; a request that lets a hop remove it is refused."""
+    got = []
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    threading.Thread(target=lambda: got.append(listener.accept()[0].recv(65536)), daemon=True).start()
+    proxy = Proxy(tmp_path, pki, listener.getsockname()[1])
+    try:
+        with socket.create_connection(("127.0.0.1", proxy.port)) as client:
+            client.sendall(f"POST / HTTP/1.1\r\nHost: example.test\r\nConnection: {connection}\r\nContent-Length: 5\r\n"
+                           "\r\nhello".encode())
+            client.settimeout(3)
+            answer = b""
+            with contextlib.suppress(OSError):
+                while chunk := client.recv(1000):
+                    answer += chunk
+        time.sleep(0.3)
+        assert answer.startswith(b"HTTP/1.1 400"), answer
+        assert got in ([], [b""]), got
+        assert any(r.get("event") == "denied" and "Connection" in r.get("reason", "") for r in proxy.records())
+    finally:
+        proxy.close()
+        listener.close()
+
+
+def test_the_ordinary_connection_tokens_pass(tmp_path, pki):
+    upstream = serve(Handler, pki["server"])
+    proxy = Proxy(tmp_path, pki, upstream.server_address[1])
+    try:
+        for token in ("close", "TE", "Upgrade", "keep-alive", "TE, keep-alive"):
+            answer = https_request(proxy.port, pki["ca"], f"GET /x HTTP/1.1\r\nHost: example.test\r\nConnection: {token}"
+                                   "\r\nTE: trailers\r\nConnection: close\r\n\r\n".encode())
+            assert answer.startswith(b"HTTP/1.1 200"), (token, answer[:100])
     finally:
         proxy.close()
         upstream.shutdown()

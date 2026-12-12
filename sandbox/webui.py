@@ -523,6 +523,9 @@ def with_beyond_the_trio(args):
 LIVE_COMPONENTS_SINCE = (0, 2, 26)  # (the release browser start and service add came with)
 ADDRESS_BY_NAME_SINCE = (0, 2, 29)  # (the release address_by_name came with)
 REDACT_ACTIVITY_SINCE = (0, 2, 76)  # (the release the default redact_activity and the start option came with)
+USAGE_LIMITS_SINCE = (0, 2, 77)  # (the release the default usage_limits and sandbox-ai llm limits came with)
+PENTEST_PROFILES_SINCE = (0, 2, 77)  # (the release the pentest profiles and the default pentest_profile came with)
+RESPONSE_PANE_SINCE = (0, 2, 77)  # (the release the defaults response_body_limit, response_media and tls_debug came with)
 PACKAGES_SYNC_SINCE = (0, 2, 76)  # (the release packages update and the default packages_sync came with)
 # The release a resume offers what the last run released for the run with (keep --last-run, resume --again ...,
 # again_at_resume) - set by the lead at the merge
@@ -723,6 +726,15 @@ NEWER = (
         ["set"], ["unset"]) and a[2:3] and a[2].startswith("storage_")),
     (REDACT_ACTIVITY_SINCE, "the default redact_activity", lambda a: a[:1] == ["defaults"] and a[1:3] in (
         ["set", "redact_activity"], ["unset", "redact_activity"])),
+    (USAGE_LIMITS_SINCE, "the default usage_limits", lambda a: a[:1] == ["defaults"] and a[1:3] in (
+        ["set", "usage_limits"], ["unset", "usage_limits"])),
+    (RESPONSE_PANE_SINCE, "the answers of the connection log (logs --connections --response, --proxy)",
+     lambda a: a[:1] == ["logs"] and "--connections" in a and ("--response" in a or "--proxy" in a)),
+    (RESPONSE_PANE_SINCE, "the defaults response_body_limit, response_media and tls_debug",
+     lambda a: a[:1] == ["defaults"] and a[1:2] and a[1] in ("set", "unset") and a[2:3] and a[2] in (
+         "response_body_limit", "response_media", "tls_debug")),
+    (PENTEST_PROFILES_SINCE, "the default pentest_profile", lambda a: a[:1] == ["defaults"] and a[1:3] in (
+        ["set", "pentest_profile"], ["unset", "pentest_profile"])),
     ((0, 1, 146), "the default hide_secrets", lambda a: a[:1] == ["defaults"] and a[1:3] in (["set", "hide_secrets"],
                                                                                             ["unset", "hide_secrets"])),
     ((0, 1, 78), "plugins --marketplaces-only", lambda a: a[:1] == ["plugins"] and "--marketplaces-only" in a),
@@ -1238,7 +1250,8 @@ HOOK_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 HOOK_EVENT = re.compile(r"[A-Z][A-Za-z]{1,40}")
 HEADER_NAME = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,63}")
 PRESET_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}")
-ACTIVITY_KINDS = ("prompt", "reply", "tool", "command", "file", "network", "approval", "mcp", "session", "tokens")
+ACTIVITY_KINDS = ("prompt", "reply", "tool", "command", "file", "network", "approval", "mcp", "session", "tokens",
+                  "limits")
 ACTIVITY_SINCE = re.compile(r"[0-9]{1,5}[smhd]|[0-9]{1,2}:[0-9]{2}|[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9:.]{1,15}(?:Z|[+-][0-9:]{1,5})?)?")
 TOR_COUNTRIES = re.compile(r"[a-z]{2}(?:,[a-z]{2}){0,15}")
 TS_HOSTNAME = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
@@ -1604,6 +1617,12 @@ DEFAULT_KEYS = ("ask_timeout", "budget", "canaries", "checkpoint_count", "checkp
                 "loop_guard", "mode", "monitor_interval", "name_style", "preset_dirs", "safeguard_mute", "subnet",
                 "dns_lists",
                 "subnet6", "telemetry", "hide_secrets", "redact_activity",
+                # the limits an account or key has left: what is read, the threshold, the polls (limits.py checks it)
+                "usage_limits",
+                # the connection log's answers: the KiB of a body kept, media stored or not, the TLS proxy's debug record
+                "response_body_limit", "response_media", "tls_debug",
+                # the pentest profile every start without --pentest-profile applies (its name; approvals profiles list)
+                "pentest_profile",
                 # the storage check and its automatic rules (storage.py checks each value)
                 "storage_check", "storage_threshold_gb", "storage_growth_gb", "storage_caches_days",
                 "storage_compact_days", "storage_pack_days", "storage_logs_days", "package_min_age_days",
@@ -2228,6 +2247,7 @@ class Api:
              ("bridge-revoke", "bridge-resume")),
             # logs of a directory or project, the privacy check, the activity
             ("POST", H + r"/logs", self.logs_of, ()),
+            ("POST", H + r"/connections", self.connections_of, ()),
             ("POST", H + r"/privacy-check", self.privacy_check, ()),
             ("POST", H + r"/activity", self.activity, ()),
             # the doctor of one backend, the version in full, images, the demo device
@@ -4791,6 +4811,24 @@ class Api:
             raise Refused(400, "redact_activity is true or false (true: the records of the connection log, the LLM "
                                "traffic, the MCP calls, the processes and the Activity are redacted; false, the "
                                "default: they keep what the agent sent and received)")
+        if key == "pentest_profile" and value is not None and not (
+                isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._:()+-]{0,59}", value)):
+            raise Refused(400, "pentest_profile is the name of a pentest profile (sandbox-ai approvals profiles list): "
+                               "letters, digits, spaces and . _ : ( ) + -")
+        if key == "usage_limits" and value is not None:
+            try:  # (the launcher's own check: an object it refuses would stop every start there)
+                module("limits").check_setting(value, "usage_limits")
+            except ValueError as exc:
+                raise Refused(400, str(exc)) from None
+        if key == "response_body_limit" and value is not None and (
+                not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 65536):
+            raise Refused(400, "response_body_limit is a number of KiB, 1 to 65536 (the answer body the connection log "
+                               "keeps of each request; the default 512)")
+        if key in ("response_media", "tls_debug") and value is not None and not isinstance(value, bool):
+            raise Refused(400, f"{key} is true or false (response_media: true stores images, video and audio answers in "
+                               "the connection log, false - the default - keeps only their type, size and SHA-256; "
+                               "tls_debug: true adds the TLS proxy's debug record to the log, false - the default - "
+                               "none)")
         if key == "hide_secrets" and value is not None and not isinstance(value, bool):
             raise Refused(400, "hide_secrets is true or false (true: logins and keys are left out of the file views)")
         if key == "prune_caches" and value is not None and not isinstance(value, bool):
@@ -4866,9 +4904,13 @@ class Api:
         # file's name, size and date only - its text is asked for each time: nothing to confirm either way)
         # (the storage settings: when the check runs, what it says, and its rules - each opt-in, each action of a
         # rule logged and said: no protection lowered)
+        # (pentest_profile: the profile every start applies - allowing everything is one step, the user's rule for the
+        # pentest profiles: no question; the administrator's forbid_decide still holds at the start)
         if body.get("confirm") is not True and key not in ("name_style", "safeguard_mute", "loop_guard",
                                                            "hide_secrets", "agent_intro", "prune_caches",
-                                                           "redact_activity") \
+                                                           "redact_activity", "usage_limits",
+                                                           "response_body_limit", "response_media",
+                                                           "tls_debug", "pentest_profile") \
                 and not key.startswith("storage_"):
             weakest = {"mode": MODE_ORDER[0]}.get(key)
             if weakest is not None and value == weakest or key == "canaries" and no_canaries(value):
@@ -6011,6 +6053,37 @@ class Api:
         if body.get("directory") not in (None, ""):
             args.append(clean_path(body["directory"], "directory"))
         return self.json_of(params["host"], args, 60)
+
+    def connections_of(self, params, body):
+        """sandbox-ai logs [--project PROJECT | DIRECTORY] --connections --response|--proxy -n COUNT: the newest requests of
+        the proxy's newest log there with the server's answer (show "response") or the TLS proxy's debug record (show
+        "proxy"; written only with the default tls_debug): {"records": [...], "note": why there are none, or None}."""
+        if all(body.get(key) in (None, "") for key in ("project", "directory")):
+            raise Refused(400, "which logs? Name the log directory or the project")
+        shown = body.get("show", "response")
+        if shown not in ("response", "proxy"):
+            raise Refused(400, "show is response or proxy")
+        count = body.get("count", 20)
+        if not isinstance(count, int) or isinstance(count, bool) or not 1 <= count <= 200:
+            raise Refused(400, "count is a number from 1 to 200")
+        args = ["logs"]
+        if body.get("project") not in (None, ""):
+            args.append(f"--project={clean_path(body['project'], 'project')}")
+        if body.get("directory") not in (None, ""):
+            args.append(clean_path(body["directory"], "directory"))
+        args += ["--connections", f"--{shown}", "-n", str(count)]
+        status, out, err = self.run(params["host"], args, 60)
+        if status != 0:
+            raise self.failed(params["host"], args, status, out, err)
+        records = []
+        for line in out.splitlines():
+            try:
+                found = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(found, dict):
+                records.append(found)
+        return {"records": records, "note": printable(err.strip())[:500] if not records and err.strip() else None}
 
     def privacy_check(self, params, body):
         """sandbox-ai privacy-check --json [--rules-dir DIR] [--project NAME] [--all] PATH...: what the next push of

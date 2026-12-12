@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from .files import printable, printable_text
-from . import backend, widgets
+from . import widgets
 from .widgets import safe_tooltip
 from .credential_tab import NOT_WHILE_RUNNING, CredentialTab
 from .i18n import N_, tr
@@ -274,7 +274,6 @@ class VpnDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
-        self.key_pending = None  # (host, name) of a profile that was added while its key was not kept
         self.kind.currentIndexChanged.connect(self.show_fields)
         self.show_fields()
         from . import drafts
@@ -353,12 +352,11 @@ def release(dialog):
 
 
 def run(parent, sai, dialog, done, host, key):
-    """What follows OK of the VPN dialog (once, or again when the profile was added and only its key was not kept:
-    no primary password and nothing chosen - the dialog is shown again with everything typed, the key included, and
-    the next OK keeps the key only: `vpn add` does not run twice)."""
+    """What follows OK of the VPN dialog (once, or again when the key was not kept: locked and nothing typed, no primary
+    password and nothing chosen - nothing was added then, the dialog is shown again with everything typed, the key
+    included, and says so). A profile never names a key that was not kept: the key first, the profile after it."""
     from . import drafts
     name, kind, value, fields = dialog.request()
-    pending = bool(value) and getattr(dialog, "key_pending", None) == (host, name)
     try:
         args = add_args(name, kind, fields, host)  # checked before anything is kept
         if value and not fields.get("secret"):
@@ -367,90 +365,71 @@ def run(parent, sai, dialog, done, host, key):
         widgets.warn(parent, tr("New VPN profile"), printable_text(exc))
         release(dialog)
         return
-    if not pending and fields.get("socks") and not ask_first(parent, "vpn-socks", tr("New VPN profile"), on_host(
+    if fields.get("socks") and not ask_first(parent, "vpn-socks", tr("New VPN profile"), on_host(
             host, tr("A SOCKS port at 127.0.0.1:9050 in every sandbox with {name}: what goes through it bypasses the "
                      "connection proxy (no allow-list, no questions, no log of its requests). Add it?", name=name)),
                                                            tr("Add")):
         release(dialog)
         return
     # --force: a profile of that name changes the tunnel of every start that uses it - asked first (vpn-replace).
-    if not pending and fields.get("force") and not ask_first(parent, "vpn-replace", tr("New VPN profile"), on_host(
+    if fields.get("force") and not ask_first(parent, "vpn-replace", tr("New VPN profile"), on_host(
             host, tr("Replace the VPN profile {name} if there is one? Every start that uses it gets the new tunnel.",
                      name=name)), tr("Replace")):
         release(dialog)
         return
 
     def added(result, error):
-        result, problem, refused = result if error is None else (None, None, False)
-        status, out, err = outcome(result, error)
+        result, problem = result if error is None else (None, None)
+        status, out, err = outcome(result, error) if problem is None else (1, "", "")
         # (a background job's outcome: shown without waiting for its OK - widgets.inform)
-        if status == 0:
-            drafts.drop(key)  # added: what was typed is done with
-        if status == 0 and problem is not None and refused:
-            # Nothing was chosen for the primary password: the profile is added, its key is not. The dialog opens
-            # again with everything typed; its next OK keeps the key only.
-            dialog.key_pending = (host, name)
-            dialog.note.setText(tr("{name} added, but its key was not kept: no primary password is set and nothing "
-                                   "was chosen. OK keeps the key only.", name=name))
+        if problem is not None:
+            # The key was not kept (locked and nothing typed, no primary password and nothing chosen...): nothing was
+            # added. The dialog opens again with everything typed, the key included, and says why.
+            dialog.note.setText(tr("Not added: the key was not kept as the secret {secret}: {error}",
+                                   secret=printable(fields.get("secret") or ""), error=printable_text(problem)[:300]))
             dialog.note.show()
             dialog.accepted.connect(lambda: run(parent, sai, dialog, done, host, key),
                                     Qt.ConnectionType.SingleShotConnection)
             dialog.rejected.connect(lambda: release(dialog), Qt.ConnectionType.SingleShotConnection)
             dialog.open()
-            if done:
-                done(name)  # (the profile is there: the list shows it)
             return
+        if status == 0:
+            drafts.drop(key)  # added: what was typed is done with
         release(dialog)
         if status != 0:
             widgets.warn(parent, tr("New VPN profile"), printable_text((err or out).strip()[-1500:]))
-        elif problem is not None:
-            widgets.warn(parent, tr("New VPN profile"), tr(
-                "{name} added, but its key was not kept as the secret {secret}: {error}", name=name,
-                secret=fields.get("secret") or "", error=printable_text(problem)[:300]))
         if done:
             done(name if status == 0 else None)
 
     def go(existed=None):
         # (EXISTED: whether the secret was kept before - looked at when it was asked about replacing it)
         def work():
-            """`sandbox-ai vpn add` first (it checks every field), then the typed key as its secret: a profile refused
-            keeps no key. Only Mullvad reads its account number while it is added: that one is kept first, and removed
-            again when the profile is refused and the secret was not there before (EXISTED False: no orphan secret)."""
-            first = bool(value) and kind == "mullvad" and not pending
-            if first:
+            """The typed key as its secret first (a store that is locked or has no primary password asks, in the
+            dialog), then `sandbox-ai vpn add`: a profile never names a key that was not kept. A profile refused
+            removes the key again when the secret was not there before (EXISTED False: no orphan secret)."""
+            if value:
                 kept = sai.set_secret(fields["secret"], value, host=host)
                 if kept[0] != 0:
-                    return kept, None, False
-            if pending:
-                status, out, err = 0, "", ""
-            else:
-                status, out, err = sai.host_run(host, *args, timeout=ADD_SECONDS)
-            if status != 0 and first and existed is False:
+                    return None, (kept[2] or kept[1]).strip() or "?"
+            status, out, err = sai.host_run(host, *args, timeout=ADD_SECONDS)
+            if status != 0 and value and existed is False:
                 err = ((err or out).strip() + "\n" + sai.remove_orphan_secret(fields["secret"], host)).strip()
                 out = ""
-            elif status != 0 and first:
+            elif status != 0 and value:
                 # (the secret was kept before, or that could not be told: its value is the one typed now - a value
                 # kept is never read back, so the earlier one cannot be put back; said, never silently: review
                 # 2026-12-02 r5-6)
                 err = ((err or out).strip() + "\n" + (tr(
-                    "The secret {name} holds the account number typed now (its earlier value is gone).",
+                    "The secret {name} holds the key typed now (its earlier value is gone).",
                     name=printable(fields["secret"])) if existed else tr(
-                    "The secret {name} may hold the account number typed now: whether it was kept before could not "
-                    "be told.", name=printable(fields["secret"])))).strip()
+                    "The secret {name} may hold the key typed now: whether it was kept before could not be told.",
+                    name=printable(fields["secret"])))).strip()
                 out = ""
-            if status != 0 or not value or first:
-                return (status, out, err), None, False
-            # (A store without a primary password: set_secret asks, in the dialog, and repeats only this store.)
-            kept = sai.set_secret(fields["secret"], value, host=host)
-            return ((status, out, err), None if kept[0] == 0 else (kept[2] or kept[1]).strip() or "?",
-                    kept[0] == backend.SandboxAI.NO_PASSWORD)
+            return (status, out, err), None
         background(work, owner=parent, work=True, timeout=ADD_SECONDS + 90, done=added)
 
     if not value:
         go()
-        return
-    if pending:  # (asked at the first OK)
-        go(True)
         return
     # A typed key replaces the value of a secret of that name (for everything that names it): asked first.
     secret = fields["secret"]

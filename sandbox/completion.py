@@ -383,6 +383,11 @@ def start_names_all():
     return start_names() + other_users_starts()
 
 
+def profile_names():
+    """The pentest profiles' ids (the built-in ones and yours: approvals profiles list)."""
+    return quietly(lambda: [entry["id"] for entry in module("pentest_profiles").listing()])
+
+
 def run_names():
     def names():
         for run, record in module("net").running().items():
@@ -655,7 +660,7 @@ NAMED = {
     ("canaries", "*", "run"): run_names, ("activity", None, "run"): run_names,
     ("safeguards", None, "run"): run_names, ("report", None, "name"): start_names_all,
     ("hosts", "*", "name"): host_names, ("mcp", "*", "name"): mcp_names, ("llm", "*", "name"): llm_names,
-    ("llm", "traffic", "run"): run_names, ("artex", "console", "run"): run_names, ("llm", "tunnel", "host"): host_names,
+    ("llm", "traffic", "run"): run_names, ("llm", "clone", "source"): llm_names, ("artex", "console", "run"): run_names, ("llm", "tunnel", "host"): host_names,
     ("spend", "run", "name"): run_names, ("spend", "raise", "name"): run_names,
     ("spend", "remove", "model"): own_price_models,
     ("vpn", "*", "name"): vpn_names, ("kits", "*", "name"): kit_names,
@@ -685,6 +690,7 @@ NAMED = {
     ("approvals", "ask-again", "id"): answered_ids, ("approvals", "blocked", "run"): run_names,
     ("approvals", "relay", "id"): answered_ids, ("approvals", "callback", "id"): answered_ids,
     ("approvals", "decided", "run"): run_names,
+    **{("approvals", sub, "name"): profile_names for sub in ("show", "delete", "export")},  # approvals profiles ...
     ("hosts", "update", "names"): host_names, ("mcp", "update", "names"): mcp_names,
     ("mcp", "check", "names"): mcp_names, ("mcp", "selftest", "names"): mcp_names,
     ("mcp", "attach", "start"): start_names, ("mcp", "change", "start"): start_names,
@@ -765,6 +771,9 @@ POSITIONS = {
     # approvals kinds [RUN] [CATEGORY=VALUE ...]: a running sandbox first (it may be left out), then the decisions
     ("approvals", "kinds"): lambda index, given: [*(run_names() if index == 0 else []), *decide_pairs(),
                                                   *decide_host_pairs()],
+    # approvals profile [RUN] [NAME]: a running sandbox, then a pentest profile
+    ("approvals", "profile"): lambda index, given: [*(run_names() if index == 0 else []),
+                                                    *(profile_names() if index < 2 else [])],
     ("approvals", "forget"): lambda index, given: remembered_projects() if index == 0 else
     remembered_entries(given[0]) if index == 1 else [],
     ("completion", "install"): lambda index, given: [shell for shell in ("bash", "zsh", "fish") if shell not in given],
@@ -810,6 +819,12 @@ FREE_TEXT = {
     ("service", "remove", "name"): "the name of a service added while it runs (sandbox-ai list)",
     # a level of the question's name (approvals list --json "domains"; the running supervisor is not asked on a Tab)
     "--domain": "a domain of the question's name (sandbox-ai approvals list --json: domains)",
+    # a pentest profile's scope, rate and window, and the profile you save (approvals profile, profiles save, --pentest-*)
+    **dict.fromkeys(("--scope", "--window", "--pentest-scope", "--pentest-rate", "--pentest-window"),
+                    "a scope (names, *.names, addresses, networks, ranges), a number of requests a second, or a window "
+                    "FROM,UNTIL with times and timezones: yours"),
+    **dict.fromkeys(("--set", "--unset"), "KIND=VALUE or KIND of a profile you edit (sandbox-ai approvals profiles show)"),
+    ("approvals", "save", "name"): "the name of the profile you keep (letters, digits, spaces and . _ : ( ) + -)",
     # where another agent's model runs in a run with --llm: an agent and a model of the server, or "provider"
     "--llm-for": "AGENT=MODEL (a model of --llm's server: sandbox-ai llm models NAME) or AGENT=provider",
     # a search in a start's session files: a pattern and a text you type (session files --search, --text)
@@ -907,6 +922,7 @@ FREE_TEXT = {
     ("schedule", "add", "start"): "the start: AGENT [OPTIONS] [-- AGENT ARGS], as sandbox-ai AGENT takes it",
     ("schedule", "report", "run"): "a run of the schedule's history (sandbox-ai schedule history NAME)",
     "--close": "the id of a tunnel llm tunnels lists (they are few, and short-lived)",
+    ("llm", "clone", "name"): "a new endpoint's name (one not in use: sandbox-ai llm list)",
     ("llm", "load", "model"): "a model of that server (asked over the network: not on a Tab)",
     ("llm", "unload", "model"): "a model of that server (asked over the network: not on a Tab)",
 }
@@ -917,6 +933,7 @@ VALUES = {"--size": lambda: browser_sizes(),  # browser start: its display (any 
           "--hide": lambda: hide_globs(),  # the suggested globs (any other is yours)
           # a start's --decide: CATEGORY=VALUE (runtime.DECIDE_CATEGORIES and DECIDE_VALUES: the launcher's own lists)
           "--decide": lambda: [*decide_pairs(), *decide_host_pairs()],
+          "--pentest-profile": profile_names, "--from-run": run_names,  # a start's profile; profiles save --from-run
           "--ssh-key": lambda: ssh_key_names(),
           "--kit": kit_names, "--skip-kit": default_kit_names, "--mcp": mcp_names, "--llm": llm_names, "--vpn": vpn_names, "--preset": preset_names, "--dns-lists": dns_list_ids, "--in-list": dns_list_ids,
           "--board": lambda: board_names(),
@@ -948,7 +965,9 @@ OWN_PARSERS = {("plugins", "marketplaces"): lambda: module("plugins").marketplac
 
 
 def named(command, sub, dest):
-    function = NAMED.get((command, sub, dest)) or NAMED.get((command, "*", dest))
+    if (command, sub, dest) in FREE_TEXT and not NAMED.get((command, sub, dest)):
+        return []  # (a position typed freely, whatever the command's other NAME positions offer: llm clone's new name)
+    function =NAMED.get((command, sub, dest)) or NAMED.get((command, "*", dest))
     return function() if function else []
 
 
@@ -974,6 +993,8 @@ def provider(command, sub, action):
         if path_typed(action) or any(hint in metavar for hint in PATH_HINTS) or "--workspace" in action.option_strings:
             return "path"
         return "free" if any(option in FREE_TEXT for option in action.option_strings) else None
+    if (command, sub, action.dest) in FREE_TEXT and not (command, sub) in POSITIONS and not NAMED.get((command, sub, action.dest)):
+        return "free"  # (a position of its own, whatever the command's other NAME positions offer: llm clone's new name)
     if (command, sub) in POSITIONS or NAMED.get((command, sub, action.dest)) or NAMED.get((command, "*", action.dest)):
         return "names"
     if path_typed(action) or any(hint in metavar for hint in PATH_HINTS):

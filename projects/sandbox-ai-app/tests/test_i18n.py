@@ -94,6 +94,8 @@ def test_german_addresses_the_user_with_sie_and_names_things_alike():
         assert not familiar.search(german), entry["de"]
         assert not after_colon.search(german), entry["de"]
         assert "Not-Aus" not in entry["de"], entry["de"]
+        # (review 0.2.77: "Die Limits des Anmeldung beim Claude-Plans abfragen" - a wrong article and a genitive s)
+        assert "des Anmeldung" not in entry["de"] and "Plans abfragen" not in entry["de"], entry["de"]
 
 
 # Words the user chose themselves (the date they said it): a later read of the German must not change them back -

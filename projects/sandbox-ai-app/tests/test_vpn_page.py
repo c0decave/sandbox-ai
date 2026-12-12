@@ -54,14 +54,14 @@ def test_the_arguments_of_each_kind_are_checked(env):
             sai.vpn_add_argv(*args)
 
 
-def test_a_typed_key_is_kept_after_the_add_never_on_a_command_line(env, monkeypatch):
-    """Review round 4: the profile is added first (vpn add checks every field), then the typed key is kept as its
-    secret - a profile refused keeps no key; only Mullvad (whose account number vpn add reads) keeps it first."""
+def test_a_typed_key_is_kept_before_the_add_never_on_a_command_line(env, monkeypatch):
+    """User 2026-12-11: a profile (or server) never names a key that was not kept: the typed key is kept first as its
+    secret, then the profile is added; a profile refused removes a key that was new."""
     sai = backend.SandboxAI()
     calls = []
     monkeypatch.setattr(sai, "call", lambda *args, timeout=120, input=None: calls.append((args, input)) or (0, "", ""))
     assert sai.vpn_add("ts", "tailscale", secret_value="tskey-auth-abc123", secret="TS_KEY")[0] == 0
-    (add_args, add_input), (secret_args, secret_input) = calls
+    (secret_args, secret_input), (add_args, add_input) = calls
     assert secret_args == ("secrets", "set", "TS_KEY") and secret_input == "tskey-auth-abc123\n"
     assert add_args == ("vpn", "add", "ts", "--tailscale", "--auth-key-secret=TS_KEY") and add_input is None
     assert "tskey-auth-abc123" not in json.dumps(add_args)
@@ -69,15 +69,16 @@ def test_a_typed_key_is_kept_after_the_add_never_on_a_command_line(env, monkeypa
         sai.vpn_add("ts", "tailscale", secret_value="tskey-x")
     calls.clear()
     monkeypatch.setattr(sai, "call", lambda *args, timeout=120, input=None: calls.append((args, input)) or
-                        (1, "", "refused"))
-    assert sai.vpn_add("ts", "tailscale", secret_value="tskey-x", secret="TS_KEY") == (1, "", "refused")
-    assert [args[:2] for args, _ in calls] == [("vpn", "add")], "a refused profile keeps no key"
+                        ((1, "", "refused") if args[:2] == ("vpn", "add") else (0, "", "")))
+    status, out, err = sai.vpn_add("ts", "tailscale", secret_value="tskey-x", secret="TS_KEY", existed=False)
+    assert status == 1 and "refused" in err and "removed again" in err
+    assert [args[:2] for args, _ in calls] == [("secrets", "set"), ("vpn", "add"), ("secrets", "delete")]
     calls.clear()
     monkeypatch.setattr(sai, "call", lambda *args, timeout=120, input=None: calls.append((args, input)) or (0, "", ""))
-    monkeypatch.setattr(sai, "set_secret", lambda name, value: (1, "", "no keyring"))
-    assert sai.vpn_add("ts", "tailscale", secret_value="tskey-x", secret="TS_KEY")[0] == 1
-    assert sai.vpn_add("mv", "mullvad", secret_value="1234123412341234", secret="MV") == (1, "", "no keyring")
-    assert [args[:2] for args, _ in calls] == [("vpn", "add")], "Mullvad: no profile without its account number"
+    monkeypatch.setattr(sai, "set_secret", lambda name, value: (1, "", "the secrets are locked"))
+    assert sai.vpn_add("ts", "tailscale", secret_value="tskey-x", secret="TS_KEY") == (1, "", "the secrets are locked")
+    assert sai.vpn_add("mv", "mullvad", secret_value="1234123412341234", secret="MV") == (1, "", "the secrets are locked")
+    assert calls == [], "no profile naming a key that was not kept"
 
 
 def test_the_dialog_asks_what_each_kind_needs(qapp, env):
@@ -158,7 +159,8 @@ def test_a_typed_key_does_not_stay_behind_in_the_dialog(qapp, env, monkeypatch, 
         monkeypatch.setattr(vpn_page.VpnDialog, "exec", lambda dialog, c=cancel: run(dialog, c))
         vpn_page.add_profile(parent, sai, names.append)
     assert wait(lambda: names == ["ts"])
-    assert calls[0][0][:2] == ("vpn", "add") and calls[1] == (("secrets", "set", "TS_KEY"), "tskey-auth-kept-nowhere\n")
+    assert calls[1][0][:2] == ("vpn", "add") and calls[0] == (("secrets", "set", "TS_KEY"), "tskey-auth-kept-nowhere\n"), \
+        "the key first (no profile names a key that was not kept)"
     assert [d.value.text() for d in dialogs] == ["", ""], "added or cancelled: the typed key is gone"
     assert not any(e.text() == "tskey-auth-kept-nowhere" for e in parent.findChildren(QLineEdit))
     assert not widgets.SHOWN, "a secret not kept yet: nothing to replace, nothing asked"

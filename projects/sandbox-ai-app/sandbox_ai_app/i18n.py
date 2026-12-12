@@ -246,7 +246,7 @@ TEXTS = {
         'de': '(--allow-domain öffnet auch jeden Namen unterhalb der Domain: sie gehen mit.)'},
     'The session is not started: its saved options are changed, and its later starts (resume) go without it.': {
         'en': 'The session is not started: its saved options are changed, and its later starts (resume) go without it.',
-        'de': 'Die Sitzung wird nicht gestartet: ihre gespeicherten Optionen werden geändert, und ihre späteren Starts (resume) kommen ohne es aus.'},
+        'de': 'Die Sitzung wird nicht gestartet: ihre gespeicherten Optionen werden geändert, und ihre späteren Starts (resume) bekommen es dann nicht mehr.'},
     'Choose what to keep first.': {
         'en': 'Choose what to keep first.',
         'de': 'Wählen Sie zuerst, was behalten werden soll.'},
@@ -8068,6 +8068,15 @@ TEXTS = {
     'Windows 3.11': {
         'en': 'Windows 3.11',
         'de': 'Windows 3.11'},
+    'Windows 3.11 dark': {
+        'en': 'Windows 3.11 dark',
+        'de': 'Windows 3.11 dunkel'},
+    'Windows 2000': {
+        'en': 'Windows 2000',
+        'de': 'Windows 2000'},
+    'Windows 2000 dark': {
+        'en': 'Windows 2000 dark',
+        'de': 'Windows 2000 dunkel'},
     'Mac': {
         'en': 'Mac',
         'de': 'Mac'},
@@ -14680,12 +14689,6 @@ TEXTS = {
     'A secret {name} is kept already: replace its value? Everything that names it gets the new one.': {
         'en': 'A secret {name} is kept already: replace its value? Everything that names it gets the new one.',
         'de': 'Ein Geheimnis {name} ist schon abgelegt: seinen Wert ersetzen? Alles, was es nennt, bekommt den neuen.'},
-    'The secret {name} holds the account number typed now (its earlier value is gone).': {
-        'en': 'The secret {name} holds the account number typed now (its earlier value is gone).',
-        'de': 'Das Geheimnis {name} enthält jetzt die eingegebene Kontonummer (sein früherer Wert ist weg).'},
-    'The secret {name} may hold the account number typed now: whether it was kept before could not be told.': {
-        'en': 'The secret {name} may hold the account number typed now: whether it was kept before could not be told.',
-        'de': 'Das Geheimnis {name} enthält jetzt womöglich die eingegebene Kontonummer: ob es vorher abgelegt war, ließ sich nicht feststellen.'},
     'A secret {name} is kept already: the key typed replaces its value, for everything that names it. Replace it?': {
         'en': 'A secret {name} is kept already: the key typed replaces its value, for everything that names it. Replace it?',
         'de': 'Ein Geheimnis {name} ist schon abgelegt: Der eingegebene Schlüssel ersetzt seinen Wert, für alles, was es nennt. Ersetzen?'},
@@ -14806,12 +14809,6 @@ TEXTS = {
     'Not added: no primary password is set and nothing was chosen. The token is still in the dialog.': {
         'en': 'Not added: no primary password is set and nothing was chosen. The token is still in the dialog.',
         'de': 'Nicht hinzugefügt: Es ist kein Hauptpasswort gesetzt und nichts wurde gewählt. Das Token steht noch im Dialog.'},
-    '{name} added, but its key was not kept: no primary password is set and nothing was chosen. Add again to keep the key only.': {
-        'en': '{name} added, but its key was not kept: no primary password is set and nothing was chosen. Add again to keep the key only.',
-        'de': '{name} hinzugefügt, aber sein Schlüssel wurde nicht abgelegt: Es ist kein Hauptpasswort gesetzt und nichts wurde gewählt. Erneut „Hinzufügen“ legt nur den Schlüssel ab.'},
-    '{name} added, but its key was not kept: no primary password is set and nothing was chosen. OK keeps the key only.': {
-        'en': '{name} added, but its key was not kept: no primary password is set and nothing was chosen. OK keeps the key only.',
-        'de': '{name} hinzugefügt, aber sein Schlüssel wurde nicht abgelegt: Es ist kein Hauptpasswort gesetzt und nichts wurde gewählt. OK legt nur den Schlüssel ab.'},
     'Too short: {count} characters or more.': {
         'en': 'Too short: {count} characters or more.',
         'de': 'Zu kurz: {count} Zeichen oder mehr.'},
@@ -14866,6 +14863,36 @@ TEXTS = {
     'Primary password ({count} characters or more)': {
         'en': 'Primary password ({count} characters or more)',
         'de': 'Hauptpasswort ({count} Zeichen oder mehr)'},
+    'The secrets on {host} are locked. Type the primary password: they stay unlocked for 8 hours.': {
+        'en': 'The secrets on {host} are locked. Type the primary password: they stay unlocked for 8 hours.',
+        'de': 'Die Geheimnisse auf {host} sind gesperrt. Hauptpasswort eingeben: Danach bleiben sie 8 Stunden entsperrt.'},
+    'What the unlock said': {
+        'en': 'What the unlock said',
+        'de': 'Was das Entsperren gemeldet hat'},
+    'Unlocking…': {
+        'en': 'Unlocking…',
+        'de': 'Entsperre…'},
+    'The unlock failed.': {
+        'en': 'The unlock failed.',
+        'de': 'Das Entsperren ist fehlgeschlagen.'},
+    "Not added: {name}'s key was not kept as the secret {secret}: {error}": {
+        'en': "Not added: {name}'s key was not kept as the secret {secret}: {error}",
+        'de': 'Nicht hinzugefügt: Der Schlüssel von {name} wurde nicht als Geheimnis {secret} abgelegt: {error}'},
+    'The secret {name} holds the key typed now.': {
+        'en': 'The secret {name} holds the key typed now.',
+        'de': 'Das Geheimnis {name} enthält jetzt den eingegebenen Schlüssel.'},
+    'Not added: the key was not kept as the secret {secret}: {error}': {
+        'en': 'Not added: the key was not kept as the secret {secret}: {error}',
+        'de': 'Nicht hinzugefügt: Der Schlüssel wurde nicht als Geheimnis {secret} abgelegt: {error}'},
+    'The secret {name} holds the key typed now (its earlier value is gone).': {
+        'en': 'The secret {name} holds the key typed now (its earlier value is gone).',
+        'de': 'Das Geheimnis {name} enthält jetzt den eingegebenen Schlüssel (sein früherer Wert ist weg).'},
+    'The secret {name} may hold the key typed now: whether it was kept before could not be told.': {
+        'en': 'The secret {name} may hold the key typed now: whether it was kept before could not be told.',
+        'de': 'Das Geheimnis {name} enthält womöglich jetzt den eingegebenen Schlüssel: Ob es vorher abgelegt war, ließ sich nicht feststellen.'},
+    'Not added: the secrets are locked and the primary password was not typed. The token is still in the dialog.': {
+        'en': 'Not added: the secrets are locked and the primary password was not typed. The token is still in the dialog.',
+        'de': 'Nicht hinzugefügt: Die Geheimnisse sind gesperrt und das Hauptpasswort wurde nicht eingegeben. Das Token steht noch im Dialog.'},
     'Primary password again': {
         'en': 'Primary password again',
         'de': 'Hauptpasswort noch einmal'},
@@ -14887,9 +14914,6 @@ TEXTS = {
     'Not sent: {error}': {
         'en': 'Not sent: {error}',
         'de': 'Nicht geschickt: {error}'},
-    '{name} added, but its key was not kept as the secret {secret}: {error}': {
-        'en': '{name} added, but its key was not kept as the secret {secret}: {error}',
-        'de': '{name} hinzugefügt, aber sein Schlüssel wurde nicht als Geheimnis {secret} abgelegt: {error}'},
     '  {host}: the installation runs in a terminal tab, where sudo asks for the password': {
         'en': '  {host}: the installation runs in a terminal tab, where sudo asks for the password',
         'de': '  {host}: Die Installation läuft in einem Terminal-Tab, wo sudo nach dem Passwort fragt'},
@@ -23956,9 +23980,6 @@ TEXTS = {
     'Redact the activity records': {
         'en': 'Redact the activity records',
         'de': 'Aktivitätseinträge schwärzen'},
-    "Off (the default): the records of a start keep what the agent sent and received. On: token shapes, secret-looking values and login headers become [redacted]. The start's own secrets are masked either way. Applies from the next start; records already written stay (redact_activity in {path}).": {
-        'en': "Off (the default): the records of a start keep what the agent sent and received. On: token shapes, secret-looking values and login headers become [redacted]. The start's own secrets are masked either way. Applies from the next start; records already written stay (redact_activity in {path}).",
-        'de': 'Aus (Standard): Die Einträge eines Starts behalten, was der Agent gesendet und empfangen hat. An: Token-Formen, geheim aussehende Werte und Anmelde-Header werden durch [redacted] ersetzt. Die Geheimnisse des Starts sind in jedem Fall maskiert. Gilt ab dem nächsten Start; bereits geschriebene Einträge bleiben (redact_activity in {path}).'},
     'As recorded': {
         'en': 'As recorded',
         'de': 'Wie aufgezeichnet'},
@@ -23971,9 +23992,9 @@ TEXTS = {
     'Show the request': {
         'en': 'Show the request',
         'de': 'Anfrage zeigen'},
-    "As recorded: the entry as the proxy wrote it. As the agent sent it: only the agent's own request, without sandbox-ai's fields and what the proxy added or changed. As forwarded upstream: the request as it went on, the proxy's changes named. Logins stay masked in every view.": {
-        'en': "As recorded: the entry as the proxy wrote it. As the agent sent it: only the agent's own request, without sandbox-ai's fields and what the proxy added or changed. As forwarded upstream: the request as it went on, the proxy's changes named. Logins stay masked in every view.",
-        'de': 'Wie aufgezeichnet: der Eintrag, wie der Proxy ihn schrieb. Wie der Agent sie gesendet hat: nur die eigene Anfrage des Agenten, ohne die Felder von sandbox-ai und ohne das, was der Proxy hinzufügte oder änderte. Wie nach oben weitergeleitet: die Anfrage, wie sie weiterging, die Änderungen des Proxys benannt. Anmeldedaten bleiben in jeder Ansicht maskiert.'},
+    "As recorded: the entry as the proxy wrote it. As the agent sent it: only the agent's own request, without sandbox-ai's fields and what the proxy added or changed. As forwarded upstream: the request as it went on, the proxy's changes named. Logins are masked only with redaction on.": {
+        'en': "As recorded: the entry as the proxy wrote it. As the agent sent it: only the agent's own request, without sandbox-ai's fields and what the proxy added or changed. As forwarded upstream: the request as it went on, the proxy's changes named. Logins are masked only with redaction on.",
+        'de': 'Wie aufgezeichnet: der Eintrag, wie der Proxy ihn schrieb. Wie der Agent sie gesendet hat: nur die eigene Anfrage des Agenten, ohne die Felder von sandbox-ai und ohne das, was der Proxy hinzufügte oder änderte. Wie nach oben weitergeleitet: die Anfrage, wie sie weiterging, die Änderungen des Proxys benannt. Anmeldedaten sind nur mit Schwärzung maskiert.'},
     # == a start under a session's name that is taken, the agent's login before a start, a device sign-in in the
     # system browser (session_start.py, prerequisites.py, device_window.py; 0.1.149) ==
     'Sign in to {agent}': {
@@ -29342,4 +29363,661 @@ TEXTS = {
     'The test actions and their choices': {
         'en': 'The test actions and their choices',
         'de': 'Die Testaktionen und ihre Auswahl'},
+    'Run: {run} ({status}, {started})': {
+        'en': 'Run: {run} ({status}, {started})',
+        'de': 'Lauf: {run} ({status}, {started})'},
+    "the program had already closed the file and ended when the supervisor looked: the kernel's file notification (inotify) says that a file was opened, never which program opened it, and a short command such as cat is done in under a millisecond": {
+        'en': "the program had already closed the file and ended when the supervisor looked: the kernel's file notification (inotify) says that a file was opened, never which program opened it, and a short command such as cat is done in under a millisecond",
+        'de': 'das Programm hatte die Datei schon geschlossen und war beendet, als der Supervisor nachsah: Die Dateibenachrichtigung des Kernels (inotify) sagt, dass eine Datei geöffnet wurde, nie welches Programm sie geöffnet hat, und ein kurzer Befehl wie cat ist in unter einer Millisekunde fertig'},
+    "the file was deleted, moved or replaced: the kernel's file notification (inotify) does not say which program did it, and nothing is left holding the file to be found": {
+        'en': "the file was deleted, moved or replaced: the kernel's file notification (inotify) does not say which program did it, and nothing is left holding the file to be found",
+        'de': 'die Datei wurde gelöscht, verschoben oder ersetzt: Die Dateibenachrichtigung des Kernels (inotify) sagt nicht, welches Programm das getan hat, und nichts hält die Datei mehr offen, an dem man es finden könnte'},
+    'too many lookups in that second (the supervisor looks up at most 50 programs a second); the event itself is recorded': {
+        'en': 'too many lookups in that second (the supervisor looks up at most 50 programs a second); the event itself is recorded',
+        'de': 'zu viele Abfragen in dieser Sekunde (der Supervisor fragt höchstens 50 Programme pro Sekunde ab); das Ereignis selbst ist aufgezeichnet'},
+    "the supervisor recorded no program for this event (an older sandbox-ai, or it could not look): the kernel's file notification (inotify) says that a file was opened, never which program opened it": {
+        'en': "the supervisor recorded no program for this event (an older sandbox-ai, or it could not look): the kernel's file notification (inotify) says that a file was opened, never which program opened it",
+        'de': 'der Supervisor hat zu diesem Ereignis kein Programm aufgezeichnet (ein älteres sandbox-ai, oder er konnte nicht nachsehen): Die Dateibenachrichtigung des Kernels (inotify) sagt, dass eine Datei geöffnet wurde, nie welches Programm sie geöffnet hat'},
+    'found by the push check, which sees the push, not the program that made it': {
+        'en': 'found by the push check, which sees the push, not the program that made it',
+        'de': 'von der Push-Prüfung gefunden, die den Push sieht, nicht das Programm, das ihn gemacht hat'},
+    'no process lookup here': {
+        'en': 'no process lookup here',
+        'de': 'hier gibt es keine Prozessabfrage'},
+    'not recorded': {
+        'en': 'not recorded',
+        'de': 'nicht aufgezeichnet'},
+    'the process ended or closed the socket before it was found': {
+        'en': 'the process ended or closed the socket before it was found',
+        'de': 'der Prozess war beendet oder hatte den Socket geschlossen, bevor er gefunden wurde'},
+    'no such socket (closed already)': {
+        'en': 'no such socket (closed already)',
+        'de': 'kein solcher Socket (schon geschlossen)'},
+    'no socket to that destination any more': {
+        'en': 'no socket to that destination any more',
+        'de': 'kein Socket zu diesem Ziel mehr'},
+    'the process ended': {
+        'en': 'the process ended',
+        'de': 'der Prozess war beendet'},
+    'no answer in time': {
+        'en': 'no answer in time',
+        'de': 'keine Antwort rechtzeitig'},
+    'no attribution here': {
+        'en': 'no attribution here',
+        'de': 'hier gibt es keine Zuordnung'},
+    'no peer given': {
+        'en': 'no peer given',
+        'de': 'keine Gegenstelle angegeben'},
+    'no peer credentials': {
+        'en': 'no peer credentials',
+        'de': 'keine Anmeldedaten der Gegenstelle'},
+    'the client runs in another sandbox (its process is not visible here)': {
+        'en': 'the client runs in another sandbox (its process is not visible here)',
+        'de': 'der Client läuft in einer anderen Sandbox (sein Prozess ist hier nicht sichtbar)'},
+    'the client process ended': {
+        'en': 'the client process ended',
+        'de': 'der Client-Prozess war beendet'},
+    "the client's process is not visible here": {
+        'en': "the client's process is not visible here",
+        'de': 'der Prozess des Clients ist hier nicht sichtbar'},
+    'the program had already ended': {
+        'en': 'the program had already ended',
+        'de': 'das Programm war schon beendet'},
+    'the file was deleted or moved': {
+        'en': 'the file was deleted or moved',
+        'de': 'die Datei wurde gelöscht oder verschoben'},
+    'too many lookups': {
+        'en': 'too many lookups',
+        'de': 'zu viele Abfragen'},
+    'Who did it: not known - {why}': {
+        'en': 'Who did it: not known - {why}',
+        'de': 'Wer es getan hat: nicht bekannt - {why}'},
+    "The agent's tool call that names the file is listed below": {
+        'en': "The agent's tool call that names the file is listed below",
+        'de': 'Der Werkzeugaufruf des Agenten, der die Datei nennt, steht unten'},
+    "Who changed it is not recorded: the kernel's file notification (inotify) says that a file changed, never which program changed it. The agent's own tool calls around that time are in the timeline.": {
+        'en': "Who changed it is not recorded: the kernel's file notification (inotify) says that a file changed, never which program changed it. The agent's own tool calls around that time are in the timeline.",
+        'de': 'Wer es geändert hat, ist nicht aufgezeichnet: Die Dateibenachrichtigung des Kernels (inotify) sagt, dass sich eine Datei geändert hat, nie welches Programm sie geändert hat. Die eigenen Werkzeugaufrufe des Agenten um diese Zeit stehen im Verlauf.'},
+    'limit|used': {
+        'en': 'limit|used',
+        'de': 'genutzt'},
+    'limit|resets': {
+        'en': 'limit|resets',
+        'de': 'Reset'},
+    'limit|left': {
+        'en': 'limit|left',
+        'de': 'übrig'},
+    'limit|reset': {
+        'en': 'limit|reset',
+        'de': 'zurückgesetzt'},
+    'limit|balance': {
+        'en': 'limit|balance',
+        'de': 'Guthaben'},
+    'limit|weekly': {
+        'en': 'limit|weekly',
+        'de': 'wöchentlich'},
+    'limit|monthly': {
+        'en': 'limit|monthly',
+        'de': 'monatlich'},
+    'limit|daily': {
+        'en': 'limit|daily',
+        'de': 'täglich'},
+    'limit|rolling': {
+        'en': 'limit|rolling',
+        'de': 'gleitend'},
+    'limit|total': {
+        'en': 'limit|total',
+        'de': 'gesamt'},
+    'limit|requests': {
+        'en': 'limit|requests',
+        'de': 'Anfragen'},
+    'limit|tokens': {
+        'en': 'limit|tokens',
+        'de': 'Tokens'},
+    'limit|input tokens': {
+        'en': 'limit|input tokens',
+        'de': 'Eingabe-Tokens'},
+    'limit|output tokens': {
+        'en': 'limit|output tokens',
+        'de': 'Ausgabe-Tokens'},
+    'limit|subscription': {
+        'en': 'limit|subscription',
+        'de': 'Abo'},
+    'limit|per minute': {
+        'en': 'limit|per minute',
+        'de': 'pro Minute'},
+    'limit|weekly-opus': {
+        'en': 'limit|weekly-opus',
+        'de': 'wöchentlich (Opus)'},
+    'limit|weekly-sonnet': {
+        'en': 'limit|weekly-sonnet',
+        'de': 'wöchentlich (Sonnet)'},
+    'limit|API key': {
+        'en': 'limit|API key',
+        'de': 'API-Schlüssel'},
+    'limit|plan login': {
+        'en': 'limit|plan login',
+        'de': 'Plan-Anmeldung'},
+    'limit|key': {
+        'en': 'limit|key',
+        'de': 'Schlüssel'},
+    '{name} (LLM server)': {
+        'en': '{name} (LLM server)',
+        'de': '{name} (LLM-Server)'},
+    'Limit / left': {
+        'en': 'Limit / left',
+        'de': 'Limit / Rest'},
+    "What the account or API key has left, as the model API's answer said: windows that reset (5h, weekly) with the share used, per-minute buckets with what is left, and when it resets (sandbox-ai llm limits)": {
+        'en': "What the account or API key has left, as the model API's answer said: windows that reset (5h, weekly) with the share used, per-minute buckets with what is left, and when it resets (sandbox-ai llm limits)",
+        'de': 'Was das Konto oder der API-Schlüssel übrig hat, wie es die Antwort der Modell-API sagte: Fenster, die zurückgesetzt werden (5h, wöchentlich), mit dem genutzten Anteil, Minuten-Kontingente mit dem, was übrig ist, und wann es zurückgesetzt wird (sandbox-ai llm limits)'},
+    'seen {time}': {
+        'en': 'seen {time}',
+        'de': 'gesehen {time}'},
+    'no limits seen': {
+        'en': 'no limits seen',
+        'de': 'keine Limits gesehen'},
+    'active poll {name}: asked {time}': {
+        'en': 'active poll {name}: asked {time}',
+        'de': 'aktive Abfrage {name}: gefragt {time}'},
+    'active poll {name}: failed {time}: {error}': {
+        'en': 'active poll {name}: failed {time}: {error}',
+        'de': 'aktive Abfrage {name}: fehlgeschlagen {time}: {error}'},
+    '(unofficial endpoint)': {
+        'en': '(unofficial endpoint)',
+        'de': '(inoffizieller Endpunkt)'},
+    'limits': {
+        'en': 'limits',
+        'de': 'Limits'},
+    'usage limit': {
+        'en': 'usage limit',
+        'de': 'Nutzungslimit'},
+    '{count} usage limit notices ({target}) in the last minute': {
+        'en': '{count} usage limit notices ({target}) in the last minute',
+        'de': '{count} Hinweise auf Nutzungslimits ({target}) in der letzten Minute'},
+    'Usage limits': {
+        'en': 'Usage limits',
+        'de': 'Nutzungslimits'},
+    'This sandbox-ai has no usage limits setting yet: update it.': {
+        'en': 'This sandbox-ai has no usage limits setting yet: update it.',
+        'de': 'Dieses sandbox-ai kennt die Einstellung Nutzungslimits noch nicht: Aktualisieren Sie es.'},
+    'Read the limits out of the answers of the model APIs': {
+        'en': 'Read the limits out of the answers of the model APIs',
+        'de': 'Limits aus den Antworten der Modell-APIs lesen'},
+    'Tell me at this share of a window used (%)': {
+        'en': 'Tell me at this share of a window used (%)',
+        'de': 'Mich benachrichtigen bei diesem genutzten Anteil eines Fensters (%)'},
+    'Minutes between two active polls': {
+        'en': 'Minutes between two active polls',
+        'de': 'Minuten zwischen zwei aktiven Abfragen'},
+    'Ask the limits of the LLM server {name}': {
+        'en': 'Ask the limits of the LLM server {name}',
+        'de': 'Die Limits des LLM-Servers {name} abfragen'},
+    'No LLM server of OpenRouter, OpenCode Go, DeepSeek or Melious is added here: their limits can be asked once one is (sandbox-ai llm add).': {
+        'en': 'No LLM server of OpenRouter, OpenCode Go, DeepSeek or Melious is added here: their limits can be asked once one is (sandbox-ai llm add).',
+        'de': 'Hier ist kein LLM-Server von OpenRouter, OpenCode Go, DeepSeek oder Melious angelegt: ihre Limits lassen sich abfragen, sobald einer da ist (sandbox-ai llm add).'},
+    'Ask the limits of the Claude plan login': {
+        'en': 'Ask the limits of the Claude plan login',
+        'de': 'Die Limits der Claude-Plan-Anmeldung abfragen'},
+    'Ask the limits of the ChatGPT plan login': {
+        'en': 'Ask the limits of the ChatGPT plan login',
+        'de': 'Die Limits der ChatGPT-Plan-Anmeldung abfragen'},
+    "Ask the month's spend through an Anthropic admin key": {
+        'en': "Ask the month's spend through an Anthropic admin key",
+        'de': 'Die Monatsausgaben über einen Anthropic-Admin-Schlüssel abfragen'},
+    "Ask the month's spend through an OpenAI admin key": {
+        'en': "Ask the month's spend through an OpenAI admin key",
+        'de': 'Die Monatsausgaben über einen OpenAI-Admin-Schlüssel abfragen'},
+    "On (the default): the proxy reads what an account or API key has left from the headers of the answers the agents get - a plan's 5 hour and weekly windows, a key's per-minute buckets - and keeps the latest (sandbox-ai llm limits). Never the key.": {
+        'en': "On (the default): the proxy reads what an account or API key has left from the headers of the answers the agents get - a plan's 5 hour and weekly windows, a key's per-minute buckets - and keeps the latest (sandbox-ai llm limits). Never the key.",
+        'de': 'An (der Standard): Der Proxy liest aus den Headern der Antworten an die Agenten, was ein Konto oder ein API-Schlüssel übrig hat - die 5-Stunden- und Wochen-Fenster eines Plans, die Minuten-Kontingente eines Schlüssels - und behält das Neueste (sandbox-ai llm limits). Nie den Schlüssel.'},
+    'You are told - popup, Activity page, phone - at that share of a 5 hour, weekly or monthly window, when it is reached and when it has reset; a refused request (429) says which limit it was and when it resets.': {
+        'en': 'You are told - popup, Activity page, phone - at that share of a 5 hour, weekly or monthly window, when it is reached and when it has reset; a refused request (429) says which limit it was and when it resets.',
+        'de': 'Sie werden benachrichtigt - Popup, Seite Aktivität, Telefon - bei diesem Anteil eines 5-Stunden-, Wochen- oder Monatsfensters, wenn es erreicht ist und wenn es zurückgesetzt wurde; eine abgelehnte Anfrage (429) nennt das Limit und wann es zurückgesetzt wird.'},
+    "Off (the default) for each: only while a sandbox that uses it runs, one request for all runs, every few minutes, from this machine with the server's key (it never enters the sandbox). Melious' billing is an unofficial endpoint.": {
+        'en': "Off (the default) for each: only while a sandbox that uses it runs, one request for all runs, every few minutes, from this machine with the server's key (it never enters the sandbox). Melious' billing is an unofficial endpoint.",
+        'de': 'Bei jedem aus (der Standard): nur solange eine Sandbox läuft, die ihn nutzt, eine Anfrage für alle Läufe, alle paar Minuten, von diesem Rechner mit dem Schlüssel des Servers (er gelangt nie in die Sandbox). Die Abrechnung von Melious ist ein inoffizieller Endpunkt.'},
+    "The plan endpoints are undocumented: they may change or limit your account. The login comes only from sandbox-ai's own login store (sandbox-ai login AGENT), never from an agent's files; without one only the headers say the limits.": {
+        'en': "The plan endpoints are undocumented: they may change or limit your account. The login comes only from sandbox-ai's own login store (sandbox-ai login AGENT), never from an agent's files; without one only the headers say the limits.",
+        'de': 'Die Plan-Endpunkte sind nicht dokumentiert: Sie können sich ändern oder Ihr Konto begrenzen. Die Anmeldung stammt nur aus dem eigenen Anmeldespeicher von sandbox-ai (sandbox-ai login AGENT), nie aus Dateien eines Agenten; ohne ihn nennen nur die Header die Limits.'},
+    'An admin key is a secret of sandbox-ai (ANTHROPIC_ADMIN_KEY, OPENAI_ADMIN_KEY) used from this machine only (usage_limits in {path}).': {
+        'en': 'An admin key is a secret of sandbox-ai (ANTHROPIC_ADMIN_KEY, OPENAI_ADMIN_KEY) used from this machine only (usage_limits in {path}).',
+        'de': 'Ein Admin-Schlüssel ist ein Geheimnis von sandbox-ai (ANTHROPIC_ADMIN_KEY, OPENAI_ADMIN_KEY), nur von diesem Rechner aus benutzt (usage_limits in {path}).'},
+    'limit|reached': {
+        'en': 'limit|reached',
+        'de': 'erreicht'},
+    'limit|spend limit': {
+        'en': 'limit|spend limit',
+        'de': 'Ausgabenlimit'},
+    'limit|rate limit': {
+        'en': 'limit|rate limit',
+        'de': 'Anfragelimit'},
+    'Clone…': {
+        'en': 'Clone…',
+        'de': 'Klonen…'},
+    'Clone the server': {
+        'en': 'Clone the server',
+        'de': 'Den Server klonen'},
+    "Copy the server under a new name (sandbox-ai llm clone): kind, URL, key secret, model and settings, its CA too; then its Edit… opens to change the copy's key or model": {
+        'en': "Copy the server under a new name (sandbox-ai llm clone): kind, URL, key secret, model and settings, its CA too; then its Edit… opens to change the copy's key or model",
+        'de': 'Den Server unter einem neuen Namen kopieren (sandbox-ai llm clone): Art, URL, Schlüssel-Geheimnis, Modell und Einstellungen, auch seine CA; danach öffnet sich Bearbeiten… der Kopie, um ihren Schlüssel oder ihr Modell zu ändern'},
+    'Name of the copy of {name} (letters, digits, - and _, up to 32):': {
+        'en': 'Name of the copy of {name} (letters, digits, - and _, up to 32):',
+        'de': 'Name der Kopie von {name} (Buchstaben, Ziffern, - und _, bis zu 32):'},
+    '{name}: a name is letters, digits, - and _ (up to 32, starting with a letter or digit).': {
+        'en': '{name}: a name is letters, digits, - and _ (up to 32, starting with a letter or digit).',
+        'de': '{name}: ein Name besteht aus Buchstaben, Ziffern, - und _ (bis zu 32, beginnt mit Buchstabe oder Ziffer).'},
+    '{name} is in use: choose another name.': {
+        'en': '{name} is in use: choose another name.',
+        'de': '{name} ist schon vergeben: bitte einen anderen Namen wählen.'},
+    'Could not clone {name}: {error}': {
+        'en': 'Could not clone {name}: {error}',
+        'de': '{name} konnte nicht geklont werden: {error}'},
+    '{new}: a copy of {name}.': {
+        'en': '{new}: a copy of {name}.',
+        'de': '{new}: eine Kopie von {name}.'},
+    'Hosts it applies to': {
+        'en': 'Hosts it applies to',
+        'de': 'Gilt für Hosts'},
+    'Rate limit': {
+        'en': 'Rate limit',
+        'de': 'Ratenbegrenzung'},
+    'Your own decisions replaced': {
+        'en': 'Your own decisions replaced',
+        'de': 'Ersetzte eigene Entscheidungen'},
+    'open now': {
+        'en': 'open now',
+        'de': 'jetzt offen'},
+    'not open yet: its allowances are off until it opens': {
+        'en': 'not open yet: its allowances are off until it opens',
+        'de': 'noch nicht offen: seine Freigaben sind bis dahin aus'},
+    'closed: its allowances are off': {
+        'en': 'closed: its allowances are off',
+        'de': 'geschlossen: seine Freigaben sind aus'},
+    'no window': {
+        'en': 'no window',
+        'de': 'kein Zeitfenster'},
+    '{rate} requests a second per target host': {
+        'en': '{rate} requests a second per target host',
+        'de': '{rate} Anfragen pro Sekunde je Zielhost'},
+    'Nothing changes.': {
+        'en': 'Nothing changes.',
+        'de': 'Nichts ändert sich.'},
+    '(taken off)': {
+        'en': '(taken off)',
+        'de': '(entfernt)'},
+    'Pentest profile': {
+        'en': 'Pentest profile',
+        'de': 'Pentest-Profil'},
+    'Apply profile': {
+        'en': 'Apply profile',
+        'de': 'Profil anwenden'},
+    'Apply the chosen profile to the running sandbox now, with the scope, rate and window below. Nothing to tick: what it changes is shown below.': {
+        'en': 'Apply the chosen profile to the running sandbox now, with the scope, rate and window below. Nothing to tick: what it changes is shown below.',
+        'de': 'Das gewählte Profil jetzt auf die laufende Sandbox anwenden, mit Geltungsbereich, Rate und Zeitfenster darunter. Nichts anzukreuzen: was sich ändert, steht darunter.'},
+    'Also keep it for later starts': {
+        'en': 'Also keep it for later starts',
+        'de': 'Auch für spätere Starts behalten'},
+    'Write it into the project file as --pentest-profile, so that every later start of the project applies it': {
+        'en': 'Write it into the project file as --pentest-profile, so that every later start of the project applies it',
+        'de': 'In die Projektdatei als --pentest-profile schreiben, damit jeder spätere Start des Projekts es anwendet'},
+    'every host - or: example.org, *.example.org, 192.0.2.0/24, 2001:db8::/32, 192.0.2.5-192.0.2.9': {
+        'en': 'every host - or: example.org, *.example.org, 192.0.2.0/24, 2001:db8::/32, 192.0.2.5-192.0.2.9',
+        'de': 'jeder Host - oder: example.org, *.example.org, 192.0.2.0/24, 2001:db8::/32, 192.0.2.5-192.0.2.9'},
+    'no limit - or a number of requests a second per target host': {
+        'en': 'no limit - or a number of requests a second per target host',
+        'de': 'keine Begrenzung - oder eine Zahl von Anfragen pro Sekunde je Zielhost'},
+    'from: 2026-12-12T09:00:00+01:00 (date, time and timezone; empty: no start)': {
+        'en': 'from: 2026-12-12T09:00:00+01:00 (date, time and timezone; empty: no start)',
+        'de': 'von: 2026-12-12T09:00:00+01:00 (Datum, Uhrzeit und Zeitzone; leer: kein Beginn)'},
+    'Window from': {
+        'en': 'Window from',
+        'de': 'Zeitfenster von'},
+    'until: 2026-12-14T18:00:00+01:00 (empty: no end)': {
+        'en': 'until: 2026-12-14T18:00:00+01:00 (empty: no end)',
+        'de': 'bis: 2026-12-14T18:00:00+01:00 (leer: kein Ende)'},
+    'Window until': {
+        'en': 'Window until',
+        'de': 'Zeitfenster bis'},
+    'Change scope, rate and window': {
+        'en': 'Change scope, rate and window',
+        'de': 'Geltungsbereich, Rate und Zeitfenster ändern'},
+    'Change these three of the profile that is applied now - the choices per category stay as they are': {
+        'en': 'Change these three of the profile that is applied now - the choices per category stay as they are',
+        'de': 'Diese drei Angaben des angewendeten Profils jetzt ändern - die Auswahl je Kategorie bleibt, wie sie ist'},
+    'Take the profile off': {
+        'en': 'Take the profile off',
+        'de': 'Profil entfernen'},
+    'Remove the profile from the run; your own choices stay': {
+        'en': 'Remove the profile from the run; your own choices stay',
+        'de': 'Das Profil vom Lauf entfernen; Ihre eigenen Entscheidungen bleiben'},
+    'The profile of the run': {
+        'en': 'The profile of the run',
+        'de': 'Das Profil des Laufs'},
+    'What applying it changes': {
+        'en': 'What applying it changes',
+        'de': 'Was das Anwenden ändert'},
+    "Keep what the run holds now - its profile's scope, rate and window and each choice per category - as a profile of your own, for every project": {
+        'en': "Keep what the run holds now - its profile's scope, rate and window and each choice per category - as a profile of your own, for every project",
+        'de': 'Behalten, was der Lauf jetzt hält - Geltungsbereich, Rate und Zeitfenster seines Profils und jede Auswahl je Kategorie - als eigenes Profil, für jedes Projekt'},
+    'Write the chosen profile to a JSON file': {
+        'en': 'Write the chosen profile to a JSON file',
+        'de': 'Das gewählte Profil in eine JSON-Datei schreiben'},
+    'Read a profile from a JSON file; it is checked strictly and never executed': {
+        'en': 'Read a profile from a JSON file; it is checked strictly and never executed',
+        'de': 'Ein Profil aus einer JSON-Datei lesen; es wird streng geprüft und nie ausgeführt'},
+    'Delete the chosen profile of your own (the built-in ones are read-only)': {
+        'en': 'Delete the chosen profile of your own (the built-in ones are read-only)',
+        'de': 'Das gewählte eigene Profil löschen (die eingebauten sind schreibgeschützt)'},
+    'Decisions per host': {
+        'en': 'Decisions per host',
+        'de': 'Entscheidungen je Host'},
+    'No decision for one host: the choices hold for the whole run.': {
+        'en': 'No decision for one host: the choices hold for the whole run.',
+        'de': 'Keine Entscheidung für einen einzelnen Host: die Auswahl gilt für den ganzen Lauf.'},
+    'Take the decision back': {
+        'en': 'Take the decision back',
+        'de': 'Entscheidung zurücknehmen'},
+    "Remove your own decision for this host and kind (a profile's choice is changed with the profile)": {
+        'en': "Remove your own decision for this host and kind (a profile's choice is changed with the profile)",
+        'de': 'Ihre eigene Entscheidung für diesen Host und diese Art entfernen (die Auswahl eines Profils ändern Sie mit dem Profil)'},
+    'The sandbox-ai on {host} cannot list pentest profiles (it needs 0.2.77 or later): update the host (Hosts › Update sandbox-ai). {error}': {
+        'en': 'The sandbox-ai on {host} cannot list pentest profiles (it needs 0.2.77 or later): update the host (Hosts › Update sandbox-ai). {error}',
+        'de': 'Das sandbox-ai auf {host} kann keine Pentest-Profile auflisten (es braucht 0.2.77 oder neuer): den Host aktualisieren (Hosts › sandbox-ai aktualisieren). {error}'},
+    'Looking at what it changes…': {
+        'en': 'Looking at what it changes…',
+        'de': 'Es wird geprüft, was es ändert…'},
+    'Done: the running sandbox uses it now.': {
+        'en': 'Done: the running sandbox uses it now.',
+        'de': 'Fertig: die laufende Sandbox verwendet es jetzt.'},
+    'Done: the profile is off; your own choices stay.': {
+        'en': 'Done: the profile is off; your own choices stay.',
+        'de': 'Fertig: das Profil ist entfernt; Ihre eigenen Entscheidungen bleiben.'},
+    'Name of the new profile (letters, digits, spaces and . _ : ( ) + -; up to 60). It keeps what this run holds now.': {
+        'en': 'Name of the new profile (letters, digits, spaces and . _ : ( ) + -; up to 60). It keeps what this run holds now.',
+        'de': 'Name des neuen Profils (Buchstaben, Ziffern, Leerzeichen und . _ : ( ) + -; bis 60). Es behält, was dieser Lauf jetzt hält.'},
+    'A pentest profile is a named set of choices for the test actions, with the hosts it applies to, a rate limit per target host and a time window. Outside its hosts the strict defaults stay; outside the window its allowances are off. Your own choices for a kind or a host win over it.': {
+        'en': 'A pentest profile is a named set of choices for the test actions, with the hosts it applies to, a rate limit per target host and a time window. Outside its hosts the strict defaults stay; outside the window its allowances are off. Your own choices for a kind or a host win over it.',
+        'de': 'Ein Pentest-Profil ist ein benannter Satz von Auswahlen für die Testaktionen, mit den Hosts, für die es gilt, einer Ratenbegrenzung je Zielhost und einem Zeitfenster. Außerhalb dieser Hosts bleiben die strengen Standardwerte; außerhalb des Zeitfensters sind seine Freigaben aus. Ihre eigenen Entscheidungen für eine Art oder einen Host gehen vor.'},
+    'Set by': {
+        'en': 'Set by',
+        'de': 'Festgelegt von'},
+    'No profile is applied to this run.': {
+        'en': 'No profile is applied to this run.',
+        'de': 'Auf diesen Lauf ist kein Profil angewendet.'},
+    'Applied: {name} - scope: {scope}; {rate}; window: {window} ({state}).': {
+        'en': 'Applied: {name} - scope: {scope}; {rate}; window: {window} ({state}).',
+        'de': 'Angewendet: {name} - Geltungsbereich: {scope}; {rate}; Zeitfenster: {window} ({state}).'},
+    'Not possible: {error}': {
+        'en': 'Not possible: {error}',
+        'de': 'Nicht möglich: {error}'},
+    'Choose a profile.': {
+        'en': 'Choose a profile.',
+        'de': 'Wählen Sie ein Profil.'},
+    'The built-in profiles are read-only.': {
+        'en': 'The built-in profiles are read-only.',
+        'de': 'Die eingebauten Profile sind schreibgeschützt.'},
+    "Held back by the administrator's policy: {kinds}.": {
+        'en': "Held back by the administrator's policy: {kinds}.",
+        'de': 'Von der Richtlinie des Administrators zurückgehalten: {kinds}.'},
+    'Written: {file}': {
+        'en': 'Written: {file}',
+        'de': 'Geschrieben: {file}'},
+    'Delete the profile {name}? Starts that name it will not find it.': {
+        'en': 'Delete the profile {name}? Starts that name it will not find it.',
+        'de': 'Das Profil {name} löschen? Starts, die es nennen, finden es nicht mehr.'},
+    "{kind}: held back - the administrator's policy approves at most once, so nothing is loosened for the run.": {
+        'en': "{kind}: held back - the administrator's policy approves at most once, so nothing is loosened for the run.",
+        'de': '{kind}: zurückgehalten - die Richtlinie des Administrators erlaubt höchstens einmal, deshalb wird für den Lauf nichts gelockert.'},
+    "{kind}: held back - the administrator's policy forbids loosening {held} (forbid_decide): only the administrator can change that.": {
+        'en': "{kind}: held back - the administrator's policy forbids loosening {held} (forbid_decide): only the administrator can change that.",
+        'de': '{kind}: zurückgehalten - die Richtlinie des Administrators verbietet, {held} zu lockern (forbid_decide): das kann nur der Administrator ändern.'},
+    'Cannot read the profiles: {error}': {
+        'en': 'Cannot read the profiles: {error}',
+        'de': 'Die Profile lassen sich nicht lesen: {error}'},
+    'Cannot read what it changes: {error}': {
+        'en': 'Cannot read what it changes: {error}',
+        'de': 'Was es ändert, lässt sich nicht lesen: {error}'},
+    'No profile is applied to this run: apply one first.': {
+        'en': 'No profile is applied to this run: apply one first.',
+        'de': 'Auf diesen Lauf ist kein Profil angewendet: wenden Sie zuerst eines an.'},
+    'Select a decision of your own first.': {
+        'en': 'Select a decision of your own first.',
+        'de': 'Wählen Sie zuerst eine eigene Entscheidung.'},
+    "A profile's choice is changed with the profile, not here.": {
+        'en': "A profile's choice is changed with the profile, not here.",
+        'de': 'Die Auswahl eines Profils ändern Sie im Profil, nicht hier.'},
+    'larger than {size} KiB: no profile': {
+        'en': 'larger than {size} KiB: no profile',
+        'de': 'größer als {size} KiB: kein Profil'},
+    'A profile of that name is kept already. Replace it?': {
+        'en': 'A profile of that name is kept already. Replace it?',
+        'de': 'Ein Profil dieses Namens ist schon gespeichert. Ersetzen?'},
+    'Imported: {what}': {
+        'en': 'Imported: {what}',
+        'de': 'Importiert: {what}'},
+    'Applying it would change:': {
+        'en': 'Applying it would change:',
+        'de': 'Das Anwenden würde ändern:'},
+    'Kept as a profile of your own: {name}.': {
+        'en': 'Kept as a profile of your own: {name}.',
+        'de': 'Als eigenes Profil gespeichert: {name}.'},
+    'Deleted: {name}.': {
+        'en': 'Deleted: {name}.',
+        'de': 'Gelöscht: {name}.'},
+    'Done: the running sandbox decides it as before.': {
+        'en': 'Done: the running sandbox decides it as before.',
+        'de': 'Fertig: die laufende Sandbox entscheidet es wieder wie zuvor.'},
+    '(yours)': {
+        'en': '(yours)',
+        'de': '(eigenes)'},
+    'every host': {
+        'en': 'every host',
+        'de': 'jeder Host'},
+    'Your decision': {
+        'en': 'Your decision',
+        'de': 'Ihre Entscheidung'},
+    'Profile {name}': {
+        'en': 'Profile {name}',
+        'de': 'Profil {name}'},
+    'Test actions': {
+        'en': 'Test actions',
+        'de': 'Testaktionen'},
+    'profile': {
+        'en': 'profile',
+        'de': 'Profil'},
+    'Cut ({size} bytes in all).': {
+        'en': 'Cut ({size} bytes in all).',
+        'de': 'Abgeschnitten (insgesamt {size} Bytes).'},
+    'Decoded from {encoding}; {size} bytes came over the wire.': {
+        'en': 'Decoded from {encoding}; {size} bytes came over the wire.',
+        'de': 'Aus {encoding} dekodiert; über die Leitung kamen {size} Bytes.'},
+    '{encoding}: not decoded here, shown as received.': {
+        'en': '{encoding}: not decoded here, shown as received.',
+        'de': '{encoding}: hier nicht dekodiert, wie empfangen angezeigt.'},
+    'Text with a few bytes that are no UTF-8.': {
+        'en': 'Text with a few bytes that are no UTF-8.',
+        'de': 'Text mit einigen Bytes, die kein UTF-8 sind.'},
+    'The same body as connection {connection}, logged once in this part of the log.': {
+        'en': 'The same body as connection {connection}, logged once in this part of the log.',
+        'de': 'Derselbe Inhalt wie bei Verbindung {connection}, in diesem Teil des Protokolls nur einmal aufgezeichnet.'},
+    'No body.': {
+        'en': 'No body.',
+        'de': 'Kein Inhalt.'},
+    '{kind} ({type}), {size} bytes.\nSHA-256: {sha}\nNot stored: images, video and audio are kept in the connection log only with Settings > Privacy: Store images, video and audio.': {
+        'en': '{kind} ({type}), {size} bytes.\nSHA-256: {sha}\nNot stored: images, video and audio are kept in the connection log only with Settings > Privacy: Store images, video and audio.',
+        'de': '{kind} ({type}), {size} Bytes.\nSHA-256: {sha}\nNicht gespeichert: Bilder, Videos und Audio kommen nur mit Einstellungen > Datenschutz: Bilder, Videos und Audio speichern ins Verbindungsprotokoll.'},
+    'Binary, {size} bytes; the log kept only the SHA-256 of what it held ({sha}) and its first bytes (connection_bodies is text).': {
+        'en': 'Binary, {size} bytes; the log kept only the SHA-256 of what it held ({sha}) and its first bytes (connection_bodies is text).',
+        'de': 'Binär, {size} Bytes; das Protokoll hat nur die SHA-256 dessen, was es hielt ({sha}), und die ersten Bytes behalten (connection_bodies ist text).'},
+    "The body is the same as an earlier record's, logged once; it is not in what was read.": {
+        'en': "The body is the same as an earlier record's, logged once; it is not in what was read.",
+        'de': 'Der Inhalt ist derselbe wie bei einem früheren Eintrag und nur einmal aufgezeichnet; er ist nicht in dem, was gelesen wurde.'},
+    'the proxy (sandbox-ai)': {
+        'en': 'the proxy (sandbox-ai)',
+        'de': 'der Proxy (sandbox-ai)'},
+    'the server': {
+        'en': 'the server',
+        'de': 'der Server'},
+    'Answered by: {who}': {
+        'en': 'Answered by: {who}',
+        'de': 'Beantwortet von: {who}'},
+    'Cut: the proxy held too many answers at once ({size} bytes in all).': {
+        'en': 'Cut: the proxy held too many answers at once ({size} bytes in all).',
+        'de': 'Abgeschnitten: Der Proxy hielt zu viele Antworten gleichzeitig (insgesamt {size} Bytes).'},
+    "Cut at {limit} KiB of {size} bytes (Settings > Privacy: the size of an answer's body).": {
+        'en': "Cut at {limit} KiB of {size} bytes (Settings > Privacy: the size of an answer's body).",
+        'de': 'Bei {limit} KiB von {size} Bytes abgeschnitten (Einstellungen > Datenschutz: Größe des Antwortinhalts).'},
+    'Response': {
+        'en': 'Response',
+        'de': 'Antwort'},
+    'Response headers': {
+        'en': 'Response headers',
+        'de': 'Antwort-Header'},
+    'Headers': {
+        'en': 'Headers',
+        'de': 'Header'},
+    'search in the body': {
+        'en': 'search in the body',
+        'de': 'im Inhalt suchen'},
+    'Search in the body': {
+        'en': 'Search in the body',
+        'de': 'Im Inhalt suchen'},
+    'Copy the body as it is shown': {
+        'en': 'Copy the body as it is shown',
+        'de': 'Den Inhalt so kopieren, wie er angezeigt wird'},
+    'Save body as…': {
+        'en': 'Save body as…',
+        'de': 'Inhalt speichern unter…'},
+    'Response body': {
+        'en': 'Response body',
+        'de': 'Antwortinhalt'},
+    'Body': {
+        'en': 'Body',
+        'de': 'Inhalt'},
+    "The proxy's own answer to the agent (status {status}):": {
+        'en': "The proxy's own answer to the agent (status {status}):",
+        'de': 'Die eigene Antwort des Proxys an den Agenten (Status {status}):'},
+    'TLS to the server': {
+        'en': 'TLS to the server',
+        'de': 'TLS zum Server'},
+    'name (SNI): {sni}': {
+        'en': 'name (SNI): {sni}',
+        'de': 'Name (SNI): {sni}'},
+    'version: {version}, cipher {cipher} ({bits} bits)': {
+        'en': 'version: {version}, cipher {cipher} ({bits} bits)',
+        'de': 'Version: {version}, Cipher {cipher} ({bits} Bit)'},
+    'protocol (ALPN): {alpn}, session resumed: {resumed}': {
+        'en': 'protocol (ALPN): {alpn}, session resumed: {resumed}',
+        'de': 'Protokoll (ALPN): {alpn}, Sitzung wieder aufgenommen: {resumed}'},
+    'verification: {result}': {
+        'en': 'verification: {result}',
+        'de': 'Prüfung: {result}'},
+    "TLS to the agent (the session CA's certificate)": {
+        'en': "TLS to the agent (the session CA's certificate)",
+        'de': 'TLS zum Agenten (Zertifikat der Sitzungs-CA)'},
+    'version: {version}, cipher {cipher}': {
+        'en': 'version: {version}, cipher {cipher}',
+        'de': 'Version: {version}, Cipher {cipher}'},
+    'What the proxy decided': {
+        'en': 'What the proxy decided',
+        'de': 'Was der Proxy entschieden hat'},
+    'What the proxy changed in the request': {
+        'en': 'What the proxy changed in the request',
+        'de': 'Was der Proxy an der Anfrage geändert hat'},
+    'connect': {
+        'en': 'connect',
+        'de': 'Verbindungsaufbau'},
+    'TLS handshake': {
+        'en': 'TLS handshake',
+        'de': 'TLS-Handshake'},
+    'first byte': {
+        'en': 'first byte',
+        'de': 'erstes Byte'},
+    'in all': {
+        'en': 'in all',
+        'de': 'insgesamt'},
+    'Timings (milliseconds)': {
+        'en': 'Timings (milliseconds)',
+        'de': 'Zeiten (Millisekunden)'},
+    'TLS proxy': {
+        'en': 'TLS proxy',
+        'de': 'TLS-Proxy'},
+    'Copy the debug record as it is shown': {
+        'en': 'Copy the debug record as it is shown',
+        'de': 'Den Debug-Eintrag so kopieren, wie er angezeigt wird'},
+    'TLS proxy debug record': {
+        'en': 'TLS proxy debug record',
+        'de': 'Debug-Eintrag des TLS-Proxys'},
+    "Choose a request to see the server's answer.": {
+        'en': "Choose a request to see the server's answer.",
+        'de': 'Wählen Sie eine Anfrage, um die Antwort des Servers zu sehen.'},
+    'No answer: the proxy refused this request, or the connection did not get one.': {
+        'en': 'No answer: the proxy refused this request, or the connection did not get one.',
+        'de': 'Keine Antwort: Der Proxy hat diese Anfrage abgelehnt, oder die Verbindung bekam keine.'},
+    'Status {status}': {
+        'en': 'Status {status}',
+        'de': 'Status {status}'},
+    'Nothing of the body is stored in the log (an image, video or audio answer without the default response_media, or a download kept by its digest only).': {
+        'en': 'Nothing of the body is stored in the log (an image, video or audio answer without the default response_media, or a download kept by its digest only).',
+        'de': 'Vom Inhalt ist nichts im Protokoll gespeichert (eine Bild-, Video- oder Audio-Antwort ohne den Standard response_media, oder ein Download, der nur über seine Prüfsumme aufbewahrt wird).'},
+    'certificate {number}: {subject}': {
+        'en': 'certificate {number}: {subject}',
+        'de': 'Zertifikat {number}: {subject}'},
+    'issued by {issuer}': {
+        'en': 'issued by {issuer}',
+        'de': 'ausgestellt von {issuer}'},
+    'valid {first} to {last}': {
+        'en': 'valid {first} to {last}',
+        'de': 'gültig {first} bis {last}'},
+    'SHA-256 {sha}': {
+        'en': 'SHA-256 {sha}',
+        'de': 'SHA-256 {sha}'},
+    'Choose a request to see what the TLS proxy did.': {
+        'en': 'Choose a request to see what the TLS proxy did.',
+        'de': 'Wählen Sie eine Anfrage, um zu sehen, was der TLS-Proxy getan hat.'},
+    'This record has no debug record: the default tls_debug (Settings > Privacy) was off when it was logged, or it is not a request the proxy answered.': {
+        'en': 'This record has no debug record: the default tls_debug (Settings > Privacy) was off when it was logged, or it is not a request the proxy answered.',
+        'de': 'Dieser Eintrag hat keinen Debug-Eintrag: Der Standard tls_debug (Einstellungen > Datenschutz) war beim Aufzeichnen aus, oder es ist keine Anfrage, die der Proxy beantwortet hat.'},
+    '{count} found': {
+        'en': '{count} found',
+        'de': '{count} gefunden'},
+    'none found': {
+        'en': 'none found',
+        'de': 'nichts gefunden'},
+    "not measured here (the sandbox's resolver answers before the proxy)": {
+        'en': "not measured here (the sandbox's resolver answers before the proxy)",
+        'de': 'hier nicht gemessen (der Resolver der Sandbox antwortet vor dem Proxy)'},
+    "Size of an answer's body in the log": {
+        'en': "Size of an answer's body in the log",
+        'de': 'Größe des Antwortinhalts im Protokoll'},
+    'Store images, video and audio': {
+        'en': 'Store images, video and audio',
+        'de': 'Bilder, Videos und Audio speichern'},
+    'Debug the TLS proxy': {
+        'en': 'Debug the TLS proxy',
+        'de': 'Den TLS-Proxy debuggen'},
+    "How much of the server's answer to each request the connection log keeps (Connections: Response). Up to 512 KiB by default; a longer body is cut and says so, its size kept. Applies from the next start (response_body_limit in {path}).": {
+        'en': "How much of the server's answer to each request the connection log keeps (Connections: Response). Up to 512 KiB by default; a longer body is cut and says so, its size kept. Applies from the next start (response_body_limit in {path}).",
+        'de': 'Wie viel von der Antwort des Servers auf jede Anfrage das Verbindungsprotokoll behält (Verbindungen: Antwort). Standardmäßig bis zu 512 KiB; ein längerer Inhalt wird abgeschnitten und sagt das, seine Größe bleibt. Gilt ab dem nächsten Start (response_body_limit in {path}).'},
+    'Off (the default): an answer that is an image, a video or audio is not stored, only its type, size and SHA-256 (and why). Other binary bodies are stored up to the size above, as text is. Applies from the next start (response_media in {path}).': {
+        'en': 'Off (the default): an answer that is an image, a video or audio is not stored, only its type, size and SHA-256 (and why). Other binary bodies are stored up to the size above, as text is. Applies from the next start (response_media in {path}).',
+        'de': 'Aus (Standard): Eine Antwort, die ein Bild, ein Video oder Audio ist, wird nicht gespeichert, nur ihr Typ, ihre Größe und SHA-256 (und warum). Andere binäre Inhalte werden bis zur Größe oben gespeichert, wie Text. Gilt ab dem nächsten Start (response_media in {path}).'},
+    "Show the server's answer to the chosen request beside it: status, headers, body": {
+        'en': "Show the server's answer to the chosen request beside it: status, headers, body",
+        'de': 'Die Antwort des Servers auf die gewählte Anfrage daneben zeigen: Status, Header, Inhalt'},
+    'Show what the TLS proxy did for the chosen request: its TLS connections, its decisions, what it changed, the timings, its own answers (debugging)': {
+        'en': 'Show what the TLS proxy did for the chosen request: its TLS connections, its decisions, what it changed, the timings, its own answers (debugging)',
+        'de': 'Zeigen, was der TLS-Proxy für die gewählte Anfrage getan hat: seine TLS-Verbindungen, Entscheidungen, Änderungen, Zeiten und eigenen Antworten (Fehlersuche)'},
+    'Off (the default): records keep exactly what the agent sent and received, logins too - the logs then hold credentials in clear text, in files no sandbox can reach. On: tokens and login headers become [redacted]. Applies from the next start (redact_activity in {path}).': {
+        'en': 'Off (the default): records keep exactly what the agent sent and received, logins too - the logs then hold credentials in clear text, in files no sandbox can reach. On: tokens and login headers become [redacted]. Applies from the next start (redact_activity in {path}).',
+        'de': 'Aus (Standard): Einträge behalten genau, was der Agent gesendet und empfangen hat, auch Anmeldungen - die Logs enthalten dann Zugangsdaten im Klartext, in Dateien, die keine Sandbox erreicht. An: Token und Anmelde-Header werden zu [redacted]. Gilt ab dem nächsten Start (redact_activity in {path}).'},
+    'Off (the default). On: the log keeps, per request, what the TLS proxy negotiated, decided and changed, the timings and its own answers; Connections then offers a TLS proxy pane. Applies from the next start (tls_debug in {path}).': {
+        'en': 'Off (the default). On: the log keeps, per request, what the TLS proxy negotiated, decided and changed, the timings and its own answers; Connections then offers a TLS proxy pane. Applies from the next start (tls_debug in {path}).',
+        'de': 'Aus (Standard). An: Das Log behält je Anfrage, was der TLS-Proxy ausgehandelt, entschieden und geändert hat, die Zeiten und seine eigenen Antworten; Verbindungen bietet dann ein TLS-Proxy-Fenster. Gilt ab dem nächsten Start (tls_debug in {path}).'},
+    'Shown: the first {size} MiB of the body; Save body as… keeps all of it.': {
+        'en': 'Shown: the first {size} MiB of the body; Save body as… keeps all of it.',
+        'de': 'Gezeigt: die ersten {size} MiB des Inhalts; Inhalt speichern unter… behält alles.'},
+    'Cannot read the pentest profiles on {host}: {error}': {
+        'en': 'Cannot read the pentest profiles on {host}: {error}',
+        'de': 'Die Pentest-Profile auf {host} lassen sich nicht lesen: {error}'},
 }

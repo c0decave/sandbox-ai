@@ -81,7 +81,8 @@ Boards (gezeigt, geschrieben, vertraut) in das Projekt ein. Die Hooks eines Kits
 *Hooks prüfen und freigeben…* startet `sandbox-ai kits trust-hooks KIT` in einem Terminal, wo Sie jede Datei lesen
 und bestätigen (die App gibt nie selbst frei). *LLM-Server* verwaltet die Server von `sandbox-ai llm` (Hinzufügen,
 Bearbeiten, Prüfen, Modelle, Entfernen; *Verbindung testen* vor dem Speichern) und zeigt, was jeder geladen hat und
-wie viel Speicher er belegt (`sandbox-ai llm status`). *Teams* startet und beendet Teams von Agenten
+wie viel Speicher er belegt (`sandbox-ai llm status`), und in einem Block *Limits*, was das Konto oder der Schlüssel jedes Servers
+noch hat (aus den Antworten gelesen; eine erlaubte aktive Abfrage mit Ergebnis und Alter; Einstellungen › *Nutzungslimits*). *Teams* startet und beendet Teams von Agenten
 (`sandbox-ai team`), mit Mitgliedern und Aufgabenbrett. *Zugangsdaten* zeigt eine Übersicht und je Art einen Reiter:
 Agenten-Logins, Geheimnisse, Git- und Veröffentlichungs-Logins, Identitäten und VPN-Profile. *Hosts* verwaltet
 andere Rechner über SSH: Version, Updates (auch *Von hier aktualisieren…*), Doctor, Vorgaben und Weboberfläche je
@@ -157,7 +158,10 @@ Dateien dort (auf einem Host über SSH), wie `sandbox-ai list --folders` es dort
 mit dem Grund (ein gepacktes HOME einer gestoppten Sitzung: Fortsetzen entpackt es). Auf der Seite *Verbindungen* heißt
 eine erlaubte Verbindung, die der Host nicht herstellen konnte (abgelehnt, keine Antwort, zurückgesetzt,
 unerreichbar), *failed* und steht in Bernstein, nie als Abweisung, die Adresse mit dem Namen des erlaubten Hosts; eine
-Abweisung, deren Ziel später im Lauf erlaubt wurde, sagt „- bevor es um ZEIT erlaubt wurde“.
+Abweisung, deren Ziel später im Lauf erlaubt wurde, sagt „- bevor es um ZEIT erlaubt wurde“. Die Spalte *Limit / Rest* nennt, was das
+Konto oder der API-Schlüssel hatte, als die Antwort kam (die 5-Stunden- und Wochenfenster eines Plans mit dem genutzten Anteil,
+die Minuten-Kontingente eines Schlüssels, die Zeit des Resets; `sandbox-ai llm limits`); eine mit 429 abgelehnte Anfrage nennt
+das Limit und wann es zurückgesetzt wird.
 
 *Neu aus Vorlage…* auf dem Board (und die Seite *Ausgangspunkt* des Assistenten) bietet fertige Boards in einer
 Galerie: je Vorlage eine Karte mit einem Bild des Graphen im aktuellen Farbschema, Beschreibung, Schwierigkeit,
@@ -210,9 +214,9 @@ Tasten der Freigaben, ihr Verbindungslog, ihre Diagramme) lassen sich ziehen, te
 Anordnung wird pro Sandbox gemerkt, *Anordnung* hat vier fertige. Ein sandbox-ai ohne die Befehle für Agenten zur
 Laufzeit wird ausgegraut mit "bitte aktualisieren" gezeigt. Das Fenster zu schließen hält die Sandbox nie an.
 
-Neunzehn Farbschemata stehen zur Wahl (Seite *System* oder *Alle Einstellungen…*), sofort wirksam für Fenster,
+Zweiundzwanzig Farbschemata stehen zur Wahl (Seite *System* oder *Alle Einstellungen…*), sofort wirksam für Fenster,
 Navigation, Board und Terminals: wie das System, hell, dunkel, Hacker, Cyberpunk, Bernstein, Einhorn,
-Windows 3.11, Mac, Fallout und die Editor-Themes Solarized Dark und Light, Dracula, Nord, Gruvbox Dark, One Dark,
+Windows 3.11 (auch dunkel), Windows 2000 (auch dunkel), Mac, Fallout und die Editor-Themes Solarized Dark und Light, Dracula, Nord, Gruvbox Dark, One Dark,
 Catppuccin Mocha und Latte sowie Tokyo Night in ihren Original-Paletten. Jedes erfüllt die WCAG-Kontraste (Text
 4,5:1, Rahmen 3:1); die Tests prüfen das. Wo eine Originalfarbe für Statustext unter 4,5:1 liegt, gilt der nächste
 Ton derselben Farbe, der es erreicht (in `theme.py` vermerkt). *Alle Einstellungen… > Aussehen* wählt außerdem die

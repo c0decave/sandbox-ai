@@ -38,7 +38,7 @@ import unicodedata
 from . import l10n
 from .files import printable, printable_text
 from .i18n import N_, tr
-from . import applog
+from . import applog, limits_text
 
 # As sandbox-ai llm checks them (llm.py: NAME, SECRET, MODEL_NAME, VPN_PROFILE, URL).
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}")
@@ -288,18 +288,25 @@ def list_endpoints(sai):
     return parse_endpoints(out)
 
 
-def add_and_check(sai, fields, agent=None, keep_key=None):
-    """`sandbox-ai llm add` with FIELDS, then (when it was added) KEEP_KEY() - the page's `sandbox-ai secrets set`
-    of a typed key, its value on standard input, asked for first when that secret exists - and `sandbox-ai llm
-    check NAME --agent AGENT` (blocking). A server refused keeps no key. {"name", "added": (status, out, err),
-    "kept": (status, out, err) or None, "checked": (status, out, err) or None}."""
+def add_and_check(sai, fields, agent=None, keep_key=None, remove_key=None):
+    """KEEP_KEY() first - the page's `sandbox-ai secrets set` of a typed key, its value on standard input, asked for
+    first when that secret exists; a store that is locked or has no primary password asks - then `sandbox-ai llm add`
+    with FIELDS and (when it was added) `sandbox-ai llm check NAME --agent AGENT` (blocking). A server never names a
+    secret that was not kept (user 2026-12-11): a key that was not kept adds nothing; a server refused calls
+    REMOVE_KEY() (the key was new: removed again; its words in "removed"). {"name", "added": (status, out, err) or
+    None (not tried), "kept": (status, out, err) or None, "checked": (status, out, err) or None, "removed": words or
+    None}."""
     args = add_argv(fields)
+    kept = keep_key() if keep_key is not None else None
+    if kept is not None and kept[0] != 0:
+        return {"name": args[2], "added": None, "kept": kept, "checked": None, "removed": None}
     added = sai.call(*args, timeout=ADD_SECONDS)
-    kept = checked = None
+    checked = removed = None
     if added[0] == 0:
-        kept = keep_key() if keep_key is not None else None
         checked = sai.call(*check_argv(args[2], agent), timeout=CHECK_SECONDS)
-    return {"name": args[2], "added": added, "kept": kept, "checked": checked}
+    elif kept is not None and remove_key is not None:
+        removed = remove_key()
+    return {"name": args[2], "added": added, "kept": kept, "checked": checked, "removed": removed}
 
 
 def detect_argv(addresses=()):
@@ -476,7 +483,8 @@ def parse_status(entry):
             "error": printable(entry["error"])[:600] if isinstance(entry.get("error"), str) else "",
             "read_at": entry["read_at"] if isinstance(entry.get("read_at"), str) and TIME.fullmatch(entry["read_at"])
             else "", "models": whole(entry.get("models")), "loaded": loaded, "usage": usage,
-            "not_reported": [k for k in entry.get("not_reported") or [] if k in NOT_REPORTED]}
+            "not_reported": [k for k in entry.get("not_reported") or [] if k in NOT_REPORTED],
+            **({"limits": limits} if (limits := limits_text.clean(entry.get("limits"))) else {})}
 
 
 def parse_statuses(out):
@@ -565,6 +573,22 @@ def status_text(status, name=None):
     if missing:
         parts.append(tr("not reported: {what}", what=", ".join(missing)))
     return head + " · ".join(parts)
+
+
+def limits_lines(accounts):
+    """The lines of the limits an LLM server's account has left (the tooltip): each account, its line and when it was seen,
+    and what an active poll found (when, whether it worked; an unofficial endpoint said so)."""
+    lines = []
+    for account in accounts or []:
+        seen = f" ({tr('seen {time}', time=l10n.day_time(account['seen_at']))})" if account.get("seen_at") else ""
+        lines.append(f"{account['label']}: {account['line'] or tr('no limits seen')}{seen}")
+        for ident, probe in sorted(account.get("probes", {}).items()):
+            when = l10n.day_time(probe["at"]) if probe.get("at") else "?"
+            lines.append("  " + (tr("active poll {name}: asked {time}", name=ident, time=when) if probe["ok"] else
+                                  tr("active poll {name}: failed {time}: {error}", name=ident, time=when,
+                                     error=probe["error"] or "?"))
+                         + (" " + tr("(unofficial endpoint)") if probe.get("unofficial") else ""))
+    return lines
 
 
 def status_detail(status):

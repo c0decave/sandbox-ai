@@ -82,12 +82,11 @@ Prozess dahinter:
 **Was gesendet wurde.** Eine abgewiesene Verbindung hält auch fest, was der
 Client geschickt hat: den Servernamen (`sni`) und `alpn` eines TLS-ClientHello,
 oder `request_line` und `http_host` bei unverschlüsseltem HTTP. Eine
-abgewiesene HTTP-Anfrage hält ihre Header fest, die Anmeldungen immer maskiert. `--log-debug` (oder `"log_debug": true` in der Projektdatei)
+abgewiesene HTTP-Anfrage hält ihre Header fest (die Anmeldungen nur mit eingeschalteter Schwärzung maskiert). `--log-debug` (oder `"log_debug": true` in der Projektdatei)
 ergänzt mehr: die Bodies abgewiesener Anfragen bis zur Body-Grenze, die
 TLS-Versionen, die Zahl der Cipher und die Erweiterungen des ClientHello, und
 für den Prozess die ganze Kette seiner Vorfahren mit ihren Befehlszeilen und
-die Sockets, die er hält. Was immer maskiert wird, bleibt auch im Debug-Modus
-maskiert.
+die Sockets, die er hält. Die Schwärzung gilt auch im Debug-Modus.
 
 Das MCP-Gateway hält den aufrufenden Prozess nur fest, wo sein Relay auf dem
 Host läuft, wie bei Image-Servern aus dem Katalog: Der Kernel nennt den Prozess
@@ -131,26 +130,31 @@ genauso erkannt.
 
 ### Schwärzung der Einträge
 
-- Standardmäßig behalten die Einträge, was der Agent gesendet und empfangen
-  hat: das Verbindungs-Log, das LLM-Verkehrs-Log, die MCP-Aufrufe,
+- Standardmäßig behalten die Einträge genau, was der Agent gesendet und
+  empfangen hat: das Verbindungs-Log, das LLM-Verkehrs-Log, die MCP-Aufrufe,
   `processes.jsonl` und die Aktivitätszeitleiste zeigen eine Anfrage an eine
   Modell-API, wie sie gesendet wurde - auch eine `session_id`, eine `signature`
-  oder ein als Zeichenkette gegebenes `max_tokens` (vor 0.2.76 wurde immer
-  geschwärzt, und eine Anfrage las sich wie eine Seite `[redacted]`).
+  oder ein als Zeichenkette gegebenes `max_tokens` -, und die Header
+  `Authorization`, `Cookie` und `Set-Cookie` und jedes Token in einem Body, wie
+  sie sind (vor 0.2.77 waren die Anmelde-Header auch dann maskiert). **Die Logs
+  enthalten dann Zugangsdaten im Klartext.** Es sind Ihre eigenen Dateien auf
+  dem Host, vor der Sandbox verborgen (die Firejail des Agenten sperrt den
+  Log-Ordner); schalten Sie die Schwärzung ein, wenn das zu viel ist.
 - `sandbox-ai defaults set redact_activity true` schwärzt sie: Token-Formen,
   Werte unter Schlüsselnamen wie `api_key`, `session_id`, `signature` oder
   `cookie` und Anmelde-Header werden zu `[redacted]`. In der App: Einstellungen,
   *Aktivitätseinträge schwärzen*; in der Weboberfläche: Standardwerte. Für einen
   Start: `--redact-activity`, oder `--no-redact-activity` gegen Ihren Standard.
   Die App gibt ihre Einstellung an einen Start auf einem anderen Host weiter.
-- In jedem Fall maskiert: die Schlüssel und Token, die der Proxy selbst
-  einsetzt (`--llm`, `--api-key`, `--publish`, Git-Anmeldungen - ein Eintrag
-  zeigt den Platzhalter des Agenten, nie den echten Wert); die Header
-  `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie` und die
-  `X-Api-Key`-artigen; die Werte der Geheimnisse des Starts (`--secret-env`,
-  Git-Token, geheime MCP-Variablen, während des Laufs gegebene Anmeldungen) in
-  jeder Form, die der Geheimnis-Wächter sucht; Token, die der Wächter an ihrer
-  Form fand; die Canary-Token.
+- Schwärzung aus heißt: **nichts** wird maskiert (seit 0.2.77), auch nicht die
+  Schlüssel und Token, die der Proxy einsetzt (`--llm`, `--api-key`,
+  `--publish`, Git-Anmeldungen - die Upstream-Ansicht zeigt sie, wie sie
+  hinausgingen), die Geheimnisse des Starts (`--secret-env`, Git-Token, geheime
+  MCP-Variablen, während des Laufs gegebene Anmeldungen), vom Geheimnis-Wächter
+  gefundene Token und die Canary-Token - im Verbindungs-Log, im LLM-Verkehr und
+  in den MCP-Aufrufen; die Aktivitätszeitleiste und `processes.jsonl` maskieren
+  weiter die Werte der Geheimnisse des Starts und die Canary-Token. Mit
+  Schwärzung werden sie in jeder Form maskiert, die der Geheimnis-Wächter sucht.
 - Eine Änderung gilt ab dem nächsten Start. Bereits geschriebene Einträge
   bleiben, wie sie waren; wer die Schwärzung einschaltet, verbirgt ab dann
   mehr, wer sie ausschaltet, zeigt ab dann mehr. Fragen, Safeguard-Warnungen
@@ -158,17 +162,46 @@ genauso erkannt.
 - Die App (Aktivität, Verbindungen, LLM-Verkehr), die Weboberfläche und die
   Kommandozeile zeigen die Einträge, wie sie gespeichert sind.
 
+### Die Antwort des Servers und der TLS-Proxy
+
+- Das Verbindungs-Log hält jede Antwort neben ihrer Anfrage: Statuszeile,
+  Header und Body, gzip und deflate entpackt (`br` und `zstd`, wo Python ein
+  Modul dafür hat; sonst wie empfangen, base64), die Größe auf der Leitung
+  bleibt. Ein Body wird bis **512 KiB** behalten (`response_body_limit`, in
+  KiB, 1 bis 65536); ein längerer wird abgeschnitten und sagt das
+  (`"truncated"`, `"limit"`), seine Größe bleibt. Binäre Bodys werden ebenso
+  weit behalten; **Bilder, Videos und Audio** nur mit
+  `sandbox-ai defaults set response_media true` - sonst enthält der Eintrag
+  ihren Typ, ihre Größe, SHA-256 und warum (erkannt am `Content-Type` und an den
+  ersten Bytes). Ein Stream wird behalten, während er vorbeiläuft, nie
+  aufgehalten; die gleichzeitig behaltenen Antworten sind begrenzt.
+- Die Seite Verbindungen der App zeigt die Anfrage, das Fenster **Antwort**
+  (Status, Header, Body: JSON eingerückt, Ereignisströme als Ereignisse,
+  Binäres als Hexdump; Suche, Kopieren, *Inhalt speichern unter...*; das
+  Kästchen *Antwort* blendet es aus) und mit `tls_debug` das Fenster
+  **TLS-Proxy**. Kommandozeile: `sandbox-ai logs VERZ --connections --response`;
+  die Weboberfläche: Logs, *Anfragen und Antworten*.
+- `sandbox-ai defaults set tls_debug true` (standardmäßig aus; ab dem nächsten
+  Start) fügt jedem Eintrag `tls_proxy` hinzu: was der Proxy mit dem Server und
+  dem Agenten ausgehandelt hat (Version, Cipher, ALPN, die Zertifikatskette und
+  wie sie geprüft wurde), seine Entscheidungen, was er an der Anfrage geändert
+  hat, die Zeiten (der Proxy löst keine Namen auf: `dns_ms` ist null) und die
+  genaue Antwort, wo der Proxy dem Agenten selbst antwortete (ein 403, ein 402,
+  ein Reset); `--proxy` zeigt sie.
+
 ### Eine Anfrage, wie der Agent sie gesendet hat
 
 Ein Eintrag des Verbindungs-Logs hält die Anfrage, wie sie weiterging: den Body
 nach den eigenen Schritten des Proxys (die Sampling-Parameter des
 `--llm`-Servers, das `stream_options.include_usage` des Budgets, das
 `usage.include` von OpenRouter, die Eingriffe des Schleifenschutzes), die
-eigenen Header des Agenten (ein Platzhalter-Schlüssel, nie der Schlüssel, den
-der Proxy einsetzte) und die eigenen Felder von sandbox-ai (Lauf, Regel, Urteil,
+eigenen Header des Agenten (ein Platzhalter-Schlüssel; der Schlüssel, den der
+Proxy einsetzte, steht nur bei ausgeschalteter Schwärzung im Eintrag) und die
+eigenen Felder von sandbox-ai (Lauf, Regel, Urteil,
 Zeiten, ...). Er hält auch den kleinsten Unterschied, den der Proxy anwendete -
 `request.changes` für den Body, `request.header_changes` für die Header, die
-`changes` des LLM-Verkehrs-Logs - und nie einen geheimen Wert. Drei Ansichten:
+`changes` des LLM-Verkehrs-Logs (der Wert einer Anmeldung ist mit Schwärzung
+`[redacted]`). Drei Ansichten:
 
 - **Wie aufgezeichnet:** der Eintrag, wie geschrieben.
 - **Wie der Agent ihn sandte:** die eigene Anfrage des Agenten - seine Header
@@ -179,9 +212,9 @@ Zeiten, ...). Er hält auch den kleinsten Unterschied, den der Proxy anwendete -
 
 Die Seiten Verbindungen und LLM-Verkehr der App haben dafür das Feld *Anfrage
 zeigen* (die Wahl bleibt für den nächsten Start); auf der Kommandozeile:
-`sandbox-ai logs VERZ --connections [--as-sent | --upstream] [-n N]` und
-`sandbox-ai llm traffic ... --as-sent | --upstream`. Die Anmeldungen bleiben in
-jeder Ansicht maskiert; ein Eintrag aus der Zeit vor 0.2.76 hält keine
+`sandbox-ai logs VERZ --connections [--as-sent | --upstream | --response | --proxy] [-n N]`
+und `sandbox-ai llm traffic ... --as-sent | --upstream`. Was der Proxy
+einsetzt, wird gezeigt, wie es hinausging (maskiert nur mit Schwärzung); ein Eintrag aus der Zeit vor 0.2.76 hält keine
 Änderungen, und seine Ansicht sagt es.
 
 ### Die eigenen Logs eines Starts
@@ -309,8 +342,9 @@ hat (Dateien, Netzwerk, Rückfragen, die Sitzung). Optionen: `LAUF`,
 Projekts); `-f/--follow` zeigt laufend neue Ereignisse; `--since ZEIT` (`10m`,
 `2h`, `3d`, `14:30`, `2026-11-04`, eine ISO-Zeit), `-k/--kind ART[,ART]` und
 `-g/--grep TEXT` grenzen ein; `-n/--tail N` zeigt die letzten N; `-v` die
-Details; `-j/--json` die Datensätze; `--runs` listet die Läufe. Die
-Desktop-App zeigt dasselbe auf ihrer Seite „Aktivität“.
+Details; `-j/--json` die Datensätze; `--runs` listet die Läufe. Ein beendeter Lauf wird über
+seinen Canary-Eintrag gefunden, wenn er außerhalb der Standardordner protokollierte. Die Desktop-App zeigt
+dasselbe auf ihrer Seite „Aktivität“ (laufende Starts zuerst, dann eine Linie, dann die beendeten, mit den Läufen des Tabs Canaries).
 
 Jede Zeile von `activity.jsonl` ist ein Datensatz:
 

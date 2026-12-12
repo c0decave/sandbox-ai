@@ -325,6 +325,7 @@ exec {sys.executable} "$@"
     assert env.is_file()
     assert "pip install" in log.read_text() and "PySide6-Essentials>=6.6,!=6.12.0; python_version < '3.12'" in log.read_text()
     assert "WebEngine" not in log.read_text()
+    assert "--only-binary :all:" in log.read_text(), "wheels only: no setup.py of a source package is ever run"
     assert "Qt does not load" in result.stderr  # the stand-in cannot import PySide6.QtWidgets
     # By default terminal tabs come along: QtWebEngine, and xterm.js through the app's vendoring script.
     log.write_text("")
@@ -1048,7 +1049,9 @@ def test_the_end_says_how_a_shell_that_runs_gets_it(tmp_path):
     (home / ".local/share/bash-completion/completions/sandbox-ai").unlink()
     third = install(tmp_path, "--from", str(ROOT), "--force", PATH=on_path, SHELL="/bin/zsh")
     assert (home / ".local/share/bash-completion/completions/sandbox-ai").is_file()
-    assert "Tab completion" in third.stderr and "source ~/.bashrc" in third.stderr, third.stderr
+    # (a zsh user's login shell gets a ~/.zshrc with the block - zsh reads no ~/.bashrc - and is told to source that)
+    assert "Tab completion" in third.stderr and "source ~/.zshrc" in third.stderr, third.stderr
+    assert "# >>> sandbox-ai >>>" in (home / ".zshrc").read_text()
     # --no-modify-rc: the completion file itself is what a running shell sources
     (tmp_path / "other").mkdir()
     plain = install(tmp_path / "other", "--from", str(ROOT), "--no-modify-rc", PATH=on_path)

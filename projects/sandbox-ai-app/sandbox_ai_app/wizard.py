@@ -917,16 +917,20 @@ def add_server(parent, sai, agent=None, taken=(), done=None, source=None, fields
             warn(parent, title, printable_text(error), modal=False)
             finish(None, False)
             return
-        name, (status, out, err) = result["name"], result["added"]
-        if status != 0:
-            warn(parent, title, tr("sandbox-ai llm add refused {name}: {error}", name=name,
-                                   error=WL.message(status, out, err)), modal=False)
+        name = result["name"]
+        kept = result.get("kept")
+        if result["added"] is None:  # the key was not kept: nothing was added (no server names a secret not kept)
+            warn(parent, title, tr("Not added: {name}'s key was not kept as the secret {secret}: {error}",
+                                   name=name, secret=fields.get("secret", ""), error=WL.message(*kept)), modal=False)
             finish(None, False)
             return
-        kept = result.get("kept")
-        if kept is not None and kept[0] != 0:
-            warn(parent, title, tr("{name} added, but its key was not kept as the secret {secret}: {error}",
-                                   name=name, secret=fields.get("secret", ""), error=WL.message(*kept)), modal=False)
+        status, out, err = result["added"]
+        if status != 0:
+            warn(parent, title, tr("sandbox-ai llm add refused {name}: {error}", name=name,
+                                   error=WL.message(status, out, err)) +
+                 (f"\n{printable_text(result['removed'])}" if result.get("removed") else ""), modal=False)
+            finish(None, False)
+            return
         checked = result.get("checked")
         ok = checked is not None and checked[0] == 0
         if checked is not None and not ok:
@@ -937,10 +941,11 @@ def add_server(parent, sai, agent=None, taken=(), done=None, source=None, fields
                                 [-6000:].splitlines()), modal=False)
         finish(name, ok)
 
-    def go():
+    def go(exists=None):
         def work():
             keep = (lambda: sai.set_secret(fields["secret"], value)) if value else None
-            return WL.add_and_check(sai, fields, agent, keep)
+            remove = (lambda: sai.remove_orphan_secret(fields["secret"])) if value and exists is False else None
+            return WL.add_and_check(sai, fields, agent, keep, remove)
         background(work, owner=parent, work=True, source=source, timeout=WL.ADD_SECONDS + WL.CHECK_SECONDS + 90,
                    done=finished)
     if not value:
@@ -955,7 +960,7 @@ def add_server(parent, sai, agent=None, taken=(), done=None, source=None, fields
             tr("Whether a secret {name} is kept already could not be told: the key typed would replace its value. "
                "Go on?", name=printable(secret))
         if ask_first(parent, "secret-replace", title, text, tr("Replace"), detail={"exists": exists}):
-            go()
+            go(exists)
         else:
             finish(None, False)
     background(lambda: sai.secret_exists(secret), owner=parent, timeout=90, done=looked)

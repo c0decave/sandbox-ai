@@ -208,7 +208,9 @@ NOT_WORDS = {
     "PreToolUse", "Bash|Write", "hub:binwalk", "egm", "x-access-token", "work", "Ann Example",
     "GH_WORK", "phone",
     # the cloud providers' brand names (LLM_PROVIDER_NAMES)
-    "Mistral", "Melious",
+    "Mistral", "Melious", "Anthropic", "OpenCode Go", "Groq", "Google",
+    # a server's name in the usage limits field's placeholder
+    "openrouter-work",
     # the reading fonts' family names (CSS font-family values; their labels are translated)
     "Atkinson Hyperlegible Next", "Lexend",
     # examples of the start form, the teams, the kits' marketplaces and the images (names, a Containerfile line)

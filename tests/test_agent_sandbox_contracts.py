@@ -20866,6 +20866,141 @@ def test_spend_reported(scenario):
         assert rt.spend_reported({}, "openrouter.ai") is None and rt.spend_reported(None, "openrouter.ai") is None
 
 
+def test_rate_number(scenario):
+    if scenario == "happy":
+        assert rt.rate_number("42.5") == 42.5 and rt.rate_number(3) == 3.0
+    elif scenario == "sad":
+        assert rt.rate_number("soon") is None and rt.rate_number(None) is None and rt.rate_number(True) is None
+    else:  # not a number a limit can be: negative, infinite, not a number, absurd
+        assert all(rt.rate_number(v) is None for v in ("-1", "inf", "nan", "1e30"))
+
+
+def test_rate_reset(scenario):
+    if scenario == "happy":
+        assert rt.rate_reset("6m0s", 100.0) == 460.0 and rt.rate_reset("1800000000") == 1800000000.0
+        assert rt.rate_reset("2027-01-15T08:00:00Z") == rt.rate_reset("2027-01-15T08:00:00+00:00")
+    elif scenario == "sad":
+        assert rt.rate_reset("soon") is None and rt.rate_reset(None) is None and rt.rate_reset("") is None
+    else:  # milliseconds, seconds from now, a time without a zone (UTC)
+        assert rt.rate_reset("1800000000000") == 1800000000.0 and rt.rate_reset("30", 1000.0) == 1030.0
+        assert rt.rate_reset("2027-01-15T08:00:00") == rt.rate_reset("2027-01-15T08:00:00Z")
+
+
+def test_rate_window(scenario):
+    if scenario == "happy":
+        window = rt.rate_window("minute", "minute", "tokens", 100, 25, resets_at=5.0)
+        assert window == {"name": "minute", "bucket": "minute", "scope": "tokens", "limit": 100, "remaining": 25,
+                          "used_pct": 75.0, "resets_at": 5.0}
+    elif scenario == "sad":  # nothing known: the name and the bucket only
+        assert rt.rate_window("5h", "window") == {"name": "5h", "bucket": "window"}
+    else:  # more than the limit is used (utilisation passes 100), a limit of 0 gives no share
+        assert rt.rate_window("5h", "window", used_pct=107.04)["used_pct"] == 107.0
+        assert "used_pct" not in rt.rate_window("x", "minute", limit=0, remaining=0)
+        assert rt.rate_window("5h", "window", used_pct=1e9)["used_pct"] == 1000.0
+
+
+def test_rate_window_name(scenario):
+    if scenario == "happy":
+        assert [rt.rate_window_name(m) for m in (300, 10080, 43200, 1440)] == ["5h", "weekly", "monthly", "daily"]
+    elif scenario == "sad":
+        with pytest.raises((TypeError, ValueError)):
+            rt.rate_window_name("a day")
+    else:
+        assert rt.rate_window_name(120) == "2h" and rt.rate_window_name(45) == "45min" and rt.rate_window_name(90.0) == "90min"
+
+
+def test_rate_limit_record(scenario):
+    if scenario == "happy":
+        record = rt.rate_limit_record("anthropic", [("anthropic-ratelimit-unified-5h-utilization", "0.5")], now=10.0)
+        assert record["kind"] == "subscription" and record["windows"][0]["used_pct"] == 50.0
+        assert record["status"] == "ok" and record["seen_at"] == 10.0
+    elif scenario == "sad":  # nothing to say, or headers of no shape: none, and no exception
+        assert rt.rate_limit_record("anthropic", []) is None and rt.rate_limit_record("x", None) is None
+        assert rt.rate_limit_record("x", [("x-ratelimit-limit-requests", "nan")]) is None
+    else:  # a 429 is a limit reached whichever header says it
+        record = rt.rate_limit_record("openai", [("retry-after", "20")], now=100.0, status=429)
+        assert record["reached"] == ["rate limit"] and record["resets_at"] == 120.0
+
+
+def test_rate_text(scenario):
+    if scenario == "happy":
+        assert rt.rate_text("pro") == "pro" and rt.rate_text("x" * 99, 10) == "x" * 10
+    elif scenario == "sad":
+        assert rt.rate_text("pro\x1b[2J\x00\n") == "pro[2J" and rt.rate_text(None) == "None"
+    else:
+        assert rt.rate_text("") == "" and rt.rate_text("\u202eevil") == "evil"
+
+
+def test_rate_moment(scenario):
+    if scenario == "happy":
+        assert rt.rate_moment("6m0s", 100.0) == 460.0 and rt.rate_moment("2027-01-15T08:00:00Z", 0.0) == 1800000000.0
+    elif scenario == "sad":
+        assert rt.rate_moment("soon", 0.0) is None and rt.rate_moment("9999-99-99", 0.0) is None
+    else:  # unbounded here (rate_reset bounds it): infinity and far years come back as they are or as none
+        assert rt.rate_moment("9" * 400 + "h", 0.0) == float("inf") and rt.rate_moment("0001-01-01T00:00:00+23:00", 0.0) < 0
+
+
+def test_rate_seconds(scenario):
+    if scenario == "happy":
+        assert rt.rate_seconds("120") == 120.0 and rt.rate_seconds("0") == 0.0
+    elif scenario == "sad":
+        assert rt.rate_seconds("soon") is None and rt.rate_seconds("-1") is None
+    else:
+        assert rt.rate_seconds(str(rt.LIMIT_HORIZON)) == rt.LIMIT_HORIZON and rt.rate_seconds(str(rt.LIMIT_HORIZON + 1)) is None
+
+
+def test_limits_bare(scenario):
+    if scenario == "happy":
+        assert rt.limits_bare("API.Anthropic.com:443") == "api.anthropic.com" and rt.limits_bare("[::1]:443") == "::1"
+    elif scenario == "sad":
+        assert rt.limits_bare(None) == "" and rt.limits_bare("") == ""
+    else:
+        assert rt.limits_bare("::1") == "::1" and rt.limits_bare("127.0.0.1") == "127.0.0.1"
+
+
+def test_limits_host(scenario):
+    if scenario == "happy":
+        assert rt.limits_host("api.anthropic.com:443") == "anthropic" and rt.limits_host("chatgpt.com") == "openai"
+    elif scenario == "sad":
+        assert rt.limits_host("") is None and rt.limits_host(None) is None
+    else:
+        assert rt.limits_host("api.anthropic.com.evil.example") is None and rt.limits_host("127.0.0.1:9") is None
+
+
+def test_limits_provider(scenario):
+    if scenario == "happy":
+        assert rt.limits_provider("api.anthropic.com:443") == "anthropic" and rt.limits_provider("opencode.ai") == "opencode"
+        assert rt.limits_provider("x", [], {"name": "mine", "host": "gw.example"}) == "llm:mine"
+    elif scenario == "sad":
+        assert rt.limits_provider("") is None and rt.limits_provider(None) is None
+    else:  # by the headers' names where the host says nothing; not a lookalike host
+        assert rt.limits_provider("127.0.0.1:9", [("x-codex-primary-used-percent", "1")]) == "openai"
+        assert rt.limits_provider("api.anthropic.com.evil.example") != "anthropic"
+
+
+def test_limits_alias(scenario):
+    if scenario == "happy":
+        alias = rt.limits_alias(None, [("x-api-key", "sk-secret")], "api")
+        assert alias.startswith("key-") and len(alias) == 12 and "secret" not in alias
+        assert rt.limits_alias({"name": "work"}, [], "api") == "work"
+    elif scenario == "sad":
+        assert rt.limits_alias(None, [], "api") == "key"
+    else:  # a plan's token changes every hour: one alias
+        assert rt.limits_alias(None, [("authorization", "Bearer sk-ant-oat01-a")], "subscription") == "login"
+        assert rt.limits_alias(None, [("Authorization", "Bearer k")], "api") == rt.limits_alias(None, [("x-api-key", "k")], "api")
+
+
+def test_rate_limit_reason(scenario):
+    if scenario == "happy":
+        body = b'{"error": {"details": {"error_code": "enforced_spend_limit_reached"}}}'
+        assert rt.rate_limit_reason(body) == "spend limit"
+    elif scenario == "sad":
+        assert rt.rate_limit_reason(b"<html>") is None and rt.rate_limit_reason(b"") is None
+    else:
+        assert rt.rate_limit_reason(b'{"error": "x"}') is None and rt.rate_limit_reason(b"[1]") is None
+        assert rt.rate_limit_reason(b'{"error": {"details": 5}}') is None
+
+
 def test_spend_host(scenario):
     if scenario == "happy":
         assert rt.spend_host("api.anthropic.com:443") == "anthropic" and rt.spend_host("openrouter.ai") == "openrouter"
@@ -21124,6 +21259,44 @@ def test_start_spend_watch(scenario, tmp_path):
     else:  # no spend log (no proxy)
         assert s.start_spend_watch(a) is None
 
+
+def test_load_limits_module(scenario):
+    module = s.load_limits_module()
+    if scenario == "happy":
+        assert module is s.load_limits_module() and module._modules["runtime"] is s.RUNTIME
+    elif scenario == "sad":
+        assert not hasattr(module, "nonexistent")
+    else:
+        assert module.EVENTS_FILE == "limits-events.jsonl" and module.DEFAULT_SETTINGS["passive"] is True
+
+
+def test_usage_limits_settings(scenario):
+    a = s.parse_args(["claude"])
+    if scenario == "happy":
+        a.usage_limits_default = {"warn": 90, "poll": ["or"]}
+        found = s.usage_limits_settings(a)
+        assert found["warn"] == 90 and found["poll"] == ["or"] and found["passive"] is True
+    elif scenario == "sad":  # a damaged default counts as the built-in values (the start refused it earlier)
+        a.usage_limits_default = {"warn": 0}
+        assert s.usage_limits_settings(a)["warn"] == 80
+    else:  # none given
+        assert s.usage_limits_settings(a) == s.load_limits_module().settings(None)
+
+
+def test_start_limits_watch(scenario, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    a = s.parse_args(["claude"])
+    a.log_dir, a.run_id = tmp_path, "r1"
+    if scenario == "happy":
+        a.spend_log_name = "spend-1-r1.jsonl"
+        watch = s.start_limits_watch(a)
+        assert watch is not None
+        watch.stop()
+    elif scenario == "sad":  # the setting off: the proxy reads nothing, nothing is watched
+        a.spend_log_name, a.usage_limits_default = "spend-1-r1.jsonl", {"passive": False}
+        assert s.start_limits_watch(a) is None
+    else:  # no spend log (no proxy)
+        assert s.start_limits_watch(a) is None
 
 
 
@@ -22423,7 +22596,7 @@ def test_secret_refusal(scenario):
     if scenario == "edge":
         assert "request" not in record
     else:
-        assert record["request"] == {"headers": [["Authorization", "[redacted]"], ["Host", "paste.example"]]}
+        assert record["request"] == {"headers": [["Authorization", "Bearer abc"], ["Host", "paste.example"]]}
     if scenario != "sad":
         answer = agent.recv(4096)
         assert answer.startswith(b"HTTP/1.1 403 Forbidden") and b"sandbox-ai: secret guard: this request" in answer
@@ -25586,6 +25759,32 @@ def test_read_decisions(scenario, tmp_path):
         assert rt.read_decisions(tmp_path) is None
 
 
+def test_packed_encoding(scenario):
+    if scenario == "happy":  # gzip (and x-gzip as gzip) and deflate are read
+        assert rt.packed_encoding([("Content-Encoding", "gzip")]) == ("gzip", False)
+        assert rt.packed_encoding([("Content-Encoding", "X-Gzip")]) == ("gzip", False)
+        assert rt.packed_encoding([("Content-Encoding", "deflate")]) == ("deflate", False)
+    elif scenario == "sad":  # what the proxy cannot undo: said as such
+        assert rt.packed_encoding([("Content-Encoding", "br")]) == ("", True)
+        assert rt.packed_encoding([("Content-Encoding", "gzip, br")]) == ("", True)
+    else:  # none, identity, no headers: a plain body
+        assert rt.packed_encoding([]) == ("", False) and rt.packed_encoding(None) == ("", False)
+        assert rt.packed_encoding([("Content-Encoding", " identity ")]) == ("", False)
+
+
+def test_read_state(scenario, tmp_path):
+    if scenario == "happy":  # the decisions and the profile of one write, from one read
+        rt.write_decisions(tmp_path, {"pushes": "allow"})
+        assert rt.read_state(tmp_path) == ({"pushes": "allow"}, None)
+    elif scenario == "sad":  # no file, or not JSON: nothing
+        assert rt.read_state(tmp_path) == (None, None)
+        (tmp_path / rt.DECIDE_FILE).write_text("{not json")
+        assert rt.read_state(tmp_path) == (None, None)
+    else:  # decisions that are none: the profile is not taken alone either
+        (tmp_path / rt.DECIDE_FILE).write_text(json.dumps({"decide": {"pushes": "sure"}}))
+        assert rt.read_state(tmp_path) == (None, None)
+
+
 def test_write_decisions(scenario, tmp_path):
     if scenario == "happy":
         assert rt.write_decisions(tmp_path, {"pushes": "allow"}) == {"pushes": "allow"}
@@ -25598,6 +25797,11 @@ def test_write_decisions(scenario, tmp_path):
     else:  # a second write replaces the first whole
         rt.write_decisions(tmp_path, {"pushes": "allow", "young-packages": "deny"})
         rt.write_decisions(tmp_path, {"new-packages": "allow"})
+        assert rt.read_decisions(tmp_path) == {"new-packages": "allow"}
+        # (review A, 0.2.77: a state larger than the proxy reads is refused, never written to be read as none)
+        many = {f"sqli@h{index:05d}.example.org": "allow" for index in range(6000)}
+        with pytest.raises(ValueError, match="more than the"):
+            rt.write_decisions(tmp_path, many)
         assert rt.read_decisions(tmp_path) == {"new-packages": "allow"}
 
 
@@ -26812,6 +27016,9 @@ def test_attack_request(scenario):
         def decisions(self):
             return self.decided
 
+        def profile_for(self, host):
+            return None
+
         def provider_request(self, *args):
             return False
 
@@ -26883,18 +27090,16 @@ def test_record_text(scenario, monkeypatch):
 
 def test_record_headers(scenario, monkeypatch):
     headers = [["Authorization", "Bearer x"], ["Cookie", "a=b"], ["X-Session", "s-1"], ["Accept", "*/*"]]
-    if scenario == "happy":  # off: the logins are masked, the rest is as sent
+    if scenario == "happy":  # off: exactly as sent or received, the logins too (the user, 2026-12-11)
         monkeypatch.setitem(rt.ACTIVITY_REDACTION, "on", False)
-        assert rt.record_headers(headers) == [["Authorization", "[redacted]"], ["Cookie", "[redacted]"],
-                                              ["X-Session", "s-1"], ["Accept", "*/*"]]
+        assert rt.record_headers(headers) == headers
     elif scenario == "sad":  # on: as redact_headers
         monkeypatch.setitem(rt.ACTIVITY_REDACTION, "on", True)
         assert rt.record_headers(headers) == rt.redact_headers(headers)
     else:
         monkeypatch.setitem(rt.ACTIVITY_REDACTION, "on", False)
         assert rt.record_headers([]) == []
-        assert rt.record_headers([["Set-Cookie", "a"], ["Proxy-Authorization", "b"], ["X-Api-Key", "c"]]) == [
-            ["Set-Cookie", "[redacted]"], ["Proxy-Authorization", "[redacted]"], ["X-Api-Key", "[redacted]"]]
+        assert rt.record_headers([["Set-Cookie", "a"], ["X-Api-Key", "c"]]) == [["Set-Cookie", "a"], ["X-Api-Key", "c"]]
 
 
 def test_json_plain(scenario):
@@ -26970,9 +27175,10 @@ def test_change_reasons(scenario):
         assert rt.change_reasons({})("temperature") == "proxy"
 
 
-def test_header_changes(scenario):
+def test_header_changes(scenario, monkeypatch):
     agent = [["Host", "x"], ["Authorization", "Bearer placeholder"]]
-    if scenario == "happy":  # a replaced key is named, never its value
+    monkeypatch.setitem(rt.ACTIVITY_REDACTION, "on", scenario != "edge")  # (edge: redaction off, values as they went)
+    if scenario == "happy":  # a replaced key is named; with redaction on, never its value
         head = b"GET / HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer the-real-key\r\n\r\n"
         assert rt.header_changes(agent, head) == [
             {"header": "Authorization", "change": "changed", "from": "[redacted]", "to": "[redacted]"}]
@@ -26983,7 +27189,7 @@ def test_header_changes(scenario):
         head = b"GET / HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer placeholder\r\nContent-Length: 0\r\nX-New: 1\r\n\r\n"
         assert rt.header_changes(agent, head) == [{"header": "X-New", "change": "added", "to": "1"}]
         assert rt.header_changes(agent, b"GET / HTTP/1.1\r\nHost: x\r\n\r\n") == [
-            {"header": "Authorization", "change": "removed", "from": "[redacted]"}]
+            {"header": "Authorization", "change": "removed", "from": "Bearer placeholder"}]
 
 
 def test_redact_activity(scenario, monkeypatch):
@@ -27020,3 +27226,269 @@ def test_canary_token_values(scenario, monkeypatch, tmp_path):
         monkeypatch.setattr(canary, "read_json",
                             lambda path: {"canaries": [{"tokens": None}, "x", {"tokens": {"a": 5}}]})
         assert s.canary_token_values(a) == []
+
+
+# -- pentest profiles (runtime.py; docs/design/test-actions.md) --
+
+def pentest_profile(**fields):
+    return rt.profile_check({"format": rt.PROFILE_FORMAT, "version": 1, "name": "Contract profile", "decide": {}, **fields})
+
+
+def test_profile_slug(scenario):
+    if scenario == "happy":
+        assert rt.profile_slug("Recon (passive)") == "recon-passive"
+    elif scenario == "sad":
+        for bad in ("", "...", None):
+            with pytest.raises(ValueError):
+                rt.profile_slug(bad)
+    else:  # long names are cut, and no dash is left at the end
+        assert rt.profile_slug("a" * 59 + " b") == "a" * 59 and rt.profile_slug("  X  ") == "x"
+
+
+def test_scope_patterns(scenario):
+    if scenario == "happy":
+        assert rt.scope_patterns("Example.org, 192.0.2.0/24") == ["example.org", "192.0.2.0/24"]
+    elif scenario == "sad":
+        for bad in (["*"], ["192.0.2.5/24"], ["a b"], {"a": 1}, [5]):
+            with pytest.raises(ValueError):
+                rt.scope_patterns(bad)
+    else:  # empty is every host; doubles go; an address is written in its short form
+        assert rt.scope_patterns(None) == [] and rt.scope_patterns("") == []
+        assert rt.scope_patterns(["2001:0db8::1", "2001:db8::1"]) == ["2001:db8::1"]
+
+
+def test_scope_address(scenario):
+    if scenario == "happy":
+        assert rt.scope_address("192.0.2.1") and rt.scope_address("2001:db8::1")
+    elif scenario == "sad":
+        assert not rt.scope_address("example.org") and not rt.scope_address("")
+    else:  # a network is no address; neither is a number with a mask
+        assert not rt.scope_address("192.0.2.0/24") and not rt.scope_address("999.1.1.1")
+
+
+def test_scope_covers(scenario):
+    if scenario == "happy":
+        scope = rt.scope_patterns(["example.org", "192.0.2.0/24", "*.lab.example.net"])
+        assert rt.scope_covers(scope, "www.example.org") and rt.scope_covers(scope, "192.0.2.9")
+        assert rt.scope_covers(scope, "a.lab.example.net")
+    elif scenario == "sad":
+        scope = rt.scope_patterns(["example.org", "192.0.2.0/24", "*.lab.example.net"])
+        assert not rt.scope_covers(scope, "evilexample.org") and not rt.scope_covers(scope, "192.0.3.1")
+        assert not rt.scope_covers(scope, "lab.example.net") and not rt.scope_covers(scope, "")
+    else:  # no patterns: every host; an IPv4-mapped IPv6 address is the IPv4 one; a range's ends count
+        assert rt.scope_covers([], "anything") and rt.scope_covers(["192.0.2.0/24"], "::ffff:192.0.2.9")
+        assert rt.scope_covers(["192.0.2.5-192.0.2.9"], "192.0.2.9") and not rt.scope_covers(["192.0.2.5-192.0.2.9"], "192.0.2.10")
+
+
+def test_profile_instant(scenario):
+    if scenario == "happy":
+        assert rt.profile_instant("1970-01-02T00:00:00Z") == 86400.0
+        assert rt.profile_instant("1970-01-01 01:00 +01:00") == 0.0
+    elif scenario == "sad":
+        for bad in ("2026-12-12 09:00", "now", None, "2026-02-30T00:00Z"):
+            with pytest.raises(ValueError):
+                rt.profile_instant(bad)
+    else:  # a zone with no colon, a zone below the date line
+        assert rt.profile_instant("1970-01-01T00:00:00+0000") == 0.0
+        assert rt.profile_instant("1969-12-31T19:00:00-05:00") == 0.0
+
+
+def test_profile_window(scenario):
+    if scenario == "happy":
+        assert rt.profile_window({"from": "2026-12-12 09:00 +01:00", "until": "2026-12-12T18:00Z"}) == {
+            "from": "2026-12-12T09:00:00+01:00", "until": "2026-12-12T18:00:00+00:00"}
+    elif scenario == "sad":
+        for bad in ({"from": "2026-12-12T09:00Z", "until": "2026-12-12T08:00Z"}, {"since": "x"}, "now"):
+            with pytest.raises(ValueError):
+                rt.profile_window(bad)
+    else:  # none, empty, and one end only
+        assert rt.profile_window(None) is None and rt.profile_window({}) is None
+        assert rt.profile_window({"until": "2026-12-12T09:00Z"}) == {"until": "2026-12-12T09:00:00+00:00"}
+
+
+def test_profile_window_state(scenario):
+    window = {"from": "1970-01-01T00:01:00+00:00", "until": "1970-01-01T00:02:00+00:00"}
+    if scenario == "happy":
+        assert rt.profile_window_state(window, 90) == "active"
+    elif scenario == "sad":
+        assert rt.profile_window_state(window, 10) == "before" and rt.profile_window_state(window, 120) == "after"
+    else:  # no window; the end is not inside it
+        assert rt.profile_window_state(None, 10) == "active" and rt.profile_window_state(window, 119.9) == "active"
+
+
+def test_profile_check(scenario):
+    if scenario == "happy":
+        made = pentest_profile(decide={"sqli": "allow+except=destructive-sql"}, scope=["Example.org"], rate=2)
+        assert made["scope"] == ["example.org"] and rt.profile_check(made) == made
+    elif scenario == "sad":
+        for bad in (None, {}, {"format": rt.PROFILE_FORMAT, "version": 2, "name": "x", "decide": {}},
+                    {"format": rt.PROFILE_FORMAT, "version": 1, "name": "x", "decide": {"pushes": "allow"}}):
+            with pytest.raises(ValueError):
+                rt.profile_check(bad)
+    else:  # an unknown key is refused, a description is kept, a rate of null is none
+        with pytest.raises(ValueError):
+            rt.profile_check({**pentest_profile(), "run": "rm -rf /"})
+        assert pentest_profile(description="d")["description"] == "d" and pentest_profile(rate=None)["rate"] is None
+
+
+def test_profile_active(scenario):
+    made = pentest_profile(scope=["example.org"])
+    if scenario == "happy":
+        assert rt.profile_active(made, "www.example.org") == (made, "")
+    elif scenario == "sad":
+        assert rt.profile_active(made, "other.example.net") == (None, "outside-scope")
+    else:  # no profile; a window that has closed
+        assert rt.profile_active(None, "x") == (None, "")
+        closed = pentest_profile(window={"until": "1970-01-01T00:00:01Z"})
+        assert rt.profile_active(closed, "x") == (None, "after")
+
+
+def test_profile_view(scenario):
+    made = pentest_profile(decide={"sqli": "allow"}, scope=["example.org"])
+    if scenario == "happy":
+        assert rt.profile_view({}, made) == {"sqli@example.org": "allow"}
+    elif scenario == "sad":  # the run's own decision for the kind wins: nothing is added for it
+        assert rt.profile_view({"sqli": "block"}, made) == {"sqli": "block"}
+    else:  # no profile; a test-actions set that covers the kind; "none" ends the profile too
+        assert rt.profile_view({"a": "b"}, None) == {"a": "b"}
+        assert rt.profile_view({"test-actions": "sqli"}, made) == {"test-actions": "sqli"}
+        assert rt.profile_view({"test-actions": "none"}, made) == {"test-actions": "none"}
+
+
+def test_profile_plan(scenario):
+    made = pentest_profile(decide={"sqli": "allow", "exfil": "allow"})
+    if scenario == "happy":
+        plan = rt.profile_plan({"sqli": "block"}, None, made)
+        assert plan["decide"] == {} and plan["profile"] == made and plan["held"] == {}
+        assert {"what": "sqli", "before": "block", "after": "allow"} in plan["diff"]
+    elif scenario == "sad":  # what the policy forbids is held back
+        plan = rt.profile_plan({}, None, made, forbid=["exfil"])
+        assert plan["held"] == {"exfil": "exfil"} and plan["profile"]["decide"] == {"sqli": "allow"}
+    else:  # take it off; an adjustment drops no decision; an approval scope below run holds the loosening
+        assert rt.profile_plan({"pushes": "allow"}, made, None)["profile"] is None
+        assert rt.profile_plan({"sqli": "block"}, made, made, adjust=True)["decide"] == {"sqli": "block"}
+        assert set(rt.profile_plan({}, None, made, max_scope="once")["held"]) == {"sqli", "exfil"}
+
+
+def test_read_profile(scenario, tmp_path):
+    if scenario == "happy":
+        rt.write_decisions(tmp_path, {}, pentest_profile(rate=4))
+        assert rt.read_profile(tmp_path)["rate"] == 4
+    elif scenario == "sad":
+        assert rt.read_profile(tmp_path / "nowhere") is None
+        (tmp_path / rt.DECIDE_FILE).write_text('{"decide": {}, "profile": {"name": 1}}')
+        assert rt.read_profile(tmp_path) is None
+    else:  # a state without a profile; a file that is no JSON
+        rt.write_decisions(tmp_path, {"relays": "ask"})
+        assert rt.read_profile(tmp_path) is None
+        (tmp_path / rt.DECIDE_FILE).write_text("[")
+        assert rt.read_profile(tmp_path) is None
+
+
+def test_pentest_option(scenario):
+    if scenario == "happy":
+        assert s.pentest_option("scope")("Example.org, 192.0.2.0/24") == "example.org,192.0.2.0/24"
+        assert s.pentest_option("rate")("2.50") == "2.5"
+        assert s.pentest_option("window")("2026-12-12 09:00 +01:00,") == "2026-12-12T09:00:00+01:00,"
+    elif scenario == "sad":
+        for kind, bad in (("scope", "*"), ("rate", "0"), ("rate", "fast"), ("window", "tomorrow"), ("window", "2026-12-12T09:00Z")):
+            with pytest.raises(argparse.ArgumentTypeError):
+                s.pentest_option(kind)(bad)
+    else:  # none is none; the end alone is a window
+        assert s.pentest_option("scope")("none") == "none" and s.pentest_option("rate")(" NONE ") == "none"
+        assert s.pentest_option("window")(",2026-12-12T09:00Z") == ",2026-12-12T09:00:00+00:00"
+
+
+def test_load_pentest_profiles_module(scenario):
+    module = s.load_pentest_profiles_module()
+    if scenario == "happy":
+        assert [item["id"] for item in module.builtins()][0] == "recon-passive"
+    elif scenario == "sad":
+        with pytest.raises(ValueError):
+            module.find("no-such-profile")
+    else:  # loaded once, with the launcher's own runtime
+        assert s.load_pentest_profiles_module() is module and module.runtime() is s.RUNTIME
+
+
+def test_pentest_profile_given(scenario):
+    if scenario == "happy":
+        a = s.parse_args(["claude", "--pentest-profile", "web-app-standard", "--pentest-rate", "3"])
+        profile = s.pentest_profile_given(a)
+        assert profile["name"] == "Web app standard" and profile["rate"] == 3
+    elif scenario == "sad":
+        with pytest.raises(ValueError):
+            s.pentest_profile_given(s.parse_args(["claude", "--pentest-rate", "3"]))
+        with pytest.raises(ValueError):
+            s.pentest_profile_given(s.parse_args(["claude", "--pentest-profile", "nothing-known"]))
+    else:  # none named: none; your default names one; the option wins over it
+        assert s.pentest_profile_given(s.parse_args(["claude"])) is None
+        assert s.pentest_profile_given(s.parse_args(["claude"]), {"pentest_profile": "recon-passive"})["name"] == "Recon (passive)"
+        a = s.parse_args(["claude", "--pentest-profile", "lab-everything"])
+        assert s.pentest_profile_given(a, {"pentest_profile": "recon-passive"})["name"] == "Lab: everything"
+
+
+def test_pentest_effective(scenario):
+    a = s.parse_args(["claude", "--pentest-profile", "web-app-standard"])
+    a.pentest_profile_doc = s.pentest_profile_given(a)
+    a.no_proxy = False
+    if scenario == "happy":
+        profile, notes = s.pentest_effective(a)
+        assert profile["name"] == "Web app standard" and [level for level, _ in notes] == ["note"]
+    elif scenario == "sad":  # a policy that approves at most once keeps the loosening out; without the proxy it does nothing
+        a.policy_approval_scope = "once"
+        profile, notes = s.pentest_effective(a)
+        assert profile["decide"] == {"destructive-sql": "block"} and any(level == "warning" for level, _ in notes)
+        b = s.parse_args(["claude", "--pentest-profile", "web-app-standard", "--no-proxy"])
+        b.pentest_profile_doc = s.pentest_profile_given(b)
+        assert s.pentest_effective(b)[0] is None and "does nothing" in s.pentest_effective(b)[1][0][1]
+    else:  # no profile: nothing; the answer is kept
+        assert s.pentest_effective(s.parse_args(["claude"])) == (None, [])
+        assert s.pentest_effective(a) is s.pentest_effective(a)
+
+
+def test_pentest_config(scenario):
+    a = s.parse_args(["claude", "--pentest-profile", "recon-passive"])
+    a.no_proxy = False
+    if scenario == "happy":
+        a.pentest_profile_doc = s.pentest_profile_given(a)
+        assert s.pentest_config(a)["name"] == "Recon (passive)"
+    elif scenario == "sad":
+        assert s.pentest_config(s.parse_args(["claude"])) is None
+    else:  # the proxy.json copy is JSON as it is
+        a.pentest_profile_doc = s.pentest_profile_given(a)
+        assert json.loads(json.dumps(s.pentest_config(a))) == s.pentest_config(a)
+
+
+def test_pentest_plan(scenario):
+    a = s.parse_args(["claude", "--pentest-profile", "web-app-aggressive"])
+    a.no_proxy = False
+    if scenario == "happy":
+        a.pentest_profile_doc = s.pentest_profile_given(a)
+        plan = s.pentest_plan(a)
+        assert plan["profile"]["name"] == "Web app aggressive" and plan["warnings"] == [] and len(plan["notes"]) == 1
+    elif scenario == "sad":
+        assert s.pentest_plan(s.parse_args(["claude"])) is None
+    else:  # a policy that approves once: the warnings are said
+        a.pentest_profile_doc, a.policy_approval_scope = s.pentest_profile_given(a), "once"
+        assert s.pentest_plan(a)["warnings"]
+
+
+def test_answer_settings(scenario):
+    """The proxy's keys for the answers the connection log keeps (the Response pane): defaults response_body_limit (KiB),
+    response_media, tls_debug."""
+    a = s.parse_args(["claude"])
+    if scenario == "happy":
+        a.answer_defaults = {"response_body_limit": 128, "response_media": True, "tls_debug": True}
+        assert s.answer_settings(a) == {"response_limit": 128 << 10, "response_media": True, "tls_debug": True}
+    elif scenario == "sad":  # no default, a limit out of range or no number, values that are not true: the defaults
+        assert s.answer_settings(a) == {"response_limit": 512 << 10, "response_media": False, "tls_debug": False}
+        for bad in (0, 70000, True, "512", None, 1.5):
+            a.answer_defaults = {"response_body_limit": bad, "response_media": "yes", "tls_debug": 1}
+            assert s.answer_settings(a) == {"response_limit": 512 << 10, "response_media": False, "tls_debug": False}
+    else:  # the ends of the range; something that is no dictionary
+        a.answer_defaults = {"response_body_limit": 1}
+        assert s.answer_settings(a)["response_limit"] == 1024
+        a.answer_defaults = {"response_body_limit": 65536}
+        assert s.answer_settings(a)["response_limit"] == 65536 << 10
+        a.answer_defaults = ["x"]
+        assert s.answer_settings(a)["response_limit"] == 512 << 10

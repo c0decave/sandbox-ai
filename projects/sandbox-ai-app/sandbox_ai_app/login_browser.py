@@ -34,6 +34,7 @@ import threading
 import weakref
 
 from PySide6.QtCore import QObject, QTimer, QUrl, Qt, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 from . import chromium, terminal_text as T
@@ -130,6 +131,20 @@ try:
     MISSING = None
 except ImportError as exc:  # pragma: no cover - without QtWebEngine the system browser opens sign-ins
     MISSING = str(exc)
+
+
+def first_paint_color():
+    """What a sign-in or browser page shows until its first page paints: the theme's window colour (QColor)."""
+    from . import theme
+    return QColor(theme.colors()["window"])
+
+
+def _disconnect(signal, slot):
+    """SLOT off SIGNAL; nothing when it was not (or no longer) connected."""
+    try:
+        signal.disconnect(slot)
+    except (RuntimeError, TypeError):
+        pass
 
 
 def data_dir(environ=None):
@@ -243,11 +258,22 @@ if not MISSING:
             super().__init__(profile(), parent)
             self.window_ref = weakref.ref(window)
             lock_down(self.settings())
+            # Until the first page is there: the theme's colour, not Chromium's white (a flash in a dark theme); a web
+            # page that names no background of its own is white again once its navigation is committed.
+            self.setBackgroundColor(first_paint_color())
+            self.urlChanged.connect(self.white_again)
             self.certificateError.connect(self.refuse_certificate)
             if hasattr(self, "permissionRequested"):
                 self.permissionRequested.connect(lambda permission: permission.deny())
             if hasattr(self, "featurePermissionRequested"):
                 self.featurePermissionRequested.connect(self.refuse_feature)
+
+        def white_again(self, url):
+            """The first address of the page (a navigation committed: the web page paints next) - the colour behind a
+            page that has none of its own is the web's white again."""
+            if url.isValid() and not url.isEmpty() and url.scheme() != "about":
+                _disconnect(self.urlChanged, self.white_again)
+                self.setBackgroundColor(QColor(Qt.GlobalColor.white))
 
         def refuse_feature(self, origin, feature):
             try:

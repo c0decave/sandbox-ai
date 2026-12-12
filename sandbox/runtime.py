@@ -5457,7 +5457,8 @@ def inner_bootstrap():
                                floor=(cfg.get("mode_base") or {}).get("floor")
                                if isinstance(cfg.get("mode_base"), dict) else None)
             decisions = RunDecisions(proxy_config.get("decide"), PROXY_RUN, broker, cfg.get("ask_max_scope", "always"),
-                                     forbid=policy.get("forbid_decide", [])) if cfg.get("proxy") else None
+                                     forbid=policy.get("forbid_decide", []),
+                                     profile=proxy_config.get("profile")) if cfg.get("proxy") else None
             if run_mode is not None:
                 run_mode.decisions = decisions  # (a stricter mode takes back the run's own allows: forget_allows)
             threading.Thread(target=control_server, daemon=True,
@@ -8621,6 +8622,321 @@ def spend_reported(found, host, llm_target=None):
     return cost if spend_host(where) in SPEND_REPORTING else None
 
 
+# -- the limits an account or an API key has left (usage limits): what the answers' headers of the model APIs say ------
+# The proxy reads them from the real traffic (nothing is asked of a provider for them) into one normalised record:
+#   {"provider", "kind" (api | subscription | key), "alias", "plan", "windows": [{"name", "bucket" (minute: a
+#    per-minute bucket; window: a 5 h, weekly, monthly ... allowance), "scope", "used_pct", "remaining", "limit",
+#    "resets_at" (epoch seconds), "status"}], "credits", "status" (ok | reached), "reached": [names], "retry_after",
+#    "http", "seen_at"}
+# and writes it into the run's spend log ("limits" lines: LimitsRecorder); the launcher's limits.py keeps the latest
+# per provider and account. Never the key or the login itself: an alias (the --llm server's name, "login") or a short
+# fingerprint of the key.
+LIMIT_HOSTS = {**SPEND_HOSTS, "opencode.ai": "opencode"}
+LIMIT_DURATION = LazyRegex(r"(?:\d+(?:\.\d+)?(?:ms|h|m|s))+")
+LIMIT_DURATION_PART = LazyRegex(r"(\d+(?:\.\d+)?)(ms|h|m|s)")
+LIMIT_UNITS = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0}
+LIMIT_UNIFIED = LazyRegex(r"anthropic-ratelimit-unified-([a-z0-9_]+)-(utilization|status|reset)")
+LIMIT_ANTHROPIC = LazyRegex(r"anthropic-ratelimit-(requests|tokens|input-tokens|output-tokens)-(limit|remaining|reset)")
+LIMIT_CODEX = LazyRegex(r"x-codex-(?:([a-z0-9_]+)-)?(primary|secondary)-(used-percent|window-minutes|reset-at|"
+                        r"reset-after-seconds)")
+LIMIT_OPENAI = LazyRegex(r"x-ratelimit-(limit|remaining|reset)-(requests|tokens)")
+LIMIT_MISTRAL = LazyRegex(r"x-ratelimit-(limit|remaining)-(tokens|req)-(minute|day|month)")
+LIMIT_WINDOW_NAMES = {"5h": "5h", "7d": "weekly", "30d": "monthly", "1d": "daily", "24h": "daily"}
+LIMIT_REACHED_STATUS = ("rejected", "limit_reached", "exceeded", "blocked", "exhausted", "reached")
+LIMIT_FINGERPRINT = b"sandbox-ai limits\0"
+LIMIT_WRITE_SECONDS = 60.0  # a record of one account is written at most this often (more at once when it reached a limit)
+LIMIT_HORIZON = 5 * 366 * 86400.0  # seconds: a reset or a Retry-After further than this from now is no time (a hostile header)
+LIMIT_WINDOWS_MAX = 32  # windows one answer's record holds (a server can name as many as its headers have room for)
+
+
+def rate_number(value):
+    """VALUE (a header's text or a number) as a finite float from 0 up to 1e15, else None."""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) and 0 <= number < 1e15 else None
+
+
+def rate_text(value, size=40):
+    """VALUE (a header's text) as plain printable ASCII of at most SIZE characters: what a server sends is shown in the
+    texts of the app, the notifications and the command line."""
+    return "".join(char for char in str(value) if " " <= char < "\x7f")[:size].strip()
+
+
+def rate_reset(value, now=None):
+    """When a limit resets, as epoch seconds, from a header's VALUE: an RFC 3339 time (Anthropic's), a number (epoch
+    seconds or milliseconds when it is large, else seconds from NOW) or a duration like "6m0s" (OpenAI's, Groq's);
+    None when it is none of them."""
+    now = time.time() if now is None else now
+    text = str(value if value is not None else "").strip()
+    if not text:
+        return None
+    found = rate_moment(text, now)
+    # (a time further than LIMIT_HORIZON from now is none: "9999...h" is infinity, and no clock formats 1e14 seconds)
+    return found if found is not None and math.isfinite(found) and abs(found - now) <= LIMIT_HORIZON else None
+
+
+def rate_moment(text, now):
+    """The epoch seconds TEXT (a non-empty header value) names, unbounded (rate_reset bounds it); None where it names none."""
+    if LIMIT_DURATION.fullmatch(text):
+        return round(now + sum(float(number) * LIMIT_UNITS[unit] for number, unit in LIMIT_DURATION_PART.findall(text)),
+                     3)
+    number = rate_number(text)
+    if number is not None:
+        if number >= 1e11:
+            number /= 1000.0  # milliseconds
+        return number if number >= 1e9 else round(now + number, 3)
+    import datetime
+    try:
+        found = datetime.datetime.fromisoformat(text.replace("Z", "+00:00").replace("z", "+00:00"))
+        if found.tzinfo is None:
+            found = found.replace(tzinfo=datetime.timezone.utc)
+        return round(found.timestamp(), 3)
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def rate_seconds(value):
+    """VALUE (a header's text: Retry-After, a count of seconds) as seconds from 0 up to LIMIT_HORIZON, else None."""
+    number = rate_number(value)
+    return number if number is not None and number <= LIMIT_HORIZON else None
+
+
+def rate_window(name, bucket, scope=None, limit=None, remaining=None, used_pct=None, resets_at=None, status=None):
+    """One window of a limits record: its NAME (minute, 5h, weekly, monthly, daily ...), BUCKET ("minute": a bucket
+    that refills as it is used; "window": an allowance of the account that resets at a time), the SCOPE it counts
+    (requests, tokens ...), the LIMIT, what REMAINS, the share USED_PCT used (worked out from the other two when
+    not given), when it RESETS_AT and the provider's STATUS word; the fields that are none left out."""
+    if used_pct is None and limit and remaining is not None and limit > 0:
+        used_pct = (limit - remaining) * 100.0 / limit
+    window = {"name": name, "bucket": bucket}
+    for key, value in (("scope", scope), ("limit", limit), ("remaining", remaining),
+                       ("used_pct", None if used_pct is None else round(max(0.0, min(float(used_pct), 1000.0)), 1)),
+                       ("resets_at", resets_at), ("status", rate_text(status) if status else None)):
+        if value is not None:
+            window[key] = value
+    return window
+
+
+def rate_window_name(minutes):
+    """The name of a window of MINUTES minutes (300: 5h, 10080: weekly, 43200: monthly, 1440: daily)."""
+    minutes = int(minutes)
+    named = {300: "5h", 10080: "weekly", 43200: "monthly", 1440: "daily"}
+    if minutes in named:
+        return named[minutes]
+    return f"{minutes // 60}h" if minutes >= 60 and minutes % 60 == 0 else f"{minutes}min"
+
+
+def rate_limit_record(provider, headers, now=None, kind=None, status=None):
+    """The limits record of the answer HEADERS ([[name, value]]) of PROVIDER (LIMIT_HOSTS' names, "llm:NAME" for an
+    --llm server), or None when they say none. KIND (api, subscription, key) is the account's, STATUS the answer's
+    HTTP status (a 429 says which limit was reached and, with Retry-After, when it resets). Anthropic's per-minute
+    buckets and Claude plans' 5 h and 7 d utilisation, OpenAI's and Groq's x-ratelimit-*, Codex's ChatGPT plan
+    windows, Mistral's and the plain x-ratelimit-* ones are read; never raises."""
+    try:
+        now = time.time() if now is None else now
+        low = {str(name).strip().lower(): str(value).strip() for name, value in headers or []}
+        windows, credits, plan, extra = [], None, None, {}
+        for name, value in low.items():  # Claude plans: the 5 h and 7 d windows (utilisation 0..1, can pass 1)
+            found = LIMIT_UNIFIED.fullmatch(name)
+            if found and found[1] not in ("overage", "fallback") and found[2] == "utilization":
+                span = found[1]
+                share = rate_number(value)
+                if share is not None:
+                    windows.append(rate_window(LIMIT_WINDOW_NAMES.get(span, span.replace("_", "-")), "window",
+                                               used_pct=share * 100.0,
+                                               resets_at=rate_reset(low.get(f"anthropic-ratelimit-unified-{span}-reset"),
+                                                                    now),
+                                               status=low.get(f"anthropic-ratelimit-unified-{span}-status")))
+        if windows:
+            kind = "subscription"
+            for name in ("representative-claim", "overage-status", "fallback-percentage"):
+                if low.get(f"anthropic-ratelimit-unified-{name}"):
+                    extra[name] = rate_text(low[f"anthropic-ratelimit-unified-{name}"], 60)
+        scopes = {}
+        for name, value in low.items():  # Anthropic's API: per-minute buckets
+            found = LIMIT_ANTHROPIC.fullmatch(name)
+            if found:
+                scopes.setdefault(found[1], {})[found[2]] = value
+        for scope, fields in scopes.items():
+            windows.append(rate_window("minute", "minute", scope.replace("-", "_"), rate_number(fields.get("limit")),
+                                       rate_number(fields.get("remaining")),
+                                       resets_at=rate_reset(fields.get("reset"), now)))
+        codex = {}
+        for name, value in low.items():  # Codex on a ChatGPT login: the plan's windows
+            found = LIMIT_CODEX.fullmatch(name)
+            if found:
+                codex.setdefault((found[1], found[2]), {})[found[3]] = value
+        for (limit_id, which), fields in sorted(codex.items(), key=lambda item: (item[0][0] or "", item[0][1])):
+            share, minutes = rate_number(fields.get("used-percent")), rate_number(fields.get("window-minutes"))
+            if share is None:
+                continue
+            after = rate_seconds(fields.get("reset-after-seconds"))
+            minutes = minutes if minutes is not None and minutes <= LIMIT_HORIZON / 60 else None
+            windows.append(rate_window(rate_window_name(minutes) if minutes else
+                                       "5h" if which == "primary" else "weekly", "window",
+                                       limit_id.replace("_", "-") if limit_id else None, used_pct=share,
+                                       resets_at=rate_reset(fields.get("reset-at"), now) if "reset-at" in fields
+                                       else None if after is None else round(now + after, 3)))
+        if codex:
+            kind = "subscription"
+            plan = rate_text(low.get("x-codex-plan-type")) or plan
+            has, unlimited, balance = (low.get(f"x-codex-credits-{n}") for n in ("has-credits", "unlimited", "balance"))
+            if has is not None or unlimited is not None or balance is not None:
+                credits = {key: value for key, value in (
+                    ("has", None if has is None else has.lower() == "true"),
+                    ("unlimited", None if unlimited is None else unlimited.lower() == "true"),
+                    ("balance", rate_number(balance))) if value is not None}
+        shapes = {}
+        for name, value in low.items():  # OpenAI's, Groq's and the OpenAI-like APIs'
+            found = LIMIT_OPENAI.fullmatch(name)
+            if found:
+                shapes.setdefault(found[2], {})[found[1]] = value
+        for scope, fields in shapes.items():
+            daily = provider == "groq" and scope == "requests"  # (Groq's request limit is per day)
+            windows.append(rate_window("daily" if daily else "minute", "window" if daily else "minute", scope,
+                                       rate_number(fields.get("limit")), rate_number(fields.get("remaining")),
+                                       resets_at=rate_reset(fields.get("reset"), now)))
+        for name, value in low.items():  # Mistral's
+            found = LIMIT_MISTRAL.fullmatch(name)
+            if found and found[1] == "limit":
+                period = {"minute": "minute", "day": "daily", "month": "monthly"}[found[3]]
+                scope = "requests" if found[2] == "req" else "tokens"
+                windows.append(rate_window(period, "minute" if period == "minute" else "window", scope,
+                                           rate_number(value),
+                                           rate_number(low.get(f"x-ratelimit-remaining-{found[2]}-{found[3]}"))))
+        if not windows and low.get("x-ratelimit-limit") and low.get("x-ratelimit-remaining") is not None:
+            windows.append(rate_window("minute", "minute", None, rate_number(low["x-ratelimit-limit"]),  # (Melious')
+                                       rate_number(low["x-ratelimit-remaining"]),
+                                       resets_at=rate_reset(low.get("x-ratelimit-reset"), now)))
+        windows = [w for w in windows if any(key in w for key in ("limit", "remaining", "used_pct", "resets_at"))
+                   ][:LIMIT_WINDOWS_MAX]
+        retry = rate_seconds(low.get("retry-after"))
+        if not windows and credits is None and status != 429:
+            return None
+        reached = [window["name"] + (f"/{window['scope']}" if window.get("scope") else "") for window in windows
+                   if (window.get("used_pct") or 0) >= 100 or
+                   (window.get("limit") and window.get("remaining") is not None and window["remaining"] <= 0) or
+                   str(window.get("status") or "").lower() in LIMIT_REACHED_STATUS]
+        if low.get("x-codex-rate-limit-reached-type"):
+            extra["reached_type"] = rate_text(low["x-codex-rate-limit-reached-type"], 60)
+            reached = reached or [window["name"] for window in windows if window["bucket"] == "window"][:1] or ["limit"]
+        if status == 429 and not reached:
+            reached = ["rate limit"]  # a 429 is a limit reached, whichever header says which
+        record = {"provider": provider, "kind": kind or "api", "windows": windows,
+                  "status": "reached" if reached else "ok", "seen_at": round(now, 3)}
+        for key, value in (("plan", plan), ("credits", credits), ("reached", reached or None),
+                           ("retry_after", retry), ("http", status if isinstance(status, int) else None),
+                           ("extra", extra or None)):
+            if value is not None:
+                record[key] = value
+        if retry is not None and status == 429:
+            record["resets_at"] = round(now + retry, 3)  # (when no window says it: this one)
+        return record
+    except Exception:  # noqa: BLE001 - a header of an unexpected shape never fails a request
+        return None
+
+
+def limits_bare(origin):
+    """The host of ORIGIN (a name or an address, with a port) in lower case."""
+    bare = (origin or "").lower()
+    if bare.startswith("["):  # ([address]:port)
+        return bare[1:].partition("]")[0]
+    return bare.rsplit(":", 1)[0] if bare.count(":") == 1 else bare
+
+
+def limits_host(origin):
+    """The provider (LIMIT_HOSTS) whose host ORIGIN is, else None."""
+    bare = limits_bare(origin)
+    for name, provider in LIMIT_HOSTS.items():
+        if bare == name or bare.endswith("." + name):
+            return provider
+    return None
+
+
+def limits_provider(origin, headers=None, llm_target=None):
+    """The provider whose limits an answer says, from the request's ORIGIN (a host, LIMIT_HOSTS), else from the
+    headers' names, "llm:NAME" for an --llm server that is none of the known hosts; None where none is known."""
+    if llm_target is not None:
+        known = LIMIT_HOSTS.get((llm_target.get("host") or "").lower()) or spend_host(llm_target.get("host"))
+        return known or f"llm:{llm_target.get('name')}"
+    known = limits_host(origin)
+    if known:
+        return known
+    bare = limits_bare(origin)
+    names = " ".join(str(name).lower() for name, _ in headers or [])
+    if "anthropic-ratelimit-" in names:
+        return "anthropic"
+    if "x-codex-" in names:
+        return "openai"
+    return bare or None
+
+
+def limits_alias(llm_target, headers, kind, via=None):
+    """What names the account of a request in the limits record, never the key or the token: the --llm server's name,
+    VIA (the host of a server that is none of the model APIs' own: whatever it sends in its headers is the account of that
+    server alone, never the plan login or the keys of a provider - the agent can reach any host it was let to), "login"
+    for a plan (its token changes every hour), else "key-" and 8 hex digits of a salted SHA-256 of the key."""
+    if llm_target is not None and llm_target.get("name"):
+        return str(llm_target["name"])[:64]
+    if via:
+        return "via " + rate_text(via, 60)
+    if kind == "subscription":
+        return "login"
+    secret = header(headers or [], "x-api-key") or header(headers or [], "api-key") or ""
+    if not secret:
+        value = header(headers or [], "authorization") or ""
+        secret = value[7:].strip() if value[:7].lower() == "bearer " else value.strip()
+    if not secret:
+        return "key"
+    return "key-" + hashlib.sha256(LIMIT_FINGERPRINT + secret.encode("utf-8", "replace")).hexdigest()[:8]
+
+
+def rate_limit_reason(data):
+    """What a 429's JSON body (bytes) says beyond the headers: Anthropic's spend limit of the workspace or the
+    organization (error.details.error_code enforced_spend_limit_reached) as the window name "spend limit", else None."""
+    try:
+        document = json.loads(data) if data else None
+    except (ValueError, RecursionError, UnicodeDecodeError):
+        return None
+    error = document.get("error") if isinstance(document, dict) else None
+    details = error.get("details") if isinstance(error, dict) else None
+    code = details.get("error_code") if isinstance(details, dict) else None
+    return "spend limit" if code == "enforced_spend_limit_reached" else None
+
+
+class LimitsRecorder:
+    """In the proxy: the limits records of the answers, one line each into the run's spend log ({"event": "limits"}),
+    for one account at most every LIMIT_WRITE_SECONDS - at once (at most once a second) when the state changed to a
+    limit reached. WRITE(record) writes a line (SpendMeter.write). Thread-safe."""
+
+    def __init__(self, write, clock=time.time):
+        self.write, self.clock = write, clock
+        self.last, self.lock = {}, threading.Lock()
+
+    def note(self, record, force=False):
+        """True when RECORD was written (FORCE: whatever was written a moment ago)."""
+        if not isinstance(record, dict) or not record.get("windows") and not record.get("reached"):
+            return False
+        key = (record.get("provider"), record.get("kind"), record.get("alias"))
+        now = self.clock()
+        with self.lock:
+            before = self.last.get(key)
+            state = (record.get("status"), tuple(record.get("reached") or ()))
+            due = force or before is None or now - before[0] >= LIMIT_WRITE_SECONDS or \
+                (state != before[1] and now - before[0] >= 1.0)
+            if not due:
+                return False
+            if len(self.last) >= 256 and key not in self.last:
+                self.last.pop(next(iter(self.last)))
+            self.last[key] = (now, state)
+        self.write({"event": "limits", **record})
+        return True
+
+
 def spend_model_key(model):
     """MODEL as the price table names it: lower case, without a vendor prefix (anthropic/..., models/...,
     anthropic. of Bedrock) or a Vertex @version."""
@@ -9016,15 +9332,15 @@ def redact_headers(headers):
 
 # -- the redaction of the records (the setting redact_activity of your defaults; --redact-activity, --no-redact-activity)
 # Off, the default: the records of the connection log, the LLM traffic log, the MCP calls, the processes and the activity
-# timeline keep what the agent sent and received - no key-name redaction, no patterns over bodies. Always masked, on or
-# off: the credentials the proxy itself adds (--llm keys, Git tokens, --api-key values: the records keep the agent's
-# placeholder; Proxy.own_secrets), the run's registered secret values in every form the secret guard searches
-# (SecretGuard.forms_text), the canary tokens (Proxy.logged_secrets), and the headers that carry a login
-# (ALWAYS_MASKED_HEADER). On: the patterns, key names and headers of redact_text, llm_redacted and redact_headers, as
-# before the setting. Questions, safeguard warnings and the launcher's own log are redacted either way.
+# timeline keep what the agent sent and received, as it was - no key-name redaction, no patterns over bodies, and the
+# headers that carry a login (Authorization, Cookie, Set-Cookie, X-Api-Key ...) as they were sent and received (the
+# user, 2026-12-11: "NO MATTER which creds"; the logs are the user's own files, not reachable from the sandbox) - and,
+# the user's choice the same day, nothing else either: the credentials the proxy itself adds (--llm keys, Git tokens,
+# --api-key values; header_changes shows them as they went out), the run's registered secret values and the canary
+# tokens are in the records as they were sent and received. On: the patterns, key names and headers of redact_text,
+# llm_redacted and redact_headers, and those three masked in every form (Proxy.logged_secrets). Questions, safeguard
+# warnings and the launcher's own log are redacted either way.
 ACTIVITY_REDACTION = {"on": False}
-ALWAYS_MASKED_HEADER = LazyRegex(r"(?:proxy-)?authorization|(?:set-)?cookie2?|x-api-key|api-key|x-goog-api-key"
-                                 r"|x-auth-token|private-token", re.I)
 
 
 def set_activity_redaction(on):
@@ -9043,12 +9359,10 @@ def record_text(text, anchored=None):
 
 
 def record_headers(headers):
-    """[[name, value]] of HEADERS as a record keeps them: redact_headers with the setting on; off, only the values of
-    the headers that carry a login (ALWAYS_MASKED_HEADER) replaced."""
+    """[[name, value]] of HEADERS as a record keeps them: redact_headers with the setting on; off, as they are."""
     if ACTIVITY_REDACTION["on"]:
         return redact_headers(headers)
-    return [[name, "[redacted]" if ALWAYS_MASKED_HEADER.fullmatch(str(name).strip()) else value]
-            for name, value in headers]
+    return [[name, value] for name, value in headers]
 
 
 def redact_text(text, anchored=None):
@@ -9201,6 +9515,249 @@ def body_record(data, total, headers, limit):
     return record
 
 
+RESPONSE_LIMIT = 512 << 10      # bytes of a server's answer the connection log keeps (the setting response_body_limit, in KiB)
+RESPONSE_LIMIT_RANGE = (1, 65536)  # KiB the setting takes
+TAP_LIMIT = 4096                # bytes of the proxy's own answer to the agent the debug record keeps
+
+
+class AnswerRecord:
+    """How the answer of a server is recorded in the connection log, and what the TLS debug record (the setting
+    tls_debug, off by default) adds. Static helpers, no state. Redaction is body_record's and record_headers': with
+    redact_activity off the answer is as it was received, a login header and a token in a body included."""
+
+    MEDIA_KINDS = ("image", "video", "audio")
+    # The first bytes of the files a body is media by, whatever its Content-Type says: (offset, magic, kind).
+    MAGIC = ((0, b"\x89PNG\r\n\x1a\n", "image"), (0, b"\xff\xd8\xff", "image"), (0, b"GIF87a", "image"),
+             (0, b"GIF89a", "image"), (0, b"II*\x00", "image"), (0, b"MM\x00*", "image"),
+             (0, b"\x00\x00\x01\x00", "image"), (4, b"ftyp", "video"), (0, b"\x1a\x45\xdf\xa3", "video"),
+             (0, b"FLV\x01", "video"), (0, b"OggS", "audio"), (0, b"fLaC", "audio"), (0, b"ID3\x02", "audio"), (0, b"ID3\x03", "audio"),
+             (0, b"ID3\x04", "audio"))  # (an ID3 tag has its version: a text that begins "ID3 " is none)
+    RIFF_KINDS = {b"WEBP": "image", b"WAVE": "audio", b"AVI ": "video"}
+
+    @staticmethod
+    def content_type(headers):
+        return (header(headers, "content-type") or "").split(";")[0].strip().lower()
+
+    @classmethod
+    def media_kind(cls, headers, data):
+        """"image", "video" or "audio" when the answer is media - by its Content-Type, or by the first bytes DATA has -,
+        else None."""
+        kind = cls.content_type(headers).partition("/")[0]
+        if kind in cls.MEDIA_KINDS:
+            return kind
+        if cls.content_type(headers) == "application/ogg":
+            return "audio"
+        head = bytes(data[:16])
+        for offset, magic, found in cls.MAGIC:
+            if head[offset:offset + len(magic)] == magic:
+                return found
+        if head[:4] == b"RIFF":
+            return cls.RIFF_KINDS.get(head[8:12])
+        return None
+
+    @staticmethod
+    def inflate(data, encoding, limit):
+        """(DATA decoded, at most LIMIT bytes; whether more was left) for a Content-Encoding (gzip, deflate - zlib or raw -,
+        and br or zstd where a module for them is installed; stacked ones in reverse order), or (None, False) where it
+        cannot be done here."""
+        cut = False
+        for name in reversed([part.strip() for part in encoding.split(",") if part.strip() and part.strip() != "identity"]):
+            out = None
+            if name in ("gzip", "x-gzip", "deflate"):
+                for bits in (47, -15) if name == "deflate" else (47,):  # gzip or zlib, detected; deflate: also the raw stream some servers send
+                    try:
+                        out = zlib.decompressobj(bits).decompress(data, limit + 1)
+                        break
+                    except zlib.error:
+                        continue
+            elif name == "br":
+                with contextlib.suppress(Exception):
+                    import brotli
+                    try:  # (brotli 1.2 and later: the call itself stops at the bound)
+                        out = brotli.Decompressor().process(data, output_buffer_limit=limit + 1)[:limit + 1]
+                    except TypeError:
+                        # An older module bounds nothing: a few bytes at a time - a stream of 16 KiB can say 100 GB, and
+                        # a copy command of a few bytes makes at most 16 MiB.
+                        decoder, pieces, size = brotli.Decompressor(), [], 0
+                        for start in range(0, len(data), 4):
+                            pieces.append(decoder.process(data[start:start + 4]))
+                            size += len(pieces[-1])
+                            if size > limit:
+                                break
+                        out = b"".join(pieces)[:limit + 1]
+            elif name in ("zstd", "x-zstd"):
+                with contextlib.suppress(Exception):
+                    try:
+                        from compression import zstd
+                        out = zstd.ZstdDecompressor().decompress(data, max_length=limit + 1)
+                    except ImportError:
+                        import zstandard  # (decompressobj() has no bound: the reader reads at most what is asked)
+                        out = zstandard.ZstdDecompressor().stream_reader(io.BytesIO(data)).read(limit + 1)
+            if out is None:
+                return None, False
+            cut, data = cut or len(out) > limit, out[:limit]
+        return data, cut
+
+    @classmethod
+    def body(cls, capture, headers, limit, media=False):
+        """The logged form of an answer's body, which CAPTURE (a Capture with digest) holds the first bytes of: body_record's
+        (size: the bytes that came, text or base64, truncated), with "limit" when it is cut, "decoded_from" and
+        "decoded_size" for a body decoded, "media" for images, video and audio. Media are stored only with MEDIA (the
+        setting response_media): else {"size", "media": {"kind", "type", "sha256", "stored": False, "reason"}}."""
+        total = capture.total
+        if not total:
+            return None
+        raw = capture.data
+        encoding = (header(headers, "content-encoding") or "").strip().lower()
+        plain, cut = raw, total > len(raw)
+        decoded = False
+        if encoding and encoding != "identity":
+            found, more = cls.inflate(raw, encoding, limit)
+            if found is not None:
+                plain, cut, decoded = found, cut or more, True
+        kind = cls.media_kind(headers, plain)
+        if kind and not media:
+            return {"size": total, "media": {
+                "kind": kind, "type": cls.content_type(headers) or None, "sha256": capture.sha256(), "stored": False,
+                "reason": "images, videos and audio are not stored (the setting response_media)"}}
+        if decoded or not encoding or encoding == "identity":
+            record = body_record(plain, len(plain), [], limit)
+        else:
+            record = body_record(raw, total, headers, limit)  # (br or zstd without a module: the bytes as they came)
+        if record is None:  # (a body came, and nothing of it is kept: the memory budget, or a stream cut before its first byte)
+            return {"size": total, "truncated": True, "limit": limit, **({"limited_by": "memory"} if capture.short else {})}
+        record["size"] = total
+        record["truncated"] = bool(cut or capture.short or record.get("truncated"))
+        if record["truncated"]:
+            record["limit"] = limit
+            if capture.short:
+                record["limited_by"] = "memory"
+        if decoded:
+            record["decoded_from"] = encoding
+            if not record["truncated"]:
+                record["decoded_size"] = len(plain)
+        if kind:
+            record["media"] = {"kind": kind, "type": cls.content_type(headers) or None, "stored": True}
+        return record
+
+    # -- the TLS debug record (tls_debug) --
+
+    @staticmethod
+    def name_of(parts):
+        """A certificate's subject or issuer (getpeercert's tuple of tuples) as "CN=..., O=..."."""
+        return ", ".join(f"{key}={value}" for part in parts or () for key, value in part)
+
+    @classmethod
+    def certificates(cls, server):
+        """[{"subject", "issuer", "not_before", "not_after", "sha256"}] of the chain the upstream server showed (the
+        verified one where this Python can say it, else the server's own certificate), never raises."""
+        import ssl
+        found = []
+        with contextlib.suppress(Exception):
+            chain = None
+            for owner in (server, getattr(server, "_sslobj", None)):
+                getter = getattr(owner, "get_verified_chain", None)
+                if getter is not None:
+                    chain = getter()
+                    break
+            for item in chain or ():
+                der = item if isinstance(item, bytes) else ssl.PEM_cert_to_DER_cert(item.public_bytes())
+                found.append(cls.certificate(der))
+        if not found:
+            with contextlib.suppress(Exception):
+                leaf = server.getpeercert()
+                if leaf:
+                    found.append(cls.certificate(server.getpeercert(True), leaf))
+        return found
+
+    @classmethod
+    def certificate(cls, der, decoded=None):
+        """The facts of one certificate (DER) that a person debugging a connection looks for."""
+        import ssl
+        if decoded is None:
+            with tempfile.TemporaryDirectory() as folder:
+                path = os.path.join(folder, "c.pem")
+                with open(path, "w") as handle:
+                    handle.write(ssl.DER_cert_to_PEM_cert(der))
+                decoded = ssl._ssl._test_decode_cert(path)
+        names = [value for kind, value in decoded.get("subjectAltName", ()) if kind == "DNS"]
+        return {"subject": cls.name_of(decoded.get("subject")), "issuer": cls.name_of(decoded.get("issuer")),
+                "not_before": decoded.get("notBefore"), "not_after": decoded.get("notAfter"), "names": names[:20],
+                "sha256": hashlib.sha256(der).hexdigest()}
+
+    @classmethod
+    def upstream_tls(cls, server, name, started):
+        """What the proxy's TLS connection to the real server (SERVER, an SSLSocket; NAME: the name it was checked for)
+        negotiated, as the debug record keeps it. The handshake completed with the certificate checked: "verify"."""
+        cipher = server.cipher() or (None, None, None)
+        return {"sni": name, "version": server.version(), "alpn": server.selected_alpn_protocol(),
+                "cipher": {"name": cipher[0], "protocol": cipher[1], "bits": cipher[2]},
+                "resumed": bool(server.session_reused),
+                "verify": f"ok: the certificate chains to a trusted CA and is valid for {name}",
+                "chain": cls.certificates(server), "ms": int((time.monotonic() - started) * 1000)}
+
+    @staticmethod
+    def agent_tls(agent, name=None):
+        """The TLS session the proxy gave the agent (its own certificate for the name, the session CA's)."""
+        cipher = agent.cipher() or (None, None, None)
+        return {"version": agent.version(), "alpn": agent.selected_alpn_protocol(),
+                "cipher": {"name": cipher[0], "protocol": cipher[1], "bits": cipher[2]},
+                "sni": name}
+
+    # The record's fields that say what the proxy decided, in the order of a request's way through it: (step, fields).
+    STEPS = (("rules", ("ruleset", "rule", "decision", "audit")),
+             ("url-guard", ("proxy_request", "embedded_urls", "lfs")), ("test-actions", ("attack_patterns",)),
+             ("secret-guard", ("secret", "secret_error")), ("package-guard", ("package",)),
+             ("privacy-check", ("privacy", "push")), ("canary", ("canary",)),
+             ("llm", ("llm", "llm_params", "llm_params_skipped", "llm_boost", "llm_tools", "llm_loop", "llm_credits",
+                      "llm_usage", "llm_structured", "spend", "spend_include_usage", "api_keys", "token_added",
+                      "credentials", "tainted")))
+
+    @classmethod
+    def decisions(cls, record):
+        """[{"step", "detail": {field: value}}] of what the proxy decided for RECORD (a log record), read from its fields:
+        the allow-list (the destination it was let to), the rules, the URL guard, the test actions, the secret guard,
+        the package guard, the privacy check, the canaries and the model relay; the refusal and its reason last."""
+        found = []
+        if record.get("destination"):
+            found.append({"step": "allow-list", "detail": {
+                "destination": record.get("destination"), **({"host": record["host"]} if record.get("host") else {}),
+                **{key: record[key] for key in ("by_name", "approval") if key in record}}})
+        for step, fields in cls.STEPS:
+            detail = {key: record[key] for key in fields if key in record}
+            if detail:
+                found.append({"step": step, "detail": detail})
+        if record.get("event") in ("denied", "error") or str(record.get("event", "")).startswith("tls-"):
+            found.append({"step": "outcome", "detail": {
+                key: record[key] for key in ("event", "reason", "error", "hint", "rule", "ruleset") if key in record}})
+        return found
+
+
+class AnswerTap:
+    """What the proxy itself sends to the agent during one request (DEBUG_TAP, read by send_all; the setting tls_debug):
+    the first TAP_LIMIT bytes, until the server's answer begins - what a refusal, a block page or a 100 Continue was,
+    exactly. The times the debug record's timings come from."""
+
+    def __init__(self, sock, connection, started):
+        self.sock, self.connection, self.started = sock, connection, started
+        self.buffer, self.sealed, self.sent_at, self.first_byte = bytearray(), False, None, None
+
+    def write(self, data):
+        if not self.sealed and len(self.buffer) < TAP_LIMIT:
+            self.buffer += data[:TAP_LIMIT - len(self.buffer)]
+
+    def answer(self):
+        """{"status", "text"} of the proxy's own answer (None: it sent nothing)."""
+        if not self.buffer:
+            return None
+        text = bytes(self.buffer).decode("latin-1")
+        match = re.match(r"HTTP/1\.[01] (\d{3})", text)
+        return {"status": int(match[1]) if match else None, "text": printable_text(text, TAP_LIMIT)}
+
+
+DEBUG_TAP = threading.local()  # .tap: this thread's current request's AnswerTap (exchange), when tls_debug is on
+
+
 def pkt_lines(data):
     """(lines, complete) of Git pkt-lines at the start of DATA up to the first flush packet:
     complete is False while the flush packet has not arrived."""
@@ -9290,11 +9847,23 @@ def push_rejection(commands, message, capabilities):
             b"Cache-Control: no-cache\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(body)) + body
 
 
-def parse_head(data):
+# Headers a Connection header may not name (it makes the next hop drop them): the framing, the host, the encoding.
+HOP_BY_HOP_REFUSED = frozenset({"content-length", "transfer-encoding", "host", "content-encoding", "content-type", "expect"})
+HEAD_CONTROLS = LazyRegex(rb"[\x01-\x08\x0b\x0c\x0e-\x1f\x7f]")
+HEADER_TOKEN = LazyRegex(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+
+
+def parse_head(data, strict=False):
     """(start line, [[name, value]]) of an HTTP message head. Anything a server might read differently
-    (bare CR or LF, folded or malformed lines) is refused, so that what the proxy checks is what arrives."""
+    (bare CR or LF, folded or malformed lines) is refused, so that what the proxy checks is what arrives.
+    STRICT (a request, which the proxy forwards as it came): also a control character anywhere in it, a header name
+    that is no token, and only space and tab trim a value - Python's strip() takes \x0b, \x0c, \x1c-\x1f, \x85 and \xa0
+    off too, so "Transfer-Encoding: \x0bchunked" read as chunked here and as no framing at all by a server that does
+    not take the byte for a space (the classic obfuscated header; review 0.2.77 f)."""
     if re.search(rb"\r(?!\n)|(?<!\r)\n|\x00", data):
         raise ValueError("bare CR, LF or NUL in an HTTP head")
+    if strict and HEAD_CONTROLS.search(data):
+        raise ValueError("a control character in an HTTP head")
     lines = data.decode("latin-1").split("\r\n")
     headers = []
     for line in lines[1:]:
@@ -9303,7 +9872,9 @@ def parse_head(data):
         name, sep, value = line.partition(":")
         if not sep or not name or name != name.strip():
             raise ValueError("malformed HTTP header")
-        headers.append([name, value.strip()])
+        if strict and not HEADER_TOKEN.fullmatch(name):
+            raise ValueError("a header name that is no token")
+        headers.append([name, value.strip(" \t") if strict else value.strip()])
     return lines[0], headers
 
 
@@ -9368,6 +9939,9 @@ def send_all(sock, data):
     """sendall that also works on a non-blocking (TLS) socket. A peer that takes nothing for IDLE_TIMEOUT
     seconds (a zero window) raises socket.timeout, an OSError: a broken connection to the callers."""
     import ssl
+    tap = getattr(DEBUG_TAP, "tap", None)  # (tls_debug: what the proxy itself sends the agent is kept, AnswerTap)
+    if tap is not None and tap.sock is sock:
+        tap.write(data)
     view = memoryview(data)
     deadline = time.monotonic() + IDLE_TIMEOUT
     while view:
@@ -9527,16 +10101,64 @@ class Stream:
                 yield data, data
 
 
-class Capture:
-    """The first LIMIT bytes of a body, and its size."""
+class CaptureBudget:
+    """The bytes of answers all connections of the proxy hold at once (Capture with a budget): an answer's body is kept
+    up to its limit (response_limit, up to 64 MiB), and a hundred parallel downloads must not hold a hundred limits.
+    take(n) says how many of N bytes may be kept now; give(n) frees them again (Capture.__del__)."""
 
-    def __init__(self, limit):
-        self.limit, self.data, self.total = limit, b"", 0
+    def __init__(self, total):
+        self.total, self.used, self.lock = total, 0, threading.Lock()
+
+    def take(self, wanted):
+        with self.lock:
+            allowed = max(0, min(wanted, self.total - self.used))
+            self.used += allowed
+            return allowed
+
+    def give(self, count):
+        with self.lock:
+            self.used = max(0, self.used - count)
+
+
+ANSWER_BUDGET = CaptureBudget(256 << 20)  # bytes of answers kept at once, all connections together
+
+
+class Capture:
+    """The first LIMIT bytes of a body, and its size. DIGEST: the SHA-256 of all of it is made as it passes (sha256();
+    a body beyond LIMIT is hashed, not kept). BUDGET (CaptureBudget): what it may keep at all; SHORT then says that the
+    limit was not what stopped it. The bytes are in a bytearray (a body of 512 KiB in small pieces is not copied again
+    and again); .data is them as bytes."""
+
+    def __init__(self, limit, digest=False, budget=None):
+        self.limit, self.total, self.buffer, self.budget, self.held, self.short = limit, 0, bytearray(), budget, 0, False
+        self.digest = hashlib.sha256() if digest else None
+
+    @property
+    def data(self):
+        return bytes(self.buffer)
 
     def add(self, payload):
         self.total += len(payload)
-        if len(self.data) < self.limit:
-            self.data += payload[:self.limit - len(self.data)]
+        if self.digest is not None:
+            self.digest.update(payload)
+        room = self.limit - len(self.buffer)
+        if room > 0 and payload:
+            take = payload[:room]
+            if self.budget is not None:
+                allowed = self.budget.take(len(take))
+                self.short = self.short or allowed < len(take)
+                self.held += allowed
+                take = take[:allowed]
+            self.buffer += take
+
+    def sha256(self):
+        """The SHA-256 (hex) of the whole body that passed (DIGEST), else None."""
+        return self.digest.hexdigest() if self.digest is not None else None
+
+    def __del__(self):
+        if self.budget is not None and self.held:
+            self.budget.give(self.held)
+            self.held = 0
 
 
 CHANGES_BODY_LIMIT = 4 << 20  # bytes of a request body the proxy keeps to tell what it changed (SentBody)
@@ -9566,7 +10188,7 @@ class SentBody:
     def changes(self, forwarded, why=None):
         """[change] (body_changes) of the body as it went on (FORWARDED: a Capture of all of it, or None) against the
         agent's; [] when nothing differs or either is unknown."""
-        if self.over or forwarded is None or forwarded.total > CHANGES_BODY_LIMIT or forwarded.total != len(forwarded.data):
+        if self.over or forwarded is None or forwarded.total > CHANGES_BODY_LIMIT or forwarded.total != len(forwarded.buffer):
             return []
         return body_changes(b"".join(self.chunks), forwarded.data, why)
 
@@ -9590,8 +10212,8 @@ HEADER_NOISE = frozenset({"content-length", "transfer-encoding", "accept-encodin
 def header_changes(agent, head):
     """[{"header", "change": "added"|"changed"|"removed", "from", "to"}] of the headers the proxy sent on (HEAD, the
     request head as it went out) against the AGENT's ([[name, value]]), apart from the framing and encoding ones
-    (HEADER_NOISE). The value of a header that carries a login is never kept - "[redacted]", whatever redact_activity
-    says (the real key stays out of every record; the agent's own value was a placeholder)."""
+    (HEADER_NOISE). The value of a header that carries a login is "[redacted]" only with redact_activity on; off, it is
+    kept as it went out (the real key the proxy put in - the user's choice: nothing masked when redaction is off)."""
     if not head.endswith(b"\r\n\r\n"):
         return []
     try:
@@ -9599,7 +10221,7 @@ def header_changes(agent, head):
     except ValueError:
         return []
     def shown(name, value):
-        return "[redacted]" if SECRET_HEADER.search(name) else value
+        return "[redacted]" if ACTIVITY_REDACTION["on"] and SECRET_HEADER.search(name) else value
     before, after, found = {}, {}, []
     for table, headers in ((before, agent), (after, sent)):
         for name, value in headers:
@@ -9663,9 +10285,9 @@ def request_framing(headers, line=None):
     servers read apart: Transfer-Encoding in an HTTP/1.0 request (RFC 9112 6.1: faulty; an HTTP/1.0 server reads the
     chunked body as the next request) and a Content-Length past 2^63 - 1 (a 64-bit parser wraps it)."""
     encodings = [value for name, value in headers if name.lower() == "transfer-encoding"]
-    lengths = {value.strip() for name, value in headers if name.lower() == "content-length"}
+    lengths = {value.strip(" \t") for name, value in headers if name.lower() == "content-length"}
     if encodings:
-        if lengths or [value.strip().lower() for value in encodings] != ["chunked"]:
+        if lengths or [value.strip(" \t").lower() for value in encodings] != ["chunked"]:
             raise ValueError("ambiguous request framing (Transfer-Encoding)")
         if line is not None and line.endswith("HTTP/1.0"):
             raise ValueError("ambiguous request framing (Transfer-Encoding in an HTTP/1.0 request)")
@@ -13837,6 +14459,7 @@ TEST_ACTION_ALL = ("ssrf", "proxy-requests", "relays", "oob-callback", "xss", "s
 TEST_ACTION_VALUE = {"ssrf": "allow", "proxy-requests": "allow-inner", "relays": "allow", "oob-callback": "allow-oob",
                      "exfil": "allow", "xss": "report", "sqli": "report", "path-traversal": "report",
                      "command-injection": "report", "destructive-http": "allow", "destructive-sql": "allow"}
+DECIDE_LIMIT = 1 << 17  # bytes of DECIDE_FILE the proxy reads: write_decisions refuses a larger state (never cut silently)
 DECIDE_FILE = "decide.json"  # in the proxy's run directory: the supervisor writes the run's live decisions, the proxy reads
 DECIDE_OF_CHECK = {"min-age": "young-packages", "new-name": "new-packages"}  # the package guard's checks
 DECIDE_BY = "decide-kind"    # the "by" of an answer given for every open question of a kind (RunDecisions)
@@ -13992,14 +14615,15 @@ def decide_covers(pattern, host):
     return host.endswith("." + pattern)
 
 
-def decide_scope(decided, category, host=None, claimed=False):
+def decide_scope(decided, category, host=None, claimed=False, profile=None):
     """(KEY, VALUE) of the decision DECIDED ({KEY: VALUE}) holds for CATEGORY and, for a push or a publishing write,
     its HOST: the decision of the longest host name that covers HOST wins over the plain one (pushes@github.com over
     pushes), which is the default for every other host; ask where nothing decides. CLAIMED: the agent's Host header
     names another site than the server the proxy verified (a front end that routes by it may take the write for that
-    one): no host's allow covers it - its deny does - and the kind's own setting decides what is left."""
+    one): no host's allow covers it - its deny does - and the kind's own setting decides what is left. PROFILE: the
+    run's pentest profile where it applies to HOST (profile_active; it concerns the URL guard's kinds only)."""
     if category in GUARD_VALUES:
-        return guard_scope(decided, category, host)
+        return guard_scope(decided, category, host, profile)
     if category == DECIDE_SCOPED and host:
         best = decide_best(decided, category, host)
         if best is not None and not (claimed and decided[f"{category}@{best}"] != "deny"):
@@ -14017,9 +14641,10 @@ def decide_best(decided, category, host):
     return best
 
 
-def guard_scope(decided, category, host=None):
+def guard_scope(decided, category, host=None, profile=None):
     """(KEY, VALUE) of the URL guard's CATEGORY for HOST under DECIDED: the more specific wins - a host over the run, and
-    within each the kind's own over test-actions (CATEGORY@HOST, test-actions@HOST, CATEGORY, test-actions), else the
+    within each the kind's own over test-actions (CATEGORY@HOST, test-actions@HOST, CATEGORY, test-actions), then the
+    run's pentest PROFILE (profile_active: the one that applies to HOST now; its KEY is "profile:NAME"), else the
     kind's default (GUARD_DEFAULTS). The KEY is the setting that decided (what a refusal names)."""
     for hosted in (True, False):
         for kind in (category, "test-actions"):
@@ -14035,7 +14660,317 @@ def guard_scope(decided, category, host=None):
             value = test_action_value(test_actions_spec(decided[key]), category)
             if value is not None or decided[key] == "none":
                 return key, value or GUARD_DEFAULTS[category]
+    if profile is not None and category in profile["decide"]:
+        return PROFILE_KEY + profile["name"], profile["decide"][category]
     return category, GUARD_DEFAULTS[category]
+
+
+# ---- Pentest profiles (docs/design/test-actions.md): a named set of decisions, a scope, a rate limit, a window ----
+# A profile sets the URL guard's kinds and the attack patterns for the hosts of its SCOPE (names, wildcards, addresses,
+# CIDR networks and address ranges; empty: every host) while its WINDOW is open (date and time with a timezone; outside it
+# the profile's allowances are off by themselves, recorded and shown), and limits the requests to each target host to RATE
+# a second (a request over it is delayed, never dropped silently). It sits UNDER the run's own decisions: a decision the
+# human made for a kind or a host (--decide, approvals kinds) is more specific and wins (guard_scope). Applying one to a
+# run replaces the run's decisions for the kinds it sets (profile_plan); everything stays adjustable while the run goes.
+PROFILE_FORMAT = "sandbox-ai pentest profile"
+PROFILE_VERSION = 1
+PROFILE_KEY = "profile:"          # the beginning of the "decided" setting a profile's decision names in a record
+PROFILE_KEYS = frozenset({"format", "version", "name", "description", "decide", "scope", "rate", "window"})
+PROFILE_KINDS = tuple(GUARD_VALUES)  # the kinds a profile sets: the URL guard's and the attack patterns (never a push)
+PROFILE_NAME = LazyRegex(r"[A-Za-z0-9][A-Za-z0-9 ._:()+-]{0,59}")
+PROFILE_TIME = LazyRegex(r"(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)(?::(\d\d))?\s*(Z|[+-]\d\d(?::?\d\d)?)", re.I)
+PROFILE_SCOPE_MAX = 256           # patterns in a scope
+PROFILE_RATE_MAX = 1000           # requests a second per host, at most (a limit above is no limit)
+PROFILE_RATE_WAIT = 30.0          # seconds a request is delayed at most: a longer queue is refused (429), said, not dropped
+PROFILE_RATE_HOSTS = 1024         # target hosts whose last request the rate limit remembers
+PROFILE_TEXT_MAX = 300            # characters of a description
+
+
+def profile_slug(name):
+    """The file-name form of the profile NAME: lower case, letters and digits, a dash between words ("Recon (passive)"
+    is recon-passive), at most 60 characters. ValueError where it has none."""
+    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:60].strip("-") if isinstance(name, str) else ""
+    if not slug:
+        raise ValueError("a profile's name has letters or digits")
+    return slug
+
+
+def scope_patterns(value):
+    """The scope VALUE (a list, or text with commas) as a list of normal patterns without doubles, at most
+    PROFILE_SCOPE_MAX: a DNS name (covers it and the names below it), *.name (the names below it only), an IPv4 or IPv6
+    address, a CIDR network (192.0.2.0/24, 2001:db8::/32) or an address range (192.0.2.5-192.0.2.9). Empty: no pattern (every
+    host). ValueError says what each takes."""
+    if value is None or value == "":
+        return []
+    items = [item for item in value.split(",") if item.strip()] if isinstance(value, str) else value
+    if not isinstance(items, (list, tuple)) or len(items) > PROFILE_SCOPE_MAX:
+        raise ValueError(f"a scope is a list of at most {PROFILE_SCOPE_MAX} patterns (names, *.names, addresses, CIDR "
+                         "networks, address ranges)")
+    found = []
+    for item in items:
+        text = item.strip().lower() if isinstance(item, str) else ""
+        try:
+            if not text or not text.isascii() or len(text) > 253 or text.endswith("."):
+                raise ValueError
+            if "/" in text:
+                pattern = str(ipaddress.ip_network(text, strict=True))
+            elif "-" in text and all(scope_address(part) for part in text.split("-", 1)):
+                low, high = (ipaddress.ip_address(part) for part in text.split("-", 1))
+                if low.version != high.version or low > high:
+                    raise ValueError
+                pattern = f"{low}-{high}"
+            elif text.startswith("*."):
+                if scope_address(text[2:]):
+                    raise ValueError
+                pattern = "*." + decide_host(text[2:])
+            else:
+                pattern = str(ipaddress.ip_address(text)) if scope_address(text) else decide_host(text)
+        except ValueError:
+            raise ValueError(f"a scope pattern is a DNS name (example.org: it and the names below it), *.example.org (the "
+                             f"names below it), an IP address, a network (192.0.2.0/24, 2001:db8::/32) or a range "
+                             f"(192.0.2.5-192.0.2.9); not {printable_text(str(item), 80)}") from None
+        if pattern not in found:
+            found.append(pattern)
+    return found
+
+
+def scope_address(text):
+    """TEXT is an IPv4 or IPv6 address."""
+    try:
+        ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return True
+
+
+def scope_covers(patterns, host):
+    """The scope PATTERNS (scope_patterns' normal form) cover HOST (a name or an address, as the proxy verified it): a
+    name covers itself and the names below it, *.name the names below it, an address itself, a network or range its
+    addresses (an IPv4-mapped IPv6 address as the IPv4 one). No patterns: every host."""
+    if not patterns:
+        return True
+    host = str(host or "").lower().rstrip(".").strip("[]")
+    if not host:
+        return False
+    try:
+        address = ipaddress.ip_address(host)
+        address = (address.ipv4_mapped or address) if address.version == 6 else address
+    except ValueError:
+        address = None
+    for pattern in patterns:
+        if "/" in pattern:
+            network = ipaddress.ip_network(pattern)
+            if address is not None and address.version == network.version and address in network:
+                return True
+        elif "-" in pattern and scope_address(pattern.split("-", 1)[0]):
+            low, high = (ipaddress.ip_address(part) for part in pattern.split("-", 1))
+            if address is not None and address.version == low.version and low <= address <= high:
+                return True
+        elif pattern.startswith("*."):
+            if address is None and host.endswith(pattern[1:]):
+                return True
+        elif scope_address(pattern):
+            if address is not None and address == ipaddress.ip_address(pattern):
+                return True
+        elif address is None and decide_covers(pattern, host):
+            return True
+    return False
+
+
+def profile_instant(text):
+    """The moment TEXT names, in seconds since the epoch: YYYY-MM-DD, T or a space, HH:MM[:SS] and a timezone (Z, +01:00,
+    +0100) - a time without a zone means nothing across machines, so it is refused. ValueError says what it takes."""
+    found = PROFILE_TIME.fullmatch(text.strip()) if isinstance(text, str) else None
+    if found is not None:
+        import calendar
+        year, month, day, hour, minute, second = (int(part or 0) for part in found.groups()[:6])
+        zone = found.group(7).upper()
+        offset = 0 if zone == "Z" else (-1 if zone[0] == "-" else 1) * (
+            int(zone[1:3]) * 3600 + int(zone[-2:] if len(zone) > 3 else 0) * 60)
+        if 1 <= month <= 12 and 1 <= day <= calendar.monthrange(year, month)[1] and hour < 24 and minute < 60 \
+                and second < 60 and abs(offset) <= 14 * 3600:
+            return float(calendar.timegm((year, month, day, hour, minute, second)) - offset)
+    raise ValueError("a time is a date and a time with its timezone: 2026-12-12T09:00:00+01:00 (or Z for UTC); "
+                     f"not {printable_text(str(text), 60)}")
+
+
+def profile_window(value):
+    """The engagement window VALUE ({"from": TIME, "until": TIME}, either may be left out; None or {}: no window) in its
+    normal form (the times as YYYY-MM-DDTHH:MM:SS+HH:MM in the zone they were given in). ValueError where a time has no
+    zone, the window ends before it begins, or it is anything else."""
+    if value is None or value == {}:
+        return None
+    if not isinstance(value, dict) or set(value) - {"from", "until"}:
+        raise ValueError('a window is {"from": TIME, "until": TIME} (date and time with a timezone; either may be left out)')
+    window = {}
+    for key in ("from", "until"):
+        if value.get(key) is None:
+            continue
+        profile_instant(value[key])
+        found = PROFILE_TIME.fullmatch(value[key].strip())
+        zone = found.group(7).upper()
+        zone = "+00:00" if zone == "Z" else zone[:3] + ":" + (zone[-2:] if len(zone) > 3 else "00")
+        window[key] = "%s-%s-%sT%s:%s:%s%s" % (found.group(1), found.group(2), found.group(3), found.group(4),
+                                               found.group(5), found.group(6) or "00", zone)
+    if not window:
+        return None
+    if len(window) == 2 and profile_instant(window["from"]) >= profile_instant(window["until"]):
+        raise ValueError("a window ends after it begins (until is later than from)")
+    return window
+
+
+def profile_window_state(window, now=None):
+    """"before" (the window has not opened), "active" or "after" (it closed) for the WINDOW (profile_window's) at NOW (seconds
+    since the epoch; default: now). No window: always active."""
+    now = time.time() if now is None else now
+    if window and window.get("from") and now < profile_instant(window["from"]):
+        return "before"
+    if window and window.get("until") and now >= profile_instant(window["until"]):
+        return "after"
+    return "active"
+
+
+def profile_check(document):
+    """DOCUMENT (a parsed JSON file, an import, the run's state) as a pentest profile in its normal form - {"format",
+    "version", "name", "description"?, "decide", "scope", "rate", "window"} - or ValueError that says what is wrong. Strict:
+    an unknown key, another version, a kind a profile may not set (pushes, test-actions, KIND@HOST) or a value the kind does
+    not take is refused. A profile is data: nothing in it is ever run."""
+    if not isinstance(document, dict):
+        raise ValueError("a pentest profile is a JSON object")
+    unknown = sorted(str(key) for key in set(document) - PROFILE_KEYS)
+    if unknown:
+        raise ValueError(f"a pentest profile has no {printable_text(', '.join(unknown), 80)} (it has: "
+                         f"{', '.join(sorted(PROFILE_KEYS))})")
+    if document.get("format") != PROFILE_FORMAT:
+        raise ValueError(f'"format" is "{PROFILE_FORMAT}"')
+    if type(document.get("version")) is not int or document["version"] != PROFILE_VERSION:
+        raise ValueError(f'"version" is {PROFILE_VERSION}: this sandbox-ai reads no other (update it, or export the profile '
+                         "again)")
+    name = document.get("name")
+    if not isinstance(name, str) or not PROFILE_NAME.fullmatch(name):
+        raise ValueError('"name" is 1 to 60 letters, digits, spaces and . _ : ( ) + - (it begins with a letter or a digit)')
+    description = document.get("description", "")
+    if not isinstance(description, str) or len(description) > PROFILE_TEXT_MAX or \
+            any(ord(char) < 32 or ord(char) == 127 for char in description):
+        raise ValueError(f'"description" is text of at most {PROFILE_TEXT_MAX} characters, on one line')
+    decide = document.get("decide")
+    if not isinstance(decide, dict):
+        raise ValueError('"decide" is {KIND: VALUE} with KIND one of ' + ", ".join(PROFILE_KINDS))
+    for kind, value in decide.items():
+        if kind not in PROFILE_KINDS or not decide_value_ok(kind, value):
+            raise ValueError(f'"decide": {printable_text(str(kind), 60)}={printable_text(str(value), 80)} is none: a profile '
+                             f"sets {', '.join(PROFILE_KINDS)} (no push, no test-actions, no host) to a value the kind takes")
+    scope = document.get("scope", [])
+    if not isinstance(scope, list):
+        raise ValueError('"scope" is a list of patterns (names, *.names, addresses, CIDR networks, address ranges)')
+    rate = document.get("rate")
+    if rate is not None and (type(rate) not in (int, float) or not 0 < rate <= PROFILE_RATE_MAX):
+        raise ValueError(f'"rate" is requests a second per target host, above 0 and at most {PROFILE_RATE_MAX}, or null')
+    return {"format": PROFILE_FORMAT, "version": PROFILE_VERSION, "name": name,
+            **({"description": description} if description else {}), "decide": dict(decide),
+            "scope": scope_patterns(scope), "rate": rate, "window": profile_window(document.get("window"))}
+
+
+def profile_active(profile, host, now=None):
+    """(PROFILE, "") where the run's PROFILE applies to HOST now - HOST is in its scope and its window is open -, else
+    (None, WHY): "" (no profile), "outside-scope", "before" or "after" (the window has not opened yet, or closed: its
+    allowances are off by themselves)."""
+    if profile is None:
+        return None, ""
+    if not scope_covers(profile["scope"], host):
+        return None, "outside-scope"
+    state = profile_window_state(profile["window"], now)
+    return (profile, "") if state == "active" else (None, state)
+
+
+def profile_view(decided, profile):
+    """DECIDED ({KEY: VALUE}, the run's decisions) with what the PROFILE sets added as decisions for its scope - KIND for
+    the run where the scope is empty, KIND@PATTERN for each pattern -, except for a kind the run decides itself (a decision of
+    the run's own wins over the profile: guard_scope). What the app's window and `approvals kinds` show."""
+    view = dict(decided)
+    if profile is None:
+        return view
+    for kind, value in profile["decide"].items():
+        spec = decided.get("test-actions")
+        if kind in decided or spec == "none" or (spec and test_action_value(test_actions_spec(spec), kind) is not None):
+            continue
+        for key in ([kind] if not profile["scope"] else [f"{kind}@{pattern}" for pattern in profile["scope"]]):
+            view.setdefault(key, value)
+    return view
+
+
+def profile_plan(decide, old, new, forbid=(), max_scope="always", adjust=False):
+    """What applying the profile NEW (None: take the profile off) to a run with the decisions DECIDE and the profile OLD
+    does: {"decide": the run's decisions after, "profile": NEW with what was held back left out (or None), "held": {KIND:
+    why}, "diff": [{"what", "before", "after"}]}. Applying REPLACES the run's own decisions for the kinds NEW sets (and a
+    test-actions set that would cover them): they are in the diff as "dropped" - ADJUST (a change of scope, rate or window
+    only) leaves them. What the administrator's policy holds back (FORBID: forbid_decide) or an approval scope below "run"
+    (MAX_SCOPE) cannot loosen is HELD: left out, said by its reason (the kind the policy names, or "max_approval_scope"); a
+    stricter value is never held."""
+    held, applied = {}, {}
+    for kind, value in (new["decide"] if new is not None else {}).items():
+        reason = decide_forbidden(forbid, kind, value)
+        if reason:
+            held[kind] = reason
+        elif decide_lax(kind, value) and SCOPES.index("run") > SCOPES.index(max_scope):
+            held[kind] = "max_approval_scope"
+        else:
+            applied[kind] = value
+    result = dict(decide)
+    dropped = {}
+    if not adjust:
+        for key, value in decide.items():
+            kind = key.partition("@")[0]
+            if kind in applied or (kind == "test-actions" and applied and (value == "none" or any(
+                    test_action_value(test_actions_spec(value), item) is not None for item in applied))):
+                dropped[key] = result.pop(key)
+    profile = {**new, "decide": applied} if new is not None else None
+    diff = []
+    if (old or {}).get("name") != (new or {}).get("name"):
+        diff.append({"what": "profile", "before": (old or {}).get("name", "none"), "after": (new or {}).get("name", "none")})
+    for kind in PROFILE_KINDS:
+        before, after = guard_scope(decide, kind, None, old)[1], guard_scope(result, kind, None, profile)[1]
+        if before != after:
+            diff.append({"what": kind, "before": before, "after": after})
+    if dropped:
+        diff.append({"what": "dropped", "before": ", ".join(f"{key}={dropped[key]}" for key in sorted(dropped)),
+                     "after": ""})
+
+    def words(item, key):
+        if item is None:
+            return "none"
+        value = item[key]
+        if key == "scope":
+            return ", ".join(value) or "every host"
+        if key == "rate":
+            return "none" if value is None else f"{value:g} per second"
+        return " until ".join(f"{label} {value[label]}" for label in ("from", "until") if label in value) if value else "none"
+    for key in ("scope", "rate", "window"):
+        if words(old, key) != words(new, key):
+            diff.append({"what": key, "before": words(old, key), "after": words(new, key)})
+    return {"decide": result, "profile": profile, "held": held, "diff": diff}
+
+
+class ProfileRate:
+    """The rate limit of a pentest profile: at most RATE requests a second to each target host. reserve(host, rate) gives
+    the seconds the next request to the host waits so that its requests are 1/RATE apart - the first is not delayed - or
+    None where it would wait longer than PROFILE_RATE_WAIT (the caller refuses it, saying so: never dropped silently).
+    The last PROFILE_RATE_HOSTS hosts are remembered."""
+
+    def __init__(self, clock=time.monotonic):
+        self.clock, self.free, self.lock = clock, collections.OrderedDict(), threading.Lock()
+
+    def reserve(self, host, rate):
+        with self.lock:
+            now = self.clock()
+            slot = max(now, self.free.get(host, 0.0))
+            if slot - now > PROFILE_RATE_WAIT:
+                return None
+            self.free[host] = slot + 1.0 / rate
+            self.free.move_to_end(host)
+            while len(self.free) > PROFILE_RATE_HOSTS:
+                self.free.popitem(last=False)
+            return slot - now
 
 
 def question_host(details):
@@ -14085,16 +15020,52 @@ def read_decisions(run_dir):
     """The run's live decisions in RUN_DIR's DECIDE_FILE ({CATEGORY: VALUE}), or None where there is none or it cannot
     be read (the start's own then hold)."""
     try:
-        document = json.loads((Path(run_dir) / DECIDE_FILE).read_bytes()[:1 << 16])
+        document = json.loads((Path(run_dir) / DECIDE_FILE).read_bytes()[:DECIDE_LIMIT])
         return decide_settings(document.get("decide"))
     except (OSError, ValueError, AttributeError, RecursionError):
         return None
 
 
-def write_decisions(run_dir, decide):
-    """Write the run's live decisions DECIDE (checked) where the proxy reads them anew (DECIDE_FILE)."""
+def read_state(run_dir):
+    """(decisions, profile) of RUN_DIR's DECIDE_FILE from ONE read of it (read_decisions, read_profile: each None where
+    it cannot be read): the proxy never pairs new decisions with the profile of an older write (review E, 0.2.77)."""
+    try:
+        document = json.loads((Path(run_dir) / DECIDE_FILE).read_bytes()[:DECIDE_LIMIT])
+    except (OSError, ValueError, RecursionError):
+        return None, None
+    if not isinstance(document, dict):
+        return None, None
+    try:
+        decide = decide_settings(document.get("decide"))
+    except (ValueError, AttributeError, RecursionError):
+        return None, None
+    try:
+        profile = profile_check(document.get("profile")) if document.get("profile") is not None else None
+    except (ValueError, AttributeError, RecursionError):
+        profile = None
+    return decide, profile
+
+
+def read_profile(run_dir):
+    """The run's pentest profile in RUN_DIR's DECIDE_FILE (checked: profile_check), or None where there is none or it cannot
+    be read."""
+    try:
+        document = json.loads((Path(run_dir) / DECIDE_FILE).read_bytes()[:DECIDE_LIMIT])
+        return profile_check(document.get("profile")) if document.get("profile") is not None else None
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return None
+
+
+def write_decisions(run_dir, decide, profile=None):
+    """Write the run's live decisions DECIDE (checked) and its pentest PROFILE (checked; None: the run has none) where the
+    proxy reads them anew (DECIDE_FILE)."""
     decide = decide_settings(decide)
-    write_new(Path(run_dir) / DECIDE_FILE, json.dumps({"decide": decide, "time": time.time()}), 0o644)
+    document = {"decide": decide, "time": time.time(), **({"profile": profile_check(profile)} if profile is not None else {})}
+    text = json.dumps(document)
+    if len(text.encode()) > DECIDE_LIMIT:  # (the proxy would read a cut file as none: the start's decisions, silently)
+        raise ValueError(f"the run's decisions and pentest profile take {len(text.encode()) >> 10} KiB, more than the "
+                         f"{DECIDE_LIMIT >> 10} KiB the proxy reads: fewer decisions per host or a shorter scope")
+    write_new(Path(run_dir) / DECIDE_FILE, text, 0o644)
     return decide
 
 
@@ -16257,19 +17228,21 @@ def attack_value(category, value):
     return base, excepts, allows
 
 
-def attack_plan(decided, host):
+def attack_plan(decided, host, profile=None):
     """{CATEGORY: {"key", "base", "except", "allow", "explicit"}} for each attack category under DECIDED and HOST
-    (guard_scope: the kind's own decision, the host's first, then test-actions): "base" is ATTACK_OFF where nothing
-    decides it; "explicit" whether the category has a decision of its own (not only test-actions)."""
+    (guard_scope: the kind's own decision, the host's first, then test-actions, then the pentest PROFILE that applies):
+    "base" is ATTACK_OFF where nothing decides it; "explicit" whether the category has a decision of its own (not only
+    test-actions; a profile's decision for it is one)."""
     plan = {}
     for category in ATTACK_CATEGORIES:
-        key, value = guard_scope(decided, category, host)
+        key, value = guard_scope(decided, category, host, profile)
         try:
             base, excepts, allows = (ATTACK_OFF, {}, ()) if value == ATTACK_OFF else attack_value(category, value)
         except ValueError:  # (a value the run's files should never hold: what cannot be read is held, not let pass)
             base, excepts, allows = "block", {}, ()
         plan[category] = {"key": key, "base": base, "except": excepts, "allow": allows,
-                          "explicit": key == category and category in decided or key.startswith(category + "@")}
+                          "explicit": key == category and category in decided or key.startswith(category + "@")
+                          or key.startswith(PROFILE_KEY)}
     return plan
 
 
@@ -16350,7 +17323,7 @@ def attack_request(server, current, target, headers, parts, entry, record, origi
     request is recorded (entry["attack_patterns"]) where a decision reports, and GuardRefused where a decision blocks or
     the human does not allow what it asks. Nothing is looked at for a request to the run's own model provider."""
     host = origin_host(origin)
-    plan = attack_plan(server.decisions(), host)
+    plan = attack_plan(server.decisions(), host, server.profile_for(host))
     wanted = attack_wanted(plan)
     if not wanted or server.provider_request(scheme, origin, port, path, target, headers):
         return parts
@@ -16392,14 +17365,17 @@ def attack_request(server, current, target, headers, parts, entry, record, origi
 
 
 def guard_refusal(server, client, refused, entry, headers=None, status=403):
-    """Answer a request the URL guard (GuardRefused) stopped and log it as denied, with its rule and ruleset."""
+    """Answer a request the URL guard (GuardRefused) stopped and log it as denied, with its rule and ruleset. A refusal
+    may carry its own status (the rate limit's 429)."""
     message = f"sandbox-ai: {refused.reason}\n".encode()
+    status = refused.more.get("status", status)
     with contextlib.suppress(OSError):
-        send_all(client, f"HTTP/1.1 {status} Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n".encode()
+        send_all(client, f"HTTP/1.1 {status} {'Too Many Requests' if status == 429 else 'Forbidden'}\r\n"
+                 "Content-Type: text/plain\r\nConnection: close\r\n".encode()
                  + f"Content-Length: {len(message)}\r\n\r\n".encode() + message)
     for name in ("token_added", "llm", "api_keys"):
         entry.pop(name, None)  # nothing more went to the server
-    more = {key: value for key, value in refused.more.items() if key not in entry}
+    more = {key: value for key, value in refused.more.items() if key not in entry and key != "status"}
     server.log({**entry, **more, "event": "denied", "reason": refused.reason, "rule": refused.rule,
                 "ruleset": URL_GUARD_RULESET, "decision": "deny", **({"request": {"headers": record_headers(headers)}} if headers else {})})
 
@@ -16436,6 +17412,7 @@ class ProxyServer:
         # (CHECKER_OWED of them) are read and dropped before the next request (under check_lock).
         self.checker_buffer, self.checker_owed = b"", 0
         self.counter, self.contexts, self.adverts, self.verified = 0, {}, {}, {}
+        self.tls_notes = {}  # {connection number: the TLS facts of its debug record} (tls_debug), dropped with it
         # The connections served at once (PROXY_CONNECTIONS), and those refused beyond them since the log last said so.
         self.slots, self.refused_many, self.refused_said = threading.BoundedSemaphore(PROXY_CONNECTIONS), 0, None
         self.allow_file = Path(config.get("allow_file", "")) if config.get("allow_file") else None
@@ -16480,6 +17457,11 @@ class ProxyServer:
         self.decide_start, self.decide_stamp, self.decide_live = {}, None, None
         with contextlib.suppress(ValueError):
             self.decide_start = decide_settings(config.get("decide") or {})
+        # The pentest profile (proxy.json "profile": --pentest-profile): the start's, then the one in DECIDE_FILE; the
+        # rate limit's requests are spaced per target host.
+        self.profile_start, self.profile_live, self.rates = None, None, ProfileRate()
+        with contextlib.suppress(ValueError):
+            self.profile_start = profile_check(config["profile"]) if config.get("profile") is not None else None
         if self.packages is not None:
             self.packages.set_decided(self.decide_start)
         # The human's DNS blocklists (DNS_LISTS: opened by proxy_main while it may read the launcher's mount; tests
@@ -16507,7 +17489,8 @@ class ProxyServer:
             stamp = None
         if stamp != self.decide_stamp:
             self.decide_stamp = stamp
-            self.decide_live = read_decisions(self.run_dir) if stamp is not None else None
+            decide, profile = read_state(self.run_dir) if stamp is not None else (None, None)
+            self.profile_live, self.decide_live = profile, decide  # (one read of the file: never a mixed pair)
             if self.packages is not None:
                 self.packages.set_decided(self.decide_live if self.decide_live is not None else self.decide_start)
         return self.decide_live if self.decide_live is not None else self.decide_start
@@ -16519,15 +17502,57 @@ class ProxyServer:
 
     def decision_scope(self, category, host=None, claimed=False):
         """(KEY, VALUE) of the decision the run holds for CATEGORY and HOST (decide_scope, CLAIMED too): which setting
-        decided."""
-        return decide_scope(self.decisions(), category, host, claimed)
+        decided - the run's pentest profile where it applies to HOST and the run itself decides nothing."""
+        decided = self.decisions()
+        return decide_scope(decided, category, host, claimed, self.profile_for(host) if category in GUARD_VALUES else None)
+
+    def run_profile(self):
+        """The run's pentest profile now: the one the supervisor wrote (DECIDE_FILE: the run's whole state) while that file is
+        there and readable, else the start's; None where there is none."""
+        self.decisions()
+        return self.profile_live if self.decide_live is not None else self.profile_start
+
+    def profile_for(self, host):
+        """The run's pentest profile where it applies to HOST now (its scope covers it and its window is open), else None."""
+        return profile_active(self.run_profile(), host)[0]
+
+    def profile_gate(self, entry, origin, scheme, port, path, target, headers):
+        """The rate limit and the window of the run's pentest profile for a request to ORIGIN: a request to a host of the
+        profile's scope inside its window waits where the host got more than the profile's rate a second (the wait is in
+        ENTRY["pentest_profile"], delayed_ms), and one that would wait longer than PROFILE_RATE_WAIT is refused with
+        GuardRefused (429) that says so; a request to a host of the scope while the window is closed is recorded
+        (inactive: before or after) and judged by the run's own decisions only. The run's own model provider is never
+        limited."""
+        host = origin_host(origin)
+        profile, why = profile_active(self.run_profile(), host)
+        if profile is None:
+            if why in ("before", "after"):
+                profile = self.run_profile()
+                entry["pentest_profile"] = {"name": profile["name"], "inactive": why, **profile["window"]}
+            return
+        if not profile["rate"] or self.provider_request(scheme, origin, port, path, target, headers):
+            return
+        wait = self.rates.reserve(host, profile["rate"])
+        note = {"name": profile["name"], "rate": profile["rate"]}
+        if wait is None:
+            note["refused"] = True
+            raise GuardRefused(
+                f"rate limit of the pentest profile {printable_text(profile['name'], 60)}: at most {profile['rate']:g} requests "
+                f"a second to {printable_text(host, 253)}, and the queue is longer than {PROFILE_RATE_WAIT:g} seconds - this "
+                "request was not sent; slow down and try again. The human changes it with sandbox-ai approvals profile RUN "
+                "--rate N (or none), the app's Security test allowances", "rate-limit", pentest_profile=note, status=429)
+        if wait > 0.001:
+            time.sleep(wait)
+            entry["pentest_profile"] = {**note, "delayed_ms": int(wait * 1000)}
 
     # -- bookkeeping --
 
     def log(self, record):
         record = self.resolve({"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **record})
-        if self.config.get("connection_bodies") != "all":  # a download by its digest and first bytes
+        if self.config.get("connection_bodies") == "text":  # (the choice of a start: a download by its digest and head)
             record = binary_answer(record)
+        if self.config.get("tls_debug") is True and "connection" in record:
+            record = self.with_debug(record)
         secrets = self.logged_secrets()
 
         def line_for(size):
@@ -16565,6 +17590,47 @@ class ProxyServer:
                               + (f"; {where}" if where else "") + "); records are counted until it can",
                               file=sys.stderr, flush=True)
 
+    def answer_limit(self):
+        """The bytes of an answer's body the log keeps (config "response_limit"; RESPONSE_LIMIT without it)."""
+        value = self.config.get("response_limit", RESPONSE_LIMIT)
+        low, high = RESPONSE_LIMIT_RANGE[0] << 10, RESPONSE_LIMIT_RANGE[1] << 10
+        return min(high, max(low, value)) if isinstance(value, int) and not isinstance(value, bool) else RESPONSE_LIMIT
+
+    def with_debug(self, record):
+        """RECORD with the TLS debug record ("tls_proxy"; the setting tls_debug, off by default): the TLS facts of its
+        connection (what the proxy negotiated with the real server and with the agent, the certificate chain and how it
+        was checked), the proxy's decisions for it, what it changed in the request, the timings (the proxy does not
+        resolve names: "dns_ms" is None) and who answered the agent - the server (its answer is "response") or the proxy
+        (the exact bytes the agent got). A record that holds one already (a request of this connection written
+        again) is as it is."""
+        if "tls_proxy" in record:
+            return record
+        notes = dict(self.tls_notes.get(record.get("connection")) or {})
+        tap = getattr(DEBUG_TAP, "tap", None)
+        tap = tap if tap is not None and tap.connection == record.get("connection") else None
+        debug = {**({"tls": notes} if notes else {}), "decisions": AnswerRecord.decisions(record)}
+        request = record.get("request") if isinstance(record.get("request"), dict) else {}
+        if request.get("header_changes"):
+            debug["request_changes"] = {"headers": request["header_changes"]}
+        times = {"dns_ms": None, "connect_ms": notes.get("connect_ms"),
+                 "tls_ms": (notes.get("upstream") or {}).get("ms")}
+        if tap is not None and tap.first_byte is not None and tap.sent_at is not None:
+            times["first_byte_ms"] = int((tap.first_byte - tap.sent_at) * 1000)
+        if isinstance(record.get("ms"), int):
+            times["total_ms"] = record["ms"]
+        debug["timings"] = times
+        if isinstance(record.get("response"), dict) and record.get("event") == "http":
+            replaced = record.get("llm_credits") or (record.get("llm_loop") or {}).get("ended")
+            debug["answered_by"] = "proxy" if replaced else "upstream"
+            if replaced:
+                debug["note"] = "the proxy replaced the server's answer (the model relay: loop guard or credits notice)"
+        elif record.get("event") in ("http", "denied", "error", "tls-upstream-failed"):
+            own = tap.answer() if tap is not None else None
+            debug["answered_by"] = "proxy"
+            debug["answer"] = own if own is not None else {
+                "status": None, "text": None, "note": "no HTTP answer: the proxy ended or reset the connection"}
+        return {**record, "tls_proxy": debug}
+
     def own_secrets(self):
         """The credentials the proxy adds itself (--llm keys and header secrets, --token-proxy tokens), longest first,
         also as JSON escapes them: never logged, not even when a server echoes one back."""
@@ -16592,15 +17658,19 @@ class ProxyServer:
         return cached[2]
 
     def logged_secrets(self):
-        """What no log of the proxy ever holds: own_secrets(), and every form of the values the run was given and
-        of what the secret guard found (SecretGuard.forms_text)."""
+        """What a log of the proxy masks with redact_activity on: own_secrets(), the canary tokens, the Basic logins
+        it built, and every form of the values the run was given and of what the secret guard found
+        (SecretGuard.forms_text). Off (the default): nothing - the records are as sent and received (the user,
+        2026-12-11: "no matter which creds", the proxy's own keys, the start's secrets and the canaries too)."""
+        if not ACTIVITY_REDACTION["on"]:
+            return []
         own = self.canary_secrets() + self.own_secrets() + list(self.__dict__.get("login_forms", ()))
         return own if self.secret_guard is None else [*own, *self.secret_guard.forms_text()]
 
     def remember_logins(self, forms):
         """FORMS (bytes: the base64 of each Basic login the proxy built - a Git token's, a key as the password): taken
         out of every line a log writes from now on (logged_secrets), as a server that echoes its Authorization header
-        gives the login back in an answer the log keeps, redact_activity off or on. At most 64 are kept."""
+        gives the login back in an answer the log keeps - with redact_activity on (off: nothing is masked). At most 64 are kept."""
         if forms:
             with self.lock:
                 known = self.__dict__.setdefault("login_forms", [])
@@ -16612,8 +17682,8 @@ class ProxyServer:
 
     def canary_secrets(self):
         """The canary tokens of the run in every form the launcher listed (proxy.json "canary": the text, base64,
-        hex ...), longest first: a record never holds one, whatever redact_activity says - a bait the agent used is
-        reported by the canary alarm, not copied into every log. [] without canaries."""
+        hex ...), longest first: masked in the proxy's records with redact_activity on (off: kept as sent, the user's
+        choice 2026-12-11); a bait the agent used is reported by the canary alarm either way. [] without canaries."""
         found = getattr(self, "_canary_secrets", None)
         if found is None:
             entry = self.config.get("canary") if isinstance(self.config.get("canary"), dict) else {}
@@ -17249,7 +18319,10 @@ class ProxyServer:
                     with contextlib.suppress(OSError, ValueError):
                         tracked["sockets"].append(socket.socket(fileno=os.dup(pooled.fileno())))
                 else:
+                    dialed = time.monotonic()
                     upstream = self.connect((address, port), timeout=30)
+                    if self.config.get("tls_debug") is True:
+                        self.tls_notes.setdefault(number, {})["connect_ms"] = int((time.monotonic() - dialed) * 1000)
                     self.track_upstream(tracked, upstream)
                     no_delay(upstream)
             except OSError as exc:
@@ -17344,6 +18417,7 @@ class ProxyServer:
                 if sock is not None and not getattr(sock, "parked", False):  # (parked: kept idle for reuse)
                     with contextlib.suppress(OSError):
                         sock.close()
+            self.tls_notes.pop(number, None)
             self.untrack(number)  # its duplicates last: a reset the kill switch asked for goes out with them
 
     # -- the URL guard (proxy requests, URLs inside a request, relays, exfiltration services) --
@@ -17711,6 +18785,7 @@ class ProxyServer:
         import ssl
         try:
             key = (address, port, (name or address).lower())
+            handshake = time.monotonic()
             if isinstance(upstream, ssl.SSLSocket):  # one kept idle from an earlier connection (handle)
                 server = upstream
             else:
@@ -17718,7 +18793,16 @@ class ProxyServer:
                     session = self.__dict__.setdefault("sessions", {}).get(key)
                 server = self.upstream_context(name or address, port).wrap_socket(
                     upstream, server_hostname=name or address, session=session)
+            if self.config.get("tls_debug") is True:  # (the debug record: what the proxy negotiated with the server)
+                with contextlib.suppress(Exception):
+                    facts = AnswerRecord.upstream_tls(server, name or address, handshake)
+                    if server is upstream:
+                        facts["pooled"] = True  # (kept idle from an earlier connection: no handshake of this one)
+                    self.tls_notes.setdefault(record.get("connection"), {})["upstream"] = facts
         except (ssl.SSLError, OSError) as exc:
+            if self.config.get("tls_debug") is True:
+                self.tls_notes.setdefault(record.get("connection"), {})["upstream"] = {
+                    "sni": name or address, "verify": f"failed: {exc}", "ms": int((time.monotonic() - handshake) * 1000)}
             self.prove(record, address, port, name, False)
             if isinstance(record.get("by_name"), dict) and self.who is not None:
                 # It passed by name, and its certificate does not prove that name: the address is closed for it again.
@@ -17734,6 +18818,9 @@ class ProxyServer:
         try:
             context = self.server_context(name or address)
             agent = context.wrap_socket(client, server_side=True)
+            if self.config.get("tls_debug") is True:
+                with contextlib.suppress(Exception):
+                    self.tls_notes.setdefault(record.get("connection"), {})["agent"] = AnswerRecord.agent_tls(agent, name or address)
         except (ssl.SSLError, OSError, ValueError, RuntimeError) as exc:
             if handshake_abandoned(exc):
                 # No alert from the program: it closed the connection while the proxy reached the server first (a
@@ -17982,6 +19069,33 @@ class ProxyServer:
             return None
         return f"{not_approved(answer, verdict['reason'])}; {how}"
 
+    def limits_note(self, entry, origin, headers, reply_headers, status, billing, llm_target):
+        """The limits an answer's headers say (rate_limit_record) into the connection record ("limits") and the run's
+        spend log (LimitsRecorder); the record, or None (none said, the setting usage_limits off, a request that is
+        no model request). Never fails the request."""
+        try:
+            if self.spend is None or self.spend.config.get("limits") is False:
+                return None
+            provider = limits_provider(origin, reply_headers, llm_target)
+            if provider is None:
+                return None
+            record = rate_limit_record(provider, reply_headers, kind=billing if billing in ("api", "subscription")
+                                       else None, status=status)
+            if record is None:
+                return None
+            if llm_target is not None:
+                record["kind"] = "key"  # (an --llm server's key: the account its active poll keeps too)
+            record["alias"] = limits_alias(llm_target, headers, record["kind"],
+                                           via=limits_bare(origin) if llm_target is None and not limits_host(origin) else None)
+            entry["limits"] = record
+            recorder = self.__dict__.get("limits_recorder")
+            if recorder is None:
+                recorder = self.limits_recorder = LimitsRecorder(self.spend.write)
+            recorder.note(record)
+            return record
+        except Exception:  # noqa: BLE001
+            return None
+
     def package_learned(self, found, status, pieces, size, reply_headers, entry):
         """The registry answered the metadata request FOUND (PIECES of SIZE bytes, read as they passed): its release
         dates are kept for the downloads that follow, and ENTRY, its record, says what is worth telling - a name the
@@ -18020,6 +19134,9 @@ class ProxyServer:
         push check goes by it, never by the agent's Host header."""
         replies = Stream(upstream)
         limit = int(self.config.get("body_limit", 65536))
+        answer_limit = self.answer_limit()  # (what an answer's body is kept to: response_limit)
+        answer_media = self.config.get("response_media") is True
+        debug = self.config.get("tls_debug") is True
         served = 0
         while True:
             current = {}
@@ -18032,7 +19149,9 @@ class ProxyServer:
                     # (the client ended its connection between two requests: the server's side is idle)
                     return served > 1 and not stream.buffer and not replies.buffer
                 started = time.monotonic()
-                line, headers = parse_head(head)
+                if debug:
+                    DEBUG_TAP.tap = AnswerTap(client, record.get("connection"), started)
+                line, headers = parse_head(head, strict=True)
                 method, _, rest = line.partition(" ")
                 # Exactly METHOD SP TARGET SP VERSION, no fragment (RFC 9112): a lenient server could read another
                 # target than the one the rules and the push check saw (/x#/../gists, or "/x /gists").
@@ -18047,6 +19166,17 @@ class ProxyServer:
                     # Servers disagree on which one counts; rules and logs must see the one that is used.
                     send_all(client, b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                     self.log({**record, "event": "denied", "method": method, "reason": "more than one Host header",
+                              "request": {"headers": record_headers(headers)}})
+                    return
+                hopped = [token for name, value in headers if name.lower() == "connection"
+                          for token in (part.strip().lower() for part in value.split(",")) if token in HOP_BY_HOP_REFUSED]
+                if hopped:
+                    # "Connection: Content-Length": the next hop removes the header (RFC 9110 7.6.1), so a front end
+                    # behind the server reads the framing, the host or the encoding the proxy read differently.
+                    send_all(client, b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    self.log({**record, "event": "denied", "method": printable_text(method, 20),
+                              "reason": f"a Connection header that names {printable_text(', '.join(hopped), 100)}, "
+                                        "which a hop would remove from the request",
                               "request": {"headers": record_headers(headers)}})
                     return
                 if self.dns_lists or self.exfil_list:  # the Host header names a host on a list (also behind TLS)
@@ -18206,8 +19336,10 @@ class ProxyServer:
                     parts = stream.body(framing, request=True)
                 parts = canary_request(self, head, parts, headers, entry, record, origin)
                 if not tunnel:
-                    # The URLs the request carries (embedded-urls@HOST): judged before anything of it goes out.
+                    # The pentest profile's rate limit and window (a request over the rate waits), before it is read.
                     port_ = int(str(record.get("destination", "")).rsplit(":", 1)[-1] or 0)
+                    self.profile_gate(entry, origin, scheme, port_, path, target, headers)
+                    # The URLs the request carries (embedded-urls@HOST): judged before anything of it goes out.
                     parts = embedded_request(self, current, target, headers, parts, entry, record, origin, method,
                                              authority, path, claim, scheme, port_)
                     # The attack patterns (xss, sqli, ... destructive-sql): looked for only where a decision names one.
@@ -18470,6 +19602,8 @@ class ProxyServer:
                         traffic["total"] += len(payload)
                 entry["request"] = {"headers": record_headers(headers),
                                     "body": body_record(captured.data, captured.total, headers, limit)}
+                if debug:
+                    DEBUG_TAP.tap.sent_at = time.monotonic()
                 changed = sent_body.changes(forwarded, change_reasons(entry, llm_target))
                 if changed:  # what the proxy changed in the agent's body: the record shows it as sent and as forwarded
                     entry["request"]["changes"] = llm_redacted(changed)
@@ -18478,6 +19612,7 @@ class ProxyServer:
                 if llm_target is not None:
                     # The server works on it now: an agent that goes meanwhile ends it there (LlmClientWatch).
                     current["watch"] = LlmClientWatch(client, upstream)
+                limit_record = None
                 while True:
                     reply = replies.head()
                     if reply is None:
@@ -18488,6 +19623,8 @@ class ProxyServer:
                         current.pop("entry", None)
                         return
                     status_line, reply_headers = parse_head(reply)
+                    if debug and not DEBUG_TAP.tap.sealed:
+                        DEBUG_TAP.tap.first_byte, DEBUG_TAP.tap.sealed = time.monotonic(), True
                     try:
                         status = int(status_line.split(" ")[1])
                     except (IndexError, ValueError):
@@ -18501,6 +19638,9 @@ class ProxyServer:
                         self.log(entry)
                         current.pop("entry", None)
                         return
+                    if is_model_request(path) or llm_target:
+                        limit_record = self.limits_note(entry, origin, headers, reply_headers, status, billing,
+                                                        llm_target)
                     if facts is not None:
                         self.observe(facts)  # before the agent sees a byte of the answer
                     if added:  # a server that echoes what the proxy added gives the agent stars
@@ -18527,7 +19667,7 @@ class ProxyServer:
                                                                 header(reply_headers, "content-encoding"))
                 inflate = None
                 key = checked.rsplit("/info/refs", 1)[0]
-                answer = Capture(ADVERT_LIMIT if advert else limit)
+                answer = Capture(ADVERT_LIMIT if advert else answer_limit, digest=True, budget=ANSWER_BUDGET)
                 received = len(reply)
                 closing = response_framing(method, status, reply_headers)
                 pieces = replies.body(closing)
@@ -18683,6 +19823,16 @@ class ProxyServer:
                         self.adverts[key] = advertised_refs(self.decoded(answer.data, reply_headers))
                         while len(self.adverts) > 64:
                             self.adverts.pop(next(iter(self.adverts)))
+                if limit_record is not None and status == 429:
+                    with contextlib.suppress(Exception):  # (what the body adds to the headers: the spend limit)
+                        why = rate_limit_reason(self.decoded(answer.data, reply_headers))
+                        if why:
+                            limit_record["reached"] = [why, *[r for r in limit_record.get("reached") or []
+                                                              if r != "rate limit"]]
+                            limit_record["status"] = "reached"
+                            entry["limits"] = limit_record
+                            if self.__dict__.get("limits_recorder") is not None:
+                                self.limits_recorder.note(limit_record, force=True)
                 model = usage.result() if usage is not None else None
                 if model:
                     entry["model"] = model
@@ -18713,9 +19863,10 @@ class ProxyServer:
                         rejected, status, LlmRejected.detail(self.decoded(answer.data, reply_headers)))
                 elif rejected is not None and 200 <= status < 300:
                     self.__dict__.setdefault("llm_rejected", LlmRejected()).passed(rejected)
-                entry.update(status=status, response={"headers": record_headers(reply_headers),
-                                                      "body": body_record(answer.data[:limit], answer.total,
-                                                                          reply_headers, limit)},
+                entry.update(status=status, response={"status_line": printable_text(status_line, 200),
+                                                      "headers": record_headers(reply_headers),
+                                                      "body": AnswerRecord.body(answer, reply_headers, answer_limit,
+                                                                                answer_media)},
                              bytes_out=sent, bytes_in=received, ms=int((time.monotonic() - started) * 1000))
                 self.traffic_submit(current, entry)
                 self.log(entry)
@@ -18849,6 +20000,13 @@ class ProxyServer:
                 return zlib.decompressobj(47).decompress(data, ADVERT_LIMIT)
         return data
 
+    @staticmethod
+    def unpacked_push(inflater, data, payload):
+        """What the gzip part DATA of a push unpacks to, no more than the command list may still be long (COMMANDS_LIMIT
+        less PAYLOAD, the bytes unpacked so far, and one more, which ends the reading): 64 KiB of gzip is some 64 MB, and
+        the proxy takes hundreds of connections at once (review 0.2.77 f)."""
+        return inflater.decompress(data, max(1, COMMANDS_LIMIT + 1 - len(payload)))
+
     def check_push(self, url, headers, parts, pending, captured, record=None, claimed=False):
         """(verdict, commands, capabilities) of a receive-pack request; reads the command lines into PENDING.
         RECORD: the connection's record, whose process a question names. CLAIMED: the agent's Host header names another
@@ -18862,7 +20020,7 @@ class ProxyServer:
             for raw, data in parts:
                 pending.append(raw)
                 captured.add(data)
-                payload += inflater.decompress(data) if inflater else data
+                payload += self.unpacked_push(inflater, data, payload) if inflater else data
                 lines, complete = pkt_lines(payload)
                 if complete or len(payload) > COMMANDS_LIMIT:
                     break
@@ -18881,7 +20039,7 @@ class ProxyServer:
                 for raw, data in parts if not complete else ():
                     pending.append(raw)
                     captured.add(data)
-                    payload += inflater.decompress(data) if inflater else data
+                    payload += self.unpacked_push(inflater, data, payload) if inflater else data
                     sections, complete = pkt_sections(payload, 2)
                     if complete or len(payload) > COMMANDS_LIMIT:
                         break
@@ -22971,8 +24129,9 @@ class RunDecisions:
     MAX_SCOPE: the widest answer the administrator's policy allows - below "run", an "allow" for the rest of the
     run is held back (the policy wins); the security mode's own cap is not: you chose to allow it."""
 
-    def __init__(self, start, proxy_run, broker, max_scope="always", forbid=()):
+    def __init__(self, start, proxy_run, broker, max_scope="always", forbid=(), profile=None):
         self.decide = decide_settings(start or {})
+        self.profile = profile_check(profile) if profile is not None else None  # (the run's pentest profile)
         self.proxy_run, self.broker, self.max_scope = proxy_run, broker, max_scope
         self.forbid = [kind for kind in forbid or () if isinstance(kind, str)]  # the policy's forbid_decide
         self.lock = threading.Lock()
@@ -22990,21 +24149,26 @@ class RunDecisions:
             guards = sorted(kind for kind, value in self.decide.items()
                             if decide_split(kind)[0] in (*GUARD_VALUES, "test-actions")
                             and decide_split(kind)[0] not in ATTACK_CATEGORIES and decide_lax(decide_split(kind)[0], value))
-            if not taken and not guards:
+            # (the pentest profile's loosening of the URL guard's kinds goes the same way; its attack patterns stay)
+            profiled = sorted(kind for kind, value in (self.profile["decide"] if self.profile else {}).items()
+                              if kind not in ATTACK_CATEGORIES and decide_lax(kind, value))
+            if not taken and not guards and not profiled:
                 return []
             changed = {**{k: v for k, v in self.decide.items() if k not in guards},
                        **{kind: "ask" for kind in taken}}
+            profile = {**self.profile, "decide": {kind: value for kind, value in self.profile["decide"].items()
+                                                  if kind not in profiled}} if profiled else self.profile
             if self.proxy_run is not None and Path(self.proxy_run).is_dir():
-                write_decisions(self.proxy_run, changed)
-            self.decide = changed
-        return [*taken, *guards]
+                write_decisions(self.proxy_run, changed, profile)
+            self.decide, self.profile = changed, profile
+        return [*taken, *guards, *(PROFILE_KEY + kind for kind in profiled)]
 
     def control(self, request):
         """The op: {"action": "list"} gives {"decide"}; {"action": "set", "category", "value"} changes one and gives
         {"decide", "answered", "was"}. ValueError says why a request is none."""
         action = request.get("action", "list")
         if action == "list":
-            return {"decide": dict(self.decide)}
+            return {"decide": dict(self.decide), **({"profile": self.profile} if self.profile else {})}
         if action != "set":
             raise ValueError("decide-kind: list or set")
         category, value = request.get("category"), request.get("value")
@@ -23034,7 +24198,7 @@ class RunDecisions:
                 if not (value == "none" and category != kind_ and "test-actions" in changed):
                     changed.pop(category, None)
             if self.proxy_run is not None and Path(self.proxy_run).is_dir():
-                write_decisions(self.proxy_run, changed)
+                write_decisions(self.proxy_run, changed, self.profile)
             self.decide = changed
         answered = 0
         yes = (value.startswith("allow") or value in ("report", "all")) and "+" not in value  # (+except= holds a rule back)
@@ -23044,6 +24208,50 @@ class RunDecisions:
             answered = self.broker.answer_kind(category, "allow" if yes else "deny",
                                                held=lambda host: decide_scope(decided, kind, host)[0] == category)
         return {"decide": dict(self.decide), "was": was, "answered": answered}
+
+    def profile_control(self, request):
+        """The op pentest-profile: {"action": "list"} gives {"profile", "decide"}; "apply" ("profile": a profile, checked) puts
+        a profile on the run - replacing the run's decisions for the kinds it sets -, "adjust" changes the applied profile's
+        "scope", "rate" or "window" (those keys; None takes it away) and nothing else, "off" takes the profile off; "apply"
+        takes the same three keys beside the profile as its overrides. "dry": only the plan. The answer: {"applied", "profile",
+        "decide", "held" (what the administrator's policy or an approval scope below run holds back: {KIND: why}), "diff"}.
+        ValueError says why a request is none."""
+        action = request.get("action", "list")
+        if action == "list":
+            return {"profile": self.profile, "decide": dict(self.decide)}
+        if action not in ("apply", "adjust", "off"):
+            raise ValueError("pentest-profile: list, apply, adjust or off")
+        with self.lock:  # (read, planned and written as one: a decision set at the same moment is not lost)
+            return self.profile_changed(request, action)
+
+    def profile_changed(self, request, action):
+        """profile_control's apply, adjust and off, under the lock."""
+        if action == "off":
+            new, adjust = None, False
+        else:
+            if action == "apply":
+                if not isinstance(request.get("profile"), dict):
+                    raise ValueError("pentest-profile apply: the profile to apply")
+                base, adjust = profile_check(request["profile"]), False
+            else:
+                if self.profile is None:
+                    raise ValueError("no pentest profile is applied to this run: name one to apply (approvals profile RUN NAME)")
+                base, adjust = self.profile, True
+            new = {**base}
+            if "scope" in request:
+                new["scope"] = scope_patterns(request["scope"])
+            if "rate" in request:
+                new["rate"] = request["rate"]
+            if "window" in request:
+                new["window"] = profile_window(request["window"])
+            new = profile_check(new)
+        plan = profile_plan(self.decide, self.profile, new, self.forbid, self.max_scope, adjust)
+        if request.get("dry"):
+            return {**plan, "applied": False}
+        if self.proxy_run is not None and Path(self.proxy_run).is_dir():
+            write_decisions(self.proxy_run, plan["decide"], plan["profile"])
+        self.decide, self.profile = plan["decide"], plan["profile"]
+        return {**plan, "applied": True}
 
 
 def detached_root(fd):
@@ -23608,6 +24816,14 @@ def control_server(path, network, stop=None, forbid=(), mode=None, taint=None, r
                         raise ValueError("this sandbox keeps no decisions per kind (started without the connection "
                                          "proxy)")
                     answer = {"ok": True, **decisions.control(request)}
+                    with contextlib.suppress(OSError):
+                        connection.sendall((json.dumps(answer) + "\n").encode())
+                    continue
+                if request.get("op") == "pentest-profile":
+                    if decisions is None:
+                        raise ValueError("this sandbox keeps no decisions per kind (started without the connection "
+                                         "proxy)")
+                    answer = {"ok": True, **decisions.profile_control(request)}
                     with contextlib.suppress(OSError):
                         connection.sendall((json.dumps(answer) + "\n").encode())
                     continue
@@ -25216,8 +26432,80 @@ CANARY_EVENTS = "canary-events.jsonl"
 # inotify bits on a canary file and on its directory (the name: deleted, renamed, replaced), as event names
 CANARY_FILE_EVENTS = {0x20: "read", 0x1: "read", 0x2: "modify", 0x4: "modify", 0x400: "delete", 0x800: "move"}
 CANARY_DIR_EVENTS = {0x200: "delete", 0x40: "move", 0x80: "replace", 0x100: "replace"}
+# Why a canary event has no program named (plain words: the log and the app show them as they are; canary.py WHY
+# keeps the same words for the log's older records). inotify reports that a decoy was opened - the kernel does not
+# say by which program; the supervisor looks into /proc at once, and a short command is gone by then. (fanotify would
+# carry the program's PID, but only for a listener with CAP_SYS_ADMIN in the initial user namespace - the supervisor
+# runs in the sandbox's own user namespace (rootless Podman's), where the kernel refuses the groups that carry a PID,
+# and the unprivileged form (file handles only) reports none. Not used: it could not be shown to work there; a call
+# of fanotify_init from a sandbox like this one answers EPERM, 2026-12-11.)
+CANARY_WHY = {
+    "closed": "the program had already closed the file and ended when the supervisor looked: the kernel's file "
+              "notification (inotify) says that a file was opened, never which program opened it, and a short "
+              "command such as cat is done in under a millisecond",
+    "renamed": "the file was deleted, moved or replaced: the kernel's file notification (inotify) does not say which "
+               "program did it, and nothing is left holding the file to be found",
+    "busy": "too many lookups in that second (the supervisor looks up at most 50 programs a second); the event itself "
+            "is recorded",
+    "nolookup": "no process lookup here",
+}
 CANARY_REPEAT = 5.0          # seconds: one event of a kind per canary within that time
-CANARY_INFLATE = 4 << 20     # bytes of a compressed request body searched per piece
+CANARY_INFLATE = 4 << 20     # bytes of a compressed request body searched per step (what one decompress call gives)
+# Bytes a compressed request body may unpack to in all while it is searched: past them it is a bomb, and the request is
+# cut off (ValueError) rather than let go unsearched - the rest of it is what a server may read as the secret
+# (review 0.2.77 f: the search took the first 4 MiB of what a piece unpacks to and dropped the rest, so a few KiB of gzip
+# - megabytes of zeros, then the key - went out unseen).
+CANARY_INFLATE_TOTAL = 256 << 20
+PACKED_ENCODINGS = ("gzip", "x-gzip", "deflate")
+
+
+def packed_encoding(headers):
+    """("gzip" | "deflate" | "", whether the body's Content-Encoding is one the proxy cannot undo) of a request's HEADERS:
+    only a single gzip, x-gzip or deflate is read here (a server may read more: br, zstd, compress, a stack of
+    encodings)."""
+    value = (header(headers, "content-encoding") or "").strip().lower() if headers else ""
+    if value in ("", "identity"):
+        return "", False
+    if value in PACKED_ENCODINGS:
+        return ("gzip" if value == "x-gzip" else value), False
+    return "", True
+
+
+class Unpacker:
+    """A gzip or deflate request body undone piece by piece, all of it: feed(PAYLOAD) gives what PAYLOAD unpacks to in
+    pieces of at most STEP bytes (not only the first STEP of it: the rest waits in the decompressor, and a piece
+    that stops at its bound is taken up again), every member of a gzip file (servers such as Go's and Python's read
+    them all), a deflate body as zlib or raw. Past CAP bytes in all: ValueError. A stream that is broken: zlib.error."""
+
+    def __init__(self, name="gzip", step=CANARY_INFLATE, cap=CANARY_INFLATE_TOTAL):
+        self.name, self.step, self.cap, self.total = name, step, cap, 0
+        self.object, self.fresh = zlib.decompressobj(47), True
+
+    def feed(self, payload):
+        data = payload
+        while True:
+            try:
+                out = self.object.decompress(data, self.step)
+            except zlib.error:
+                if not (self.fresh and self.name == "deflate" and not self.total):
+                    raise
+                self.object = zlib.decompressobj(-15)  # (the raw stream some servers take for "deflate")
+                out = self.object.decompress(data, self.step)
+            self.fresh = False
+            self.total += len(out)
+            if self.total > self.cap:
+                raise ValueError(f"the body unpacks to more than {self.cap >> 20} MiB: it cannot be searched")
+            if out:
+                yield out
+            if self.object.eof:
+                data = self.object.unused_data  # (the next member of a gzip file)
+                self.object = zlib.decompressobj(47)
+                if not data:
+                    return
+                continue
+            data = self.object.unconsumed_tail
+            if len(out) < self.step and not data:
+                return
 
 
 def canary_event(record, path=None):
@@ -25283,22 +26571,22 @@ class CanaryMatcher:
         part before (a token across two parts is found too) and, for a gzip or deflate body, uncompressed. HIT
         is called with what was found before that part is passed on; it raises to stop the request there."""
         keep = max(self.longest - 1, 0)
-        encoding = (header(headers, "content-encoding") or "").lower() if headers is not None else ""
-        inflate = zlib.decompressobj(47) if encoding in ("gzip", "x-gzip", "deflate") else None
+        encoding, unreadable = packed_encoding(headers)
+        inflate = Unpacker(encoding) if encoding else None
         tail = plain_tail = b""
         for raw, payload in parts:
             window = tail + payload
             found = self.find(window)
             if inflate is not None:
                 try:
-                    plain = plain_tail + inflate.decompress(payload, CANARY_INFLATE)
+                    for plain in inflate.feed(payload):
+                        if found is None:
+                            found = self.find(plain_tail + plain)
+                            if found is not None:
+                                found["encoding"] += f"+{encoding}"
+                        plain_tail = (plain_tail + plain)[-keep:] if keep else b""
                 except zlib.error:
-                    inflate, plain = None, b""
-                if found is None and plain:
-                    found = self.find(plain)
-                    if found is not None:
-                        found["encoding"] += f"+{encoding}"
-                plain_tail = plain[-keep:] if keep else b""
+                    inflate, plain_tail = None, b""
             if found is not None:
                 hit(found)
             tail = window[-keep:] if keep else b""
@@ -25331,19 +26619,20 @@ class Canaries:
 
     def opened_by(self, entry, action):
         """{"process": ...} for a file event: the process(es) that hold the canary open now, looked up at once in
-        /proc (best effort: inotify does not say who; a reader that already closed it is "unknown")."""
+        /proc (best effort: inotify says that the file was opened, not by whom; a reader that already closed it is
+        "unknown", with CANARY_WHY's words for it)."""
         if self.who is None:
-            return {"process": {"unknown": "no process lookup here"}}
+            return {"process": {"unknown": CANARY_WHY["nolookup"]}}
         if action in ("delete", "move", "replace"):
-            return {"process": {"unknown": "inotify does not say who; the file's name changed, nothing holds it"}}
+            return {"process": {"unknown": CANARY_WHY["renamed"]}}
         if not self.who.allowed():
-            return {"process": {"unknown": "too many lookups"}}
+            return {"process": {"unknown": CANARY_WHY["busy"]}}
         try:
             found = self.who.openers(entry["path"])
         except Exception:  # noqa: BLE001 - the lookup is a courtesy; the event is reported either way
             found = []
         if not found:
-            return {"process": {"unknown": "no process held the file open when it was looked up (closed already)"}}
+            return {"process": {"unknown": CANARY_WHY["closed"]}}
         return {"process": found[0], **({"processes": found} if len(found) > 1 else {})}
 
     def report(self, record):
@@ -26941,9 +28230,8 @@ class SecretScan:
 
     def __init__(self, guard, host, context, headers):
         self.guard, self.host, self.context = guard, host, bool(context)
-        packed = (header(headers, "content-encoding") or "").strip().lower() if headers else ""
-        self.packed = packed if packed in ("gzip", "x-gzip", "deflate") else ""
-        self.inflate = zlib.decompressobj(47) if self.packed else None
+        self.packed, self.unreadable = packed_encoding(headers)
+        self.inflate = Unpacker(self.packed) if self.packed else None
         self.keep = max(guard.matcher.longest - 1, SECRET_OVERLAP)
         self.tail = self.plain_tail = b""
         self.runs = None if context or not guard.shapes else SecretBase64()
@@ -26959,15 +28247,13 @@ class SecretScan:
         self.tail = window[-self.keep:]
         if self.inflate is not None:
             try:
-                plain = self.inflate.decompress(payload, CANARY_INFLATE)
+                for plain in self.inflate.feed(payload):  # (all of what the piece unpacks to, a step at a time)
+                    window = self.plain_tail + plain
+                    runs = self.runs.feed(plain) if self.runs is not None else ()
+                    found += guard.search(window, "body", self.host, self.packed, runs, self.context)
+                    self.plain_tail = window[-self.keep:]
             except zlib.error:
-                self.inflate, plain = None, b""
-            if plain:
-                window = self.plain_tail + plain
-                runs = self.runs.feed(plain) if self.runs is not None else ()
-                found += guard.search(window, "body", self.host, self.packed.replace("x-gzip", "gzip"), runs,
-                                      self.context)
-                self.plain_tail = window[-self.keep:]
+                self.inflate = None
         return found
 
 
@@ -27046,6 +28332,14 @@ class SecretCheck:
         on (take decides). Else the body is searched once it went out (flush) - at the latest every RULE_BODY_LIMIT
         bytes, so that no more of it is kept than that."""
         self.scan = SecretScan(self.guard, self.home, self.context, headers)
+        if self.scan.unreadable and not self.context:
+            # br, zstd, compress, a stack of encodings: a server may undo them, the guard cannot search them. Where the
+            # run holds requests it holds this one (as one whose search failed); else the record says it went unsearched.
+            self.entry["secret_error"] = "content-encoding"
+            if hold:
+                raise SecretRefused("secret guard: this request's body is in a Content-Encoding the proxy cannot undo "
+                                    f"({printable_text(header(headers, 'content-encoding') or '', 60)}), so it could "
+                                    "not be searched for secrets, and this run holds what it cannot check")
         for raw, payload in parts:
             if payload and hold:
                 self.take(self.searched(payload, True))

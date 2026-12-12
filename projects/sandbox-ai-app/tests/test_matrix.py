@@ -822,12 +822,12 @@ CREDENTIAL_MATRIX = [
     ("claude", "wireguard", {"file": "{root}/home.conf"}, None,
      [["vpn", "add", "home", "--wireguard={root}/home.conf"]]),
     ("codex", "mullvad", {"secret": "MULLVAD", "location": "se-sto"}, "1234567890123456",
-     [["secrets", "set", "MULLVAD"],  # Mullvad reads its account number while it is added: kept first
+     [["secrets", "set", "MULLVAD"],  # the key is kept first (a profile never names a key that was not kept)
       ["vpn", "add", "home", "--mullvad", "--account-secret=MULLVAD", "--location=se-sto"]]),
     ("opencode", "tailscale", {"secret": "TS_KEY", "exit_node": "exit-1", "login_server": "https://hs.example.org"},
      "tskey-auth-kVERYSECRET",
-     [["vpn", "add", "home", "--tailscale", "--auth-key-secret=TS_KEY", "--exit-node=exit-1",
-       "--login-server=https://hs.example.org"], ["secrets", "set", "TS_KEY"]]),
+     [["secrets", "set", "TS_KEY"], ["vpn", "add", "home", "--tailscale", "--auth-key-secret=TS_KEY",
+                                      "--exit-node=exit-1", "--login-server=https://hs.example.org"]]),
 ]
 
 
@@ -850,11 +850,12 @@ def test_credentials_secrets_vpn_and_logins(window, env, monkeypatch, wait, agen
     page.refresh()
     assert wait(lambda: not widgets.busy(page), 10)
     assert [page.logins.item(r, 0).text() for r in range(page.logins.rowCount())] == list(sai.login_agents())
-    # A secret: the value is cleared from the field at once and goes on standard input only.
+    # A secret: the value is cleared from the field once it is kept (not before: a primary password declined or wrong
+    # leaves it typed) and goes on standard input only.
     page.name.setText("DEMO_TOKEN")
     page.value.setText(secret)
     page.set_secret()
-    assert page.value.text() == ""
+    assert wait(lambda: page.value.text() == "", 10)
     assert wait(lambda: not widgets.busy(page) and page.secrets.rowCount() == 1, 10)
     # The value goes once, on standard input of secrets set; nothing else (secrets backend, list) ever carries it.
     assert [entry for entry in w.commands.log if entry[0][:2] == ["secrets", "set"]] == [
@@ -889,8 +890,8 @@ def test_credentials_secrets_vpn_and_logins(window, env, monkeypatch, wait, agen
     sent = [(args, given) for args, given in w.commands.log[start:]
             if args[0] in ("secrets", "vpn") and args[:2] != ["vpn", "list"]]  # not the board's dry runs
     assert [args for args, _ in sent] == [[part.format(root=env) for part in command] for command in expected]
-    if typed:  # the profile first, then its key kept as its secret (Mullvad's first: it is read while added)
-        assert [given for _, given in sent] == ([typed + "\n", None] if kind == "mullvad" else [None, typed + "\n"])
+    if typed:  # the key kept as its secret first, then the profile that names it (since 0.2.77: every kind)
+        assert [given for _, given in sent] == [typed + "\n", None]
     # Logins: the agent's own login in a sandbox, in a tab of the app; log out asks first.
     page.logins.selectRow(next(r for r in range(page.logins.rowCount()) if page.logins.item(r, 0).text() == agent))
     page.login(False)
@@ -929,7 +930,7 @@ def changed_settings(env):
             "guide_tour": False, "intro": False, "debug": True, "help_buttons": False, "web_without_sandbox": True,
             "show_flags": True, "login_links": "system", "copy_on_select": True, "paste_warn": False,
             "terminal_osc52": "off", "short_notices": False, "explanations": True,
-            "button_texts": True, "device_signin": "app", "intro_animation": "vault"}
+            "button_texts": True, "device_signin": "app", "intro_animation": "vault", "policy_source": "local"}
 
 
 def field_value(widget):

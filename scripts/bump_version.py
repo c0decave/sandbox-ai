@@ -66,12 +66,14 @@ def main(argv=None):
         new = args.set
     else:
         new = next_version(current, args.part or "patch")
-    args.file.write_text(text[:match.start(1)] + new + text[match.end(1):])
-    if app is not None and app.is_file():
+    app_text = found = None
+    if app is not None and app.is_file():  # (read first: both files change, or none)
         app_text = app.read_text()
         found = APP_LINE.search(app_text)
         if not found:
             sys.exit(f"bump_version: no __version__ line in {app}")
+    args.file.write_text(text[:match.start(1)] + new + text[match.end(1):])
+    if found:
         app.write_text(app_text[:found.start(1)] + new + app_text[found.end(1):])
     print(new)
     return 0

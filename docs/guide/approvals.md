@@ -208,7 +208,7 @@ sandbox-ai notify events                              # what each event is
 
 | Option | Effect |
 |---|---|
-| `--events` | comma-separated or `all`: `questions`, `alarms` (a canary went off, a run lost its supervisor), `safeguards`, `limits` (memory, CPU, processes), `run-ended`, `run-failed`, `budget` (a run used 80 % or all of a budget: [spend limits](#spend-limits-sandbox-ai-spend---budget)). Default: questions and alarms |
+| `--events` | comma-separated or `all`: `questions`, `alarms` (a canary went off, a run lost its supervisor), `safeguards`, `limits` (memory, CPU, processes), `run-ended`, `run-failed`, `budget` (a run used 80 % or all of a budget: [spend limits](#spend-limits-sandbox-ai-spend---budget)); a plan's or key's usage limit (80 %, reached, reset: [llm limits](llm.md)) is told as `limits`. Default: questions and alarms |
 | `--when` | `away` (default) sends only while neither the desktop app nor the web interface watches the questions (the times a desktop notification would show); `always` sends regardless (the app in the tray at home counts as watching). Alarms are sent always, also in quiet hours |
 | `--quiet HH:MM-HH:MM` | local time; holds back everything else; it is not sent later |
 | `--rate SECONDS` | no flood: default 60, `0`: no limit. The first event goes at once; what follows within that time goes as one message ("3 questions, 1 safeguard event") |

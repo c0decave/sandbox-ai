@@ -18,8 +18,8 @@ from PySide6.QtWidgets import (
     QComboBox, QHBoxLayout, QPlainTextEdit, QPushButton, QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from . import backend, tables, theme
-from .activity_page import detail_text, short_time
+from . import backend, tables, theme, widgets
+from .activity_page import detail_with_note, short_time, who_note, why_short, why_text
 from .files import printable, printable_text
 from .i18n import N_, tr
 from .widgets import MONO, ask_first, background, outcome, plain_label, safe_tooltip, show_text
@@ -64,10 +64,11 @@ def run_text(data, tokens=False):
 
 
 def process_text(process):
-    """One line about the process of an event: name, PIDs, command line, parents; or why it is unknown."""
+    """One line about the process of an event: name, PIDs, command line, parents; or why it is unknown (a few words:
+    the whole reason is the tooltip and the details)."""
     if not isinstance(process, dict) or not process or process.get("unknown") is not None:
         why = process.get("unknown") if isinstance(process, dict) else None
-        return tr("unknown ({why})", why=printable_text(why)) if why else tr("unknown")
+        return tr("unknown ({why})", why=why_short(why) or why_text(why)) if why else tr("unknown")
     text = f"{printable(process.get('comm') or '?')} (pid {printable(process.get('pid', '?'))}"
     if process.get("ns_pid") not in (None, process.get("pid")):
         text += tr(", {pid} in the sandbox", pid=printable(process["ns_pid"]))
@@ -224,15 +225,16 @@ class CanariesView(QWidget):
             return
         current = self.run_box.currentData()
         self.run_box.clear()
+        entries = []
         for entry in result if error is None and isinstance(result, list) else []:
             run = entry.get("run")
             if not backend.valid_run(run):
                 continue
-            self.run_box.addItem(tr("{run} ({status}, {events} events, {alerts} alerts)", run=printable(run),
-                                    status=printable(entry.get("status") or "?"), events=entry.get("events", 0),
-                                    alerts=entry.get("alerts", 0)), run)
-        index = self.run_box.findData(current)
-        self.run_box.setCurrentIndex(max(index, 0))
+            entries.append((tr("{run} ({status}, {events} events, {alerts} alerts)", run=printable(run),
+                               status=printable(entry.get("status") or "?"), events=entry.get("events", 0),
+                               alerts=entry.get("alerts", 0)), run, entry.get("status") == "active"))
+        widgets.fill_grouped(self.run_box, entries)  # the active runs first, a line, the ended and abandoned ones
+        self.run_box.setCurrentIndex(widgets.chosen_index(self.run_box, current))
         self.update_run_buttons()
 
     def update_run_buttons(self):
@@ -305,6 +307,8 @@ class CanariesView(QWidget):
                                     printable(event.get("summary") or event.get("error") or "")])
             item.setData(0, EVENT_ROLE, event)
             item.setToolTip(4, safe_tooltip(printable(event.get("summary") or event.get("error") or "")))
+            if who_note(event):  # the whole reason a program is not named
+                item.setToolTip(3, safe_tooltip(who_note(event)))
             for column in range(len(COLUMNS)):
                 item.setForeground(column, bad)
             item.setFont(1, bold)
@@ -336,7 +340,7 @@ class CanariesView(QWidget):
         if not isinstance(event, dict):
             self.detail.clear()
             return
-        self.detail.setPlainText(detail_text(event))
+        self.detail.setPlainText(detail_with_note(event))
 
     def recolor(self):
         if self.events:

@@ -55,8 +55,9 @@ def test_every_theme_has_every_token(name):
 
 def test_the_choices_name_every_theme_once():
     keys = [key for key, _ in theme.choices()]
-    assert keys == list(theme.THEMES) and len(set(keys)) == len(keys) == 20
-    assert {"light", "dark", "hacker", "hacker_neon", "cyberpunk", "amber", "unicorn", "win311", "mac", "fallout"} <= set(keys)
+    assert keys == list(theme.THEMES) and len(set(keys)) == len(keys) == 23
+    assert {"light", "dark", "hacker", "hacker_neon", "cyberpunk", "amber", "unicorn", "win311", "win311_dark", "win2000", "win2000_dark", "mac",
+            "fallout"} <= set(keys)
     assert set(EDITOR_THEMES) <= set(keys)
 
 

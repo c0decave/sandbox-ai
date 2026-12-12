@@ -340,7 +340,7 @@ def test_git_login_add_and_remove_name_the_host_and_put_the_url_after_a_double_d
     assert ran[-1] == ("remove", "--", "https://git.example.org") and shown[-1][1].startswith("On ct1:")
 
 
-def test_vpn_key_is_kept_after_the_profile_on_the_host_and_socks_names_it(qapp, shown, monkeypatch):
+def test_vpn_key_is_kept_before_the_profile_on_the_host_and_socks_names_it(qapp, shown, monkeypatch):
     from sandbox_ai_app import vpn_page
     calls = []
 
@@ -367,7 +367,8 @@ def test_vpn_key_is_kept_after_the_profile_on_the_host_and_socks_names_it(qapp, 
     monkeypatch.setattr(vpn_page, "background", lambda function, *a, done, **k: done(function(), None))
     names = []
     vpn_page.add_profile(None, Sai(), names.append, host="ct1")
-    assert calls == [("add", "ct1", ("vpn", "add", "ts")), ("secret", "TS", "ct1")] and names == ["ts"]
+    # (the key first, since 0.2.77: a profile never names a key that was not kept)
+    assert calls == [("secret", "TS", "ct1"), ("add", "ct1", ("vpn", "add", "ts"))] and names == ["ts"]
     assert shown[0][1].startswith("On ct1:") and "SOCKS" in shown[0][1]
 
 

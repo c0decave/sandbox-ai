@@ -2812,17 +2812,40 @@ def set_values_shown(on):
 
 
 def apply_echo(edit):
-    """EDIT's echo mode: hidden (Password) only for a secret's value while "Show value" is off."""
+    """EDIT's echo mode: hidden (Password) only for a secret's value while "Show value" is off. A private field (a primary
+    password: secret_value(..., private=True)) is hidden until its own toggle is ticked - never by the setting of the
+    others."""
     from PySide6.QtWidgets import QLineEdit
-    hidden = bool(edit.property("secret_value")) and not values_shown()
+    if edit.property("private_value"):
+        toggle = getattr(edit, "show_toggle", None)
+        hidden = toggle is None or not toggle.isChecked()
+    else:
+        hidden = bool(edit.property("secret_value")) and not values_shown()
     edit.setEchoMode(QLineEdit.EchoMode.Password if hidden else QLineEdit.EchoMode.Normal)
 
 
-def secret_value(edit, secret=True):
+def secret_value(edit, secret=True, private=False):
     """EDIT (a QLineEdit for a secret's value) with its "Show value" toggle beside it: the row's widget to lay out.
     SECRET False: not a secret's value now (e.g. a token field that names a variable): shown as typed, the toggle
-    greyed out. The toggle is edit.show_toggle."""
+    greyed out. The toggle is edit.show_toggle. PRIVATE: a primary password, not a value kept: hidden by default, whatever
+    the others' setting is; its toggle (off at first) shows this field alone, and the setting stays as it is."""
     from PySide6.QtWidgets import QCheckBox
+    if private:
+        box = QWidget()
+        row = QHBoxLayout(box)
+        row.setContentsMargins(0, 0, 0, 0)
+        toggle = QCheckBox(tr("Show value"))
+        toggle.setAccessibleName(tr("Show value"))
+        toggle.setToolTip(tr("Show what is typed here (a value kept already is never read back)"))
+        toggle.edit = edit
+        toggle.setChecked(False)
+        toggle.toggled.connect(lambda _on, field=edit: apply_echo(field))
+        edit.show_toggle = toggle
+        edit.setProperty("private_value", True)
+        row.addWidget(edit, 1)
+        row.addWidget(toggle)
+        mark_secret(edit, True)
+        return box
     box = QWidget()
     row = QHBoxLayout(box)
     row.setContentsMargins(0, 0, 0, 0)
@@ -5097,9 +5120,38 @@ def compact_combo(combo, chars=24):
     combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
     combo.setMinimumContentsLength(chars)
     for index in range(combo.count()):
-        if not combo.itemData(index, Qt.ItemDataRole.ToolTipRole):
+        if combo.itemText(index) != SOURCE_DIVIDER and not combo.itemData(index, Qt.ItemDataRole.ToolTipRole):
             combo.setItemData(index, safe_tooltip(combo.itemText(index)), Qt.ItemDataRole.ToolTipRole)
     return combo
+
+
+SOURCE_DIVIDER = "-" * 19
+
+
+def fill_grouped(combo, entries):
+    """Add ENTRIES, [(title, data, runs now)], to COMBO: those that run now first, then a line (SOURCE_DIVIDER: an
+    item that cannot be chosen, nor reached with the keys or the wheel), then those that have stopped; each group in
+    the order given. No line when one of the groups is empty. The combo is empty before (a picker of the running and
+    the stopped starts: the Activity page, the Traffic page, the Logs page of a host, the Canaries run box)."""
+    entries = list(entries)
+    running = [entry[:2] for entry in entries if entry[2]]
+    stopped = [entry[:2] for entry in entries if not entry[2]]
+    for title, data in running:
+        combo.addItem(title, data)
+    if running and stopped:
+        combo.addItem(SOURCE_DIVIDER, None)
+        row = combo.count() - 1
+        combo.setItemData(row, Qt.AlignmentFlag.AlignCenter, Qt.ItemDataRole.TextAlignmentRole)
+        set_row_flags(combo, row, Qt.ItemFlag.NoItemFlags)
+    for title, data in stopped:
+        combo.addItem(title, data)
+
+
+def chosen_index(combo, wanted):
+    """The index of WANTED (an item's data) in COMBO, or the first item that can be chosen: never the line between
+    the running and the stopped (an item without data matches a missing WANTED)."""
+    index = combo.findData(wanted) if wanted else -1
+    return index if index >= 0 else 0
 
 
 def tame_combos(root, chars=28):
@@ -5899,14 +5951,14 @@ VIEW_MODES = (N_("As recorded"), N_("As the agent sent it"), N_("As forwarded up
 def request_view_box(parent, changed):
     """The combo box of the Connections and LLM traffic pages: how a request is shown (request_view.MODES, in this
     order, as data): as recorded; only what the agent itself sent - none of sandbox-ai's own fields, none of what the
-    proxy added or changed; as forwarded upstream, the proxy's changes named. The logins stay masked in all three."""
+    proxy added or changed; as forwarded upstream, the proxy's changes named. The logins are masked only with redaction on."""
     box = QComboBox(parent)
     for text, mode in zip(VIEW_MODES, ("recorded", "sent", "upstream")):
         box.addItem(tr(text), mode)
     box.setAccessibleName(tr("Show the request"))
     box.setToolTip(tr("As recorded: the entry as the proxy wrote it. As the agent sent it: only the agent's own "
                       "request, without sandbox-ai's fields and what the proxy added or changed. As forwarded "
-                      "upstream: the request as it went on, the proxy's changes named. Logins stay masked in every "
-                      "view."))
+                      "upstream: the request as it went on, the proxy's changes named. Logins are masked only "
+                      "with redaction on."))
     box.currentIndexChanged.connect(changed)
     return box

@@ -2651,7 +2651,8 @@ READS = (["defaults", "show", "--json"], ["limits", "web", "--show", "--json"], 
          ["llm", "show", "gw", "--json"], ["mode", "web", "low", "--dry-run", "--json"])
 # The POST routes that end, remove or weaken nothing (each of the others names its NEEDS_CONFIRM actions): a new route
 # has to be put here or in the table, deliberately.
-SAFE_POSTS = {r"/api/hosts/(?P<host>[^/]+)/dns-lists/enable", r"/api/hosts/(?P<host>[^/]+)/dns-lists/disable",
+SAFE_POSTS = {r"/api/hosts/(?P<host>[^/]+)/connections",  # (reads the proxy's log: the answers and the TLS debug records)
+              r"/api/hosts/(?P<host>[^/]+)/dns-lists/enable", r"/api/hosts/(?P<host>[^/]+)/dns-lists/disable",
               r"/api/hosts/(?P<host>[^/]+)/dns-lists/sync", r"/api/hosts/(?P<host>[^/]+)/dns-lists/mute",
               r"/api/hosts/(?P<host>[^/]+)/dns-lists/forget", r"/api/hosts", r"/api/hosts-status", r"/api/hosts/(?P<host>[^/]+)/test",
               r"/api/hosts/(?P<host>[^/]+)/fix-plan",  # (what a start lacks: read only, nothing is made)
@@ -3104,7 +3105,7 @@ def test_the_hosts_page_gets_each_hosts_starts_and_questions_from_what_was_asked
 
 def test_the_defaults_keys_are_the_launchers():
     """Every key but the update mode's, which /update-mode changes as `sandbox-ai update mode` (it makes or removes
-    the timer, which `defaults set` would not)."""
+    the timer, which `defaults set` would not). The pentest profile's is one too (review C, 0.2.77)."""
     launcher = w.module("agent_sandbox")
     assert set(w.DEFAULT_KEYS) == launcher.DEFAULTS_KEYS - {"version", *launcher.UPDATE_KEYS}
 
@@ -7632,6 +7633,54 @@ def test_the_web_settings_switch_saves_redact_activity(tmp_path):
     """Defaults: Redact the activity records saves the host's setting (true, or unset), without a question."""
     result = run_driver(tmp_path, REDACT_DRIVER, "redact")
     assert result["saved"] == [{"key": "redact_activity", "value": None}, {"key": "redact_activity", "value": True}]
+
+
+def test_usage_limits_is_a_default_that_lowers_nothing_and_is_checked_before_a_host(logged_in):
+    """The limits an account or key has left (0.2.77): the object is checked by the launcher's own check before it reaches a
+    host, saved without a question (it reads and asks, it opens nothing), and an older host is told to update."""
+    value = {"warn": 90, "poll": ["orr"], "subscription": {"claude": True}}
+    status, out = logged_in("POST", "/api/hosts/ct1/defaults", {"key": "usage_limits", "value": value})
+    assert status == 200, out
+    assert logged_in.runner.calls == [("ct1", ["defaults", "set", "usage_limits", json.dumps(value)])]
+    for bad in ({"warn": 500}, {"nothing": 1}, "yes", {"subscription": {"gemini": True}}, {"poll": [1]}):
+        status, out = logged_in("POST", "/api/hosts/ct1/defaults", {"key": "usage_limits", "value": bad})
+        assert status == 400 and "usage_limits" in out["error"], bad
+    status, out = logged_in("POST", "/api/hosts/ct1/defaults", {"key": "usage_limits", "value": None})
+    assert status == 200 and logged_in.runner.calls[-1] == ("ct1", ["defaults", "unset", "usage_limits"])
+    assert any(test(["defaults", "set", "usage_limits", "{}"]) for _, _, test in w.NEWER) and w.USAGE_LIMITS_SINCE == (0, 2, 77)
+
+
+USAGE_DRIVER = FAKE_DOM + r"""
+(async () => {
+  const result = {};
+  vm.runInContext('state.me = { user: "admin", csrf: "c" }; state.host = "ct1";', context);
+  answer = (method, path) => (method === "GET" && path.endsWith("/defaults") ? { values: { usage_limits: { warn: 90, poll: ["orr"] } }, canary_categories: [] } : { output: "ok" });
+  vm.runInContext('state.page = "settings";', context);
+  await vm.runInContext("pages.settings(__main)", context); await settle();
+  result.shown = [String(document.getElementById("usage-limits-warn").value), document.getElementById("usage-limits-poll").value];
+  calls.length = 0;
+  const claude = document.getElementById("usage-limits-claude"), passive = document.getElementById("usage-limits-passive");
+  claude.checked = true; claude.fire("change"); await settle();
+  passive.checked = false; passive.fire("change"); await settle();
+  const warn = document.getElementById("usage-limits-warn");
+  warn.value = "80"; warn.fire("change"); await settle();
+  warn.value = "500"; warn.fire("change"); await settle();  // (out of range: not sent)
+  result.saved = calls.filter(c => c.method === "POST").map(c => JSON.parse(c.body));
+  console.log(JSON.stringify(result));
+})().catch(e => { console.error(e.stack); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_the_web_settings_card_saves_usage_limits_as_what_differs_from_the_defaults(tmp_path):
+    result = run_driver(tmp_path, USAGE_DRIVER, "usage")
+    assert result["shown"] == ["90", "orr"]
+    assert result["saved"] == [
+        {"key": "usage_limits", "value": {"warn": 90, "poll": ["orr"], "subscription": {"claude": True, "codex": False}}},
+        {"key": "usage_limits", "value": {"passive": False, "warn": 90, "poll": ["orr"],
+                                          "subscription": {"claude": True, "codex": False}}},
+        {"key": "usage_limits", "value": {"passive": False, "poll": ["orr"],
+                                          "subscription": {"claude": True, "codex": False}}}]
 
 
 def test_your_privacy_rules_folder_is_a_default_an_older_host_says_it_does_not_know(logged_in):

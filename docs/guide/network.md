@@ -204,11 +204,16 @@ Also:
 |---|---|
 | `log_days` | Logs older than this many days are removed (default 30, 0: never). |
 | `file_reads` | `folders` (default), `files` or `off`. |
-| `connection_bodies` | `text` (default) or `all`. |
-| `redact_activity` | `false` (default) or `true`: redact the records (connection log, LLM traffic, MCP calls, processes, Activity); what the proxy adds, the start's secrets and the canary tokens are masked either way. From the next start; `--redact-activity` and `--no-redact-activity` win ([observe](observe.md#redaction-of-the-records)). |
+| `connection_bodies` | `all` (default): binary answers are logged up to `response_body_limit` like text ones; `text`: only their size, SHA-256 and first bytes. |
+| `response_body_limit` | KiB of an answer's body the connection log keeps, 1 to 65536 (default 512). |
+| `response_media` | `true`: images, video and audio answers are stored too; `false` (default): their type, size and SHA-256 only. |
+| `tls_debug` | `true`: the TLS proxy's debug record in each record of the connection log (TLS details, decisions, timings, its own answers); `false` (default). From the next start ([observe](observe.md#the-servers-answer-and-the-tls-proxy)). |
+| `redact_activity` | `false` (default) or `true`: redact the records (connection log, LLM traffic, MCP calls, processes, Activity), the proxy's keys, the start's secrets and the canary tokens too; off, they are as sent. From the next start; `--redact-activity` and `--no-redact-activity` win ([observe](observe.md#redaction-of-the-records)). |
 | `keep_days` | Stopped starts unused that many days are removed by every new start and by `sandbox-ai gc` (without `--older-than`). Unset: `gc` and its daily pass use 90 days, 14 days after that was first said. `0` keeps them until you remove them. |
 | `name_style` | `"codename"` (default) or `"project"`: starts without `--name` are named `AGENT-PROJECT-xxxx` as before 0.1.78. |
 | `mode` | The [security mode](security.md#security-modes) of every start that does not choose one. |
+| `usage_limits` | The limits an account or API key has left: an object `{"passive", "warn", "interval", "poll", "subscription", "admin"}` ([usage and limits](llm.md)). |
+| `pentest_profile` | The name of a [pentest profile](#pentest-profiles) every start without `--pentest-profile` applies. |
 
 - See [disk space](sessions.md#disk-space-what-sandbox-ai-keeps-and-gc), [every start](sessions.md#every-start-names-detach-keep-resume) and [the logs](observe.md#egress-and-file-access-logs).
 - It is read only if it lies outside every workspace, rw mount and `--state-dir`, and it is not used with `--offline` or `--network`; on Bubblewrap `subnet6` is left out.
@@ -805,9 +810,9 @@ Every TCP connection of the agent passes a proxy that sandbox-ai starts with the
 - **TLS is opened** with a CA made for this run alone (key and certificates stay in the proxy's private directory and vanish with the run).
   - The agent trusts it through the system bundle and `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`, `PIP_CERT`, `CARGO_HTTP_CAINFO`, `NODE_EXTRA_CA_CERTS` and similar.
   - The proxy checks the real server against the system's CAs. Only HTTP/1.1 is offered; WebSockets work; QUIC/HTTP3 (UDP) is not proxied.
-- **Logged:** every HTTP request (method, full URL, status, headers, bodies: first 64 KiB of each, gzip/deflate unpacked), every other connection (destination, bytes, duration) and everything refused.
-  - A body the log already holds (a model request repeats its system prompt and tools) is a reference (`"same_as"`: connection, time, digest). A binary answer (a download) is its size, the SHA-256 of its first 64 KiB and its first 64 bytes (`"binary"`); `sandbox-ai defaults set connection_bodies all` logs those whole. What was sent (a binary upload) is always logged whole.
-  - Masked always: `Authorization`, `Proxy-Authorization`, cookies and `X-Api-Key`-style headers, the keys and tokens the proxy adds, the start's secrets and the canary tokens. Redacted with `redact_activity` on (off by default: the records keep what was sent, [see](observe.md#redaction-of-the-records)): headers named like keys, tokens or secrets, token-like query parameters and JSON fields, known token formats.
+- **Logged:** every HTTP request (method, full URL, status, headers, bodies: the request's first 64 KiB, the answer's first 512 KiB, gzip/deflate unpacked), every other connection (destination, bytes, duration) and everything refused.
+  - A body the log already holds (a model request repeats its system prompt and tools) is a reference (`"same_as"`: connection, time, digest). A binary answer (a download) is logged up to the same limit; images, video and audio only by type, size and SHA-256 unless `response_media` is true; `connection_bodies text` keeps downloads by their size, digest and first 64 bytes only. What was sent (a binary upload) is logged up to 64 KiB.
+  - Redacted with `redact_activity` on (off by default: the records keep exactly what was sent and received, logins, the proxy's own keys and the start's secrets included - the logs then hold credentials in clear text, in files the sandbox cannot reach, [see](observe.md#redaction-of-the-records)): the keys and tokens the proxy adds, the start's secrets, the canary tokens, headers named like keys, tokens or secrets, token-like query parameters and JSON fields, known token formats.
   - File: `connections-TIME-RUN.jsonl` in `--log-dir`, else `~/.local/state/sandbox-ai/logs/PROJECT-HASH`; one per run, the oldest deleted beyond 1 GiB. After the run sandbox-ai prints a summary.
 - **Push check on the network:** a Git push over HTTP(S) is held until the privacy check has seen it.
   - The proxy reads the ref updates; a checker (no capability, outside Firejail) finds the commits in the workspaces and scans what the remote lacks, with the full rules including your own (which the agent never sees).
@@ -1126,6 +1131,7 @@ sandbox-ai safeguards --kind secret-send,secret-context         # what was found
 - Only what the proxy opens is seen. Not seen: a host whose TLS passes unopened (`--no-inspect`: the start says so when it hands out secrets), plain TCP (`--allow-tcp`), a run without the proxy, what follows a WebSocket's handshake, an MCP image server's own connections.
 - A request whose `Host` header names another server than the one the proxy verified is at home nowhere: no host's own value, no service's login, not the provider's conversation.
 - A secret encoded in a way of its own (encrypted, split, compressed otherwise than gzip or deflate) is not caught: the guard is for accidents and for injected instructions that take the direct way, not proof against a determined program in the sandbox.
+- A gzip or deflate body is searched all the way (every member of a gzip file, a raw deflate stream too, however long the run of zeros before the secret); one that unpacks to more than 256 MiB is cut off. A body in an encoding the proxy cannot undo (`br`, `zstd`, `compress`, a stack of encodings) is not sent where the run holds requests (`block`/`ask`), and recorded as unsearched (`secret_error`) where it only reports.
 - Shapes are the privacy check's built-in ones; a value shorter than 8 characters is not registered (the start says so).
 - The model's context is searched as text: base64 in a model request (pictures) is left alone. Which file or command brought a secret into the context is not told; the [activity timeline](observe.md#agent-activity) of the same minute shows what the agent read.
 - The settings are the start's: `secret-guard allow` and `rules reload` during a run hold from the next start on (a question's "for this run" answer holds at once).
@@ -1277,3 +1283,53 @@ every kind and never a stricter value; `approvals kinds RUN --json` then lists e
 
 A payload is a *shape*: English that uses the words (`delete from the list`) is not one, but SQL text an agent sends on
 purpose (`WHERE name = 'x' AND y = 2`) looks like what it is - which is why nothing is looked for by default.
+
+
+#### Pentest profiles
+
+A **pentest profile** is a named set of the choices above for a whole test: a decision per category (with its `+except=` and
+`+allow=`), a **scope** (the hosts it applies to), a **rate limit** per target host and an **engagement window**. Outside the
+scope the strict defaults stay; outside the window its allowances are off by themselves. Everything is adjustable while the
+run goes.
+
+- **Built in** (read-only templates; `approvals profiles save NAME --from NAME2 [--set KIND=VALUE] [--unset KIND]` adapts one): `recon-passive` (nothing loosened,
+  every pattern reported), `web-app-standard` (what the pentest presets set), `web-app-aggressive` (plus SSRF, proxy requests to
+  any host, callback services, `DELETE`/`PUT`/`PATCH` allowed; destructive SQL and commands stay blocked), `lab-everything` and
+  `pentest-everything` (everything allowed, destructive SQL, commands, HTTP and exfiltration services too). *Everything* is one
+  option: no extra confirmation, no scope required, no lab-only rule - only the administrator's `forbid_decide` holds something
+  back, and the answer says exactly that.
+- **Scope:** names (`example.org`: it and the names below it), `*.example.org` (the names below it), addresses, networks
+  (`192.0.2.0/24`, `2001:db8::/32`) and address ranges (`192.0.2.5-192.0.2.9`); empty: every host.
+  - A scope given by **name** does not match a plain-HTTP request (its origin is the address): add the address.
+  - A scope that lists hosts does not cover a relay or exfiltration service host: the profile's `relays` and `exfil`
+    do not apply to it (it stays refused; `--decide relays@HOST=allow`).
+  - Both fail closed: a request outside the scope is judged by the strict defaults.
+- **Rate limit:** `--pentest-rate N` requests a second to each target host. A request over it is **delayed, never dropped
+  silently** (the log record says `pentest_profile.delayed_ms`); one that would wait longer than 30 seconds is refused with a `429`
+  that says so. The run's own model provider is never limited; a tunnel the proxy does not open counts as one request.
+- **Window:** date and time with a timezone, `2026-12-12T09:00:00+01:00,2026-12-14T18:00:00+01:00` (either end may be empty).
+  Before and after it the profile's decisions are off and requests to its scope are recorded (`pentest_profile.inactive`); the app
+  and `approvals profile RUN` show where the window stands.
+- **Under your own decisions:** a `--decide`, an `approvals kinds RUN KIND@HOST=...` or a row of the app for a kind or host is
+  more specific and wins over the profile. Applying a profile to a running sandbox *replaces* the run's own decisions for the
+  kinds it sets (the diff lists them as "dropped"); changing only scope, rate or window leaves them.
+- **Kept per user** in `~/.config/sandbox-ai/pentest-profiles/` (mode `0600`), all projects; **applied to a project** by `--keep`
+  (writes `--pentest-profile NAME` and its scope, rate and window into the project file); **export and import** as a JSON file
+  with `"format": "sandbox-ai pentest profile"` and `"version": 1`, checked strictly and never executed.
+
+```sh
+sandbox-ai claude --pentest-profile web-app-standard --pentest-scope '*.example.org,192.0.2.0/24' --pentest-rate 5
+sandbox-ai approvals profiles list                                   # the built-in profiles and yours
+sandbox-ai approvals profile RUN web-app-aggressive --dry-run        # what applying it would change
+sandbox-ai approvals profile RUN pentest-everything                  # apply it, now
+sandbox-ai approvals profile RUN --rate 2 --window 2026-12-12T09:00:00+01:00,   # adjust it while it runs
+sandbox-ai approvals profile RUN --off                               # take it off (your own decisions stay)
+sandbox-ai approvals profiles save "Shop test" --from-run RUN        # keep what the run holds as your own profile
+sandbox-ai approvals profiles save "Shop test" --from web-app-standard --set xss=allow --unset sqli   # edit its decisions (KIND=VALUE; --set and --unset repeat)
+sandbox-ai approvals profiles export shop-test shop-test.json && sandbox-ai approvals profiles import shop-test.json
+```
+
+In the app, **Security test allowances…** opens on the *Pentest profile* tab: a chooser, **Apply profile** (one button; the diff
+is shown beside it, nothing to tick), the scope, rate and window fields with **Change scope, rate and window**, **Take the
+profile off**, **Save as…**, **Export…**, **Import…**, **Delete**, and the decisions per host (yours and the profile's). A start
+names a profile with `--pentest-profile NAME` (also in a project file, a preset and your defaults' `pentest_profile`).

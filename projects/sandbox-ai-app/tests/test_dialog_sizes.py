@@ -129,8 +129,8 @@ def screens(qapp, monkeypatch):
 
 SCREENS = {"1280x800": QtCore.QRect(0, 0, 1280, 800), "1920x1080": QtCore.QRect(0, 0, 1920, 1080)}
 # The app's looks: light and dark, the most contrast (hacker: green on black) and neon, and those that draw bigger:
-# unicorn (round, wide paddings), win311 (bevels), fallout (a larger font of its own).
-THEMES = ["light", "dark", "hacker", "hacker_neon", "unicorn", "win311", "fallout"]
+# unicorn (round, wide paddings), win311 (bevels), fallout (a larger font of its own). win2000: Tahoma first (other metrics).
+THEMES = ["light", "dark", "hacker", "hacker_neon", "unicorn", "win311", "win2000", "fallout"]
 LEAST = 420  # px: the least width of a dialog (more with a larger font)
 NAME_CHARS = 40  # a name field alone in its row shows about this many characters
 CENTRED, LARGE, INSET = 2, 0.7, 24
@@ -558,11 +558,11 @@ def more_dialogs(window):
         ("install", lambda: install_dialog(window)),
         ("text", lambda: text_dialog(window)),
         # the question of a secret kept where no primary password is set (secret_ask): in a dialog of its own, and
-        # inside the LLM server's dialog, in each of its three states
+        # inside the LLM server's dialog, in each of its four states
         *[(f"secret question: {state}", lambda state=state: secret_question(window, state, own=True))
-          for state in ("choices", "password", "plain")],
+          for state in ("choices", "password", "plain", "unlock")],
         *[(f"llm server with the secret question: {state}", lambda state=state: secret_question(window, state))
-          for state in ("choices", "password", "plain")],
+          for state in ("choices", "password", "plain", "unlock")],
     ]
 
 
@@ -570,8 +570,12 @@ def secret_question(window, state, own=False):
     """The strip (secret_ask.SecretStrip) with a long host and secret name, in STATE, in a small dialog of its own (OWN)
     or above the buttons of the LLM server dialog."""
     from sandbox_ai_app import llm_page, secret_ask
-    strip = secret_ask.SecretStrip("build-box-with-a-long-name", "a_rather_long_name_of_a_secret_for_an_api_key_9")
-    if state == "password":
+    strip = secret_ask.SecretStrip("build-box-with-a-long-name", "a_rather_long_name_of_a_secret_for_an_api_key_9",
+                                   locked=state == "unlock")
+    if state == "unlock":  # (the locked question: the password typed once, a wrong one said under it)
+        strip.unlock_field.setText("correct horse battery staple")
+        strip.unlock_failed("wrong primary password; too many wrong passwords: wait 120 s before the next attempt")
+    elif state == "password":
         strip.choose_password()
         strip.first.setText("correct horse battery staple")
         strip.second.setText("correct horse battery stapl")

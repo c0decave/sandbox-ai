@@ -6,7 +6,7 @@ as it went on - the body after the proxy's own steps (the --llm server's samplin
 stream_options.include_usage, OpenRouter's usage.include, the loop guard's edits) - and sandbox-ai's own fields (run,
 rule, verdict, timing, guard decision, ...). Two views leave the rest out:
 
-  sent      the agent's own request: its headers (the logins always masked), its body with every change of the proxy
+  sent      the agent's own request: its headers (the logins masked only with redaction on), its body with every change of the proxy
             taken back, and none of sandbox-ai's own fields (VIEW_FIELDS keeps the few that say which request it is)
   upstream  what went on: the body as forwarded, with the proxy's changes named beside it ("proxy_changes") and the
             headers it added or replaced ("proxy_headers": the names and what they did, never a login's value)

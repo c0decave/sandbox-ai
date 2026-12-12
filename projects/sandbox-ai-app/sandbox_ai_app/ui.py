@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 from . import l10n
 from . import agents_live_view, applog, backend, button_icons, i18n, notifications, stop_keep, terminal, theme, widgets
 from . import why_view
+from . import limits_text
 from . import ask_choice as AC  # (each row of the Sandboxes tree: not imported again per row)
 from .decide_field import DecideField as DecideFieldType  # (--decide's drop-downs: OptionsForm.values)
 from . import bridges as BR
@@ -7984,6 +7985,17 @@ def log_run(name):
     return found.group(1) if found else None
 
 
+class PaneSplit(QSplitter):
+    """The panes below the Connections table: the room they ask for is that of one text pane (HINT_HEIGHT), not of the
+    tabs of the Response pane, so that the page fits a window of the usual size without a scroll bar (it asked 117 px
+    more, and the page scrolled at the default window size); they take what the window has over."""
+    HINT_HEIGHT = 192
+
+    def sizeHint(self):  # noqa: N802
+        hint = super().sizeHint()
+        return QSize(hint.width(), min(hint.height(), self.HINT_HEIGHT))
+
+
 class ConnectionsPage(QWidget):
     """The connection proxy's log: every request, push and refusal. While "follow" is on and the page is
     shown, the log is read again when it changed (log_state: inode, size, time), never more often."""
@@ -7997,6 +8009,7 @@ class ConnectionsPage(QWidget):
         self.hosts = HostChooser(sai, tr("The connection logs of this machine, or of a host's sandboxes (over SSH)"))
         self.hosts.changed.connect(lambda _host: self.host_changed())
         self.remote_sources, self.remote_token, self.remote_read_at = [], 0, 0.0
+        self.remote_alive = set()  # the sources (as tuples) of the starts that run now: above the line of the picker
         self.directory = QComboBox()
         self.directory.currentIndexChanged.connect(lambda _=0: self.source_changed())
         browse = QPushButton(tr("Other folder…"))
@@ -8023,13 +8036,25 @@ class ConnectionsPage(QWidget):
         self.follow.setChecked(True)
         # How the chosen record is shown (request_view): as recorded, only what the agent sent, or as it went upstream.
         self.view_box = widgets.request_view_box(self, lambda _=0: self.details())
+        # The panes beside the request: the server's answer (shown by default) and the TLS proxy's debug record (offered
+        # only while the default tls_debug is on); each can be hidden, and stays as it was left (register_page_state).
+        self.show_response = QCheckBox(tr("Response"))
+        self.show_response.setChecked(True)
+        self.show_response.setToolTip(tr("Show the server's answer to the chosen request beside it: status, headers, body"))
+        self.show_proxy = QCheckBox(tr("TLS proxy"))
+        self.show_proxy.setToolTip(tr("Show what the TLS proxy did for the chosen request: its TLS connections, its "
+                                      "decisions, what it changed, the timings, its own answers (debugging)"))
+        self.show_proxy.hide()
+        self.show_response.toggled.connect(lambda _=False: self.panes_changed())
+        self.show_proxy.toggled.connect(lambda _=False: self.panes_changed())
         self.run_label = QLabel(tr("Run"))
         layout.addWidget(self.hosts)
         self.run_label.setBuddy(self.file)
         self.filter.setAccessibleName(tr("Filter"))
         widgets.compact_combo(self.directory, 30)  # long log folders: elided here, whole in the list
         layout.addWidget(flow(buddy(tr("Logs"), self.directory), self.directory, browse, self.run_label, self.file,
-                              self.filter, self.refused, self.follow, self.view_box, self.summary_button))
+                              self.filter, self.refused, self.follow, self.view_box, self.show_response, self.show_proxy,
+                              self.summary_button))
         self.remote_note = plain_label(role="secondary")
         self.remote_note.hide()
         layout.addWidget(self.remote_note)
@@ -8040,16 +8065,39 @@ class ConnectionsPage(QWidget):
         layout.addWidget(self.credits_note)
         split = self.split = QSplitter(Qt.Orientation.Vertical)
         # A ModelTable: thousands of records are shown in one step (a filter applied again, a new log).
-        self.table = table([tr("Time"), tr("Event"), tr("Method"), tr("Status"), tr("Target"), tr("Bytes")], many=True,
+        self.table = table([tr("Time"), tr("Event"), tr("Method"), tr("Status"), tr("Target"), tr("Bytes"),
+                            tr("Limit / left")], many=True,
                            stretch=4, compact=(0, 1, 2, 3, 5), multi=True)  # several (Ctrl, Shift): to copy them
         self.table.setAccessibleName(tr("Connections"))
+        # What the account or key has left, as the answer's headers said (the proxy's "limits" of the record)
+        self.table.model().setHeaderData(6, Qt.Orientation.Horizontal, tr(
+            "What the account or API key has left, as the model API's answer said: windows that reset (5h, weekly) "
+            "with the share used, per-minute buckets with what is left, and when it resets (sandbox-ai llm limits)"),
+            Qt.ItemDataRole.ToolTipRole)
         self.table.itemSelectionChanged.connect(self.details)
         self.detail = QPlainTextEdit()
         self.detail.setReadOnly(True)
         self.detail.setFont(MONO)
         self.detail.setAccessibleName(tr("Details"))
+        # Request | Response | TLS proxy, side by side below the table (the answer's panes: response_panes.py)
+        from .response_panes import ProxyPane, ResponsePane
+        request_pane = QWidget()
+        request_layout = QVBoxLayout(request_pane)
+        request_layout.setContentsMargins(0, 0, 0, 0)
+        request_title = QLabel(tr("Request"))
+        request_title.setObjectName("pane-title")
+        request_layout.addWidget(request_title)
+        request_layout.addWidget(self.detail, 1)
+        self.response = ResponsePane()
+        self.proxy = ProxyPane()
+        self.panes = PaneSplit(Qt.Orientation.Horizontal)
+        for pane in (request_pane, self.response, self.proxy):
+            self.panes.addWidget(pane)
+            self.panes.setChildrenCollapsible(False)
+        self.panes.setSizes([420, 420, 360])
+        self.proxy.hide()
         split.addWidget(self.table)
-        split.addWidget(self.detail)
+        split.addWidget(self.panes)
         split.setSizes([400, 220])
         layout.addWidget(split, 1)
         # base: the key of records[0]; keys stay with their records when old ones drop out of the window read.
@@ -8082,6 +8130,8 @@ class ConnectionsPage(QWidget):
         remote = self.remote()
         self.file.setVisible(not remote)
         self.view_box.setVisible(not remote)  # (a host's events hold no request to show)
+        self.show_response.setVisible(not remote)  # (nor an answer)
+        self.panes_changed()
         self.run_label.setVisible(not remote)
         self.remote_note.setVisible(remote)
         self.remote_note.setText(self.remote_text() if remote else "")
@@ -8122,16 +8172,19 @@ class ConnectionsPage(QWidget):
     def remote_listed(self, host, token, select, found, error):
         if token != self.remote_token or host != self.host():
             return
-        sources = []
+        sources, self.remote_alive = [], set()
         for instance in found if error is None else []:
             project = instance.project if backend.valid_directory(instance.project) else None
             folder = ["--project", project] if project else None
             if instance.kind == "session" and backend.valid_run(instance.name):
                 sources.append((tr("Session: {name} ({status})", name=printable(instance.name),
                                    status=printable(instance.state)), ["--session", instance.name], folder))
+                if backend.runs_now(instance.state):
+                    self.remote_alive.add(("--session", instance.name))
             elif instance.kind == "run" and backend.valid_run(instance.name):
                 sources.append((tr("Running: {run} ({workspace})", run=printable(instance.name),
                                    workspace=printable(instance.project)), [instance.name], folder))
+                self.remote_alive.add((instance.name,))
         typed = [entry for entry in self.remote_sources if entry[1][0] in ("--log-dir", "--project")]
         self.remote_sources = sources + [entry for entry in typed if entry[1] not in [e[1] for e in sources]]
         if select and select not in [entry[1] for entry in self.remote_sources]:
@@ -8150,10 +8203,10 @@ class ConnectionsPage(QWidget):
         current = select or self.directory.currentData()
         self.directory.blockSignals(True)
         self.directory.clear()
-        for title, source, _ in self.remote_sources:
-            self.directory.addItem(title, source)
-        index = self.directory.findData(current) if current else -1
-        self.directory.setCurrentIndex(index if index >= 0 else 0)
+        # What runs first, a line, the stopped sessions and the folders typed in (remote_listed: remote_alive).
+        widgets.fill_grouped(self.directory, [(title, source, tuple(source) in self.remote_alive)
+                                              for title, source, _ in self.remote_sources])
+        self.directory.setCurrentIndex(widgets.chosen_index(self.directory, current))
         self.directory.blockSignals(False)
         self.source_changed()
 
@@ -8278,7 +8331,24 @@ class ConnectionsPage(QWidget):
         if not self.timer.isActive():
             self.timer.start()  # it ticks only while the page is shown (tick() reads only then anyway)
         self.hosts.load()  # a host added on the Hosts page meanwhile (a small local file)
+        self.panes_changed()  # (the default tls_debug may have been changed in the Settings meanwhile)
         self.load()
+
+    def panes_changed(self):
+        """The Response pane follows its box, the TLS proxy pane its box too - which is offered only while the default
+        tls_debug is on, and never for another host's records. Shown again for the chosen record."""
+        if not hasattr(self, "proxy"):
+            return  # (the page is still being made)
+        remote = self.remote()
+        try:
+            debug = not remote and self.sai.tls_debug_here()
+        except (OSError, ValueError, AttributeError):
+            debug = False  # (an older sandbox-ai, or defaults that cannot be read: no debug panes)
+        self.show_proxy.setVisible(debug)
+        self.response.setVisible(self.show_response.isChecked() and not remote)
+        self.proxy.setVisible(debug and self.show_proxy.isChecked())
+        if self.table.selectionModel() is not None and selected_rows(self.table):
+            self.details()
 
     def hideEvent(self, event):  # noqa: N802
         super().hideEvent(event)
@@ -8416,7 +8486,8 @@ class ConnectionsPage(QWidget):
             key = first + index
             made = cache.get(key)
             if made is None or made[0] is not record:
-                row = tuple(printable(value) for value in backend.summary(record))
+                row = tuple(printable(value) for value in backend.summary(record)) + (
+                    printable(limits_text.line(record.get("limits"))),)
                 # "failed": the host could not reach an allowed destination - amber, not a refusal's red
                 bad = "warn" if row[1] == "failed" or backend.credits_of(record) else \
                     row[1] in ("denied", "error", *backend.REFUSED_EVENTS)
@@ -8478,10 +8549,12 @@ class ConnectionsPage(QWidget):
         rows = selected_rows(self.table)
         record = self.record_of(rows[0]) if rows else None
         if record is None:
+            self.response.clear()
+            self.proxy.clear()
             return
         shown, left = backend.with_bodies(record, self.records)
         mode = self.view_box.currentData()
-        self.detail.setPlainText(json.dumps(self.viewed(shown, mode), indent=2, ensure_ascii=True))
+        self.show_details(shown, mode)
         path = self.file.currentData()
         self.detail_token = getattr(self, "detail_token", 0) + 1
         if not left or not path or self.remote():
@@ -8490,8 +8563,33 @@ class ConnectionsPage(QWidget):
 
         def found(result, error):
             if alive(self) and token == self.detail_token and error is None and result is not None:
-                self.detail.setPlainText(json.dumps(self.viewed(result[0], mode), indent=2, ensure_ascii=True))
+                self.show_details(result[0], mode)
         background(lambda: backend.with_bodies(record, (), path), owner=self, timeout=60, done=found)
+
+    def show_details(self, record, mode):
+        """RECORD (its bodies in) in the three panes: the request as MODE shows it - without the parts that have a
+        pane of their own, while it is shown -, the answer, the TLS proxy's debug record."""
+        own = [name for name, pane in (("response", self.response), ("tls_proxy", self.proxy))
+               if not pane.isHidden()]
+        request = {key: value for key, value in self.viewed(record, mode).items() if key not in own} \
+            if own and isinstance(record, dict) else self.viewed(record, mode)
+        text = json.dumps(request, indent=2, ensure_ascii=True)
+        from .response_panes import wrapped
+        wrapped(self.detail, text)  # (a body of one long line: not wrapped)
+        self.detail.setPlainText(text)
+        views = self.answer_views()
+        if views is not None:
+            if not self.response.isHidden():
+                self.response.show_record(record, views)
+            if not self.proxy.isHidden():
+                self.proxy.show_record(record, views)
+
+    def answer_views(self):
+        """sandbox-ai's response_view module (the answer as the panes show it), None where this sandbox-ai has none."""
+        try:
+            return self.sai.module("response_view")
+        except (OSError, ImportError, AttributeError):
+            return None
 
     def viewed(self, record, mode):
         """RECORD as MODE shows it (request_view: recorded, sent, upstream); as it is when this sandbox-ai has no such
@@ -13073,7 +13171,7 @@ class MainWindow(QMainWindow):
             page.workspace_request = self.add_workspace_from
             saved = s.section("splitters").get("files")
             page.keep_split = isinstance(saved, list) and len(saved) == page.split.count()  # kept: it wins
-        splitters = {"connections": [("connections", "split")],
+        splitters = {"connections": [("connections", "split"), ("connections-panes", "panes")],
                      "kits": [("kits", "split"), ("kits-marketplaces", "market_split")], "files": [("files", "split")]}
         for name, attribute in splitters.get(key, ()):
             s.splitter(name, getattr(page, attribute))
@@ -13082,6 +13180,8 @@ class MainWindow(QMainWindow):
             s.check("connections-refused", page.refused)
             s.check("connections-follow", page.follow)
             s.choice("connections-view", page.view_box)
+            s.check("connections-response", page.show_response)  # the Response pane: shown unless hidden by the human
+            s.check("connections-proxy", page.show_proxy)  # the TLS proxy pane (offered with the default tls_debug)
         elif key == "traffic":
             s.choice("traffic-view", page.view_box)  # recorded, as the agent sent it, or as forwarded: as it was left
         elif key == "images":

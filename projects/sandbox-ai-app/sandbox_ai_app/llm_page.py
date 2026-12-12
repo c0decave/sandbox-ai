@@ -75,7 +75,8 @@ from .model_combo import searchable
 from .name_fields import NameField
 from .widgets import (
     ask_first, background, delete_key, explanation, fill, flow, multi_select, outcome, plain_label, report_each,
-    row_key, run_each, safe_tooltip, selected_keys, set_enabled, several, show_text, table, warn,
+    row_key, run_each, safe_tooltip, selected_keys, set_enabled, several, show_text, shown_as_text, table,
+    warn,
 )
 
 # The LLM page's windows: loaded when the page first opens one (the Sessions page imports this module for its status
@@ -748,6 +749,13 @@ class LlmPage(QWidget):
         self.server_status.setAccessibleName(tr("What the servers have loaded and use now"))
         self.server_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.server_status)
+        # What each server's account or key has left (the proxy read it out of the answers; an active poll you allowed):
+        # one block per server, with the poll's result and its age (sandbox-ai llm limits)
+        self.server_limits = plain_label(role="secondary", selectable=True)
+        self.server_limits.setAccessibleName(tr("Limits"))
+        self.server_limits.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.server_limits.hide()
+        layout.addWidget(self.server_limits)
         self.statuses, self.status_host, self.status_reading, self.status_old = {}, None, None, set()
         self.status_timer = QTimer(self)
         self.status_timer.setInterval(WL.STATUS_REFRESH * 1000)
@@ -798,6 +806,13 @@ class LlmPage(QWidget):
                                           "cannot reach a shared server, made after you said yes, closed with the "
                                           "start; each can be closed here"))
         self.tunnels_button.clicked.connect(lambda _=False: self.tunnels())
+        self.clone_button = QPushButton(tr("Clone…"))
+        self.clone_button.setAccessibleName(tr("Clone the server"))
+        self.clone_button.setToolTip(tr("Copy the server under a new name (sandbox-ai llm clone): kind, URL, key "
+                                        "secret, model and settings, its CA too; then its Edit… opens to change the "
+                                        "copy's key or model"))
+        self.clone_button.clicked.connect(lambda _=False: self.clone())
+        self.clone_after = None  # (host, name) of a copy to select and edit once the list is read again
         self.remove_button = QPushButton(tr("Remove…"))
         self.refresh_button = QPushButton(tr("Refresh"))
         for button, name, tip in (
@@ -819,11 +834,11 @@ class LlmPage(QWidget):
         delete_key(self.servers, self.remove)
         self.refresh_button.clicked.connect(self.refresh)
         # A row that wraps when the window is narrow (it made the window 1300 px wide in German before).
-        layout.addWidget(flow(self.add_button, self.edit_button, self.check_button, self.agent, self.models_button,
+        layout.addWidget(flow(self.add_button, self.edit_button, self.clone_button, self.check_button, self.agent, self.models_button,
                               self.sort, self.show_button, self.params_button, self.loaded_button, self.share_button,
                               self.tunnels_button, self.remove_button, self.refresh_button))
         widgets.list_menu(self.servers, lambda: [
-            self.edit_button, self.check_button, self.models_button, self.show_button, self.params_button,
+            self.edit_button, self.clone_button, self.check_button, self.models_button, self.show_button, self.params_button,
             self.loaded_button, self.share_button, self.tunnels_button, None, self.remove_button, None, self.add_button,
             self.refresh_button])
         layout.addWidget(self.build_models(), 3)
@@ -944,6 +959,7 @@ class LlmPage(QWidget):
         if host != self.status_host:
             self.statuses, self.status_host = {}, host
             self.server_status.setText("")
+            self.server_limits.hide()
         self.status_old.discard(host)  # Refresh asks a host that did not know llm status again (updated meanwhile?)
         self.status.setText(tr("Asking {host}…", host=self.host_label(host)))
         background(lambda: self.sai.host_run(host, "llm", "list", "--json", timeout=LIST_SECONDS), owner=self,
@@ -983,6 +999,10 @@ class LlmPage(QWidget):
         self.show_statuses()
         if entries:
             self.read_status(host)
+        if self.clone_after and self.clone_after[0] == host and self.clone_after[1] in by_name:
+            widgets.select_keys(self.servers, [self.clone_after[1]])
+            self.clone_after = None
+            self.edit()  # (the copy's dialog: its key or model changed now)
 
     # -- what the servers have loaded and use now --
 
@@ -1026,6 +1046,10 @@ class LlmPage(QWidget):
                            "warn" if down else None)
         self.server_status.setToolTip(safe_tooltip("\n\n".join(
             f"{n}\n{WL.status_detail(self.statuses[n])}" for n in names)))
+        blocks = [f"{n}\n" + "\n".join(WL.limits_lines(self.statuses[n].get("limits"))) for n in names
+                  if self.statuses[n] and self.statuses[n].get("limits")]
+        self.server_limits.setVisible(bool(blocks))
+        self.server_limits.setText(printable_text("\n\n".join(blocks)))
 
     def chosen(self):
         """The selected server's name, checked; None (and the status says why) otherwise."""
@@ -1041,11 +1065,11 @@ class LlmPage(QWidget):
 
     def update_buttons(self):
         keys = selected_keys(self.servers)
-        for button in (self.edit_button, self.check_button, self.models_button, self.show_button, self.remove_button,
-                       self.params_button, self.loaded_button, self.share_button):
+        for button in (self.edit_button, self.clone_button, self.check_button, self.models_button, self.show_button,
+                       self.remove_button, self.params_button, self.loaded_button, self.share_button):
             set_enabled(button, bool(keys), tr("Select a server first."))
         if len(keys) > 1:  # several: Remove… takes them all; what acts on one server waits
-            for button in (self.edit_button, self.check_button, self.models_button, self.show_button,
+            for button in (self.edit_button, self.clone_button, self.check_button, self.models_button, self.show_button,
                            self.params_button, self.loaded_button, self.share_button):
                 set_enabled(button, False, tr("Acts on one row: {count} are selected.", count=len(keys)))
         if keys and self.params_missing(self.host()):
@@ -1132,11 +1156,6 @@ class LlmPage(QWidget):
             dialog.failed(printable_text(exc))
             return
         title = dialog.title_text
-        if value and getattr(dialog, "key_pending", None) == (host, name):
-            # The server was added by the save before, only its key was not kept (no primary password, nothing
-            # chosen): the key alone is kept now - llm add does not run twice, nothing is asked twice.
-            self.start_add(host, fields, args, value, True, dialog, False)
-            return
         changed = WL.changes(old, fields) if old is not None else []
         if old is not None and not changed and not value:
             wanted = dialog.share_wanted() if hasattr(dialog, "share_wanted") else None
@@ -1185,12 +1204,14 @@ class LlmPage(QWidget):
                                                               exists if error is None else None, dialog, check))
 
     def start_add(self, host, fields, args, value, exists=False, dialog=None, check=False):
-        """`sandbox-ai llm add` first (it checks the name, the URL and every field; a secret not kept yet is only a
-        note there), then the typed key VALUE as its secret (standard input): a server refused keeps no key. A secret
-        of that name that EXISTS (None: not known) is replaced only after a yes."""
+        """The typed key VALUE as its secret first (standard input; a store that is locked or has no primary password asks
+        in the dialog), then `sandbox-ai llm add` (it checks the name, the URL and every field): a server never names a
+        secret that was not kept - when the key is not kept nothing is added and the dialog says why (user 2026-12-11:
+        a server was saved, its key not, the next start failed with "no secret ..."). A server refused removes the key
+        again when that secret was not there before. A secret of that name that EXISTS (None: not known) is replaced
+        only after a yes."""
         secret = fields["secret"]
-        only_key = bool(value) and getattr(dialog, "key_pending", None) == (host, fields["name"])
-        if value and not only_key:
+        if value:
             text = tr("A secret {name} is kept already: the key typed replaces its value, for everything that names "
                       "it. Replace it?", name=secret) if exists else \
                 tr("Whether a secret {name} is kept already could not be told: the key typed would replace its "
@@ -1203,16 +1224,20 @@ class LlmPage(QWidget):
                 return
 
         def work():
-            if only_key:
-                status, out, err = 0, "", ""
-            else:
-                status, out, err = self.sai.host_run(host, *args, timeout=ADD_SECONDS)
-            if status != 0 or not value:
-                return (status, out, err), None, False
-            # (A store without a primary password: set_secret asks, in the dialog, and repeats only this store.)
-            kept = self.sai.set_secret(secret, value, host=host)
-            return ((status, out, err), None if kept[0] == 0 else (kept[2] or kept[1]).strip() or "?",
-                    kept[0] == backend.SandboxAI.NO_PASSWORD)
+            if value:
+                # (A store locked or without a primary password: set_secret asks, in the dialog, and repeats only this
+                # store. The entry is added only after it was kept.)
+                kept = self.sai.set_secret(secret, value, host=host)
+                if kept[0] != 0:
+                    return None, (kept[2] or kept[1]).strip() or "?", None
+            status, out, err = self.sai.host_run(host, *args, timeout=ADD_SECONDS)
+            note = None
+            if status != 0 and value:
+                if exists is False:
+                    note = self.sai.remove_orphan_secret(secret, host)
+                else:  # (kept before, or not known: its value is the typed one now, an earlier one cannot be put back)
+                    note = tr("The secret {name} holds the key typed now.", name=printable(secret))
+            return (status, out, err), None, note
 
         self.status.setText(tr("Adding {name} on {host}…", name=fields["name"], host=self.host_label(host)))
         sources = [self.add_button, self.edit_button]
@@ -1223,30 +1248,29 @@ class LlmPage(QWidget):
                    done=lambda result, error: self.added(host, fields["name"], result, error, secret, dialog, check))
 
     def added(self, host, name, result, error, secret="", dialog=None, check=False):
-        """RESULT: (the outcome of llm add, why the key was not kept or None). An open DIALOG closes once the server
-        is saved and shows the CLI's message otherwise (everything typed kept); CHECK: `llm check` it then."""
-        result, problem, refused = result if error is None else (None, None, False)
-        status, out, err = outcome(result, error)
+        """RESULT: (the outcome of llm add or None, why the key was not kept or None, a note on the key of a refused
+        server or None). A key that was not kept: nothing was added, the dialog stays open with everything typed and
+        says so. An open DIALOG closes once the server is saved and shows the CLI's message otherwise (everything
+        typed kept); CHECK: `llm check` it then."""
+        result, problem, note = result if error is None else (None, None, None)
+        status, out, err = outcome(result, error) if problem is None else (1, "", "")
         open_ = dialog is not None and self.dialog is dialog
-        if status == 0 and problem is not None and refused and open_:
-            # No primary password and nothing chosen (Cancel): the dialog stays open with everything typed, the key
-            # included; the next Add keeps only the key (the server is added).
-            dialog.key_pending = (host, name)
-            self.status.setText(tr("{name} added, but its key was not kept: no primary password is set and nothing "
-                                   "was chosen. Add again to keep the key only.", name=name))
-            dialog.failed(self.status.text())
-        elif status == 0 and problem is not None:
-            self.status.setText(tr("{name} added, but its key was not kept as the secret {secret}: {error}",
+        if problem is not None:
+            self.status.setText(tr("Not added: {name}'s key was not kept as the secret {secret}: {error}",
                                    name=name, secret=secret, error=printable_text(problem)[:300]))
             if open_:
-                dialog.finish()  # the server is saved: only its key is not
-            warn(self, tr("New LLM server"), self.status.text(), modal=False)
-        elif status != 0:
+                dialog.failed(self.status.text())
+            else:
+                warn(self, tr("New LLM server"), self.status.text(), modal=False)
+            return
+        if status != 0:
             self.status.setText(tr("Could not add {name} on {host}.", name=name, host=self.host_label(host)))
             if open_:
-                dialog.failed(tr("sandbox-ai llm add refused it: {error}", error=failure(result, error)))
+                dialog.failed(tr("sandbox-ai llm add refused it: {error}", error=failure(result, error)) +
+                              (f"\n{printable_text(note)}" if note else ""))
             else:
-                warn(self, tr("New LLM server"), failure(result, error), modal=False)
+                warn(self, tr("New LLM server"), failure(result, error) + (f"\n{printable_text(note)}" if note else ""),
+                     modal=False)
         else:
             self.status.setText(lines_of(out.strip()[-1500:]) or tr("{name} added.", name=name))
             if open_:
@@ -1605,6 +1629,51 @@ class LlmPage(QWidget):
             return
         show_text(self, tr("LLM server {name} on {host}", name=name, host=self.host_label(host)), lines_of(out, 12000),
                   modal=False)
+
+    def free_name(self, name):
+        """NAME-2, NAME-3, … : the first that no server of the list has (cut to the 32 characters a name has)."""
+        taken = {e.get("name") for e in self.entries}
+        for number in range(2, 1000):
+            suffix = f"-{number}"
+            candidate = name[:32 - len(suffix)] + suffix
+            if candidate not in taken:
+                return candidate
+        return ""
+
+    def clone(self):
+        """Clone…: a name asked (NAME-2 offered), `llm clone NAME NEW` on the host, then the copy selected and its
+        Edit… opened (the key or the model of the copy is what usually differs)."""
+        host, name = valid_host(self.host()), self.chosen()
+        if host is None or name is None:
+            return
+        from PySide6.QtWidgets import QInputDialog
+        new, ok = QInputDialog.getText(self, tr("Clone"), shown_as_text(tr(
+            "Name of the copy of {name} (letters, digits, - and _, up to 32):", name=name)), text=self.free_name(name))
+        new = (new or "").strip()
+        if not ok or not new:
+            return
+        if valid_name(new) is None:
+            self.status.setText(tr("{name}: a name is letters, digits, - and _ (up to 32, starting with a letter or "
+                                   "digit).", name=printable(new)))
+            return
+        if self.entry_of(new) is not None:
+            self.status.setText(tr("{name} is in use: choose another name.", name=printable(new)))
+            return
+
+        def done(result, error):
+            status, out, err = outcome(result, error)
+            if status != 0:
+                # (a host without the command answers with its usage: said as the update to do)
+                old = self.sai.too_old_text(host, result, ("llm", "clone")) if error is None else None
+                self.status.setText(old or tr("Could not clone {name}: {error}", name=name,
+                                              error=failure(result, error)))
+                return
+            self.kept_status = tr("{new}: a copy of {name}.", new=new, name=name)
+            if host == self.host():
+                self.clone_after = (host, new)
+                self.refresh()
+        background(lambda: self.sai.host_run(host, "llm", "clone", name, new, timeout=REMOVE_SECONDS), owner=self,
+                   work=True, source=self.clone_button, timeout=REMOVE_SECONDS + 15, done=done)
 
     def remove(self):
         if len(selected_keys(self.servers)) > 1:

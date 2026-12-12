@@ -57,7 +57,8 @@ def test_once_closes_the_firewall_again_after_its_seconds_and_never_shows_as_ope
     monkeypatch.setattr(box.network, "ONCE_SECONDS", 0.3)
     assert box.attempt(CDN4, 8443, "allow", "once")[0] == "pass"
     deadline = time.monotonic() + 5
-    while box.firewall(CDN4, 8443) and time.monotonic() < deadline:
+    # (the opening may not have reached the firewall yet when the loop starts: wait for the once to be gone too)
+    while (box.firewall(CDN4, 8443) or box.allow_list()["once"]) and time.monotonic() < deadline:
         time.sleep(0.05)
     assert not box.firewall(CDN4, 8443) and box.allow_list()["once"] == []
     assert box.approvals("decided", RUN)[1][1:] == [], "a once is no decision of the run"

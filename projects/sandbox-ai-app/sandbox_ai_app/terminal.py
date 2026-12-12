@@ -22,7 +22,7 @@ import sys
 import weakref
 
 from PySide6.QtCore import QCoreApplication, QEvent, QTimer, QUrl, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (
     QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSplitter, QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
@@ -345,6 +345,7 @@ class TerminalView(QWidget):
         self.view = TerminalWebView(self)
         self.page = TerminalPage(profile(web), page_url, self.view)
         lock_down(self.page.settings())
+        self.paint_background()  # (before the page loads: its first frame is the theme's, not Chromium's white)
         self.channel = QWebChannel(self.page)
         self.channel.registerObject("pty", self.bridge)
         self.channel.registerObject("helper", self.helper)
@@ -377,6 +378,25 @@ class TerminalView(QWidget):
         self.page.renderProcessTerminated.connect(self.page_ended)
         self.page.load(page_url)
         _views.add(self)
+
+    def paint_background(self):
+        """The theme's terminal background as the page's own background (what Chromium paints until the page's first
+        frame: white; terminal.html names no colour of its own) and as the view's (what shows before Chromium's
+        surface exists; not this widget's: its bar keeps the window's palette) - so that a tab shown for the first time never flashes white or grey (user
+        2026-12-11, hacker_neon)."""
+        color = QColor(theme.data()["terminal"]["background"])
+        self.page.setBackgroundColor(color)
+        palette = self.view.palette()
+        palette.setColor(QPalette.ColorRole.Window, color)
+        palette.setColor(QPalette.ColorRole.Base, color)
+        self.view.setPalette(palette)
+        self.view.setAutoFillBackground(True)
+
+    def changeEvent(self, event):  # noqa: N802
+        """Another theme (its palette): the page's background is the new theme's terminal background."""
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.StyleChange) and hasattr(self, "page"):
+            self.paint_background()
 
     def output_seen(self, _encoded):
         if self.watch_screen:

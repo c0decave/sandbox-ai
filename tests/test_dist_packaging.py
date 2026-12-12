@@ -327,6 +327,53 @@ def test_make_dist_refuses_to_add_files_a_build_removes(tmp_path):
     assert (tmp_path / "dist" / "x.AppImage").exists()
 
 
+def test_make_dist_never_empties_a_folder_that_is_no_release_folder(tmp_path, monkeypatch):
+    """--out is emptied before the build: `make_dist.py --out .` in the checkout, or --out ~/Documents, must not take
+    the checkout or the documents along. Only a folder that holds nothing but release files (or nothing) is rebuilt."""
+    make_dist = load("make_dist")
+    removed = []
+    monkeypatch.setattr(make_dist.shutil, "rmtree", lambda path, *a, **k: removed.append(path))
+    for refused in (make_dist.ROOT, make_dist.ROOT.parent, Path("/")):
+        with pytest.raises(SystemExit, match="release folder|the checkout"):
+            make_dist.main(["--allow-dirty", "--skip-python", "--out", str(refused)])
+    documents = tmp_path / "Documents"
+    documents.mkdir()
+    (documents / "taxes.pdf").write_bytes(b"x")
+    with pytest.raises(SystemExit, match="release folder"):
+        make_dist.main(["--allow-dirty", "--skip-python", "--out", str(documents)])
+    (tmp_path / "dist" / "sub").mkdir(parents=True)
+    with pytest.raises(SystemExit, match="release folder"):
+        make_dist.main(["--allow-dirty", "--skip-python", "--out", str(tmp_path / "dist")])
+    assert removed == []
+
+
+def test_make_dist_still_rebuilds_its_own_folder(tmp_path, monkeypatch):
+    make_dist = load("make_dist")
+    out = tmp_path / "dist"
+    out.mkdir()
+    for name in ("sandbox-ai-bundle-0.0.1.tar.gz", "sandbox-ai.pyz", "SHA256SUMS", "SHA256SUMS.sig", "install.sh",
+                 "sandbox_ai_app-0.0.1-py3-none-any.whl", ".DS_Store"):
+        (out / name).write_bytes(b"x")
+    assert make_dist.check_out_folder(out) is None
+    assert make_dist.check_out_folder(tmp_path / "none") is None
+
+
+def test_the_release_holds_no_two_names_a_case_insensitive_file_system_makes_one():
+    """macOS' file system (APFS, HFS+) folds case and Unicode forms: a bundle with `Packaging/x` and `packaging/x`,
+    or a file `foo` beside a folder `FOO`, unpacks into one of them - silently on a Mac, apart on Linux. Nor may a name
+    be one Windows-style tools or HFS+ refuse (a colon, a trailing dot or space)."""
+    import unicodedata
+    make_dist = load("make_dist")
+    folded = {}
+    for name in make_dist.release_files():
+        parts = name.split("/")
+        for count in range(1, len(parts) + 1):
+            path = "/".join(parts[:count])
+            key = unicodedata.normalize("NFD", path).casefold()
+            assert folded.setdefault(key, path) == path, f"{path!r} and {folded[key]!r} are one name on a Mac"
+        assert not any(char in name for char in ':\\\0') and not any(part.endswith((".", " ")) for part in parts), name
+
+
 def fake_appdir(tmp_path):
     """An AppDir with the real AppRun and a stand-in for its Python that reports that it ran."""
     appdir = tmp_path / "appimage_extracted_0123"

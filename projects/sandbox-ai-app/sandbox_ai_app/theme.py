@@ -1,5 +1,5 @@
-"""The app's looks: the system's own, ten of the app's (light, dark, hacker, hacker (neon), cyberpunk, amber, unicorn,
-Windows 3.11, Mac, Fallout) and well-known editor themes in their upstream palettes (Solarized Dark and Light,
+"""The app's looks: the system's own, thirteen of the app's (light, dark, hacker, hacker (neon), cyberpunk, amber, unicorn,
+Windows 3.11 and 3.11 dark, Windows 2000 and 2000 dark, Mac, Fallout) and well-known editor themes in their upstream palettes (Solarized Dark and Light,
 Dracula, Nord, Gruvbox Dark, One Dark, Catppuccin Mocha and Latte, Tokyo Night). Each is a set of tokens -
 colours, font, corner radius, bevelled or flat controls, the board's canvas and the terminal's colours - from
 which a QPalette (with the Fusion style, which follows it), an application stylesheet and the app's own icons
@@ -28,13 +28,18 @@ MONO = ["JetBrains Mono", "Fira Code", "Cascadia Mono", "DejaVu Sans Mono", "Lib
 SANS = ["Inter", "Cantarell", "Noto Sans", "Segoe UI", "Ubuntu", "DejaVu Sans", "sans-serif"]
 
 # Every theme: label, dark, colours, status colours, font (families, size in pt, or None: the system's),
-# radius (px), bevel (Windows 3.11 style 3D controls), canvas (board) and terminal colours.
+# radius (px), bevel (Windows 3.11 style 3D controls: light_edge and dark_edge are its raised and shadow colours),
+# canvas (board) and terminal colours; "tones": more colours of a theme's own look ("extra"), named for its rules.
 # Colour tokens:
 #   window, base (fields, tables, cards), alternate (every other row), text, secondary (hints), placeholder,
 #   button, border, highlight + highlight_text (selection), accent + accent_text (primary buttons, focus),
-#   danger, tooltip, disabled, nav + nav_text (the navigation), nav_selected + nav_selected_text,
+#   danger, tooltip, disabled, nav + nav_text (the navigation), nav_hover (the fill of the row under the pointer;
+#   its text is nav_text, or nav_hover_text where the theme sets it), nav_selected + nav_selected_text (also the
+#   selected row under the pointer),
 #   title (page titles), canvas, grid (the board), node (a board node), node_header (its title band) and,
-#   optionally, node_title (the title's colour there; default: text).
+#   optionally, node_title (the title's colour there; default: text); with a bevel, optionally trough + trough_edge
+#   (a scroll bar's groove and its outline; default: alternate and border - a dark theme's groove is darker than
+#   its raised handle).
 THEMES_DATA = {
     "light": {
         "label": N_("light"), "dark": False,
@@ -42,7 +47,7 @@ THEMES_DATA = {
                    "secondary": "#575c66", "placeholder": "#6b707a", "button": "#ffffff", "border": "#828893",
                    "highlight": "#2563eb", "highlight_text": "#ffffff", "accent": "#2563eb", "accent_text": "#ffffff",
                    "danger": "#b42318", "tooltip": "#ffffff", "disabled": "#8a8f98", "nav": "#eceef2",
-                   "nav_text": "#2b2f36", "nav_selected": "#dbe6ff", "nav_selected_text": "#1d3f99",
+                   "nav_text": "#2b2f36", "nav_selected": "#b9cffb", "nav_selected_text": "#16358a", "nav_hover": "#cbd1dd",
                    "title": "#111318", "canvas": "#f0f2f5", "grid": "#818791", "node": "#ffffff",
                    "node_header": "#e8eefc"},
         "status": {"ok": "#16692b", "warn": "#8a5300", "bad": "#b42318", "muted": "#575c66"},
@@ -56,7 +61,7 @@ THEMES_DATA = {
                    "secondary": "#a9afb9", "placeholder": "#959ba6", "button": "#262a31", "border": "#6b727e",
                    "highlight": "#3a63c8", "highlight_text": "#ffffff", "accent": "#7aa2ff", "accent_text": "#0b1020",
                    "danger": "#ff8a80", "tooltip": "#262a31", "disabled": "#80868f", "nav": "#121418",
-                   "nav_text": "#c9cdd4", "nav_selected": "#26324d", "nav_selected_text": "#dbe5ff",
+                   "nav_text": "#c9cdd4", "nav_selected": "#2a3b66", "nav_selected_text": "#dbe5ff", "nav_hover": "#2b2f38",
                    "title": "#f3f4f6", "canvas": "#14161a", "grid": "#626975", "node": "#1f2228",
                    "node_header": "#28334a"},
         "status": {"ok": "#7ddc8f", "warn": "#ffc46b", "bad": "#ff8a80", "muted": "#a9afb9"},
@@ -70,7 +75,7 @@ THEMES_DATA = {
                    "secondary": "#22c24d", "placeholder": "#1fae45", "button": "#031003", "border": "#1f9e40",
                    "highlight": "#33ff66", "highlight_text": "#000000", "accent": "#33ff66", "accent_text": "#000000",
                    "danger": "#ff5555", "tooltip": "#031003", "disabled": "#1b7a33", "nav": "#000000",
-                   "nav_text": "#33ff66", "nav_selected": "#0b3d18", "nav_selected_text": "#9dffb5",
+                   "nav_text": "#33ff66", "nav_selected": "#33ff66", "nav_selected_text": "#000000", "nav_hover": "#082910",
                    "title": "#66ff8c", "canvas": "#000000", "grid": "#178a35", "node": "#030c03",
                    "node_header": "#0b3d18"},
         "status": {"ok": "#33ff66", "warn": "#e6ff33", "bad": "#ff5555", "muted": "#22c24d"},
@@ -86,7 +91,7 @@ THEMES_DATA = {
                    "secondary": "#4fd26a", "placeholder": "#3dbb5a", "button": "#021008", "border": "#1fa37a",
                    "highlight": "#2ee6d6", "highlight_text": "#000000", "accent": "#2ee6d6", "accent_text": "#000000",
                    "danger": "#ff7a45", "tooltip": "#021008", "disabled": "#2a8a45", "nav": "#000000",
-                   "nav_text": "#8cff7a", "nav_selected": "#0b4a1f", "nav_selected_text": "#ffe14d",
+                   "nav_text": "#8cff7a", "nav_selected": "#2ee6d6", "nav_selected_text": "#000000", "nav_hover": "#0a2a18",
                    "title": "#ffe14d", "canvas": "#000000", "grid": "#16805a", "node": "#030c07",
                    "node_header": "#0b4a1f"},
         "status": {"ok": "#8cff7a", "warn": "#ff9f1c", "bad": "#ff5f56", "muted": "#4fd26a"},
@@ -100,11 +105,12 @@ THEMES_DATA = {
                    "secondary": "#05d9e8", "placeholder": "#9a86c9", "button": "#1e0a4a", "border": "#c03fd0",
                    "highlight": "#ff2a6d", "highlight_text": "#0d0221", "accent": "#ff2a6d", "accent_text": "#0d0221",
                    "danger": "#ff6b8b", "tooltip": "#1e0a4a", "disabled": "#7e6aa8", "nav": "#08011a",
-                   "nav_text": "#05d9e8", "nav_selected": "#ff2a6d", "nav_selected_text": "#0d0221",
+                   "nav_text": "#05d9e8", "nav_selected": "#ff2a6d", "nav_selected_text": "#0d0221", "nav_hover": "#34106b",
                    "title": "#f9f002", "canvas": "#0a011c", "grid": "#8d36b9", "node": "#170639",
                    "node_header": "#3a0f66"},
         "status": {"ok": "#3dffb0", "warn": "#f9f002", "bad": "#ff6b8b", "muted": "#b8a6e6"},
         "font": {"families": ["Rajdhani", "Orbitron", "Exo 2", *SANS], "size": 10}, "radius": 2, "bevel": False, "extra": "cyberpunk",
+        "tones": {"btn_top": "#2a0a5e", "btn_bottom": "#12043a"},
         "terminal": {"background": "#0a011c", "foreground": "#f2e9ff", "cursor": "#ff2a6d",
                      "selectionBackground": "#5b1a7a"},
     },
@@ -114,7 +120,7 @@ THEMES_DATA = {
                    "secondary": "#d99400", "placeholder": "#c48600", "button": "#1d1200", "border": "#a86f00",
                    "highlight": "#ffb000", "highlight_text": "#120a00", "accent": "#ffb000", "accent_text": "#120a00",
                    "danger": "#ff7043", "tooltip": "#1d1200", "disabled": "#8a5c00", "nav": "#0a0600",
-                   "nav_text": "#ffb000", "nav_selected": "#4a3000", "nav_selected_text": "#ffd27a",
+                   "nav_text": "#ffb000", "nav_selected": "#ffb000", "nav_selected_text": "#120a00", "nav_hover": "#342300",
                    "title": "#ffc94d", "canvas": "#0a0600", "grid": "#8f5f00", "node": "#140c00",
                    "node_header": "#3d2700"},
         "status": {"ok": "#ffd27a", "warn": "#ff9e2c", "bad": "#ff7043", "muted": "#d99400"},
@@ -128,11 +134,12 @@ THEMES_DATA = {
                    "secondary": "#6e4c84", "placeholder": "#7d5d92", "button": "#ffffff", "border": "#a878bd",
                    "highlight": "#a020c8", "highlight_text": "#ffffff", "accent": "#a020c8", "accent_text": "#ffffff",
                    "danger": "#c2185b", "tooltip": "#fffaff", "disabled": "#a58fb3", "nav": "#fbe3f6",
-                   "nav_text": "#4a2160", "nav_selected": "#e7d1ff", "nav_selected_text": "#5b118a",
+                   "nav_text": "#4a2160", "nav_selected": "#ad7de0", "nav_selected_text": "#2e0748", "nav_hover": "#d2aee2",
                    "title": "#7a1fa2", "canvas": "#fff7fd", "grid": "#aa77bb", "node": "#ffffff",
                    "node_header": "#f6defb"},
         "status": {"ok": "#1d7a4d", "warn": "#9a4d00", "bad": "#c2185b", "muted": "#6e4c84"},
         "font": {"families": ["Nunito", "Quicksand", "Comfortaa", *SANS], "size": 10}, "radius": 14, "bevel": False, "extra": "unicorn",
+        "tones": {"btn_end": "#fbe9ff", "hover_from": "#ffe3f3", "hover_to": "#e9dcff", "tab_selected": "#e7d1ff"},
         "gradient": ["#ffd6f0", "#e7d1ff", "#d3f5ff", "#d6ffe8"],
         "terminal": {"background": "#fff7fd", "foreground": "#3b1f4a", "cursor": "#a020c8",
                      "selectionBackground": "#ead2ff"},
@@ -143,7 +150,7 @@ THEMES_DATA = {
                    "secondary": "#303030", "placeholder": "#4a4a4a", "button": "#c0c0c0", "border": "#000000",
                    "highlight": "#000080", "highlight_text": "#ffffff", "accent": "#000080", "accent_text": "#ffffff",
                    "danger": "#800000", "tooltip": "#ffffe1", "disabled": "#5e5e5e", "nav": "#ffffff",
-                   "nav_text": "#000000", "nav_selected": "#000080", "nav_selected_text": "#ffffff",
+                   "nav_text": "#000000", "nav_selected": "#000080", "nav_selected_text": "#ffffff", "nav_hover": "#c0c0c0",
                    "title": "#000080", "canvas": "#008080", "grid": "#00eded", "node": "#c0c0c0",
                    "node_header": "#000080", "node_title": "#ffffff", "light_edge": "#ffffff", "dark_edge": "#808080"},
         "status": {"ok": "#005900", "warn": "#654600", "bad": "#800000", "muted": "#303030"},
@@ -152,18 +159,74 @@ THEMES_DATA = {
         "terminal": {"background": "#000000", "foreground": "#c0c0c0", "cursor": "#ffffff",
                      "selectionBackground": "#000080"},
     },
+    # The Windows 3.11 look re-derived for a dark screen (not inverted): the face is a dark grey, the fields and the
+    # lists are a step lighter than it, the raised edge is a lighter and the shadow a darker grey, the navy of the
+    # title bars and selections a royal blue that holds white text, the desktop a dark teal. Colours and bevel only.
+    "win311_dark": {
+        "label": N_("Windows 3.11 dark"), "dark": True,
+        "colors": {"window": "#2a2a2a", "base": "#353535", "alternate": "#404040", "text": "#f0f0f0",
+                   "secondary": "#c0c0c0", "placeholder": "#b0b0b0", "button": "#2a2a2a", "border": "#a0a0a0",
+                   "highlight": "#3350d0", "highlight_text": "#ffffff", "accent": "#8091ff", "accent_text": "#0a0f33",
+                   "danger": "#ff7b7b", "tooltip": "#4a4630", "disabled": "#8a8a8a", "nav": "#353535",
+                   "nav_text": "#f0f0f0", "nav_selected": "#3350d0", "nav_selected_text": "#ffffff", "nav_hover": "#4a4a4a",
+                   "title": "#a9b6ff", "canvas": "#0d4a4a", "grid": "#2fb5b5", "node": "#2a2a2a",
+                   "node_header": "#26379c", "node_title": "#ffffff", "light_edge": "#5c5c5c", "dark_edge": "#0e0e0e",
+                   "trough": "#1c1c1c", "trough_edge": "#0e0e0e"},
+        "status": {"ok": "#6fdc7a", "warn": "#f0c050", "bad": "#ff7b7b", "muted": "#c0c0c0"},
+        "font": {"families": ["MS Sans Serif", "Microsoft Sans Serif", "Arial", "Liberation Sans", "sans-serif"],
+                 "size": 9}, "radius": 0, "bevel": True, "extra": "win311",
+        "terminal": {"background": "#000000", "foreground": "#c0c0c0", "cursor": "#ffffff",
+                     "selectionBackground": "#3350d0"},
+    },
+    # Windows 2000's classic scheme: warm grey face #d4d0c8, white fields, navy selections with white text, the
+    # title bars a gradient from navy to the desktop's steel blue (kept dark enough for white text), the desktop
+    # #3a6ea5; the font is Tahoma where installed, else the app's sans.
+    "win2000": {
+        "label": N_("Windows 2000"), "dark": False,
+        "colors": {"window": "#d4d0c8", "base": "#ffffff", "alternate": "#eeece6", "text": "#000000",
+                   "secondary": "#404040", "placeholder": "#595959", "button": "#d4d0c8", "border": "#404040",
+                   "highlight": "#0a246a", "highlight_text": "#ffffff", "accent": "#0a246a", "accent_text": "#ffffff",
+                   "danger": "#a00000", "tooltip": "#ffffe1", "disabled": "#808080", "nav": "#ffffff",
+                   "nav_text": "#000000", "nav_selected": "#0a246a", "nav_selected_text": "#ffffff", "nav_hover": "#d4d0c8",
+                   "title": "#0a246a", "canvas": "#3a6ea5", "grid": "#e6eef7", "node": "#d4d0c8",
+                   "node_header": "#0a246a", "node_title": "#ffffff", "light_edge": "#ffffff", "dark_edge": "#808080"},
+        "status": {"ok": "#006400", "warn": "#7a4b00", "bad": "#a00000", "muted": "#404040"},
+        "font": {"families": ["Tahoma", "Segoe UI", *SANS], "size": 9}, "radius": 0, "bevel": True, "extra": "win2000",
+        "tones": {"title_from": "#0a246a", "title_to": "#3a6ea5"},
+        "terminal": {"background": "#000000", "foreground": "#c0c0c0", "cursor": "#ffffff",
+                     "selectionBackground": "#0a246a"},
+    },
+    # Windows 2000 re-derived for a dark screen: a warm dark grey face with lighter fields, the desktop's steel blue
+    # #3a6ea5 as the selection (white text), the title bar's light blue #a6caf0 as the titles' colour.
+    "win2000_dark": {
+        "label": N_("Windows 2000 dark"), "dark": True,
+        "colors": {"window": "#2d2b28", "base": "#3a3835", "alternate": "#45423e", "text": "#ece9e1",
+                   "secondary": "#c8c3b8", "placeholder": "#b4aea2", "button": "#2d2b28", "border": "#9a958a",
+                   "highlight": "#3a6ea5", "highlight_text": "#ffffff", "accent": "#6a9fd8", "accent_text": "#0a1a33",
+                   "danger": "#ff8a80", "tooltip": "#4a4636", "disabled": "#8c877c", "nav": "#3a3835",
+                   "nav_text": "#ece9e1", "nav_selected": "#3a6ea5", "nav_selected_text": "#ffffff", "nav_hover": "#4f4c47",
+                   "title": "#a6caf0", "canvas": "#1f3a57", "grid": "#7fa8d4", "node": "#2d2b28",
+                   "node_header": "#1d4177", "node_title": "#ffffff", "light_edge": "#5c5852", "dark_edge": "#141312",
+                   "trough": "#201f1d", "trough_edge": "#141312"},
+        "status": {"ok": "#7ddc8f", "warn": "#f0c050", "bad": "#ff8a80", "muted": "#c8c3b8"},
+        "font": {"families": ["Tahoma", "Segoe UI", *SANS], "size": 9}, "radius": 0, "bevel": True, "extra": "win2000",
+        "tones": {"title_from": "#1d4177", "title_to": "#3a6ea5"},
+        "terminal": {"background": "#000000", "foreground": "#c0c0c0", "cursor": "#ffffff",
+                     "selectionBackground": "#3a6ea5"},
+    },
     "mac": {
         "label": N_("Mac"), "dark": False,
         "colors": {"window": "#ececec", "base": "#ffffff", "alternate": "#f5f5f7", "text": "#1d1d1f",
                    "secondary": "#55555a", "placeholder": "#6e6e73", "button": "#ffffff", "border": "#828287",
                    "highlight": "#0064d1", "highlight_text": "#ffffff", "accent": "#0064d1", "accent_text": "#ffffff",
                    "danger": "#c4251b", "tooltip": "#f5f5f7", "disabled": "#8e8e93", "nav": "#e8e8ed",
-                   "nav_text": "#1d1d1f", "nav_selected": "#d4d4da", "nav_selected_text": "#1d1d1f",
+                   "nav_text": "#1d1d1f", "nav_selected": "#b9b9c3", "nav_selected_text": "#1d1d1f", "nav_hover": "#cbcbd3",
                    "title": "#1d1d1f", "canvas": "#f5f5f7", "grid": "#8a8a8f", "node": "#ffffff",
                    "node_header": "#e8f0fc"},
         "status": {"ok": "#197834", "warn": "#8a5300", "bad": "#c4251b", "muted": "#55555a"},
         "font": {"families": ["SF Pro Text", "Helvetica Neue", "Inter", "Helvetica", *SANS], "size": 10},
         "radius": 7, "bevel": False, "extra": "mac",
+        "tones": {"field_edge": "#b9b9be", "edge": "#a1a1a6", "pressed": "#e5e5ea", "accent_top": "#2f86f6", "accent_edge": "#0a55b6", "line": "#d1d1d6", "pane": "#e6e6ea", "segment": "#e3e3e8", "segment_edge": "#c9c9ce", "card": "#f5f5f7", "card_edge": "#d9d9de", "box_edge": "#b0b0b5", "handle": "#c4c4c9"},
         "terminal": {"background": "#ffffff", "foreground": "#1d1d1f", "cursor": "#0064d1",
                      "selectionBackground": "#b3d7ff"},
     },
@@ -173,7 +236,7 @@ THEMES_DATA = {
                    "secondary": "#3ccf6d", "placeholder": "#36b862", "button": "#102610", "border": "#2fa65a",
                    "highlight": "#4dff88", "highlight_text": "#0b1a0b", "accent": "#4dff88", "accent_text": "#0b1a0b",
                    "danger": "#ffb347", "tooltip": "#102610", "disabled": "#258a48", "nav": "#081408",
-                   "nav_text": "#4dff88", "nav_selected": "#4dff88", "nav_selected_text": "#081408",
+                   "nav_text": "#4dff88", "nav_selected": "#4dff88", "nav_selected_text": "#081408", "nav_hover": "#103017",
                    "title": "#8dffb2", "canvas": "#081408", "grid": "#26874a", "node": "#0f220f",
                    "node_header": "#1c4a2a"},
         "status": {"ok": "#4dff88", "warn": "#f2e35c", "bad": "#ffb347", "muted": "#3ccf6d"},
@@ -190,10 +253,10 @@ THEMES_DATA = {
     "solarized_dark": {
         "label": N_("Solarized Dark"), "dark": True,
         "colors": {"window": "#002b36", "base": "#002b36", "alternate": "#073642", "text": "#93a1a1",
-                   "secondary": "#839496", "placeholder": "#839496", "button": "#002b36", "border": "#657b83",
+                   "secondary": "#8c9c9c", "placeholder": "#839496", "button": "#002b36", "border": "#657b83",
                    "highlight": "#586e75", "highlight_text": "#fdf6e3", "accent": "#2aa198", "accent_text": "#002b36",
                    "danger": "#e56462", "tooltip": "#073642", "disabled": "#586e75", "nav": "#073642",
-                   "nav_text": "#93a1a1", "nav_selected": "#586e75", "nav_selected_text": "#fdf6e3",
+                   "nav_text": "#93a1a1", "nav_selected": "#586e75", "nav_selected_text": "#fdf6e3", "nav_hover": "#1f4852", "nav_hover_text": "#eee8d5",
                    "title": "#eee8d5", "canvas": "#002b36", "grid": "#657b83", "node": "#073642",
                    "node_header": "#586e75", "node_title": "#fdf6e3"},
         # bad, danger: red #dc322f lightened (3.3:1 on base03)
@@ -206,10 +269,10 @@ THEMES_DATA = {
         "label": N_("Solarized Light"), "dark": False,
         # accent, highlight: blue #268bd2 darkened (base3 on it: 3.4:1); danger: red #dc322f darkened (4.3:1)
         "colors": {"window": "#fdf6e3", "base": "#fdf6e3", "alternate": "#eee8d5", "text": "#073642",
-                   "secondary": "#586e75", "placeholder": "#586e75", "button": "#fdf6e3", "border": "#657b83",
+                   "secondary": "#546b72", "placeholder": "#586e75", "button": "#fdf6e3", "border": "#657b83",
                    "highlight": "#2076b3", "highlight_text": "#fdf6e3", "accent": "#2076b3", "accent_text": "#fdf6e3",
                    "danger": "#da2925", "tooltip": "#eee8d5", "disabled": "#93a1a1", "nav": "#eee8d5",
-                   "nav_text": "#073642", "nav_selected": "#93a1a1", "nav_selected_text": "#002b36",
+                   "nav_text": "#073642", "nav_selected": "#93a1a1", "nav_selected_text": "#002b36", "nav_hover": "#cbcdbf",
                    "title": "#002b36", "canvas": "#eee8d5", "grid": "#657b83", "node": "#fdf6e3",
                    "node_header": "#eee8d5"},
         # ok: green #859900 darkened (3.0:1 on base3), warn: yellow #b58900 darkened (3.0:1), bad: red darkened
@@ -224,11 +287,11 @@ THEMES_DATA = {
     "dracula": {
         "label": N_("Dracula"), "dark": True,
         # secondary, placeholder, muted: comment #6272a4 lightened (3.0:1 on the background)
-        "colors": {"window": "#21222c", "base": "#282a36", "alternate": "#343746", "text": "#f8f8f2",
-                   "secondary": "#8390b7", "placeholder": "#8390b7", "button": "#282a36", "border": "#6272a4",
+        "colors": {"window": "#21222c", "base": "#282a36", "alternate": "#30323f", "text": "#f8f8f2",
+                   "secondary": "#8f9abd", "placeholder": "#8390b7", "button": "#282a36", "border": "#6272a4",
                    "highlight": "#44475a", "highlight_text": "#f8f8f2", "accent": "#bd93f9", "accent_text": "#282a36",
                    "danger": "#ff5555", "tooltip": "#343746", "disabled": "#6272a4", "nav": "#191a21",
-                   "nav_text": "#f8f8f2", "nav_selected": "#44475a", "nav_selected_text": "#f8f8f2",
+                   "nav_text": "#f8f8f2", "nav_selected": "#44475a", "nav_selected_text": "#f8f8f2", "nav_hover": "#343746",
                    "title": "#f8f8f2", "canvas": "#21222c", "grid": "#6272a4", "node": "#282a36",
                    "node_header": "#44475a"},
         "status": {"ok": "#50fa7b", "warn": "#ffb86c", "bad": "#ff5555", "muted": "#8390b7"},
@@ -244,10 +307,10 @@ THEMES_DATA = {
         "label": N_("Nord"), "dark": True,
         # secondary, placeholder, muted: the comment grey #616e88 lightened (2.4:1 on nord0)
         "colors": {"window": "#2e3440", "base": "#2e3440", "alternate": "#3b4252", "text": "#d8dee9",
-                   "secondary": "#919cb1", "placeholder": "#919cb1", "button": "#2e3440", "border": "#5e81ac",
-                   "highlight": "#434c5e", "highlight_text": "#eceff4", "accent": "#88c0d0", "accent_text": "#2e3440",
-                   "danger": "#cf888f", "tooltip": "#3b4252", "disabled": "#616e88", "nav": "#3b4252",
-                   "nav_text": "#d8dee9", "nav_selected": "#4c566a", "nav_selected_text": "#eceff4",
+                   "secondary": "#a6afc1", "placeholder": "#919cb1", "button": "#2e3440", "border": "#5e81ac",
+                   "highlight": "#4c566a", "highlight_text": "#eceff4", "accent": "#88c0d0", "accent_text": "#2e3440",
+                   "danger": "#cf888f", "tooltip": "#3b4252", "disabled": "#616e88", "nav": "#272c36",
+                   "nav_text": "#d8dee9", "nav_selected": "#4c566a", "nav_selected_text": "#eceff4", "nav_hover": "#3b4252",
                    "title": "#eceff4", "canvas": "#2e3440", "grid": "#5e81ac", "node": "#3b4252",
                    "node_header": "#434c5e"},
         # bad, danger: nord11 #bf616a lightened (3.0:1 on nord0)
@@ -264,8 +327,8 @@ THEMES_DATA = {
         "colors": {"window": "#282828", "base": "#282828", "alternate": "#32302f", "text": "#ebdbb2",
                    "secondary": "#a89984", "placeholder": "#a89984", "button": "#282828", "border": "#928374",
                    "highlight": "#504945", "highlight_text": "#fbf1c7", "accent": "#83a598", "accent_text": "#282828",
-                   "danger": "#fb533f", "tooltip": "#3c3836", "disabled": "#7c6f64", "nav": "#3c3836",
-                   "nav_text": "#ebdbb2", "nav_selected": "#504945", "nav_selected_text": "#fbf1c7",
+                   "danger": "#fb533f", "tooltip": "#3c3836", "disabled": "#7c6f64", "nav": "#1d2021",
+                   "nav_text": "#ebdbb2", "nav_selected": "#504945", "nav_selected_text": "#fbf1c7", "nav_hover": "#3c3836",
                    "title": "#fbf1c7", "canvas": "#1d2021", "grid": "#7c6f64", "node": "#282828",
                    "node_header": "#3c3836"},
         # bad, danger: bright red #fb4934 a little lighter (4.3:1 on bg0)
@@ -283,7 +346,7 @@ THEMES_DATA = {
                    "secondary": "#9da5b4", "placeholder": "#9da5b4", "button": "#282c34", "border": "#828997",
                    "highlight": "#3e4451", "highlight_text": "#d7dae0", "accent": "#61afef", "accent_text": "#282c34",
                    "danger": "#e17079", "tooltip": "#21252b", "disabled": "#5c6370", "nav": "#21252b",
-                   "nav_text": "#abb2bf", "nav_selected": "#2c313a", "nav_selected_text": "#d7dae0",
+                   "nav_text": "#abb2bf", "nav_selected": "#3e4451", "nav_selected_text": "#d7dae0", "nav_hover": "#353b45",
                    "title": "#d7dae0", "canvas": "#21252b", "grid": "#828997", "node": "#282c34",
                    "node_header": "#3e4451"},
         # bad, danger: red #e06c75 a little lighter (4.4:1 on the background)
@@ -301,7 +364,7 @@ THEMES_DATA = {
                    "secondary": "#a6adc8", "placeholder": "#9399b2", "button": "#313244", "border": "#6c7086",
                    "highlight": "#45475a", "highlight_text": "#cdd6f4", "accent": "#cba6f7", "accent_text": "#11111b",
                    "danger": "#f38ba8", "tooltip": "#313244", "disabled": "#6c7086", "nav": "#11111b",
-                   "nav_text": "#bac2de", "nav_selected": "#313244", "nav_selected_text": "#cdd6f4",
+                   "nav_text": "#bac2de", "nav_selected": "#45475a", "nav_selected_text": "#cdd6f4", "nav_hover": "#313244",
                    "title": "#cdd6f4", "canvas": "#11111b", "grid": "#6c7086", "node": "#1e1e2e",
                    "node_header": "#313244"},
         "status": {"ok": "#a6e3a1", "warn": "#f9e2af", "bad": "#f38ba8", "muted": "#a6adc8"},
@@ -316,9 +379,9 @@ THEMES_DATA = {
         "label": N_("Catppuccin Latte"), "dark": False,
         "colors": {"window": "#eff1f5", "base": "#eff1f5", "alternate": "#e6e9ef", "text": "#4c4f69",
                    "secondary": "#5c5f77", "placeholder": "#5c5f77", "button": "#eff1f5", "border": "#7c7f93",
-                   "highlight": "#ccd0da", "highlight_text": "#4c4f69", "accent": "#8839ef", "accent_text": "#eff1f5",
-                   "danger": "#d20f39", "tooltip": "#e6e9ef", "disabled": "#8c8fa1", "nav": "#e6e9ef",
-                   "nav_text": "#4c4f69", "nav_selected": "#ccd0da", "nav_selected_text": "#4c4f69",
+                   "highlight": "#bcc0cc", "highlight_text": "#3a3d57", "accent": "#8839ef", "accent_text": "#eff1f5",
+                   "danger": "#d20f39", "tooltip": "#e6e9ef", "disabled": "#8c8fa1", "nav": "#eff1f5",
+                   "nav_text": "#4c4f69", "nav_selected": "#bcc0cc", "nav_selected_text": "#3a3d57", "nav_hover": "#d0d4de",
                    "title": "#4c4f69", "canvas": "#e6e9ef", "grid": "#7c7f93", "node": "#eff1f5",
                    "node_header": "#dce0e8"},
         # ok: green #40a02b darkened (3.0:1 on base), warn: yellow #df8e1d darkened (2.3:1)
@@ -336,7 +399,7 @@ THEMES_DATA = {
                    "secondary": "#a9b1d6", "placeholder": "#a9b1d6", "button": "#292e42", "border": "#737aa2",
                    "highlight": "#283457", "highlight_text": "#c0caf5", "accent": "#7aa2f7", "accent_text": "#16161e",
                    "danger": "#f7768e", "tooltip": "#16161e", "disabled": "#545c7e", "nav": "#16161e",
-                   "nav_text": "#a9b1d6", "nav_selected": "#292e42", "nav_selected_text": "#c0caf5",
+                   "nav_text": "#a9b1d6", "nav_selected": "#33467c", "nav_selected_text": "#c0caf5", "nav_hover": "#292e42",
                    "title": "#c0caf5", "canvas": "#16161e", "grid": "#737aa2", "node": "#1a1b26",
                    "node_header": "#292e42"},
         "status": {"ok": "#9ece6a", "warn": "#e0af68", "bad": "#f7768e", "muted": "#a9b1d6"},
@@ -424,7 +487,7 @@ def colors():
 
 
 def _bevel(c, pressed=False):
-    light, dark = c.get("light_edge", "#ffffff"), c.get("dark_edge", "#808080")
+    light, dark = c["light_edge"], c["dark_edge"]
     if pressed:
         light, dark = dark, light
     return (f"border-top: 2px solid {light}; border-left: 2px solid {light}; "
@@ -549,15 +612,19 @@ QGroupBox::title {{ color: {c['text']}; background: {c['window']}; }}
 QFrame[role="kpi"], QFrame[role="card"] {{ {raised} border-radius: 0; background: {c['window']}; }}
 QListWidget#nav {{ {sunken} background: {c['nav']}; margin: 4px; }}
 QListWidget#nav::item {{ border-radius: 0; padding: 4px 8px; margin: 0; }}
-QListWidget#nav::item:hover {{ background: transparent; text-decoration: underline; }}
-QCheckBox::indicator {{ width: 13px; height: 13px; border: 1px solid {c['text']}; border-radius: 0;
+QListWidget#nav::item:focus {{ border: 2px dotted {c['nav_text']}; }}
+QListWidget#nav::item:selected:focus {{ border-color: {c['nav_selected_text']}; }}
+QPushButton:hover:!pressed {{ background: {c['alternate']}; }}
+QCheckBox::indicator {{ width: 13px; height: 13px; border: 1px solid {c['border']}; border-radius: 0;
                         background: {c['base']}; }}
 QCheckBox::indicator:checked {{ background: {c['base']}; border-color: {c['text']}; {arrow('cross')} }}
-QRadioButton::indicator {{ width: 12px; height: 12px; border: 1px solid {c['text']}; border-radius: 7px;
+QRadioButton::indicator {{ width: 12px; height: 12px; border: 1px solid {c['border']}; border-radius: 7px;
                            background: {c['base']}; }}
 QRadioButton::indicator:checked {{ background: {c['base']}; border-color: {c['text']}; {arrow('dot')} }}
-QScrollBar:vertical {{ width: 17px; background: {c['alternate']}; margin: 17px 0 17px 0; border: 1px solid {c['text']}; }}
-QScrollBar:horizontal {{ height: 17px; background: {c['alternate']}; margin: 0 17px 0 17px; border: 1px solid {c['text']}; }}
+QScrollBar:vertical {{ width: 17px; background: {c.get('trough', c['alternate'])}; margin: 17px 0 17px 0;
+                       border: 1px solid {c.get('trough_edge', c['border'])}; }}
+QScrollBar:horizontal {{ height: 17px; background: {c.get('trough', c['alternate'])}; margin: 0 17px 0 17px;
+                         border: 1px solid {c.get('trough_edge', c['border'])}; }}
 QScrollBar::handle {{ {raised} background: {c['button']}; border-radius: 0; min-height: 17px; min-width: 17px; }}
 QScrollBar::handle:hover {{ background: {c['button']}; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ {raised} background: {c['button']}; subcontrol-origin: margin; }}
@@ -569,12 +636,12 @@ QScrollBar::up-arrow:vertical {{ {arrow('up')} }}
 QScrollBar::down-arrow:vertical {{ {arrow('down')} }}
 QScrollBar::left-arrow:horizontal {{ {arrow('left')} }}
 QScrollBar::right-arrow:horizontal {{ {arrow('right')} }}
-QMenuBar {{ background: {c['base']}; border-bottom: 1px solid {c['text']}; }}
+QMenuBar {{ background: {c['base']}; border-bottom: 1px solid {c['border']}; }}
 QMenuBar::item:selected, QMenu::item:selected {{ background: {c['highlight']}; color: {c['highlight_text']}; }}
-QMenu {{ border: 1px solid {c['text']}; border-radius: 0; }}
+QMenu {{ border: 1px solid {c['border']}; border-radius: 0; }}
 QMenu::item {{ border-radius: 0; }}
 QStatusBar {{ border-top: 1px solid {c['dark_edge']}; color: {c['text']}; }}
-QToolTip {{ border: 1px solid {c['text']}; border-radius: 0; }}
+QToolTip {{ border: 1px solid {c['border']}; border-radius: 0; }}
 QSplitter::handle {{ background: {c['window']}; }}
 """
 
@@ -586,53 +653,51 @@ def _mac(c, a):
     return f"""
 QLabel[role="title"] {{ font-size: 20pt; font-weight: 700; letter-spacing: -0.3px; }}
 QLabel#brand {{ font-size: 12pt; color: {c['secondary']}; padding: 12px 14px 4px 14px; }}
-QPushButton {{ background: {c['button']}; border: 1px solid #b9b9be; border-bottom-color: #a1a1a6;
+QPushButton {{ background: {c['button']}; border: 1px solid {c['field_edge']}; border-bottom-color: {c['edge']};
               border-radius: 6px; padding: 4px 14px; min-height: 18px; }}
-QPushButton:hover {{ border-color: #a1a1a6; }}
-QPushButton:pressed {{ background: #e5e5ea; }}
+QPushButton:hover {{ border-color: {c['edge']}; }}
+QPushButton:pressed {{ background: {c['pressed']}; }}
 QPushButton:focus {{ border: 2px solid {c['accent']}; padding: 3px 13px; }}
-QPushButton[role="primary"] {{ background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #2f86f6, stop:1 {c['accent']});
-                               color: {c['accent_text']}; border: 1px solid #0a55b6; font-weight: 600; }}
-QPushButton[role="primary"]:pressed {{ background: #0a55b6; }}
+QPushButton[role="primary"] {{ background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {c['accent_top']}, stop:1 {c['accent']});
+                               color: {c['accent_text']}; border: 1px solid {c['accent_edge']}; font-weight: 600; }}
+QPushButton[role="primary"]:pressed {{ background: {c['accent_edge']}; }}
 QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
-    border: 1px solid #b9b9be; border-radius: 6px; padding: 4px 7px; background: {c['base']}; }}
+    border: 1px solid {c['field_edge']}; border-radius: 6px; padding: 4px 7px; background: {c['base']}; }}
 QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
     border: 2px solid {c['accent']}; padding: 3px 6px; }}
 QComboBox::drop-down {{ border: none; width: 22px; }}
 QComboBox::down-arrow {{ {chevron} }}
-QTabWidget::pane {{ border: 1px solid #d1d1d6; border-radius: 8px; top: -12px; padding-top: 14px; background: #e6e6ea; }}
-QTabWidget QScrollArea, QTabWidget QScrollArea > QWidget > QWidget {{ background: #e6e6ea; }}
+QTabWidget::pane {{ border: 1px solid {c['line']}; border-radius: 8px; top: -12px; padding-top: 14px; background: {c['pane']}; }}
+QTabWidget QScrollArea, QTabWidget QScrollArea > QWidget > QWidget {{ background: {c['pane']}; }}
 QTabWidget::tab-bar {{ alignment: center; }}
-QTabBar::tab {{ background: #e3e3e8; color: {c['text']}; border: 1px solid #c9c9ce; border-right: none;
+QTabBar::tab {{ background: {c['segment']}; color: {c['text']}; border: 1px solid {c['segment_edge']}; border-right: none;
                padding: 4px 14px; margin: 0; border-radius: 0; }}
 QTabBar::tab:first {{ border-top-left-radius: 7px; border-bottom-left-radius: 7px; }}
-QTabBar::tab:last {{ border-top-right-radius: 7px; border-bottom-right-radius: 7px; border-right: 1px solid #c9c9ce; }}
-QTabBar::tab:only-one {{ border-radius: 7px; border-right: 1px solid #c9c9ce; }}
+QTabBar::tab:last {{ border-top-right-radius: 7px; border-bottom-right-radius: 7px; border-right: 1px solid {c['segment_edge']}; }}
+QTabBar::tab:only-one {{ border-radius: 7px; border-right: 1px solid {c['segment_edge']}; }}
 QTabBar::tab:selected {{ background: {c['base']}; font-weight: 600; border-top-left-radius: 0; border-top-right-radius: 0; }}
 QTabBar::tab:first:selected {{ border-top-left-radius: 7px; }}
 QTabBar::tab:last:selected {{ border-top-right-radius: 7px; }}
-QGroupBox {{ background: #f5f5f7; border: 1px solid #d9d9de; border-radius: 10px; }}
-QFrame[role="kpi"], QFrame[role="card"] {{ background: {c['base']}; border: 1px solid #d9d9de; border-radius: 10px; }}
-QTableWidget, QTableView, QTreeView, QListView {{ border: 1px solid #d9d9de; border-radius: 8px;
-    gridline-color: transparent; alternate-background-color: #f5f5f7; }}
+QGroupBox {{ background: {c['card']}; border: 1px solid {c['card_edge']}; border-radius: 10px; }}
+QFrame[role="kpi"], QFrame[role="card"] {{ background: {c['base']}; border: 1px solid {c['card_edge']}; border-radius: 10px; }}
+QTableWidget, QTableView, QTreeView, QListView {{ border: 1px solid {c['card_edge']}; border-radius: 8px;
+    gridline-color: transparent; alternate-background-color: {c['card']}; }}
 QHeaderView::section {{ background: {c['base']}; color: {c['secondary']}; border: none;
-                        border-bottom: 1px solid #d9d9de; font-weight: 500; padding: 5px 8px; }}
+                        border-bottom: 1px solid {c['card_edge']}; font-weight: 500; padding: 5px 8px; }}
 QListWidget#nav {{ background: {c['nav']}; padding: 6px 8px; }}
 QListWidget#nav::item {{ border-radius: 6px; padding: 6px 10px; margin: 1px 0; }}
-QListWidget#nav::item:hover {{ background: #dedee3; }}
-QListWidget#nav::item:selected {{ background: {c['nav_selected']}; color: {c['nav_selected_text']}; }}
-QWidget#navPanel {{ background: {c['nav']}; border-right: 1px solid #d1d1d6; }}
-QCheckBox::indicator {{ width: 14px; height: 14px; border: 1px solid #b0b0b5; border-radius: 4px; background: {c['base']}; }}
-QRadioButton::indicator {{ width: 14px; height: 14px; border: 1px solid #b0b0b5; border-radius: 8px; background: {c['base']}; }}
+QWidget#navPanel {{ background: {c['nav']}; border-right: 1px solid {c['line']}; }}
+QCheckBox::indicator {{ width: 14px; height: 14px; border: 1px solid {c['box_edge']}; border-radius: 4px; background: {c['base']}; }}
+QRadioButton::indicator {{ width: 14px; height: 14px; border: 1px solid {c['box_edge']}; border-radius: 8px; background: {c['base']}; }}
 QScrollBar:vertical {{ width: 10px; }}
 QScrollBar:horizontal {{ height: 10px; }}
-QScrollBar::handle {{ background: #c4c4c9; border-radius: 4px; margin: 2px; }}
-QScrollBar::handle:hover {{ background: #a1a1a6; }}
-QMenu {{ border-radius: 8px; border: 1px solid #d1d1d6; padding: 5px; }}
+QScrollBar::handle {{ background: {c['handle']}; border-radius: 4px; margin: 2px; }}
+QScrollBar::handle:hover {{ background: {c['edge']}; }}
+QMenu {{ border-radius: 8px; border: 1px solid {c['line']}; padding: 5px; }}
 QMenu::item {{ border-radius: 5px; padding: 4px 16px; }}
 QMenu::item:selected {{ background: {c['accent']}; color: {c['accent_text']}; }}
-QToolTip {{ border-radius: 6px; border: 1px solid #d1d1d6; }}
-QStatusBar {{ color: {c['secondary']}; border-top: 1px solid #d9d9de; }}
+QToolTip {{ border-radius: 6px; border: 1px solid {c['line']}; }}
+QStatusBar {{ color: {c['secondary']}; border-top: 1px solid {c['card_edge']}; }}
 """
 
 
@@ -657,7 +722,6 @@ QTabBar::tab {{ border: none; border-bottom: 2px solid transparent; padding: 5px
 QTabBar::tab:selected {{ border-bottom: 2px solid {c['accent']}; background: transparent; color: {c['accent']}; }}
 QTabWidget::pane {{ border: 1px dashed {c['border']}; border-radius: 0; }}
 QListWidget#nav::item {{ border-radius: 0; }}
-QListWidget#nav::item:selected {{ background: {c['accent']}; color: {c['accent_text']}; }}
 QScrollBar::handle {{ border-radius: 0; }}
 """
 
@@ -703,7 +767,6 @@ QHeaderView::section {{ border: none; border-bottom: 3px double {c['border']}; }
 QLabel[role="title"] {{ border-top: 3px double {c['border']}; border-bottom: 3px double {c['border']}; padding: 2px 0; }}
 QListWidget#nav {{ border-right: 3px double {c['border']}; }}
 QListWidget#nav::item {{ border-radius: 0; }}
-QListWidget#nav::item:selected {{ background: {c['accent']}; color: {c['accent_text']}; }}
 QScrollBar::handle {{ border-radius: 0; }}
 """
 
@@ -712,23 +775,23 @@ def _cyberpunk(c, a):
     """Neon: pink-to-purple gradient buttons, cyan focus glow lines, yellow titles over a cyan rule, cut
     corners suggested by asymmetric radii."""
     return f"""
-QPushButton {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #2a0a5e, stop:1 #12043a);
-    border: 1px solid #c03fd0; border-radius: 0; border-top-right-radius: 8px; border-bottom-left-radius: 8px;
+QPushButton {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {c['btn_top']}, stop:1 {c['btn_bottom']});
+    border: 1px solid {c['border']}; border-radius: 0; border-top-right-radius: 8px; border-bottom-left-radius: 8px;
     padding: 5px 16px; color: {c['text']}; }}
-QPushButton:hover {{ border-color: #05d9e8; color: #05d9e8; }}
-QPushButton[role="primary"] {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #ff2a6d, stop:1 #c03fd0);
-    color: {c['accent_text']}; border: 1px solid #ff2a6d; font-weight: 700; }}
-QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus, QSpinBox:focus {{ border: 2px solid #05d9e8; }}
+QPushButton:hover {{ border-color: {c['secondary']}; color: {c['secondary']}; }}
+QPushButton[role="primary"] {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {c['accent']}, stop:1 {c['border']});
+    color: {c['accent_text']}; border: 1px solid {c['accent']}; font-weight: 700; }}
+QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus, QSpinBox:focus {{ border: 2px solid {c['secondary']}; }}
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QTextEdit {{ border-radius: 0;
     border-top-right-radius: 6px; border-bottom-left-radius: 6px; }}
-QLabel[role="title"] {{ color: #f9f002; border-bottom: 2px solid #05d9e8; padding-bottom: 3px; letter-spacing: 2px; }}
-QLabel#brand {{ color: #ff2a6d; letter-spacing: 2px; }}
-QTabBar::tab:selected {{ border: none; border-bottom: 3px solid #ff2a6d; background: transparent; color: #f9f002; }}
+QLabel[role="title"] {{ color: {c['title']}; border-bottom: 2px solid {c['secondary']}; padding-bottom: 3px; letter-spacing: 2px; }}
+QLabel#brand {{ color: {c['accent']}; letter-spacing: 2px; }}
+QTabBar::tab:selected {{ border: none; border-bottom: 3px solid {c['accent']}; background: transparent; color: {c['title']}; }}
 QTabBar::tab {{ border: none; border-bottom: 3px solid transparent; }}
-QGroupBox, QFrame[role="kpi"], QFrame[role="card"] {{ border: 1px solid #c03fd0; border-radius: 0;
+QGroupBox, QFrame[role="kpi"], QFrame[role="card"] {{ border: 1px solid {c['border']}; border-radius: 0;
     border-top-right-radius: 12px; border-bottom-left-radius: 12px; }}
-QHeaderView::section {{ color: #05d9e8; border-bottom: 1px solid #ff2a6d; }}
-QListWidget#nav::item:selected {{ border-radius: 0; border-left: 4px solid #f9f002; }}
+QHeaderView::section {{ color: {c['secondary']}; border-bottom: 1px solid {c['accent']}; }}
+QListWidget#nav::item:selected {{ border-radius: 0; border-left: 4px solid {c['title']}; }}
 """
 
 
@@ -736,22 +799,32 @@ def _unicorn(c, a):
     """Soft and round: pill buttons with a pastel gradient, pill tabs, cards with generous radii."""
     return f"""
 QPushButton {{ border-radius: 14px; padding: 6px 18px; border: 1px solid {c['border']};
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #ffffff, stop:1 #fbe9ff); }}
-QPushButton:hover {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #ffe3f3, stop:1 #e9dcff); }}
-QPushButton[role="primary"] {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #c2185b, stop:1 #7a1fa2);
-    color: #ffffff; border: none; }}
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {c['base']}, stop:1 {c['btn_end']}); }}
+QPushButton:hover {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {c['hover_from']}, stop:1 {c['hover_to']}); }}
+QPushButton[role="primary"] {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {c['danger']}, stop:1 {c['title']});
+    color: {c['base']}; border: none; }}
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{ border-radius: 12px; padding: 4px 10px; }}
 QTabBar::tab {{ border-radius: 12px; margin: 2px 3px; padding: 4px 14px; border: 1px solid transparent; }}
-QTabBar::tab:selected {{ background: #e7d1ff; color: {c['nav_selected_text']}; border: 1px solid {c['border']};
+QTabBar::tab:selected {{ background: {c['tab_selected']}; color: {c['nav_selected_text']}; border: 1px solid {c['border']};
     border-radius: 12px; }}
 QTabWidget::pane {{ border-radius: 16px; top: 0; }}
 QGroupBox, QFrame[role="kpi"], QFrame[role="card"], QTableWidget, QTableView {{ border-radius: 16px; }}
 QListWidget#nav::item {{ border-radius: 14px; }}
-QLabel[role="title"] {{ color: #7a1fa2; }}
+QLabel[role="title"] {{ color: {c['title']}; }}
 """
 
 
-EXTRAS = {"win311": _win311, "mac": _mac, "hacker": _hacker, "fallout": _fallout, "amber": _amber,
+def _win2000(c, a):
+    """Windows 2000: the 3.11 look (bevelled grey controls, sunken white fields, dotted focus) with title bars
+    that fade from navy to steel blue and a menu bar in the face's colour."""
+    return _win311(c, a) + f"""
+QLabel[role="title"], QLabel#brand {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {c['title_from']},
+    stop:1 {c['title_to']}); }}
+QMenuBar {{ background: {c['window']}; border-bottom: 1px solid {c['dark_edge']}; }}
+"""
+
+
+EXTRAS = {"win311": _win311, "win2000": _win2000, "mac": _mac, "hacker": _hacker, "fallout": _fallout, "amber": _amber,
           "cyberpunk": _cyberpunk, "unicorn": _unicorn}
 
 
@@ -785,7 +858,7 @@ def stylesheet():
               f"QPushButton:focus {{ border: 2px solid {c['accent']}; padding: 5px 13px; }}\n")
     images = assets() if _current in THEMES_DATA else {}
     check = f'image: url("{images["check"]}");' if "check" in images else ""
-    extra = EXTRAS[t["extra"]](c, images) if t.get("extra") in EXTRAS else ""
+    extra = EXTRAS[t["extra"]]({**c, **t.get("tones", {})}, images) if t.get("extra") in EXTRAS else ""
     frame = f"border: 1px solid {c['border']}; border-radius: {r}px; background: {c['base']};"
     if bevel:
         frame = f"{_bevel(c, pressed=True)} border-radius: 0; background: {c['base']};"
@@ -839,9 +912,10 @@ QListWidget#nav {{ border: none; background: {nav_background}; padding: 6px 6px;
                    color: {c['nav_text']}; }}
 QListWidget#nav::item {{ padding: 6px 8px; margin: 1px 0; border-radius: {small}px; color: {c['nav_text']};
                          border: 2px solid transparent; }}
-QListWidget#nav::item:hover {{ background: {c['alternate']}; }}
+QListWidget#nav::item:hover {{ background: {c['nav_hover']}; color: {c.get('nav_hover_text', c['nav_text'])}; }}
 QListWidget#nav::item:selected {{ background: {c['nav_selected']}; color: {c['nav_selected_text']};
                                   font-weight: 600; }}
+QListWidget#nav::item:selected:hover {{ background: {c['nav_selected']}; color: {c['nav_selected_text']}; }}
 QListWidget#nav::item:disabled {{ background: transparent; color: {c['nav_text']}; padding: 12px 10px 2px 10px;
                                   font-size: 8pt; font-weight: 700; border: none; }}
 QWidget#navPanel {{ background: {nav_background}; }}
@@ -907,7 +981,8 @@ QRadioButton::indicator:focus {{ border: 3px solid {c['accent']}; width: 10px; h
 QCheckBox::indicator:checked:focus, QRadioButton::indicator:checked:focus {{ border-color: {c['accent_text']}; }}
 QTabBar::tab:focus {{ border: 2px solid {c['accent']}; border-bottom: none; padding: 6px 13px 7px 13px; }}
 QTabBar#projectTabs::tab:focus {{ padding: 5px 11px 6px 11px; }}
-QListWidget#nav::item:focus {{ border-color: {c['nav_selected_text']}; }}
+QListWidget#nav::item:focus {{ border-color: {c['nav_text']}; }}
+QListWidget#nav::item:selected:focus {{ border-color: {c['nav_selected_text']}; }}
 """
 
 

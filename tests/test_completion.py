@@ -444,3 +444,15 @@ def test_a_cache_write_is_not_refused_by_a_temporary_a_run_of_the_same_pid_left(
     assert c.read_cache(name, "fingerprint") == {"kept": 1}
     c.write_cache(name, "fingerprint", {"kept": 2})
     assert c.read_cache(name, "fingerprint") == {"kept": 2}, "a second write after the first, too"
+
+
+def test_llm_clone_offers_the_endpoints_for_its_source_but_none_for_the_new_name(home):
+    """Review 0.2.77 c: the new name of `llm clone SOURCE NAME` was completed with the existing endpoints (llm's NAME
+    position), though a clone never takes a name in use."""
+    config = home / "config" / "sandbox-ai"
+    config.mkdir(mode=0o700)
+    (config / "llm.json").write_text(json.dumps({"version": 1, "endpoints": {
+        "one": {"kind": "ollama", "url": "http://127.0.0.1:11434"}}}))
+    assert "one" in c.complete(["llm", "clone", ""])
+    assert "one" not in c.complete(["llm", "clone", "one", ""])
+    assert "one" in c.complete(["llm", "limits", ""])

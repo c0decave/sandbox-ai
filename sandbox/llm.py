@@ -8,12 +8,14 @@
   sandbox-ai llm list [--json]
   sandbox-ai llm show NAME [--json]
   sandbox-ai llm remove NAME
+  sandbox-ai llm clone SOURCE NAME [--api-key-secret SECRET] [--model MODEL]
   sandbox-ai llm share NAME [--key-to HOST,... | --no-key]
   sandbox-ai llm unshare NAME
   sandbox-ai llm sync [NAME]
   sandbox-ai llm models NAME [--sort name|size|loaded] [--json]
   sandbox-ai llm check NAME [--agent AGENT] [--model MODEL]
   sandbox-ai llm status [NAME] [--json] [--watch SECONDS]
+  sandbox-ai llm limits [NAME] [--json] [--poll]
   sandbox-ai llm loaded NAME [--json]
   sandbox-ai llm load NAME MODEL [--context TOKENS] [--ttl SECONDS] [--force]
   sandbox-ai llm unload NAME MODEL|INSTANCE [--force]
@@ -170,6 +172,22 @@ def providers_module():
                 spec.loader.exec_module(loaded)
                 _providers = loaded
     return _providers
+
+
+_limits = None
+
+
+def limits_module():
+    """limits.py (the limits an account or API key has left), loaded once."""
+    global _limits
+    if _limits is None:
+        with LOADING:
+            if _limits is None:
+                spec = importlib.util.spec_from_file_location("sandbox_limits_llm", HERE / "limits.py")
+                loaded = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(loaded)
+                _limits = loaded
+    return _limits
 
 
 def provider_of(endpoint):
@@ -1329,6 +1347,8 @@ def status_lines(entry):
         numbers.append(f"{usage['slots_total']} slot(s)")
     if numbers:
         lines.append(f"  usage: {', '.join(numbers)}")
+    for account in entry.get("limits") or []:  # (the limits the proxy read out of its answers: llm limits)
+        lines.append(f"  limits: {account.get('line') or 'none seen'}" + (f" (seen {account['age']})" if account.get("age") else ""))
     words = {"loaded": "loaded models", "memory": "VRAM/RAM use", "kv_cache": "KV cache", "requests": "requests",
              "totals": "the host's total RAM/VRAM"}
     missing = [words[k] for k in entry.get("not_reported") or [] if k in words]
@@ -5481,6 +5501,14 @@ def statuses(name=None, get=None, read=None):
     import concurrent.futures
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(found))) as pool:
         read_all = list(pool.map(read, found))
+    with contextlib.suppress(Exception):  # (what the answers said of its limits: an extra, never in the way)
+        seen = limits_module().load()
+        for entry in read_all:
+            mine = limits_module().accounts(seen, entry.get("name"), strict=True) if entry.get("name") else []
+            if mine:
+                entry["limits"] = [{k: account.get(k) for k in ("key", "label", "line", "age", "seen_at", "status",
+                                                                 "windows", "credits", "plan", "probes")
+                                    if account.get(k) is not None} for account in mine]
     return sorted(read_all + broken, key=lambda entry: entry["name"])
 
 
@@ -5510,6 +5538,38 @@ def show_status(args, out, get=None, read=None):
             watch_sleep(args.watch)
         except KeyboardInterrupt:
             return 0
+
+
+def show_limits(args, out, get=None, http=None):
+    """sandbox-ai llm limits [NAME] [--json] [--poll]: the limits seen (limits.py); with --poll first one active poll
+    of everything usage_limits allows (the servers named in "poll", the plan logins with their switch, the admin keys):
+    from this host, with the key of the server; what could not be asked is said."""
+    limits = limits_module()
+    # (with --json the only thing on standard output is the JSON: what the poll did goes to standard error)
+    say = (lambda text: print(text, file=sys.stderr)) if getattr(args, "json", False) else out
+    if args.poll:
+        settings = limits.load_defaults_settings()
+        wanted = [endpoint(args.name)] if args.name and args.name in settings["poll"] else []
+        if not wanted and not args.name:
+            wanted = [check_record(n, r) for n, r in sorted(load_store()["endpoints"].items())
+                      if n in settings["poll"]]
+        secret = get or load_secret_store_module().get
+        jobs = limits.jobs_for(settings, wanted, lambda found: secret_values(found, get)[0],
+                               ["claude", "codex"], secret)
+        if args.name and not wanted and not [j for j in jobs if args.name in (j.provider, j.alias)]:
+            say(f"nothing to ask for {printable(args.name)}: allow it first (sandbox-ai defaults set usage_limits "
+                "'{\"poll\": [\"NAME\"]}'); a plan login has its own switch (\"subscription\")")
+        poller = limits.Poller(jobs, settings["interval"] * 60, lambda events: None, warn=settings["warn"], http=http)
+        for job in jobs:
+            if args.name and args.name not in (job.provider, job.alias):
+                continue
+            found = poller.poll(job, force=True)
+            state = limits.load()["polls"].get(job.id) or {}
+            say(printable(f"{job.id}: " + ("asked" if not state.get("error") else f"not asked: {state['error']}")
+                          + (" (unofficial endpoint)" if job.unofficial else "")))
+            for text in [e["text"] for e in found or []]:
+                say(printable(text))
+    return limits.show(args, out)
 
 
 def watch_sleep(seconds):
@@ -5672,6 +5732,51 @@ def add(args, out=print, get=None):
     out(f"Kept in {store_path()}. Check it with: sandbox-ai llm check {args.name}")
     for line in provider_lines(kept, provider):
         out(line)
+    return 0
+
+
+def clone(source, name, out=print, api_key_secret=None, model=None):
+    """llm clone SOURCE NAME: SOURCE's entry copied under NAME - kind, URL, key secret (by name: one key, two
+    entries; API_KEY_SECRET gives the copy its own), headers, VPN, model (MODEL changes it), flags, parameters - with
+    a copy of SOURCE's CA. The copy is the user's own (never managed from a host that shared SOURCE). NAME must be
+    free: a clone never replaces an entry. 1 with what is wrong; 0 and the copy described."""
+    if not isinstance(name, str) or not NAME.fullmatch(name):
+        out(printable(f"{name}: a name is letters, digits, - and _ (up to 32, starting with a letter or digit)"))
+        return 1
+    store = load_store()
+    record = store["endpoints"].get(source) if isinstance(source, str) else None
+    if not isinstance(record, dict):
+        out(printable(f"{source}: no such LLM endpoint (sandbox-ai llm list)"))
+        return 1
+    if name in store["endpoints"]:
+        out(printable(f"{name} is in use: a clone never replaces an entry (choose another name, or llm remove {name})"))
+        return 1
+    copied = json.loads(json.dumps(record))  # (a deep copy: nothing shared with the source)
+    copied.pop("shared_from", None)
+    if api_key_secret is not None:
+        copied["api_key_secret"] = api_key_secret
+    if model is not None:
+        copied["model"] = model
+    ca_text = None
+    if copied.get("ca"):
+        ca_text = read_private(ca_dir() / copied["ca"], CA_LIMIT, f"The CA of LLM endpoint {source}")
+        copied["ca"] = f"{name}.pem"
+    try:
+        kept = check_record(name, copied)
+    except ValueError as exc:
+        out(printable(str(exc)))
+        return 1
+    if ca_text is not None:
+        write_private(ca_dir() / copied["ca"], ca_text)
+    store["endpoints"][name] = copied
+    save_store(store)
+    out(printable(f"{name}: a copy of {source}"))
+    for line in describe(kept):
+        out(line)
+    if kept["api_key_secret"] and kept["api_key_secret"] == record.get("api_key_secret"):
+        out(printable(f"note: {name} and {source} use the same key ({kept['api_key_secret']}); a key of its own: "
+                      f"sandbox-ai llm add {name} --replace --api-key-secret SECRET (the others kept)"))
+    out(f"Kept in {store_path()}. Check it with: sandbox-ai llm check {name}")
     return 0
 
 
@@ -5951,6 +6056,14 @@ def main(argv, out=print, get=None):
     showing.add_argument("name")
     showing.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
     commands.add_parser("remove", help="forget an endpoint (its secrets stay in sandbox-ai secrets)").add_argument("name")
+    cloning = commands.add_parser("clone", help="copy an endpoint under a new name (key secret, settings, CA)",
+                                  description="Copy an endpoint under a new name: its key secret by name, its settings, "
+                                              "a copy of its CA. Change the copy with llm add NEW --replace or llm set.")
+    cloning.add_argument("source", help="the endpoint to copy")
+    cloning.add_argument("name", help="the new endpoint's name (not in use)")
+    cloning.add_argument("-s", "--api-key-secret", metavar="SECRET",
+                         help="the copy's own key secret (default: the same secret as SOURCE)")
+    cloning.add_argument("-m", "--model", help="the copy's default model (default: SOURCE's)")
     sharing = commands.add_parser(
         "share", help="copy an endpoint to every host of sandbox-ai hosts and keep it in sync",
         description="Copy the endpoint to every host of sandbox-ai hosts (a host added later too) and keep the copies "
@@ -6023,6 +6136,17 @@ def main(argv, out=print, get=None):
     watching.add_argument("-w", "--watch", type=float, metavar="SECONDS",
                           help=f"read again every SECONDS (at least {WATCH_MIN}) until Ctrl-C; with --json one line "
                                "per reading")
+    limiting = commands.add_parser(
+        "limits", help="how much of its limit the account or API key in use has left",
+        description="The limits the accounts and API keys in use have left, as the connection proxy read them out of the "
+                    "answers' headers (a plan's 5 h and weekly windows, a key's per-minute buckets), and what an "
+                    "active poll you allowed found (OpenRouter's key, OpenCode Go, DeepSeek, Melious; a Claude or "
+                    "ChatGPT plan only with its own switch in your default usage_limits). Every account without NAME.")
+    limiting.add_argument("name", nargs="?", help="an LLM server's name or a provider (anthropic, openai ...)")
+    limiting.add_argument("-j", "--json", action="store_true", help="print the result as JSON (for programs)")
+    limiting.add_argument("-p", "--poll", action="store_true",
+                          help="ask the providers you allowed (usage_limits poll, subscription, admin) now, whether "
+                               "or not a run is using them, then show")
     detecting = commands.add_parser("detect", help="look for servers on this host and at the addresses given",
                                               description="Look for servers on this host and at the addresses "
                                                           "given (read-only model listings, short timeouts).")
@@ -6176,6 +6300,9 @@ def main(argv, out=print, get=None):
                 for line in sharing.host_lines(args.name, found, shares["shares"][args.name]):
                     out(line)
             return 0
+        if args.command == "clone":
+            with settings_lock(store_path()):
+                return clone(args.source, args.name, out, api_key_secret=args.api_key_secret, model=args.model)
         if args.command == "remove":
             with settings_lock(store_path()):
                 store = load_store()
@@ -6219,6 +6346,8 @@ def main(argv, out=print, get=None):
             for line in [json.dumps(found, indent=2)] if args.json else model_table(found):
                 out(line)
             return 0
+        if args.command == "limits":
+            return show_limits(args, out, get)
         if args.command == "status":
             try:
                 return show_status(args, out, get)

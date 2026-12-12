@@ -42,7 +42,7 @@ def clipped(top):
 
 
 @pytest.mark.parametrize("language, mode", [*((language, mode) for language in ("en", "de")
-                                                for mode in ("light", "dark", "win311")), ("pl", "win311"), ("fi", "win311")])
+                                                for mode in ("light", "dark", "win311", "win2000")), ("pl", "win311"), ("fi", "win311")])
 def test_no_text_is_clipped_at_the_smallest_window(qapp, env, monkeypatch, language, mode):  # noqa: F811
     monkeypatch.setattr(widgets, "AUTO_ANSWER", True)
     i18n.set_language(language)

@@ -1513,6 +1513,7 @@ class ApprovalsPage(QWidget):
         self.header = ContextHeader(sai, sai.approval_seconds)
         self.blocked = BlockedSection(sai, self.header)
         self.allowed = AllowedSection(sai, self.header)
+        self.allowed.steady_text()  # (what it says about a sandbox that does not answer never moves the page)
         self.sections = QTabWidget()
         widgets.arrow_tabs(self.sections)  # (the app's tab row: arrows at its end when the tabs do not fit)
         self.sections.setAccessibleName(tr("Inspection"))
@@ -3431,22 +3432,23 @@ class StatisticsPage(QWidget):
         layout.addWidget(scroll, 1)
         self.tables = {}
         sections = (
-            ("models", tr("Model calls"), [tr("Model"), tr("Calls"), ""]),
-            ("tokens", tr("Tokens"), [tr("Kind"), tr("Tokens"), ""]),
-            ("hosts", tr("HTTP requests per host"), [tr("Host"), tr("Requests"), ""]),
-            ("credentials", tr("Credentials sent (header names only)"), [tr("Header"), tr("Host"), tr("Count")]),
-            ("refused", tr("Refused connections"), [tr("What"), tr("Count")]),
-            ("programs", tr("Programs started"), [tr("Program"), tr("Count"), ""]),
-            ("tools", tr("MCP tool calls (all servers)"), [tr("Server"), tr("Tool"), tr("Calls"), tr("Refused")]),
-            ("spend", tr("Model spend (sandbox-ai spend)"), [tr("Model"), tr("Cost"), tr("Requests"), ""]),
+            ("models", tr("Model calls"), [tr("Model"), tr("Calls"), ""], (1,)),
+            ("tokens", tr("Tokens"), [tr("Kind"), tr("Tokens"), ""], (1,)),
+            ("hosts", tr("HTTP requests per host"), [tr("Host"), tr("Requests"), ""], (1,)),
+            ("credentials", tr("Credentials sent (header names only)"), [tr("Header"), tr("Host"), tr("Count")], (2,)),
+            ("refused", tr("Refused connections"), [tr("What"), tr("Count")], (1,)),
+            ("programs", tr("Programs started"), [tr("Program"), tr("Count"), ""], (1,)),
+            ("tools", tr("MCP tool calls (all servers)"), [tr("Server"), tr("Tool"), tr("Calls"), tr("Refused")], (2, 3)),
+            ("spend", tr("Model spend (sandbox-ai spend)"), [tr("Model"), tr("Cost"), tr("Requests"), ""], (2,)),
         )
-        for index, (key, title, headers) in enumerate(sections):
+        # (the counts with their thousands separated - 12.345.678 tokens -, right-aligned and sorted as numbers)
+        for index, (key, title, headers, numeric) in enumerate(sections):
             box = QGroupBox(title)
             box_layout = QVBoxLayout(box)
             # The bars take the rest of the width; a table without bars: its first text column.
             stretch = len(headers) - 1 if not headers[-1] else 1 if len(headers) > 2 else 0
             widget = table(headers, stretch=stretch, compact=[c for c in range(1, len(headers)) if c != stretch],
-                           multi=True)  # several rows (Ctrl, Shift): to copy them
+                           multi=True, numeric=numeric)  # several rows (Ctrl, Shift): to copy them
             widget.setAccessibleName(title)
             widget.setMinimumHeight(160)
             box_layout.addWidget(widget)
@@ -3590,11 +3592,14 @@ class StatisticsPage(QWidget):
     def show_data(self, data):
         self.data = data
         pushes = data.get("pushes", {})
+        def counts(value):
+            return widgets.number(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else value
         text = tr("{requests} HTTP requests, {processes} processes; pushes: {ok} checked, {refused} refused",
-                  requests=data.get("requests", 0), processes=data.get("processes", 0), ok=pushes.get("ok", 0),
-                  refused=pushes.get("refused", 0))
+                  requests=counts(data.get("requests", 0)), processes=counts(data.get("processes", 0)),
+                  ok=counts(pushes.get("ok", 0)), refused=counts(pushes.get("refused", 0)))
         if data.get("older_lines_skipped"):
-            text += " " + tr("(only the newest entries: about {count} older lines not read)", count=data["older_lines_skipped"])
+            text += " " + tr("(only the newest entries: about {count} older lines not read)",
+                             count=counts(data["older_lines_skipped"]))
         self.summary.setText(text)
 
         def counted(key, pairs):

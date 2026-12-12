@@ -1077,6 +1077,12 @@ AREA_TIPS = (
           "berührt nie einen laufenden Start (außer dem Komprimieren der Transkripte: sicher, während er läuft); jede "
           "Aktion wird protokolliert und im nächsten Hinweis gesagt."),
          "sandbox-ai gc --check, sandbox-ai defaults set storage_...", "storage-check"),
+    _tip("settings.usage-limits", ("Usage limits", "Nutzungslimits"),
+         ('What the accounts and keys the agents use have left, and when you are told: read out of the answers, asked of providers you allow.',
+          'Was die Konten und Schlüssel der Agenten übrig haben und wann Sie benachrichtigt werden: aus den Antworten gelesen, bei Anbietern erfragt, die Sie erlauben.'),
+         ('Nothing is asked of a provider unless you switch it on below; keys and logins never enter a sandbox.',
+          'Bei einem Anbieter wird nichts erfragt, solange Sie es unten nicht einschalten; Schlüssel und Anmeldungen gelangen nie in eine Sandbox.'),
+         "sandbox-ai llm limits, sandbox-ai defaults set usage_limits", "proxy"),
     _tip("settings.policy", ("Administrator policy", "Richtlinie des Administrators"),
          ("The policy file as it is, whether it stops every start, and what it forbids. Read-only.",
           "Die Richtliniendatei, wie sie ist, ob sie jeden Start stoppt und was sie verbietet. Nur lesbar."),
@@ -1185,7 +1191,8 @@ PLACES = {
 }
 SETTINGS_TABS = ("settings.appearance", "settings.window", "settings.notifications", "settings.polling",
                  "settings.sandbox-ai", "settings.updates",
-                 "settings.new-projects", "settings.privacy", "settings.storage", "settings.policy")
+                 "settings.new-projects", "settings.privacy", "settings.storage", "settings.usage-limits",
+                 "settings.policy")
 
 
 def tip(ident):
@@ -1333,6 +1340,22 @@ TERMS = _terms(
 
 # The settings of the Settings dialog, by their key (backend.SETTINGS).
 SETTING_TIPS = _terms(
+    ('usage_limits_passive', "On: the proxy reads what an account or key has left from the answers' headers and keeps the latest. Off: nothing is read.",
+     'An: Der Proxy liest aus den Headern der Antworten, was ein Konto oder Schlüssel übrig hat, und behält das Neueste. Aus: nichts wird gelesen.'),
+    ('usage_limits_warn', 'The share of a 5 hour, weekly or monthly window at which you are told (default 80 %). Reaching it and the reset are told too.',
+     'Der Anteil eines 5-Stunden-, Wochen- oder Monatsfensters, bei dem Sie benachrichtigt werden (Standard 80 %). Erreichen und Zurücksetzen werden auch gemeldet.'),
+    ('usage_limits_interval', 'Minutes between two active polls of a provider you allowed (default 10); a refusal or error waits longer, at most 30 minutes.',
+     'Minuten zwischen zwei aktiven Abfragen eines erlaubten Anbieters (Standard 10); nach einer Ablehnung oder einem Fehler wird länger gewartet, höchstens 30 Minuten.'),
+    ('usage_limits_poll', 'Ask this LLM server for its limits while a sandbox that uses it runs: from this machine, with its key, one request for all runs.',
+     'Die Limits dieses LLM-Servers erfragen, solange eine Sandbox läuft, die ihn nutzt: von diesem Rechner, mit seinem Schlüssel, eine Anfrage für alle Läufe.'),
+    ('usage_limits_subscription_claude', "Ask Anthropic for the plan's usage with sandbox-ai's own Claude login. The endpoint is undocumented and may change or limit you.",
+     'Bei Anthropic die Nutzung des Plans mit der eigenen Claude-Anmeldung von sandbox-ai erfragen. Der Endpunkt ist nicht dokumentiert und kann sich ändern oder Sie begrenzen.'),
+    ('usage_limits_subscription_codex', "Ask ChatGPT for the plan's usage with sandbox-ai's own Codex login. The endpoint is undocumented and may change or limit you.",
+     'Bei ChatGPT die Nutzung des Plans mit der eigenen Codex-Anmeldung von sandbox-ai erfragen. Der Endpunkt ist nicht dokumentiert und kann sich ändern oder Sie begrenzen.'),
+    ('usage_limits_admin_anthropic', "Ask for the month's spend of the organization with the secret ANTHROPIC_ADMIN_KEY, from this machine only.",
+     'Die Monatsausgaben der Organisation mit dem Geheimnis ANTHROPIC_ADMIN_KEY erfragen, nur von diesem Rechner aus.'),
+    ('usage_limits_admin_openai', "Ask for the month's spend of the organization with the secret OPENAI_ADMIN_KEY, from this machine only.",
+     'Die Monatsausgaben der Organisation mit dem Geheimnis OPENAI_ADMIN_KEY erfragen, nur von diesem Rechner aus.'),
     ("theme", "The app's colours and shapes.", "Farben und Formen der App."),
     ("reading_font", "A font made for reading, for all text and the Help; terminals and code keep theirs.",
      "Eine zum Lesen gemachte Schrift für alle Texte und die Hilfe; Terminals und Code behalten ihre."),
@@ -1391,8 +1414,14 @@ SETTING_TIPS = _terms(
      "never a private address. Ask: each such address is a question.", "Eine Adresse, die niemand freigab, geht für "
      "einen freigegebenen Namen durch, sobald der Name bewiesen ist; nie eine private. Fragen: jede solche "
      "Adresse wird gefragt."),
-    ("redact_activity", "On: the records are redacted. Off (default): they keep what the agent sent; what the proxy adds and the start's secrets stay masked.",
-     "An: Einträge werden geschwärzt. Aus (Standard): sie behalten, was der Agent sandte; was der Proxy einsetzt und die Geheimnisse des Starts bleiben maskiert."),
+    ("redact_activity", 'On: the records are redacted. Off (default): exactly as sent and received, nothing masked - the logs then hold every credential in clear text.',
+     'An: Einträge werden geschwärzt. Aus (Standard): genau wie gesendet und empfangen, nichts maskiert - die Protokolle enthalten dann alle Zugangsdaten im Klartext.'),
+    ("response_body_limit", "KiB of an answer's body the connection log keeps for each request (default 512); a longer body is cut and says so.",
+     "KiB vom Inhalt einer Antwort, die das Verbindungsprotokoll je Anfrage behält (Standard 512); ein längerer Inhalt wird abgeschnitten und sagt das."),
+    ("response_media", "On: images, video and audio answers are stored in the connection log. Off (default): only their type, size and SHA-256.",
+     "An: Bild-, Video- und Audio-Antworten werden im Verbindungsprotokoll gespeichert. Aus (Standard): nur Typ, Größe und SHA-256."),
+    ("tls_debug", "On: the connection log adds the TLS proxy's debug record to each request, and the Connections page a TLS proxy pane. Off (default): none.",
+     "An: das Verbindungsprotokoll fügt jeder Anfrage den Debug-Eintrag des TLS-Proxys hinzu, die Seite Verbindungen ein TLS-Proxy-Fenster. Aus (Standard): keins."),
     ("hide_secrets", "On: the session file views leave logins and keys out and say how many. Off (the default): "
      "listed, marked, opened only after asking.",
      "An: die Sitzungsdatei-Ansichten lassen Anmeldungen und Schlüssel weg und sagen, wie viele. Aus (Standard): gezeigt, "

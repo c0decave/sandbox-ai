@@ -482,6 +482,34 @@ def test_enable_and_disable_without_installing_anything_real(home, monkeypatch):
     assert not S.launchd_path().exists()
 
 
+def test_launchd_bootstrap_is_tried_again_after_the_bootout_that_is_still_going(home, monkeypatch):
+    """launchctl bootout returns before the agent is gone: the bootstrap right after it may answer "5: Input/output
+    error" (a Mac, seen with every tool that reloads a LaunchAgent). It is tried again, a few times, before enable
+    says it failed."""
+    monkeypatch.setattr(S.sys, "platform", "darwin")
+    monkeypatch.setenv("HOME", str(home))
+    calls, answers = [], iter([5, 5, 0])
+
+    def run(argv, **kwargs):
+        calls.append(argv[:2])
+        code = next(answers) if argv[1] == "bootstrap" else 0
+        return SimpleNamespace(returncode=code, stdout="", stderr="Bootstrap failed: 5: Input/output error" if code else "")
+
+    waited = []
+    assert S.enable(run=run, out=lambda text: None, sleep=waited.append) == 0
+    assert [call[1] for call in calls] == ["bootout", "bootstrap", "bootstrap", "bootstrap"]
+    assert len(waited) == 2 and all(0 < seconds <= 5 for seconds in waited)
+
+
+def test_launchd_bootstrap_that_keeps_failing_is_an_error_after_the_tries(home, monkeypatch):
+    monkeypatch.setattr(S.sys, "platform", "darwin")
+    monkeypatch.setenv("HOME", str(home))
+    run = lambda argv, **kwargs: SimpleNamespace(returncode=0 if argv[1] == "bootout" else 5, stdout="",  # noqa: E731
+                                                 stderr="Bootstrap failed: 5: Input/output error")
+    with pytest.raises(ValueError, match="launchctl bootstrap: .*Input/output error"):
+        S.enable(run=run, out=lambda text: None, sleep=lambda seconds: None)
+
+
 # -- tick -------------------------------------------------------------------------------------------------------------
 
 def test_tick_starts_what_is_due_once(home):

@@ -188,6 +188,27 @@ def sign(out, key, keys):
     return detail
 
 
+RELEASE_FILE = re.compile(r"sandbox[-_]ai.*|SHA256SUMS(\.sig)?|install\.sh|\.[^/]*")  # (a file a build here made, or a dot file)
+
+
+def check_out_folder(out):
+    """Why OUT may not be emptied for the build, or None: the build removes it whole, so it must not be the checkout or
+    a folder around it (--out . in the checkout, --out ~), and an existing one holds release files only (--out
+    ~/Documents would take them along)."""
+    out = Path(out)
+    if out == ROOT or out in ROOT.parents or (out / ".git").exists():
+        return "the checkout itself or a folder around it would be removed by the build; use a folder of its own (dist/)"
+    if out.is_dir():
+        strange = sorted(entry.name for entry in out.iterdir()
+                         if entry.is_symlink() or not entry.is_file() or not RELEASE_FILE.fullmatch(entry.name))
+        if strange:
+            return (f"is no release folder (it holds {', '.join(strange[:3])}{', ...' if len(strange) > 3 else ''}) and "
+                    "the build removes it whole; use an empty or new folder, or remove it yourself")
+    elif out.exists():
+        return "is not a folder"
+    return None
+
+
 def checksums(out):
     lines = []
     for path in sorted(out.iterdir()):
@@ -238,6 +259,9 @@ def main(argv=None):
         sys.exit("make_dist: uncommitted changes; commit them (or pass --allow-dirty for a local test):\n"
                  + "\n".join(dirty[:20]))
     out = a.out.resolve()
+    problem = check_out_folder(out)
+    if problem:
+        sys.exit(f"make_dist: --out {out}: {problem}")
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)

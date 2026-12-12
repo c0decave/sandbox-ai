@@ -76,12 +76,11 @@ lookup and every packet the firewall dropped names the process behind it:
 **What was sent.** A refused connection also records what the client sent:
 the server name (`sni`) and `alpn` of a TLS ClientHello, or the
 `request_line` and `http_host` of plain HTTP. A refused HTTP request records
-its headers, the logins always masked. `--log-debug` (or
+its headers (the logins masked only with redaction on). `--log-debug` (or
 `"log_debug": true` in the project file) adds more: the bodies of refused
 requests up to the body limit, the ClientHello's TLS versions, cipher count
 and extensions, and for the process its whole chain of ancestors with their
-command lines and the sockets it holds. What is always masked stays masked in
-debug mode too.
+command lines and the sockets it holds. Redaction applies in debug mode too.
 
 The MCP gateway records the calling process only where its relay runs on the
 host, as it does for catalog image servers: the kernel names the process at
@@ -122,24 +121,30 @@ rule of the sandbox. A record from before 0.2.5 is read the same by its
 
 ### Redaction of the records
 
-- By default the records keep what the agent sent and received: the connection
-  log, the LLM traffic log, the MCP calls, `processes.jsonl` and the Activity
-  timeline show a request to a model API as it was sent - a `session_id`, a
-  `signature` or a `max_tokens` given as a string included (before 0.2.76 they
-  were redacted always, and a request read like a page of `[redacted]`).
+- By default the records keep exactly what the agent sent and received: the
+  connection log, the LLM traffic log, the MCP calls, `processes.jsonl` and the
+  Activity timeline show a request to a model API as it was sent - a
+  `session_id`, a `signature` or a `max_tokens` given as a string included - and
+  the `Authorization`, `Cookie` and `Set-Cookie` headers and any token in a body
+  as they are (before 0.2.77 the login headers were masked even then). **The
+  logs then hold credentials in clear text.** They are files of your own on the
+  host, hidden from the sandbox (the agent's Firejail blacklists the log
+  directory); turn redaction on if that is too much.
 - `sandbox-ai defaults set redact_activity true` redacts them: token shapes,
   values under key names such as `api_key`, `session_id`, `signature` or
   `cookie`, and login headers become `[redacted]`. In the app: Settings,
   *Redact the activity records*; in the web interface: Defaults. One start:
   `--redact-activity`, or `--no-redact-activity` against your default. The
   app passes its setting on to a start on another host.
-- Masked either way: the keys and tokens the proxy adds (`--llm`, `--api-key`,
-  `--publish`, Git logins - a record shows the agent's placeholder, never the
-  real value); the headers `Authorization`, `Proxy-Authorization`, `Cookie`,
-  `Set-Cookie` and `X-Api-Key`-style ones; the values of the start's secrets
+- Redaction off means **nothing** is masked (since 0.2.77): also the keys and
+  tokens the proxy adds (`--llm`, `--api-key`, `--publish`, Git logins - the
+  upstream view shows them as they went out), the start's secrets
   (`--secret-env`, Git tokens, MCP secret variables, logins given while it
-  runs) in every form the secret guard searches; tokens the guard found by
-  their shape; the canary tokens.
+  runs), tokens the secret guard found and the canary tokens - in the connection
+  log, the LLM traffic and the MCP calls; the Activity timeline and
+  `processes.jsonl` still mask the values of the start's secrets and the
+  canary tokens. With redaction on they are masked in every form the secret
+  guard searches.
 - A change applies from the next start. Records already written stay as they
   were; turning redaction on hides more from then on, turning it off shows more
   from then on. Questions, safeguard warnings and the launcher's own log are
@@ -147,16 +152,42 @@ rule of the sandbox. A record from before 0.2.5 is read the same by its
 - The app (Activity, Connections, LLM traffic), the web interface and the
   command line show the records as stored.
 
+### The server's answer, and the TLS proxy
+
+- The connection log keeps each answer beside its request: status line,
+  headers and body, gzip and deflate unpacked (`br` and `zstd` where Python has
+  a module for them; else as received, base64), the size on the wire kept. A
+  body is kept up to **512 KiB** (`response_body_limit`, in KiB, 1 to 65536);
+  a longer one is cut and says so (`"truncated"`, `"limit"`), its size kept.
+  Binary bodies are kept up to that too; **images, video and audio** only with
+  `sandbox-ai defaults set response_media true` - else the record holds their
+  type, size and SHA-256 and why (found by `Content-Type` and by the first
+  bytes). A stream is kept as it passes, never held back; the answers kept at
+  once are bounded.
+- The app's Connections page shows the request, the **Response** pane (status,
+  headers, body: JSON indented, event streams as events, binary as a hex dump;
+  search, copy, *Save body as...*; the box *Response* hides it) and, with
+  `tls_debug`, the **TLS proxy** pane. Command line:
+  `sandbox-ai logs DIR --connections --response`; the web interface: Logs,
+  *Requests and answers*.
+- `sandbox-ai defaults set tls_debug true` (off by default; from the next
+  start) adds to each record `tls_proxy`: what the proxy negotiated with the
+  server and the agent (version, cipher, ALPN, the certificate chain and how it
+  was checked), its decisions, what it changed in the request, the timings
+  (the proxy does not resolve names: `dns_ms` is null) and the exact answer
+  where the proxy answered the agent itself (a 403, a 402, a reset); `--proxy`
+  shows them.
+
 ### A request as the agent sent it
 
 A record of the connection log holds the request as it went on: the body after
 the proxy's own steps (the `--llm` server's sampling parameters, the budget's
 `stream_options.include_usage`, OpenRouter's `usage.include`, the loop guard's
-edits), the agent's own headers (a placeholder key, never the key the proxy put
-in) and sandbox-ai's own fields (run, rule, verdict, timing, ...). It also keeps
+edits), the agent's own headers (a placeholder key; the key the proxy put in
+is in the record only with redaction off) and sandbox-ai's own fields (run, rule, verdict, timing, ...). It also keeps
 the minimal difference the proxy applied - `request.changes` for the body,
-`request.header_changes` for the headers, the LLM traffic log's `changes` - and
-never a secret value. Three views:
+`request.header_changes` for the headers, the LLM traffic log's `changes` (a
+login's value is `[redacted]` with redaction on). Three views:
 
 - **As recorded:** the record as written.
 - **As the agent sent it:** the agent's own request - its headers and its body
@@ -167,9 +198,9 @@ never a secret value. Three views:
 
 The app's Connections and LLM traffic pages have a *Show the request* box for
 them (the choice is kept for the next start); on the command line:
-`sandbox-ai logs DIR --connections [--as-sent | --upstream] [-n N]` and
-`sandbox-ai llm traffic ... --as-sent | --upstream`. The logins stay masked in
-every view; a record written before 0.2.76 keeps no changes, and its view says
+`sandbox-ai logs DIR --connections [--as-sent | --upstream | --response | --proxy] [-n N]`
+and `sandbox-ai llm traffic ... --as-sent | --upstream`. What the proxy adds is
+shown as it went out (masked only with redaction on); a record written before 0.2.76 keeps no changes, and its view says
 so.
 
 ### A start's own logs
@@ -288,7 +319,7 @@ network, approvals, the session). Options: `RUN`, `-s/--session NAME`,
 events; `--since TIME` (`10m`, `2h`, `3d`, `14:30`, `2026-11-04`, an ISO time),
 `-k/--kind KIND[,KIND]` and `-g/--grep TEXT` narrow it; `-n/--tail N` shows
 the last N; `-v` adds the details; `-j/--json` prints the records;
-`--runs` lists the runs. The desktop app shows the same on its Activity page.
+`--runs` lists the runs. A run that has ended is found from its canary record when it logged outside the default folders. The desktop app shows the same on its Activity page (running starts first, then a line, then the stopped ones, with the runs of the Canaries tab).
 
 Each line of `activity.jsonl` is one record:
 

@@ -1279,3 +1279,30 @@ def test_a_hosts_update_is_one_its_own_update_would_take(check, update, ahead, c
     found = h.host_status("ct1")
     assert found["update"] is update and bool(found.get("ahead")) is ahead
     assert h.status_text(found) == column
+
+
+def test_what_a_command_prints_is_kept_only_up_to_the_output_limit():
+    """Review 0.2.77 f: the web interface's POST .../connections asks a host for up to 200 records with an answer body of
+    response_body_limit (up to 64 MiB) each, and run() kept whatever came (capture_output): gigabytes in the service.
+    A command that prints more than OUTPUT_LIMIT is ended: status 125, a message, nothing of its output."""
+    big = [sys.executable, "-c", "import sys\nwhile True: sys.stdout.write('x' * 65536)"]
+    started = time.monotonic()
+    done = h.bounded_run(big, timeout=60, limit=2 << 20)
+    assert done.returncode == 125 and done.stdout == "" and "larger than 2 MiB" in done.stderr
+    assert time.monotonic() - started < 30
+    again = h.bounded_run([sys.executable, "-c", "import sys; sys.stderr.write('e' * 70000); print('ok')"],
+                          timeout=30, limit=2 << 20)
+    assert again.returncode == 0 and again.stdout == "ok\n" and len(again.stderr) == 70000
+    echoed = h.bounded_run([sys.executable, "-c", "import sys; print(sys.stdin.read().upper(), end='')"],
+                           input="abcé", timeout=30)
+    assert echoed.returncode == 0 and echoed.stdout == "ABCÉ"
+    with pytest.raises(subprocess.TimeoutExpired):
+        h.bounded_run([sys.executable, "-c", "import time; time.sleep(30)"], timeout=0.5)
+
+
+def test_run_uses_the_bounded_runner_unless_a_test_gives_its_own(monkeypatch):
+    seen = []
+    monkeypatch.setattr(h, "bounded_run", lambda command, **kw: seen.append(command) or subprocess.CompletedProcess(
+        command, 0, "{}", ""))
+    assert h.run(h.LOCAL, ["version"], timeout=5)[0] == 0
+    assert seen and seen[0][-1] == "version"

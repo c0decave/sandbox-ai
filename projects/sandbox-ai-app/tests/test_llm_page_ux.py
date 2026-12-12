@@ -293,10 +293,12 @@ def test_an_error_never_closes_the_dialog_nor_loses_what_was_typed(qapp, sai, mo
     monkeypatch.setattr(llm_page.LlmDialog, "exec", run)
     page.add_button.click()
     assert seen[0][:2] == ("url", True) and "http(s)://HOST" in seen[0][2], "a field the CLI would refuse: said inline"
-    assert seen[1] == ("cli", True, "sandbox-ai llm add refused it: sandbox-ai llm: there is no route to 192.168.1.30",
+    assert seen[1] == ("cli", True, "sandbox-ai llm add refused it: sandbox-ai llm: there is no route to 192.168.1.30\n"
+                       "(the secret BOX_KEY kept for it was removed again)",
                        "4090-box", "http://192.168.1.30:1234", "m1", "BOX_KEY", "sk-box", True)
     assert seen[2] == ("saved", False), "closed once the server is saved"
-    assert adds(sai) == [add, add] and sai.secrets_set == [("BOX_KEY", "sk-box")], "the refused one kept no key"
+    assert adds(sai) == [add, add] and sai.secrets_set == [("BOX_KEY", "sk-box")] * 2, \
+        "the key is kept before the add; the refused one's new key was removed again (the note above)"
     assert widgets.SHOWN == [], "nothing in a message box: the dialog said it"
     page.close()
     page.deleteLater()

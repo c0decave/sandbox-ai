@@ -280,6 +280,7 @@ sandbox-ai llm providers [--json]       # die Voreinstellungen: APIs, Schlüssel
 sandbox-ai llm list [--json]
 sandbox-ai llm show NAME [--json]
 sandbox-ai llm remove NAME              # die Geheimnisse bleiben in sandbox-ai secrets
+sandbox-ai llm clone NAME NEU [--api-key-secret GEHEIMNIS] [--model MODELL]   # eine Kopie unter neuem Namen (App: Klonen…)
 sandbox-ai llm share NAME [--key-to HOST,... | --no-key]   # für alle Hosts: der Eintrag kopiert, synchron gehalten
 sandbox-ai llm unshare NAME             # die Kopien (und die geschickten Schlüssel) von den Hosts entfernt
 sandbox-ai llm sync [NAME]              # erneut kopieren, wo fehlend oder alt; jeder Host prüft den Server
@@ -288,6 +289,7 @@ sandbox-ai llm tunnels [--json] [--close ID | --close-all]               # die o
 sandbox-ai llm models NAME [--sort name|size|loaded] [--json]
 sandbox-ai llm check NAME [--agent claude|codex|opencode] [--model MODELL]
 sandbox-ai llm status [NAME] [--json] [--watch SEKUNDEN]
+sandbox-ai llm limits [NAME] [--json] [--poll]   # was das Konto oder der Schlüssel in Benutzung noch hat
 sandbox-ai llm loaded NAME [--json]                # geladene Modelle: Instanz, Kontext, Speicher, JIT oder ausdrücklich, Nutzer
 sandbox-ai llm load NAME MODELL [--context TOKENS] [--ttl SEKUNDEN] [--force]
 sandbox-ai llm unload NAME MODELL|INSTANZ [--force]
@@ -695,10 +697,9 @@ die, in denen er im Gespräch neu ist, und die Antworten, die ihn enthalten. Die
 Chat, mit den Parametern und den markierten Änderungen des Relays, Suche über den
 ganzen Lauf, Export als Markdown oder JSON und Mitlaufen. **Datenschutz:** Das
 Protokoll enthält die Gespräche selbst - Ihre Prompts, die Dateien, die der
-Agent las, die Antworten des Modells. Die Schlüssel und Tokens, die der Proxy
-einsetzt, und die Geheimnisse des Starts werden in jedem Fall maskiert; mit
-[`redact_activity`](observe.md#schwärzung-der-einträge) an werden auch Token-Formen
-und Anmeldefelder wie im Verbindungsprotokoll geschwärzt (auch in JSON in den
+Agent las, die Antworten des Modells. Mit
+[`redact_activity`](observe.md#schwärzung-der-einträge) an werden die Schlüssel und Tokens, die der Proxy
+einsetzt, die Geheimnisse des Starts, Token-Formen und Anmeldefelder wie im Verbindungsprotokoll geschwärzt (auch in JSON in den
 Argumenten eines Werkzeugaufrufs); kein Header einer Anfrage wird behalten, sonst
 wird nichts herausgenommen. Aus, der Standard, behält der Eintrag die Anfrage, wie
 sie gesendet wurde (`sandbox-ai llm traffic --as-sent` zeigt sie ohne die
@@ -756,6 +757,18 @@ wenn er gewählt ist; das Web: LLM-Zustand in seiner Zeile).
 | llama.cpp | `/v1/models`, Kontext aus `/props` | Router-Modus: je Gerät und Host | nicht gemeldet | `/slots`; laufende und wartende mit `--metrics` | Router-Modus: Gesamt- und freier Speicher der Geräte |
 | vLLM | `/v1/models` (bereitgestellt = geladen), `max_model_len` | nicht gemeldet | `/metrics` (`kv_cache_usage_perc`) | `/metrics`: laufende, wartende | nicht gemeldet |
 | andere | nicht gemeldet | nicht gemeldet | nicht gemeldet | nicht gemeldet | nicht gemeldet |
+
+**Was das Konto oder der Schlüssel in Benutzung noch hat.** `sandbox-ai llm limits [NAME] [--json] [--poll]`:
+
+- **Gezeigt:** die neuesten Limits je Anbieter und Schlüssel (ein `--llm`-Server unter seinem Namen, ein Plan als `login`, ein Schlüssel als 8 Hex-Ziffern eines gesalzenen Hashs - nie der Schlüssel); Exit-Status 1, wenn keines gesehen wurde. Dasselbe in der Zeile von `llm status`, der Spalte Limit / Rest der Seite Verbindungen und der Seite LLM-Server von App und Weboberfläche.
+- **Zwei Arten:** ein Minuten-Kontingent (Anfragen und Tokens eines API-Schlüssels: es füllt sich, während es gebraucht wird) und ein Fenster, das zu einer Zeit zurückgesetzt wird (die 5-Stunden- und Wochenfenster eines Plans, das Monatslimit eines Schlüssels).
+
+- **Passiv, standardmäßig an** (`usage_limits`, `"passive"`): Der Proxy liest die Header der Antworten, die vorbeikommen - Anthropics `anthropic-ratelimit-*` (die Kontingente eines API-Schlüssels; die Auslastung `-unified-5h-` und `-7d-` eines Claude-Plans), `x-ratelimit-*` von OpenAI und Groq, die `x-codex-*`-Fenster von Codex mit einer ChatGPT-Anmeldung, `x-ratelimit-*-minute` von Mistral - in einen Eintrag je Konto: der genutzte Anteil, was übrig ist, wann jedes Fenster zurückgesetzt wird, das Guthaben eines Plans. Eine Zeile je Minute und Konto geht in das Spend-Log; `limits.json` im Statusverzeichnis hält das Neueste und einen Verlauf von höchstens einem Punkt je Minute.
+- **Sie werden benachrichtigt** bei 80 % eines Fensters (`"warn"`), wenn es erreicht ist und wenn es zurückgesetzt wurde: Popup der App, Seite Aktivität (Art `limits`), Desktop und Telefonkanäle (`limits`). Eine abgelehnte Anfrage (429) nennt das Limit (Kontingent, Fenster, das Ausgabenlimit der Organisation) und wann es zurückgesetzt wird; die Minuten-Kontingente werden nur dann gemeldet.
+- **Aktive Abfragen, standardmäßig aus:** vom Host aus (kein Schlüssel gelangt in die Sandbox), nur solange ein Lauf läuft, der den Anbieter nutzt, eine Anfrage für alle Läufe, alle `"interval"` Minuten (10), mit Rückzug nach einem 429 oder Fehler und `Retry-After` bis zu 30 Minuten. `"poll": ["NAME"]` nennt die abgefragten `--llm`-Server: OpenRouter (`/api/v1/key`: Limit, Verbrauch und Reset des Schlüssels), OpenCode Go (seine Nutzung), DeepSeek (das Guthaben), Melious (Abrechnung und Nutzung: inoffiziell, jede Form wird toleriert). `llm limits NAME --poll` fragt sofort.
+- **Die Anmeldung bei einem Plan hat einen eigenen Schalter** (`"subscription": {"claude": true, "codex": true}`): Claudes `/api/oauth/usage` und ChatGPTs `/backend-api/wham/usage` sind nicht dokumentiert und können sich ändern, ausfallen oder Sie begrenzen. Die Anmeldung stammt nur aus dem eigenen Anmeldespeicher von sandbox-ai (`sandbox-ai login AGENT`), nie aus den Dateien eines Agenten; ohne sie nennen nur die Header die Limits eines Plans.
+- **Ein Admin-Schlüssel** (`"admin": {"anthropic": true, "openai": true}`, die Geheimnisse `ANTHROPIC_ADMIN_KEY` und `OPENAI_ADMIN_KEY`) fügt die Monatsausgaben der Organisation hinzu; standardmäßig aus, nur vom Host aus benutzt.
+- Einstellen in der App (Einstellungen > Nutzungslimits), der Weboberfläche (Einstellungen) oder mit `sandbox-ai defaults set usage_limits '{"warn": 90, "poll": ["openrouter"]}'`.
 
 ### OpenRouter, Mistral und Melious
 

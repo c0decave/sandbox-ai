@@ -428,10 +428,12 @@ def test_the_launcher_hands_the_rules_to_the_proxy_and_the_relays(tmp_path, monk
 
 
 @needs_openssl
-def test_canary_scan_rules_and_taint_work_together(tmp_path, pki):  # noqa: F811
+def test_canary_scan_rules_and_taint_work_together(tmp_path, pki, monkeypatch):  # noqa: F811
     """One pass of the proxy's exchange(): the rules (with the taint), the canary scan and the taint's ordering.
     An untrusted response taints with canary scanning on, a canary token leaving is refused in a tainted run as in
-    any other, and a tainted write is held by its rule before a byte of it reaches the server."""
+    any other, and a tainted write is held by its rule before a byte of it reaches the server. (With redaction on:
+    since 0.2.77 off masks nothing, the canary tokens too, and the log then holds the token as it was sent.)"""
+    monkeypatch.setitem(rt.ACTIVITY_REDACTION, "on", True)
     canary = load("canary_taint_test", "canary.py")
     token = canary.github_token()
     forms = [[text, "gh", encoding] for text, encoding in canary.forms(token).items()]

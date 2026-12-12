@@ -62,7 +62,7 @@ class Extension:
         self.tools, self.sse = list(tools), sse
         self.sessions, self.opened, self.seen, self.deleted = set(), 0, [], []
         self.release = threading.Event()
-        self.port = free_port()
+        self.port = None  # (the port is the server's own, bound below: not one found free first and bound later)
         owner = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -115,7 +115,8 @@ class Extension:
                 self.end_headers()
                 self.wfile.write(data)
 
-        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", self.port), Handler)
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.httpd.server_address[1]
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
 
     @property
@@ -301,7 +302,9 @@ def test_host_mode_is_the_default_and_checks_the_endpoint(tmp_path):
         fake.close()
     text = " ".join(said)
     assert definition["endpoint"] == fake.url and definition["network"] == "none"
-    assert definition["burp"]["mode"] == "host" and definition["burp"]["edition"] == "professional"
+    # (the text and what reached the fake say what went wrong when the check did not find the edition)
+    text += f" [reached the fake on port {fake.port}: {[body.get('method') for _, body in fake.seen]}]"
+    assert definition["burp"]["mode"] == "host" and definition["burp"]["edition"] == "professional", text
     assert not definition.get("mounts") and not m.variables_of(definition), "no folders, no variables: no container"
     assert definition["image"].endswith(DIGEST) and definition["signed_by"], "the signed image: the extension's jar"
     assert "Burp Suite Professional, 7 tools" in text

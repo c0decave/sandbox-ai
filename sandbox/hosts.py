@@ -695,11 +695,73 @@ def mux_refused(out, err):
     return False
 
 
+# What a command's standard output and error may come to in all while run() keeps them (bytes): past it the command is
+# ended (status 125). The web interface and the app list what a host holds - a connection log with the answers' bodies
+# up to response_body_limit each, 200 records at most - and a host that answers without end (or a log an agent filled
+# with large answers) must not make this process hold gigabytes (review 0.2.77 f).
+OUTPUT_LIMIT = 64 << 20
+
+
+def bounded_run(command, input=None, capture_output=True, text=True, timeout=None, stdin=None, limit=None):
+    """subprocess.run(COMMAND, capture_output=True, text=True) that keeps at most LIMIT bytes (OUTPUT_LIMIT) of standard
+    output and error together: past it the command is killed and the result is exit status 125 with a message in place
+    of its output. TimeoutExpired as subprocess.run raises it (with what was read so far)."""
+    limit = OUTPUT_LIMIT if limit is None else limit
+    process = subprocess.Popen(command, stdin=subprocess.PIPE if input is not None else stdin,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    pieces, size, over, lock = {"out": [], "err": []}, [0], threading.Event(), threading.Lock()
+
+    def read(stream, key):
+        with contextlib.suppress(OSError, ValueError):
+            while True:
+                data = stream.read1(65536)
+                if not data:
+                    return
+                with lock:
+                    size[0] += len(data)
+                    if size[0] > limit:
+                        over.set()
+                        with contextlib.suppress(OSError):
+                            process.kill()
+                        return
+                    pieces[key].append(data)
+
+    def write():
+        with contextlib.suppress(OSError, ValueError):
+            process.stdin.write(input.encode("utf-8") if isinstance(input, str) else input)
+        with contextlib.suppress(OSError, ValueError):
+            process.stdin.close()
+    threads = [threading.Thread(target=read, args=(process.stdout, "out"), daemon=True),
+               threading.Thread(target=read, args=(process.stderr, "err"), daemon=True)]
+    if input is not None:
+        threads.append(threading.Thread(target=write, daemon=True))
+    for thread in threads:
+        thread.start()
+    try:
+        process.wait(timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+        for thread in threads:
+            thread.join(2)
+        raise subprocess.TimeoutExpired(command, timeout, b"".join(pieces["out"]), b"".join(pieces["err"])) from None
+    for thread in threads:
+        thread.join(5)
+    if over.is_set():
+        process.wait()
+        return subprocess.CompletedProcess(command, 125, "", f"its output is larger than {limit >> 20} MiB: stopped")
+    return subprocess.CompletedProcess(command, process.returncode,
+                                       b"".join(pieces["out"]).decode("utf-8", "replace"),
+                                       b"".join(pieces["err"]).decode("utf-8", "replace"))
+
+
 def run_once(name, args, input, seconds, timeout, path, runner, sudo, control, executable=None):
     """(status, stdout, stderr, whether anything was answered) of one try of run() within SECONDS."""
     command = argv(name, args, path=path, sudo=sudo, control=control, executable=executable)
     if seconds <= 0:
         return 124, "", f"sandbox-ai on {name}: no answer within {timeout} s", False
+    if runner is subprocess.run:
+        runner = bounded_run  # (tests give a runner of their own)
     try:
         done = runner(command, input=input, capture_output=True, text=True, timeout=seconds,
                       **({} if input is not None else {"stdin": subprocess.DEVNULL}))

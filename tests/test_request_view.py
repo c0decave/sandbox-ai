@@ -82,14 +82,21 @@ def test_sent_body_keeps_what_the_agent_sent_while_the_proxy_rewrites_it():
     assert same.changes(whole) == []
 
 
-def test_header_changes_name_what_the_proxy_put_in_and_never_a_logins_value():
+@pytest.mark.parametrize("redact", [True, False])
+def test_header_changes_name_what_the_proxy_put_in_and_a_logins_value_only_without_redaction(redact):
     agent = [["Host", "example.test"], ["Authorization", f"Bearer {PLACEHOLDER}"], ["Accept-Encoding", "br"]]
     head = (f"POST / HTTP/1.1\r\nHost: example.test\r\nAuthorization: Bearer {REAL_KEY}\r\nAccept-Encoding: identity\r\n"
             "X-Added: yes\r\nContent-Length: 4\r\n\r\n").encode()
-    found = rt.header_changes(agent, head)
-    assert found == [{"header": "Authorization", "change": "changed", "from": "[redacted]", "to": "[redacted]"},
+    before = rt.ACTIVITY_REDACTION["on"]
+    rt.set_activity_redaction(redact)
+    try:
+        found = rt.header_changes(agent, head)
+    finally:
+        rt.set_activity_redaction(before)
+    shown = ("[redacted]", "[redacted]") if redact else (f"Bearer {PLACEHOLDER}", f"Bearer {REAL_KEY}")
+    assert found == [{"header": "Authorization", "change": "changed", "from": shown[0], "to": shown[1]},
                      {"header": "X-Added", "change": "added", "to": "yes"}]
-    assert REAL_KEY not in json.dumps(found) and rt.header_changes(agent, b"garbled") == []
+    assert (REAL_KEY not in json.dumps(found)) is redact and rt.header_changes(agent, b"garbled") == []
 
 
 # -- the views of a record -----------------------------------------------------------------------------------------
@@ -218,16 +225,18 @@ def test_a_request_with_include_usage_added_and_a_replaced_key_through_the_proxy
         rt.set_activity_redaction(False)
         relay.close()
         server.shutdown()
-    assert REAL_KEY not in text  # whatever the setting says
+    assert (REAL_KEY not in text) is redact  # (off: the key as it went out, in the header changes - nothing masked)
     assert record["request"]["changes"] == [{"field": "stream_options", "to": {"include_usage": True}, "why": "budget"}]
-    assert {"header": "x-api-key", "change": "changed", "from": "[redacted]", "to": "[redacted]"} in \
-        record["request"]["header_changes"]
+    change = next(c for c in record["request"]["header_changes"] if c["header"] == "x-api-key")
+    assert change["change"] == "changed" and (change["to"] == "[redacted]") is redact
+    assert redact or change["to"] == REAL_KEY
     shown = views.view(record, "sent")
     wanted = {**AGENT, "max_tokens": "[redacted]"} if redact else AGENT  # (what the setting redacted is so in every view)
     assert json.loads(shown["request"]["body"]["text"]) == wanted and REAL_KEY not in json.dumps(shown)
     assert "stream_options" not in json.dumps(shown) and "spend_include_usage" not in shown
     upstream = views.view(record, "upstream")
-    assert upstream["proxy_changes"][0]["field"] == "stream_options" and REAL_KEY not in json.dumps(upstream)
+    assert upstream["proxy_changes"][0]["field"] == "stream_options"
+    assert (REAL_KEY not in json.dumps(upstream)) is redact
     assert json.loads(upstream["request"]["body"]["text"])["stream_options"] == {"include_usage": True}
 
 

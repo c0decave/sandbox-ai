@@ -31,7 +31,7 @@ from .i18n import N_, tr
 from .widgets import (
     ask_first, background, choose, compact_combo, confirm, explanation, fill, flow, list_menu, listing, on_screen,
     plain_label,
-    row_key, selected_rows, set_enabled, table, warn,
+    row_key, safe_tooltip, selected_rows, set_enabled, table, warn,
 )
 
 FOLLOW, ALL = "follow", "all"
@@ -1038,10 +1038,17 @@ class AllowedSection(QWidget):
                 if shown.get("cut") else "") + taint_line(self.taint) + decide_line(shown.get("decide")) + (
                 "  " + tr("Writes paused by the privacy check until {until}", until=printable(
                     self.pause.get("until") or "?")) if self.pause else ""))
+        self.summary.setToolTip(safe_tooltip(self.summary.text()))  # (the whole of it where steady_text clips it)
         self.groups = allowed_groups(self.rows)
         self.populate()
         self.counted.emit(len(self.rows))
         self.update_buttons()
+
+    def steady_text(self, lines=3):
+        """The summary line asks for LINES lines at the most (the rest is in its tooltip): a long error read out of a
+        sandbox that does not answer yet must not make this tab - and, in a tab row, the page - higher, which moved the
+        list of questions when one arrived (tests/test_approvals_steady.py)."""
+        self.summary.setMaximumHeight(self.summary.fontMetrics().lineSpacing() * lines + 4)
 
     # -- the tree
 

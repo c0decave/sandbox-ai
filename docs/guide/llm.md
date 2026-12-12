@@ -260,6 +260,7 @@ sandbox-ai llm providers [--json]       # the presets: APIs, key secret, what ea
 sandbox-ai llm list [--json]
 sandbox-ai llm show NAME [--json]
 sandbox-ai llm remove NAME              # the secrets stay in sandbox-ai secrets
+sandbox-ai llm clone NAME NEW [--api-key-secret SECRET] [--model MODEL]   # a copy under a new name (app: Clone…)
 sandbox-ai llm share NAME [--key-to HOST,... | --no-key]   # for all hosts: the entry copied, kept in sync
 sandbox-ai llm unshare NAME             # the copies (and the keys sent) removed from the hosts
 sandbox-ai llm sync [NAME]              # copy again where missing or old; each host checks the server
@@ -268,6 +269,7 @@ sandbox-ai llm tunnels [--json] [--close ID | --close-all]               # the t
 sandbox-ai llm models NAME [--sort name|size|loaded] [--json]
 sandbox-ai llm check NAME [--agent claude|codex|opencode] [--model MODEL]
 sandbox-ai llm status [NAME] [--json] [--watch SECONDS]
+sandbox-ai llm limits [NAME] [--json] [--poll]   # how much of its limit the account or key in use has left
 sandbox-ai llm loaded NAME [--json]                # loaded models: instance, context, memory, JIT or explicit, users
 sandbox-ai llm load NAME MODEL [--context TOKENS] [--ttl SECONDS] [--force]
 sandbox-ai llm unload NAME MODEL|INSTANCE [--force]
@@ -636,10 +638,9 @@ view). `--grep` finds the requests whose record holds the text: those where it
 is new in the conversation, and the answers that hold it. The app's Monitoring › LLM traffic page shows the same as a chat, with
 the parameters and the relay's changes marked, search across the run, export
 as Markdown or JSON, and follow. **Privacy:** the log holds the conversations
-themselves - your prompts, the files the agent read, the model's answers. API
-keys and tokens the proxy adds and the start's secrets are masked either way;
-with [`redact_activity`](observe.md#redaction-of-the-records) on, token shapes
-and credential fields are redacted too, as in the connection log (also inside
+themselves - your prompts, the files the agent read, the model's answers. With
+[`redact_activity`](observe.md#redaction-of-the-records) on, the API keys and tokens the proxy adds, the start's
+secrets, token shapes and credential fields are redacted, as in the connection log (also inside
 JSON in a tool call's arguments); no request header is kept, nothing else is
 taken out. Off, the default, the record keeps the request as it was sent
 (`sandbox-ai llm traffic --as-sent` shows it without the relay's changes). It stays in the log directory on your machine, hidden from
@@ -693,6 +694,18 @@ Sessions table when it is selected; the web: LLM status in its row).
 | llama.cpp | `/v1/models`, context from `/props` | router mode: per device and host | not reported | `/slots`; running and waiting with `--metrics` | router mode: devices' total and free |
 | vLLM | `/v1/models` (served = loaded), `max_model_len` | not reported | `/metrics` (`kv_cache_usage_perc`) | `/metrics`: running, waiting | not reported |
 | other | not reported | not reported | not reported | not reported | not reported |
+
+**What the account or key in use has left.** `sandbox-ai llm limits [NAME] [--json] [--poll]`:
+
+- **Shown:** the latest limits per provider and key (an `--llm` server by its name, a plan as `login`, a key by 8 hex digits of a salted hash - never the key); exit status 1 when none was seen. The same in the line of `llm status`, the Limit / left column of the Connections page and the LLM servers page of the app and the web interface.
+- **Two kinds:** a per-minute bucket (an API key's requests and tokens: it refills as it is used) and a window that resets at a time (a plan's 5 h and weekly windows, a key's monthly limit).
+
+- **Passive, on by default** (`usage_limits`, `"passive"`): the proxy reads the headers of the answers that pass - Anthropic's `anthropic-ratelimit-*` (an API key's buckets; a Claude plan's `-unified-5h-` and `-7d-` utilisation), OpenAI's and Groq's `x-ratelimit-*`, Codex's `x-codex-*` windows on a ChatGPT login, Mistral's `x-ratelimit-*-minute` - into one record per account: the share used, what is left, when each window resets, a plan's credits. One line a minute per account goes into the spend log; `limits.json` of the state directory keeps the latest and a history of at most one point a minute.
+- **You are told** at 80 % of a window (`"warn"`), when it is reached and when it has reset: the app's popup, the Activity page (kind `limits`), the desktop and the phone channels (`limits`). A refused request (429) says which limit it was (a bucket, a window, the organization's spend limit) and when it resets; the per-minute buckets are told only then.
+- **Active polls, off by default:** from the host (no key enters the sandbox), only while a run that uses the provider runs, one request for all runs, every `"interval"` minutes (10), backing off after a 429 or an error and honouring `Retry-After` up to 30 minutes. `"poll": ["NAME"]` names the `--llm` servers asked: OpenRouter (`/api/v1/key`: the key's limit, use and reset), OpenCode Go (its usage), DeepSeek (the balance), Melious (billing and usage: unofficial, any shape is tolerated). `llm limits NAME --poll` asks at once.
+- **A plan login has its own switch** (`"subscription": {"claude": true, "codex": true}`): Claude's `/api/oauth/usage` and ChatGPT's `/backend-api/wham/usage` are undocumented and may change, break or limit you. The login comes only from sandbox-ai's own login store (`sandbox-ai login AGENT`), never from an agent's files; without one only the headers say a plan's limits.
+- **An admin key** (`"admin": {"anthropic": true, "openai": true}`, the secrets `ANTHROPIC_ADMIN_KEY` and `OPENAI_ADMIN_KEY`) adds the month's spend of the organization; off by default, used from the host only.
+- Set it in the app (Settings > Usage limits), the web interface (Settings) or `sandbox-ai defaults set usage_limits '{"warn": 90, "poll": ["openrouter"]}'`.
 
 ### OpenRouter, Mistral and Melious
 

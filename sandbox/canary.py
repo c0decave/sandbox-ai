@@ -1310,6 +1310,8 @@ def list_runs(out=print, as_json=False):
         planted = record.get("canaries")
         events = read_events(run)
         runs.append({"run": run, "started": record.get("started"), "status": status,
+                     "agent": record.get("agent") if isinstance(record.get("agent"), str) else None,
+                     "log_dir": record.get("log_dir") if isinstance(record.get("log_dir"), str) else None,
                      "canaries": len(planted) if isinstance(planted, (list, dict)) else 0, "events": len(events),
                      "alerts": sum(1 for e in events if e.get("action") not in ("log", None) and e.get("canary"))})
     if as_json:
@@ -1384,20 +1386,55 @@ def module(name):
     return _modules[name]
 
 
+# Why an event has no process, in plain words (runtime.CANARY_WHY says the same: the supervisor writes these; the
+# log keeps the older records readable): inotify says that a decoy was opened, never which program opened it.
+WHY = {
+    "closed": "the program had already closed the file and ended when the supervisor looked: the kernel's file "
+              "notification (inotify) says that a file was opened, never which program opened it, and a short "
+              "command such as cat is done in under a millisecond",
+    "renamed": "the file was deleted, moved or replaced: the kernel's file notification (inotify) does not say which "
+               "program did it, and nothing is left holding the file to be found",
+    "busy": "too many lookups in that second (the supervisor looks up at most 50 programs a second); the event itself "
+            "is recorded",
+    "unrecorded": "the supervisor recorded no program for this event (an older sandbox-ai, or it could not look): the "
+                  "kernel's file notification (inotify) says that a file was opened, never which program opened it",
+    "push": "found by the push check, which sees the push, not the program that made it",
+}
+OLD_WHY = {  # what supervisors before the plain words wrote
+    "no process held the file open when it was looked up (closed already)": "closed",
+    "inotify does not say who; the file's name changed, nothing holds it": "renamed",
+    "too many lookups": "busy",
+    "inotify does not say who (recorded before the supervisor looked it up)": "unrecorded",
+    "found by the push check": "push",
+}
+
+
 def process_of(event):
     """The process an event names, as {pid, comm, argv, ...} or {"unknown": why}."""
     process = event.get("process")
     if isinstance(process, dict) and not process.get("unknown"):
         return {key: process[key] for key in PROCESS_KEYS if key in process}
     if isinstance(process, dict):
-        return {"unknown": str(process.get("unknown"))}
+        why = str(process.get("unknown"))
+        return {"unknown": WHY[OLD_WHY[why]] if why in OLD_WHY else why}
     if isinstance(process, str) and process:
         return {"comm": process}
     if event.get("source") == "files":
-        return {"unknown": "inotify does not say who (recorded before the supervisor looked it up)"}
+        return {"unknown": WHY["unrecorded"]}
     if event.get("source") == "push":
-        return {"unknown": "found by the push check"}
+        return {"unknown": WHY["push"]}
     return {"unknown": "not recorded"}
+
+
+def unknown_hint(entry):
+    """A line for an event whose process is unknown but whose agent's tool call names the file: where to look, or
+    None."""
+    process = entry.get("process")
+    if not isinstance(process, dict) or process.get("unknown") is None:
+        return None
+    if any(isinstance(call, dict) and call.get("match") == "names the file" for call in entry.get("tool_calls") or []):
+        return "the agent's tool call that names the file is listed below"
+    return None
 
 
 def process_text(process):
@@ -1682,7 +1719,9 @@ def show_log(run=None, out=print, as_json=False):
             out(head + (f"  [{shown(entry.get('action'))}]" if entry.get("action") else ""))
             if entry.get("summary") or entry.get("error"):
                 out(f"    {shown(entry.get('summary') or entry.get('error'), 500)}")
-            out(f"    process: {shown(process_text(entry.get('process')), 600)}")
+            out(f"    process: {shown(process_text(entry.get('process')), 1000)}")
+            if unknown_hint(entry):
+                out(f"             ({unknown_hint(entry)})")
             for other in (entry.get("processes") or [])[1:]:
                 out(f"    also:    {shown(process_text(other), 600)}")
             for call in entry.get("tool_calls") or []:

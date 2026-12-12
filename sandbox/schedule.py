@@ -1769,7 +1769,7 @@ def timer_state(run=subprocess.run, timer=None):
             "last_tick": None if given else last_tick()}
 
 
-def enable(dry_run=False, run=subprocess.run, out=print, timer=None):
+def enable(dry_run=False, run=subprocess.run, out=print, timer=None, sleep=time.sleep):
     """Install and start the user-level timer (DRY_RUN: only show what would be written)."""
     timer = timer or schedule_timer()
     kind = timer_kind()
@@ -1785,8 +1785,14 @@ def enable(dry_run=False, run=subprocess.run, out=print, timer=None):
         domain = f"gui/{os.getuid()}"
         run(["launchctl", "bootout", f"{domain}/{timer['label']}"], capture_output=True, timeout=30,
             stdin=subprocess.DEVNULL)
-        done = run(["launchctl", "bootstrap", domain, str(path)], capture_output=True, text=True, timeout=30,
-                   stdin=subprocess.DEVNULL)
+        # bootout returns before the agent is gone: the bootstrap right after it may fail with "5: Input/output
+        # error" (macOS); it goes through a moment later.
+        for attempt in range(4):
+            done = run(["launchctl", "bootstrap", domain, str(path)], capture_output=True, text=True, timeout=30,
+                       stdin=subprocess.DEVNULL)
+            if done.returncode == 0 or attempt == 3:
+                break
+            sleep(1 + attempt)
         if done.returncode != 0:
             raise ValueError(f"launchctl bootstrap: {(done.stderr or '').strip()[-300:]}")
         out(f"{timer['said']}: {timer['on']} (LaunchAgent {path})")

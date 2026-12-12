@@ -18,13 +18,22 @@ traffic log records: llm, the default - the --llm server's requests -, all - the
 `sandbox-ai llm traffic`), llm_traffic_limit (MiB of one request's record, 1 to 64, default 4), log_days (the logs
 older than that many days are removed by sandbox-ai gc and its daily pass; default 30, 0: never), file_reads (how
 files.jsonl keeps reads: folders, the default - summed per folder and 30 s -, files - each file -, off),
-connection_bodies (text, the default: a binary answer is logged by its size, digest and first bytes; all: whole),
+connection_bodies (all, the default: a binary answer is logged up to response_body_limit as a text one is, images,
+video and audio apart (response_media); text: only by its size, digest and first bytes),
+response_body_limit (KiB of an answer's body the connection log keeps for each request - the Connections page's
+Response pane, `sandbox-ai logs --connections --response` -, 1 to 65536, default 512; a longer body is cut and
+says so, its size kept), response_media (true: images, video and audio answers are stored in the connection log
+too; false, the default: only their type, size and SHA-256), tls_debug (true: the connection log's records carry
+the TLS proxy's debug record - what it negotiated with the server and the agent, the certificate chain, its
+decisions, what it changed, timings, its own answers; `sandbox-ai logs --connections --proxy`; false, the
+default; it applies from the next start),
 redact_activity (true: the records of a start - the connection log, the LLM traffic log, the MCP calls, the processes,
 the Activity timeline - are redacted: token shapes, values under key names such as api_key, session_id or signature,
-login headers; false, the default: they keep what the agent sent and received, so that a request to a model API reads
-as it was sent; the credentials the proxy adds, the secrets of the start and the canary tokens are masked either way;
-changed, it applies from the next start - records already written stay as they were; --redact-activity and
---no-redact-activity win),
+login headers; false, the default: they keep exactly what the agent sent and received - requests and answers, the
+Authorization and Cookie headers and any token in a body included, so the logs then hold credentials in clear text;
+they are your own files on this computer, never reachable from inside a sandbox; with true the credentials the proxy
+adds, the secrets of the start and the canary tokens are masked too; changed, it applies from the next start - records
+already written stay as they were; --redact-activity and --no-redact-activity win),
 hide_secrets (true: files that look like logins or keys - ~/.git-credentials, an agent's login, a private key - are
 left out of the file views: sandbox-ai session files and memory, the app's and the web interface's; false, the
 default: they are listed and marked, their text shown only when asked),
@@ -58,6 +67,15 @@ said -, off - nothing; `sandbox-ai resume NAME --again` / `--no-again`),
 monitor_interval (the system monitor's seconds between two samples of a run, 1 to 3600, default 10; 0: no
 recording; `sandbox-ai top`, `sandbox-ai stats usage`), budget (USD a start's model requests may cost, as --budget;
 `sandbox-ai spend`),
+usage_limits (the limits an account or API key has left, `sandbox-ai llm limits`: an object {"passive": true - the
+proxy reads them out of the answers' headers, "warn": 80 - the percent of a window at which you are told, "interval":
+10 - minutes between two active polls, "poll": [] - the LLM servers asked their limits (OpenRouter, OpenCode Go,
+DeepSeek, Melious), "subscription": {"claude": false, "codex": false} - the plan logins asked (undocumented
+endpoints: they may change or limit you), "admin": {"anthropic": false, "openai": false} - the month's spend through
+an admin key, the secrets ANTHROPIC_ADMIN_KEY and OPENAI_ADMIN_KEY}; set it as JSON: sandbox-ai defaults set
+usage_limits '{"poll": ["openrouter"]}'),
+pentest_profile (the name of a pentest profile every start without --pentest-profile applies, `sandbox-ai approvals
+profiles list`; a name that is no profile stops that start),
 the workspace checkpoints (`sandbox-ai checkpoint`): checkpoint_start (true: one when a start begins),
 checkpoint_every (minutes between two while it runs, 0 to 1440, default 0: none), checkpoint_mounts (false: the rw
 --mount folders too), checkpoint_exclude (names or relative paths never checkpointed nor restored; default

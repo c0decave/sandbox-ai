@@ -44,7 +44,7 @@ HERE = Path(__file__).resolve().parent
 ACTIVITY_FILE = "activity.jsonl"
 SCHEMA = 1
 KINDS = ("prompt", "reply", "tool", "command", "file", "network", "approval", "mcp", "session", "tokens", "bridge",
-         "resources")
+         "resources", "limits")
 ACTIVITY_LIMIT = 256 << 20   # activity.jsonl per log directory; then its older part goes to activity.jsonl.TIME
 TEXT_LIMIT = 2000            # characters of a prompt, a reply or a command kept
 VALUE_LIMIT = 500            # characters of any other text in the details
@@ -1861,10 +1861,34 @@ class EgressDenied:
                 summary = f"denied: {record.get('protocol', '?')} to {record.get('address')}:{record.get('port', '-')}"
             else:
                 continue
+            who, said = attribution({"process": record["process"]} if "process" in record else {})
             details = {"verdict": "denied", "by": "firewall",
-                       **{k: record[k] for k in ("host", "address", "protocol", "port") if k in record}}
-            events.append(raw("network", summary, when(record.get("time")), details, key=f"egress:{offset}",
-                              source=self.source))
+                       **{k: record[k] for k in ("host", "address", "protocol", "port", "reason") if k in record},
+                       **who}
+            events.append(raw("network", summary + said, when(record.get("time")), details,
+                              key=f"egress:{offset}", source=self.source))
+        return events
+
+
+class UsageLimits:
+    """limits-events.jsonl (limits.Reporter): the limits an account or key has left - a window at its threshold (80 %),
+    reached, reset, a request refused with a 429 and which limit it was - as events of kind "limits"."""
+
+    source = "limits"
+    FILE = "limits-events.jsonl"
+
+    def __init__(self, directory, from_start=False):
+        self.log = LogFile(directory, self.FILE, from_start)
+
+    def poll(self, budget, now, final=False):
+        events = []
+        for offset, record in self.log.records(budget, final):
+            if not isinstance(record.get("text"), str) or record.get("type") not in ("warn", "reached", "reset", "limited"):
+                continue
+            details = {k: record[k] for k in ("type", "provider", "alias", "kind", "window", "bucket", "used_pct",
+                                              "resets_at", "reached", "retry_after") if k in record}
+            events.append(raw("limits", one_line(record["text"], 300), when(record.get("time")), details,
+                              key=f"limits:{offset}", source=self.source))
         return events
 
 
@@ -1917,9 +1941,13 @@ def attribution(record):
         details["rule"] = rule
         parts.append(f"rule {one_line(rule, 60)}")
     process = record.get("process")
-    if isinstance(process, dict):
-        details["process"] = {k: process[k] for k in ("pid", "name", "comm", "exe", "command", "cmdline", "ppid")
-                              if k in process}
+    if isinstance(process, dict) and isinstance(process.get("unknown"), str):
+        # Not found: why, as the supervisor said it (the page shows it where the program would be).
+        details["process"] = {"unknown": one_line(process["unknown"], 300)}
+        name = None
+    elif isinstance(process, dict):
+        details["process"] = {k: process[k] for k in ("pid", "ns_pid", "name", "comm", "argv", "exe", "command",
+                                                      "cmdline", "ppid", "parents") if k in process}
         name = process.get("name") or process.get("comm") or process.get("exe") or process.get("command")
     else:
         name = process if isinstance(process, str) else record.get("program") or record.get("command")
@@ -2209,7 +2237,7 @@ class Collector:
         self.sources = transcript_sources(home, from_start) if home else []
         if log_dir:
             self.sources += [FileChanges(log_dir, from_start), EgressDenied(log_dir, from_start),
-                             Connections(log_dir, connection_log)]
+                             Connections(log_dir, connection_log), UsageLimits(log_dir, from_start)]
         if control_dir:
             self.sources.append(Approvals(control_dir))
         self.stopping, self.lock, self.thread, self.full, self.started = threading.Event(), threading.Lock(), None, False, None
@@ -2759,13 +2787,36 @@ def running_record(run):
         return None
 
 
+def canary_log_dir(run):
+    """The log directory the canary record of RUN names (the record `sandbox-ai canaries list` keeps for a run that
+    has ended too: a run that logged outside the default folders, --log-dir), when it holds a timeline; else None."""
+    try:
+        canaries = module("canary")
+        record = canaries.read_json(canaries.run_state(run))
+    except Exception:  # noqa: BLE001 - no record (an older sandbox-ai, a name that is no run): the other places
+        return None
+    directory = record.get("log_dir") if isinstance(record, dict) else None
+    if not isinstance(directory, str) or not os.path.isabs(directory):
+        return None
+    path = Path(directory)
+    try:
+        if path.is_symlink() or not path.is_dir():
+            return None
+        return path if (path / ACTIVITY_FILE).is_file() or older_parts(path) else None
+    except OSError:
+        return None
+
+
 def find_run(run):
-    """The log directory whose activity.jsonl holds RUN: the running sandbox's, else one of the default
-    log directories (searched: their current timelines first, then their older parts, the newest first); None if none
-    does."""
+    """The log directory whose activity.jsonl holds RUN: the running sandbox's, else the one its canary record names
+    (an ended run that logged outside the default folders), else one of the default log directories (searched: their
+    current timelines first, then their older parts, the newest first); None if none does."""
     record = running_record(run)
     if record and isinstance(record.get("log_dir"), str):
         return Path(record["log_dir"])
+    kept = canary_log_dir(run)
+    if kept is not None:
+        return kept
     needle = json.dumps(run).encode()
     try:
         directories = sorted((p for p in logs_root().iterdir() if p.is_dir() and not p.is_symlink()),

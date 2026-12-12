@@ -14,6 +14,14 @@ no message box):
   with `secrets set NAME --plain`. "Remember for this host" keeps that choice (the app's state, per host name).
 - Cancel: nothing is kept; the dialog stays open with everything typed, the value included.
 
+The store LOCKED (a primary password is set, nobody typed it: `secrets set` ends with "the secrets are locked ...",
+user 2026-12-11) asks one thing instead: the primary password (SecretStrip locked=True: "The secrets on HOST are locked.
+Type the primary password: they stay unlocked for 8 hours." - Unlock, Cancel). The password goes to `secrets unlock
+--password-stdin` on that host (standard input, never an argument, never logged) in a thread of its own; a wrong one is
+said in the step, which stays; an older sandbox-ai there is told to be updated; Cancel keeps nothing. Then only the
+store is repeated. A caller that saves something naming the secret keeps the secret FIRST (the LLM server, the VPN
+profile, the wizard's server, a Git or publish login): no entry ever names a secret that was not kept.
+
 One asker serves them all: SandboxAI.set_secret calls it (secret_asker) on the marked refusal, from whatever thread
 runs it, and repeats only the store - what the caller did before it (an LLM server added, a profile made) is not done
 twice. It blocks the calling worker until the human answered (the call's timeout does not run meanwhile); on the GUI
@@ -29,7 +37,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFrame, QHBoxLa
                                QVBoxLayout, QWidget)
 
 from . import applog, backend, theme, widgets
-from .files import printable
+from .files import printable, printable_text
 from .i18n import tr
 
 REMEMBERED = "secrets_plain_hosts"  # the state's list of hosts whose secrets are kept unencrypted without asking
@@ -104,18 +112,27 @@ class PasswordField(QLineEdit):
 
 class SecretStrip(QFrame):
     """The question, inside a dialog: three choices; the first two ask a little more (a password twice, a warning).
-    answered(("password", PASSWORD) | ("plain", None) | None for cancel); remember: the box was ticked."""
-    answered = Signal(object)
+    answered(("password", PASSWORD) | ("plain", None) | None for cancel); remember: the box was ticked.
 
-    def __init__(self, host, name, parent=None):
+    LOCKED: the store there is encrypted and locked (the primary password is set): one step instead, the password once
+    (Unlock, Cancel). The strip does not answer with it: unlock_requested(PASSWORD) goes to whoever tries it (the
+    Asker), which says the outcome back (unlock_failed(words): the step stays, the field is empty again; a success
+    ends it with finish(("unlocked", None)))."""
+    answered = Signal(object)
+    unlock_requested = Signal(str)
+
+    def __init__(self, host, name, parent=None, locked=False):
         super().__init__(parent)
         self.host, self.name, self.remember_host = host, name, False
+        self.locked, self.unlocking = locked, False
         self.setObjectName("secret-ask")
         self.setFrameShape(QFrame.Shape.StyledPanel)
         self.setAccessibleName(tr("Question: how to keep the secret"))
         outer = QVBoxLayout(self)
         where = host_name(host)
         self.question = widgets.plain_label(tr(
+            "The secrets on {host} are locked. Type the primary password: they stay unlocked for 8 hours.",
+            host=where) if locked else tr(
             "No system keyring on {host}, and no primary password for its private files: the secret {name} would be "
             "kept in a file nobody encrypted. What do you want to do?", host=where, name=printable(name)), selectable=True)
         self.question.setAccessibleName(tr("The question about the secret"))
@@ -148,12 +165,11 @@ class SecretStrip(QFrame):
         self.second = PasswordField()
         for field, label in ((self.first, tr("Primary password ({count} characters or more)", count=PASSWORD_MIN)),
                              (self.second, tr("Primary password again"))):
-            field.setEchoMode(QLineEdit.EchoMode.Password)
             field.setPlaceholderText(label)
             field.setAccessibleName(label)
             field.textChanged.connect(lambda *_: self.checked())
             field.returnPressed.connect(lambda: self.confirm_password())
-            box.addWidget(field)
+            box.addWidget(widgets.secret_value(field, private=True))
         self.hint = widgets.plain_label()
         self.hint.setAccessibleName(tr("How strong the password is"))
         box.addWidget(self.hint)
@@ -194,22 +210,89 @@ class SecretStrip(QFrame):
         self.plain_back.clicked.connect(lambda _=False: self.back())
         box.addLayout(buttons)
         outer.addWidget(self.plain_box)
+        # 4. locked: the primary password, once
+        self.unlock_box = QWidget()
+        box = QVBoxLayout(self.unlock_box)
+        box.setContentsMargins(0, 0, 0, 0)
+        self.unlock_field = PasswordField()
+        self.unlock_field.setPlaceholderText(tr("Primary password"))
+        self.unlock_field.setAccessibleName(tr("Primary password"))
+        self.unlock_field.textChanged.connect(lambda *_: self.unlock_checked())
+        self.unlock_field.returnPressed.connect(lambda: self.confirm_unlock())
+        box.addWidget(widgets.secret_value(self.unlock_field, private=True))
+        self.unlock_note = widgets.plain_label(selectable=True)  # (a wrong password says so here)
+        self.unlock_note.setAccessibleName(tr("What the unlock said"))
+        colored(self.unlock_note, "bad")
+        box.addWidget(self.unlock_note)
+        buttons = QHBoxLayout()
+        self.unlock_button = QPushButton(tr("Unlock"))
+        self.unlock_cancel_button = QPushButton(tr("Cancel"))
+        for button in (self.unlock_button, self.unlock_cancel_button):
+            button.setAutoDefault(True)  # (Enter on a focused button presses it, not the dialog's own default)
+            button.setAccessibleName(button.text())
+            buttons.addWidget(button)
+        buttons.addStretch(1)
+        self.unlock_button.clicked.connect(lambda _=False: self.confirm_unlock())
+        self.unlock_cancel_button.clicked.connect(lambda _=False: self.cancel())
+        box.addLayout(buttons)
+        outer.addWidget(self.unlock_box)
         self.done = False
         self.back()
 
     # -- the steps (also what a test or a key press calls) --
 
     def view(self, which):
+        self.unlock_box.setVisible(which == "unlock")
         self.choices.setVisible(which == "choices")
         self.password_box.setVisible(which == "password")
         self.plain_box.setVisible(which == "plain")
         self.which = which
+        if self.step_changed is not None:
+            self.step_changed(which)
+
+    step_changed = None  # (SecretAskDialog: the step's own button becomes the dialog's default)
+
+    def step_button(self, which=None):
+        """The button Enter presses in the step WHICH (the shown one): the first choice, Set, Store unencrypted,
+        Unlock."""
+        return {"choices": self.password_button, "password": self.set_button,
+                "plain": self.confirm_plain_button, "unlock": self.unlock_button}[which or self.which]
 
     def back(self):
         self.first.clear()
         self.second.clear()
+        if self.locked:
+            self.view("unlock")
+            self.unlock_checked()
+            return
         self.view("choices")
         self.checked()
+
+    def unlock_checked(self):
+        self.unlock_button.setEnabled(bool(self.unlock_field.text()) and not self.unlocking)
+
+    def confirm_unlock(self):
+        """Unlock with what is typed: asked of whoever listens (unlock_requested); until it says (unlock_failed or an
+        answer) the step is busy."""
+        password = self.unlock_field.text()
+        if self.done or self.unlocking or not password or "\n" in password:
+            return
+        self.unlocking = True
+        self.unlock_note.setText(tr("Unlocking…"))
+        colored(self.unlock_note, None)
+        self.unlock_field.setEnabled(False)
+        self.unlock_checked()
+        self.unlock_requested.emit(password)
+
+    def unlock_failed(self, words):
+        """The password did not unlock: WORDS under the field, the field empty and ready for the next try."""
+        self.unlocking = False
+        self.unlock_field.setEnabled(True)
+        self.unlock_field.clear()
+        self.unlock_note.setText(words)
+        colored(self.unlock_note, "bad")
+        self.unlock_checked()
+        self.unlock_field.setFocus()
 
     def choose_password(self):
         self.view("password")
@@ -249,6 +332,7 @@ class SecretStrip(QFrame):
         self.done = True
         self.first.clear()
         self.second.clear()
+        self.unlock_field.clear()
         self.answered.emit(answer)
 
     def keyPressEvent(self, event):
@@ -269,6 +353,16 @@ class SecretAskDialog(QDialog):
         self.setModal(True)
         layout = QVBoxLayout(self)
         layout.addWidget(strip)
+        # A dialog of its own: Enter presses the shown step's button (its default), and an answer - Esc in the strip
+        # is Cancel - closes it (the asker hides it first where one asked).
+        strip.step_changed = self.step_default
+        self.step_default(strip.which)
+        strip.answered.connect(lambda _answer: self.isVisible() and super(SecretAskDialog, self).reject())
+
+    def step_default(self, which):
+        for button in (self.strip.password_button, self.strip.set_button, self.strip.confirm_plain_button,
+                       self.strip.unlock_button):
+            button.setDefault(button is self.strip.step_button(which))
 
     def reject(self):
         self.strip.cancel()
@@ -276,29 +370,34 @@ class SecretAskDialog(QDialog):
 
 
 class Request:
-    def __init__(self, host, name, call):
+    def __init__(self, host, name, call, unlock=None):
         self.host, self.name, self.call = host, name, call
+        self.unlock = unlock  # (the locked question: PASSWORD -> (words of a failure or None, whether it is final))
         self.answer, self.strip, self.dialog, self.timer = None, None, None, None
         self.event, self.loop, self.over = threading.Event(), None, False
 
 
 class Asker(QObject):
     """What SandboxAI.set_secret calls on the marked refusal (backend.SandboxAI.secret_asker): (host, name) ->
-    ("password", PASSWORD) | ("plain", None) | None. Made on the GUI thread."""
+    ("password", PASSWORD) | ("plain", None) | None. Made on the GUI thread. The locked question (UNLOCK given:
+    PASSWORD -> (words or None, final), run in a thread of its own; the strip stays until it unlocked, a wrong password
+    says so in the step): ("unlocked", None) | ("failed", words of a final failure) | None."""
     _ask = Signal(object)
     _drop = Signal(object)
+    _unlocked = Signal(object, object)
 
     def __init__(self):
         super().__init__()
         self._ask.connect(self.show)
         self._drop.connect(self.give_up)
+        self._unlocked.connect(self.unlock_done)
         self.shown = []  # the questions asked now (a test looks at them)
 
-    def __call__(self, host, name):
-        if remembered(host):
+    def __call__(self, host, name, unlock=None):
+        if unlock is None and remembered(host):
             return "plain", None
         on_gui = QThread.currentThread() is QApplication.instance().thread()
-        request = Request(host, name, None if on_gui else getattr(widgets._worker, "call", None))
+        request = Request(host, name, None if on_gui else getattr(widgets._worker, "call", None), unlock)
         if on_gui:
             self.show(request)
             if not request.event.is_set():
@@ -327,8 +426,9 @@ class Asker(QObject):
         if state is not None and getattr(state, "timer", None) is not None:
             request.timer = state.timer  # (the call's timeout does not run while the human decides)
             request.timer.stop()
-        strip = request.strip = SecretStrip(request.host, request.name)
+        strip = request.strip = SecretStrip(request.host, request.name, locked=request.unlock is not None)
         strip.answered.connect(lambda answer, request=request: self.answered(request, answer))
+        strip.unlock_requested.connect(lambda password, request=request: self.try_unlock(request, password))
         dialog = self.target()
         if dialog is not None:
             layout = dialog.layout()
@@ -339,9 +439,34 @@ class Asker(QObject):
             window = QApplication.activeWindow()
             request.dialog = SecretAskDialog(strip, None if isinstance(window, SecretAskDialog) else window)
             request.dialog.open()
-        strip.password_button.setFocus()
+        (strip.unlock_field if request.unlock is not None else strip.password_button).setFocus()
         self.shown.append(request)
-        applog.log("INFO", "secret_ask", f"asked how to keep a secret on {request.host}: no primary password there")
+        applog.log("INFO", "secret_ask", f"asked how to keep a secret on {request.host}: " + (
+            "the secrets are locked" if request.unlock is not None else "no primary password there"))
+
+    def try_unlock(self, request, password):
+        """The password typed in the locked step: tried in a thread of its own (a host answers over SSH), the outcome
+        back on the GUI thread (unlock_done). The password is never logged."""
+        def work():
+            try:
+                outcome = request.unlock(password)
+            except Exception as exc:  # noqa: BLE001 - said in the step
+                applog.swallowed("secret_ask", "Asker.try_unlock: said in the step", exc)
+                outcome = (printable_text(str(exc))[:300] or tr("The unlock failed."), False)
+            self._unlocked.emit(request, outcome)
+        threading.Thread(target=work, name="secret-unlock", daemon=True).start()
+
+    def unlock_done(self, request, outcome):
+        strip = request.strip
+        if request.over or strip is None:
+            return
+        words, final = outcome
+        if words is None:
+            strip.finish(("unlocked", None))
+        elif final:
+            strip.finish(("failed", words))
+        else:
+            strip.unlock_failed(words)
 
     def answered(self, request, answer):
         if request.over:

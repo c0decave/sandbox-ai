@@ -157,7 +157,9 @@ def chat_through_proxy(tmp_path, pki, config, request_headers=b""):
 
 
 @needs_openssl
-def test_off_the_records_keep_what_was_sent_and_the_logins_stay_masked(tmp_path, pki):
+def test_off_the_records_keep_what_was_sent_and_received_logins_included(tmp_path, pki):
+    """The user, 2026-12-11: redaction ONLY if enabled, NO MATTER which creds - what the agent sent and what the server
+    answered stands in the record as it was, an Authorization header, a cookie and a Set-Cookie included."""
     text, record = chat_through_proxy(tmp_path, pki, lambda port: {}, b"Authorization: Bearer agent-login-value\r\n")
     body = json.loads(record["request"]["body"]["text"])
     assert body == CHAT  # session_id, signature and max_tokens "256": as the agent sent them
@@ -165,10 +167,8 @@ def test_off_the_records_keep_what_was_sent_and_the_logins_stay_masked(tmp_path,
     answer = json.loads(record["response"]["body"]["text"])
     assert answer["session_id"] == "srv-9" and answer["signature"] == "srv-sig" and answer["max_tokens"] == "64"
     headers = dict(record["request"]["headers"])
-    assert headers["Authorization"] == "[redacted]" and headers["Cookie"] == "[redacted]"
-    assert dict(record["response"]["headers"])["Set-Cookie"] == "[redacted]"
-    assert "agent-login-value" not in json.dumps(record["request"]) and "agent-cookie-9" not in text
-    assert "cookie-value-123" not in text  # (a header that carries a login: masked in the record, whatever it holds)
+    assert headers["Authorization"] == "Bearer agent-login-value" and headers["Cookie"] == "sid=agent-cookie-9"
+    assert dict(record["response"]["headers"])["Set-Cookie"] == "sid=cookie-value-123"
 
 
 @needs_openssl
@@ -186,8 +186,9 @@ def test_on_the_records_are_redacted_as_before(tmp_path, pki):
 
 @needs_openssl
 @pytest.mark.parametrize("redact", [False, True])
-def test_a_real_key_the_proxy_added_reaches_no_log(tmp_path, pki, redact):
-    """--api-key: the proxy puts the key where the agent sent its placeholder; the server echoes it back."""
+def test_a_real_key_the_proxy_added_is_in_the_log_only_with_redaction_off(tmp_path, pki, redact):
+    """--api-key: the proxy puts the key where the agent sent its placeholder; the server echoes it back. Redaction on:
+    the real key is in no line; off (the user, 2026-12-11: nothing masked, the proxy's own keys too): as it went out."""
     Echo.seen = []
 
     def config(port):
@@ -195,14 +196,19 @@ def test_a_real_key_the_proxy_added_reaches_no_log(tmp_path, pki, redact):
                                                          "placeholder": PLACEHOLDER, "key": REAL_KEY}]}
     text, record = chat_through_proxy(tmp_path, pki, config, f"Authorization: Bearer {PLACEHOLDER}\r\n".encode())
     assert Echo.seen[-1][0]["Authorization"] == f"Bearer {REAL_KEY}"  # (it did go out on the wire)
-    assert REAL_KEY not in text and record["api_keys"] == ["melious"]
-    assert PLACEHOLDER not in text  # (the Authorization header of the record is masked either way)
-    assert json.loads(record["response"]["body"]["text"])["authorization"] != f"Bearer {REAL_KEY}"
+    assert record["api_keys"] == ["melious"]
+    if redact:
+        assert REAL_KEY not in text
+        assert PLACEHOLDER not in text  # (the Authorization header of the record is masked with the setting on)
+        assert json.loads(record["response"]["body"]["text"])["authorization"] != f"Bearer {REAL_KEY}"
+    else:
+        assert dict(record["request"]["headers"])["Authorization"] == f"Bearer {PLACEHOLDER}"  # as the agent sent it
+        assert json.loads(record["response"]["body"]["text"])["authorization"] == f"Bearer {REAL_KEY}"  # as received
 
 
 @needs_openssl
 @pytest.mark.parametrize("redact", [False, True])
-def test_a_git_token_the_proxy_added_reaches_no_log(tmp_path, pki, redact):
+def test_a_git_token_the_proxy_added_is_in_the_log_only_with_redaction_off(tmp_path, pki, redact):
     token = "tok-" + "GIT0123456789abcdefQRS"
 
     def config(port):
@@ -220,31 +226,42 @@ def test_a_git_token_the_proxy_added_reaches_no_log(tmp_path, pki, redact):
         proxy.close()
         upstream.shutdown()
     import base64
-    assert token not in log and base64.b64encode(f"x-access-token:{token}".encode()).decode() not in log
+    login = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    assert (token not in log and login not in log) is redact  # (off: the echoed login as received)
     assert '"token_added": true' in log
 
 
 @needs_openssl
 @pytest.mark.parametrize("redact", [False, True])
-def test_the_runs_registered_secrets_and_what_the_guard_found_are_masked_either_way(world, redact):  # noqa: F811
+def test_the_runs_registered_secrets_and_what_the_guard_found_are_masked_only_with_redaction(world, redact):  # noqa: F811
     world.start(settings(), redact_activity=redact)
     body = json.dumps({"session_id": "s-1", "token": API_TOKEN, "note": "hi",
                        "found": OTHER_GITHUB}).encode()  # (a registered value, and a token shape no one registered)
     assert world.send("paste.example", "/api/paste", body,
                       [f"Authorization: token {GIT_TOKEN}"]).startswith(b"HTTP/1.1 200")
     text = world.log.read_text()
-    assert API_TOKEN not in text and GIT_TOKEN not in text and OTHER_GITHUB not in text
+    if redact:
+        assert API_TOKEN not in text and GIT_TOKEN not in text and OTHER_GITHUB not in text
+    else:  # (the user, 2026-12-11: redaction off masks nothing - the start's secrets as sent too)
+        assert API_TOKEN in text and GIT_TOKEN in text and OTHER_GITHUB in text
     sent = json.loads(next(r for r in world.records(lambda r: r.get("event") == "http"))["request"]["body"]["text"])
     assert sent["note"] == "hi"
     assert (sent["session_id"] == "s-1") is (not redact)  # the rest depends on the setting
 
 
-def test_canary_tokens_are_masked_in_every_line_a_log_writes():
+def test_canary_tokens_are_masked_in_every_line_a_log_writes_with_redaction_on():
     server = rt.ProxyServer.__new__(rt.ProxyServer)
     server.config = {"canary": {"forms": [[CANARY, "aws-key", "plain"], ["short", "x", "plain"]]}}
     server.secret_guard = None
     assert server.canary_secrets() == [CANARY]  # (a form shorter than 8 characters is none: the matcher's rule)
-    assert CANARY in server.logged_secrets()
+    before = rt.ACTIVITY_REDACTION["on"]
+    try:
+        rt.set_activity_redaction(True)
+        assert CANARY in server.logged_secrets()
+        rt.set_activity_redaction(False)
+        assert server.logged_secrets() == []  # (off: nothing masked, the canaries too)
+    finally:
+        rt.set_activity_redaction(before)
     server.config = {}
     server._canary_secrets = None
     assert server.canary_secrets() == []
@@ -312,13 +329,14 @@ def test_record_text_headers_and_json_follow_the_setting():
     assert rt.record_text("password=abc123 api_key=zz") == "password=abc123 api_key=zz"
     assert rt.record_headers([["Authorization", "Bearer x"], ["X-Api-Key", "k"], ["Cookie", "a=b"],
                               ["Set-Cookie", "a=b"], ["X-Session", "s-1"], ["Accept", "*/*"]]) == [
-        ["Authorization", "[redacted]"], ["X-Api-Key", "[redacted]"], ["Cookie", "[redacted]"],
-        ["Set-Cookie", "[redacted]"], ["X-Session", "s-1"], ["Accept", "*/*"]]
+        ["Authorization", "Bearer x"], ["X-Api-Key", "k"], ["Cookie", "a=b"], ["Set-Cookie", "a=b"],
+        ["X-Session", "s-1"], ["Accept", "*/*"]]  # (off: exactly as sent or received, logins too)
     assert json.loads(rt.record_json({"session_id": "s", "n": 1})) == {"session_id": "s", "n": 1}
     assert rt.redacted_json({"session_id": "s"}) == '{"session_id": "[redacted]"}'  # a question's text: always
     rt.set_activity_redaction(True)
     assert rt.record_text("password=abc123") == "password=[redacted]"
     assert dict(rt.record_headers([["X-Session", "s-1"]]))["X-Session"] == "[redacted]"
+    assert dict(rt.record_headers([["Authorization", "Bearer x"]]))["Authorization"] == "[redacted]"
     assert json.loads(rt.record_json({"session_id": "s"})) == {"session_id": "[redacted]"}
 
 

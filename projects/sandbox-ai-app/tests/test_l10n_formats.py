@@ -87,6 +87,7 @@ HAND = re.compile(r":,?\.[1-9]f\}|:,\}|:g\}|%\.[1-9]f|strftime\(")
 # (module, a part of the line): why it is not in the language shown. Logs and messages for the log, sandbox-ai's
 # arguments and its ISO times, file names, style sheets, and what the test of the line names.
 NOT_SHOWN = {
+    ("test_actions_profiles.py", "self.rate.setText(f\"{profile['rate']:g}\""): "a field's text that sandbox-ai's --rate reads back",
     ("activity_page.py", 'today = today or time.strftime("%Y-%m-%d")'): "compared only",
     ("activity_page.py", 'day = time.strftime("%Y-%m-%d", time.localtime(moment))'): "compared only",
     ("activity_page.py", 'when = time.strftime("%Y-%m-%d %H:%M:%S"'): "the text export (a file, ISO)",

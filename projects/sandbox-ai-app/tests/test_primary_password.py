@@ -45,7 +45,7 @@ def test_the_backend_sets_unlocks_and_locks_through_the_command_with_the_passwor
     assert info == {"backend": "file", "password": False, "locked": None, "left": None, "plain": 0, "encrypted": 0,
                     "plain_choice": False}
     status, out, err = sai.set_secret("GH_PAT", VALUE)
-    assert status == 1 and "sandbox-ai secrets password set" in err, "said, never a plain file by default"
+    assert status == sai.NO_PASSWORD and "sandbox-ai secrets password set" in err, "said (with the marked exit status), never a plain file by default"
     status, out, err = sai.secrets_new_password(PASSWORD)
     assert status == 0 and "primary password set" in out, err
     assert sai.secrets_protection()["locked"] is False and sai.secrets_backend() == "file"
@@ -213,7 +213,7 @@ def test_a_secret_for_a_locked_store_asks_for_the_password_first(make, wait, mon
     page.set_secret()
     assert wait(lambda: len(page.sai.calls) == 2)
     assert page.sai.calls == [("unlock", "the right password", "local"), ("set", "NEW_ONE", VALUE, "local")]
-    assert page.value.text() == ""
+    assert wait(lambda: page.value.text() == ""), "cleared once it is kept"
     page.sai.calls.clear()  # unlocked now: kept at once
     page.name.setText("SECOND")
     page.value.setText(VALUE)
@@ -271,4 +271,4 @@ def test_a_secret_whose_password_step_fails_or_is_declined_stays_typed(make, wai
     monkeypatch.setattr(widgets, "AUTO_SECRET", "the right password")
     page.set_secret()
     assert wait(lambda: page.sai.calls[-1][0] == "set")
-    assert page.value.text() == ""
+    assert wait(lambda: page.value.text() == ""), "cleared once it is kept"

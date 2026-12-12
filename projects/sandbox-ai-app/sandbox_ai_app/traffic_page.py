@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
 
 from . import l10n
 from . import applog
-from . import theme, widgets
+from . import backend, theme, widgets
 from .files import printable, printable_text
 from .i18n import N_, tr
 from .widgets import MONO, flow, plain_label
@@ -457,8 +457,9 @@ class TrafficPage(QWidget):
     # -- what to show --
 
     def read_sources(self):
-        """[(title, {"args", "run"})]: the sessions, then every run with an LLM traffic log in the log folders (the
-        default ones and those of running sandboxes), the running first (in a thread: the registry asks Podman)."""
+        """[(title, {"args", "run"}, runs now)]: the sessions, then every run with an LLM traffic log in the log folders
+        (the default ones and those of running sandboxes); listed() puts what runs first, a line, the rest (in a
+        thread: the registry asks Podman)."""
         found = []
         try:
             runs = self.sai.runs()
@@ -473,7 +474,7 @@ class TrafficPage(QWidget):
         for row in sessions:
             name, status = row[0], row[3] if len(row) > 3 else ""
             found.append((tr("Session: {name} ({status})", name=printable(name), status=printable(status)),
-                          {"args": ["--session", str(name)], "run": None}))
+                          {"args": ["--session", str(name)], "run": None}, backend.runs_now(status)))
         directories = [str(d) for d in self.sai.log_directories()]
         for record in runs.values():
             folder = record.get("log_dir") if isinstance(record, dict) else None
@@ -482,7 +483,8 @@ class TrafficPage(QWidget):
         for directory, run, started in traffic_runs(directories, set(runs)):
             state = tr("running") if run in runs else started_text(started)
             found.append((tr("Run: {run} · {state} ({folder})", run=printable(run), state=state,
-                             folder=printable(Path(directory).name)), {"args": ["--log-dir", directory], "run": run}))
+                             folder=printable(Path(directory).name)), {"args": ["--log-dir", directory], "run": run},
+                          run in runs))
         return found
 
     def host(self):
@@ -503,16 +505,17 @@ class TrafficPage(QWidget):
             self.refresh_sources()
 
     def remote_sources(self, host):
-        """[(title, {"args", "run"})] of HOST (in a thread): its sessions and its runs that run now (sandbox-ai list
+        """[(title, {"args", "run"}, runs now)] of HOST (in a thread): its sessions and its runs that run now (sandbox-ai list
         --json there); each read and followed there."""
         found = []
         for instance in self.sai.host_instances(host):
             if instance.kind == "session":
                 found.append((tr("Session: {name} ({status})", name=printable(instance.name),
-                                 status=printable(instance.state)), {"args": ["--session", instance.name], "run": None}))
+                                 status=printable(instance.state)), {"args": ["--session", instance.name], "run": None},
+                              backend.runs_now(instance.state)))
             elif instance.kind == "run" and instance.state == "running":
                 found.append((tr("Run: {run} · {state} ({folder})", run=printable(instance.name), state=tr("running"),
-                                 folder=printable(host)), {"args": [], "run": instance.name}))
+                                 folder=printable(host)), {"args": [], "run": instance.name}, True))
         return found
 
     def refresh_sources(self, select=None):
@@ -534,12 +537,10 @@ class TrafficPage(QWidget):
         current = select or self.source.currentData()
         self.source.blockSignals(True)
         self.source.clear()
-        for title, data in self.sources:
-            self.source.addItem(title, data)
+        widgets.fill_grouped(self.source, self.sources)
         if select is not None and self.source.findData(select) < 0:
             self.source.addItem(tr("Folder: {path}", path=printable(select["args"][-1])), select)
-        index = self.source.findData(current) if current else -1
-        self.source.setCurrentIndex(index if index >= 0 else 0)
+        self.source.setCurrentIndex(widgets.chosen_index(self.source, current))
         self.source.blockSignals(False)
         self.restart()
 
@@ -744,7 +745,7 @@ class TrafficPage(QWidget):
         older = self.detail.get("older_host") if isinstance(self.detail, dict) else None
         if older:
             self.heading.setText(f"{self.heading.text()} · {older}".strip(" ·"))
-            self.heading.setToolTip(older)
+            self.heading.setToolTip(widgets.safe_tooltip(older))
         self.raw.setPlainText(raw)
         self.fill_params()
         self.render()

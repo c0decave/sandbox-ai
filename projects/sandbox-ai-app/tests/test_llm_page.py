@@ -169,9 +169,9 @@ def test_adding_on_this_machine_keeps_the_key_as_a_secret_never_on_a_command_lin
     page.deleteLater()
 
 
-def test_a_refused_server_keeps_no_key_and_an_existing_secret_is_replaced_only_after_a_yes(qapp, sai, monkeypatch):
-    """Review round 3 (A3): `secrets set` ran before `llm add`, so a server that llm add refused had replaced an
-    existing secret's value anyway, without a word."""
+def test_a_refused_server_leaves_no_new_key_and_an_existing_secret_is_replaced_only_after_a_yes(qapp, sai, monkeypatch):
+    """The key is kept BEFORE `llm add` (user 2026-12-11: no server names a secret that was not kept); a server that
+    llm add refuses removes a key that was new, and an existing secret is replaced only after a yes."""
     from PySide6.QtWidgets import QDialog
     page = llm_page.LlmPage(sai)
     page.show()
@@ -187,13 +187,17 @@ def test_a_refused_server_keeps_no_key_and_an_existing_secret_is_replaced_only_a
     add = ("llm", "add", "lm2", "--kind", "lmstudio", "--url", "http://192.168.1.21:1234", "--api-key-secret",
            "LLM_KEY")
     sai.answers[("local", add)] = (1, "", "sandbox-ai llm: there is an LLM endpoint lm2 already")
+    removed = []
+    monkeypatch.setattr(sai, "remove_orphan_secret", lambda name, host="local": removed.append(name) or "(removed again)")
     page.add()
-    assert ("local", add) in sai.asked and sai.secrets_set == [], "refused: the key was not kept"
+    assert ("local", add) in sai.asked and sai.secrets_set == [("LLM_KEY", KEY)], "the key first, then the add"
+    assert removed == ["LLM_KEY"], "refused: the key that was new is removed again"
     assert "already" in widgets.SHOWN[-1][1]
     del sai.answers[("local", add)]
     monkeypatch.setattr(sai, "secret_exists", lambda name, host="local": True)
     monkeypatch.setattr(widgets, "AUTO_ANSWER", False)  # Cancel
     sai.asked.clear()
+    sai.secrets_set.clear()
     page.add()
     title, text, _ = widgets.SHOWN[-1]
     assert title == "New LLM server" and "LLM_KEY is kept already" in text

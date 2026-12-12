@@ -483,8 +483,9 @@ def test_a_codex_plan_run_s_websocket_turns_are_counted_as_a_subscription(tmp_pa
         assert handshake["chatgpt-account-id"] == "acc-1" and handshake["authorization"] == f"Bearer {JWT}"
         upgraded = next(r for r in proxy.records(lambda f: True) if r.get("event") == "upgraded")
         assert upgraded["model_requests"] == 2
-        log = proxy.log.read_text() + proxy.path.read_text()
-        assert JWT not in log and "acc-1" not in proxy.path.read_text()
+        # The spend record never holds the login; the connection log holds the agent's own Authorization as it sent it
+        # (redact_activity off keeps what was sent: the user, 2026-12-11) - redacted with the setting on (test_redact_activity).
+        assert JWT not in proxy.path.read_text() and "acc-1" not in proxy.path.read_text()
     finally:
         proxy.close()
         backend.close()
@@ -510,7 +511,7 @@ def test_an_api_key_codex_run_s_websocket_turns_are_paid_per_token(tmp_path, pki
         requests = proxy.spent()
         assert [r["billing"] for r in requests] == ["api"] * 3, requests
         assert [r["usd"] for r in requests] == [pytest.approx(TURN_USD)] * 3
-        assert API_KEY not in proxy.log.read_text() + proxy.path.read_text()
+        assert API_KEY not in proxy.path.read_text()  # (the connection log keeps the agent's own header as sent)
     finally:
         proxy.close()
         backend.close()

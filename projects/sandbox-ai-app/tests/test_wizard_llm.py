@@ -109,23 +109,33 @@ def test_check_and_models_arguments():
         WL.check_argv("lm", "codex", "--model")
 
 
-def test_add_then_the_key_then_the_check_for_the_agent():
+def test_the_key_then_the_add_then_the_check_for_the_agent():
     sai, order = FakeSai(), []
     result = WL.add_and_check(sai, {"name": "lm", "kind": "lmstudio", "url": "http://127.0.0.1:1234",
                                     "secret": "LLM_KEY"}, "opencode",
                               keep_key=lambda: order.append(len(sai.calls)) or (0, "", ""))
     assert sai.calls == [("llm", "add", "lm", "--kind", "lmstudio", "--url", "http://127.0.0.1:1234",
                           "--api-key-secret", "LLM_KEY"), ("llm", "check", "lm", "--agent", "opencode")]
-    assert order == [1], "the key is kept after the add, before the check"
+    assert order == [0], "the key is kept before the add (no server names a secret that is not kept)"
     assert result["name"] == "lm" and result["added"][0] == 0 and result["kept"] == (0, "", "") \
         and result["checked"][0] == 0
 
 
-def test_a_refused_server_keeps_no_key_and_is_not_checked():
-    sai, kept = FakeSai({("llm", "add"): (1, "", "sandbox-ai llm: an endpoint lm exists")}), []
+def test_a_key_that_was_not_kept_adds_no_server():
+    sai = FakeSai()
+    result = WL.add_and_check(sai, {"name": "lm", "kind": "lmstudio", "url": "http://127.0.0.1:1234",
+                                    "secret": "LLM_KEY"}, "opencode",
+                              keep_key=lambda: (1, "", "the secrets are locked"))
+    assert sai.calls == [] and result["added"] is None and result["checked"] is None
+    assert "locked" in WL.message(*result["kept"])
+
+
+def test_a_refused_server_is_not_checked_and_its_new_key_is_removed_again():
+    sai, kept, removed = FakeSai({("llm", "add"): (1, "", "sandbox-ai llm: an endpoint lm exists")}), [], []
     result = WL.add_and_check(sai, {"name": "lm", "kind": "ollama", "url": "http://127.0.0.1:11434"}, "codex",
-                              keep_key=lambda: kept.append(1))
-    assert len(sai.calls) == 1 and not kept and result["checked"] is None and result["kept"] is None
+                              keep_key=lambda: kept.append(1) or (0, "", ""), remove_key=lambda: removed.append(1) or "gone")
+    assert len(sai.calls) == 1 and kept == [1] and removed == [1] and result["checked"] is None
+    assert result["removed"] == "gone"
     assert "exists" in WL.message(*result["added"])
     assert WL.message(3, "", "") == "exit status 3"
 

@@ -69,6 +69,12 @@ exit 0
     return notes, set_starts
 
 
+def end_polls(notes):
+    """The host's stamp changes once more: a long poll in flight (up to WATCH_SECONDS, longer than the grace a test has
+    to end its background calls) is answered at once instead of running on after the window is gone."""
+    (notes / "lstamp").write_text(f"end{time.monotonic_ns()}")
+
+
 def calls(notes, what):
     """The commands of the fake ssh whose remote command has WHAT after `sandbox-ai ` (not `bridge list --json`)."""
     path = notes / "ssh"
@@ -174,6 +180,7 @@ def test_an_idle_host_costs_one_command_per_wait_not_one_per_10_seconds(qapp, en
         assert len(watches) <= 6, watches
         assert w.sandboxes.list_watching("h1") is True
     finally:
+        end_polls(notes)
         close(w)
 
 
@@ -187,6 +194,7 @@ def test_a_start_that_changes_on_the_host_shows_within_a_second(qapp, env, monke
         took = wait_for(lambda: len(w.sandboxes.remote.get("h1", [])) == 3, 5)
         assert took is not None and took < 1.5, took
     finally:
+        end_polls(notes)
         close(w)
 
 

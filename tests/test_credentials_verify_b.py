@@ -214,6 +214,14 @@ class Started:
             self.end()
 
 
+@pytest.fixture(autouse=True)
+def redaction_restored():
+    """A RunProxy sets the process's redaction from its config (below: on): back as it was after each test."""
+    before = rt.ACTIVITY_REDACTION["on"]
+    yield
+    rt.set_activity_redaction(before)
+
+
 @pytest.fixture
 def host(tmp_path):
     made = user_host(tmp_path / "host")
@@ -267,7 +275,11 @@ class RunProxy:
         directory.mkdir(exist_ok=True)
         self.log = directory / "connections.jsonl"
         self.fd = os.open(self.log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        config = {**json.loads((started.proxy_dir / "proxy.json").read_text()), "push_check": False}
+        # (redact_activity on: off, the default since 0.2.77, masks nothing - the proxy's own keys and the start's
+        # secrets too; what these tests hold, that the proxy's log never has them, is the rule of redaction on. The
+        # records as sent, with it off, are in test_redact_activity.)
+        config = {**json.loads((started.proxy_dir / "proxy.json").read_text()), "push_check": False,
+                  "redact_activity": True}
         if proxy_run is not None:
             config["allow_file"] = str(proxy_run / "allow.json")
         self.server = rt.ProxyServer(

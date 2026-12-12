@@ -35,7 +35,8 @@ from .widgets import MONO, flow, plain_label
 KINDS = {"prompt": N_("prompt"), "reply": N_("reply"), "tool": N_("tool"), "command": N_("command"),
          "file": N_("file"), "network": N_("network"), "approval": N_("approval"), "mcp": N_("MCP"),
          "session": N_("session"), "tokens": N_("tokens"), "bridge": N_("bridge"),
-         "resources": N_("resources")}  # the system monitor's warnings (monitor.py)
+         "resources": N_("resources"),  # the system monitor's warnings (monitor.py)
+         "limits": N_("limits")}  # the limits an account or key has left (limits.py)
 COLUMNS = (N_("Time"), N_("Kind"), N_("Agent"), N_("What"))
 RECORD_ROLE = Qt.ItemDataRole.UserRole + 20
 TAIL = 5000           # events read when a timeline is opened
@@ -60,7 +61,7 @@ def kind_color(record):
     return {"prompt": tokens.get("accent"), "reply": tokens.get("text"), "tool": tokens.get("secondary"),
             "command": theme.color("warn"), "file": theme.color("ok"), "network": theme.color("muted"),
             "approval": theme.color("warn"), "mcp": tokens.get("accent"), "session": theme.color("muted"),
-            "tokens": theme.color("muted"), "resources": theme.color("warn"),
+            "tokens": theme.color("muted"), "resources": theme.color("warn"), "limits": theme.color("warn"),
             "bridge": theme.color("warn") if details.get("event") in ("alert", "net-cut", "pause", "suspended",
                                                                        "write-asked")
             else tokens.get("accent")}.get(record.get("kind")) or tokens.get("text")
@@ -104,6 +105,85 @@ def detail_text(record):
     """RECORD as indented JSON, every line with control and direction characters escaped."""
     text = json.dumps(record, indent=2, ensure_ascii=False)
     return "\n".join(printable(line) for line in text.split("\n"))
+
+
+# Why a program is not named, as sandbox-ai says it (English, as it writes it): shown in the app's language. The
+# first four are the canary log's (a decoy opened: inotify says that, never by which program), the rest the
+# supervisor's lookups of a connection's or a name's program and of an MCP client.
+CLOSED_WHY = N_("the program had already closed the file and ended when the supervisor looked: the kernel's file "
+                "notification (inotify) says that a file was opened, never which program opened it, and a short "
+                "command such as cat is done in under a millisecond")
+RENAMED_WHY = N_("the file was deleted, moved or replaced: the kernel's file notification (inotify) does not say "
+                 "which program did it, and nothing is left holding the file to be found")
+BUSY_WHY = N_("too many lookups in that second (the supervisor looks up at most 50 programs a second); the event "
+              "itself is recorded")
+UNRECORDED_WHY = N_("the supervisor recorded no program for this event (an older sandbox-ai, or it could not "
+                    "look): the kernel's file notification (inotify) says that a file was opened, never which "
+                    "program opened it")
+PUSH_WHY = N_("found by the push check, which sees the push, not the program that made it")
+UNKNOWN_WHY = (CLOSED_WHY, RENAMED_WHY, BUSY_WHY, UNRECORDED_WHY, PUSH_WHY,
+               N_("no process lookup here"), N_("not recorded"),
+               N_("the process ended or closed the socket before it was found"),
+               N_("no such socket (closed already)"), N_("no socket to that destination any more"),
+               N_("the process ended"), N_("not an address"), N_("no answer in time"), N_("no attribution here"),
+               N_("no peer given"), N_("no peer credentials"),
+               N_("the client runs in another sandbox (its process is not visible here)"),
+               N_("the client process ended"), N_("the client's process is not visible here"))
+OLD_WHY = {  # what sandbox-ai wrote before it said it in plain words: the same reasons
+    "no process held the file open when it was looked up (closed already)": CLOSED_WHY,
+    "inotify does not say who; the file's name changed, nothing holds it": RENAMED_WHY,
+    "too many lookups": BUSY_WHY,
+    "inotify does not say who (recorded before the supervisor looked it up)": UNRECORDED_WHY,
+    "found by the push check": PUSH_WHY,
+}
+SHORT_WHY = {CLOSED_WHY: N_("the program had already ended"), RENAMED_WHY: N_("the file was deleted or moved"),
+             BUSY_WHY: N_("too many lookups"), UNRECORDED_WHY: N_("not recorded")}  # (for a table cell)
+
+
+def why_key(why):
+    """The reason WHY as sandbox-ai writes it now (an older record's words mapped), or WHY as it is."""
+    return OLD_WHY.get(str(why), str(why))
+
+
+def why_text(why):
+    """WHY (a reason from sandbox-ai: `{"unknown": why}`) in the app's language when it is one sandbox-ai gives, else
+    as it is - escaped: a sandbox may have chosen it."""
+    key = why_key(why)
+    return tr(key) if key in UNKNOWN_WHY else printable_text(why)
+
+
+def why_short(why):
+    """A few words for a table cell, or None where the reason is short as it is."""
+    short = SHORT_WHY.get(why_key(why))
+    return tr(short) if short else None
+
+
+def names_the_file(record):
+    """Whether the agent's tool call that names the file is linked to the canary event RECORD."""
+    return any(isinstance(call, dict) and call.get("match") == "names the file"
+               for call in record.get("tool_calls") or [])
+
+
+def who_note(record):
+    """The line above a record's details when who did it is not known - why, in plain words - or None: a canary event
+    or a connection whose program was not found, a file change (the kernel's file notification, inotify, does not
+    name the program)."""
+    details = record.get("details") if isinstance(record.get("details"), dict) else {}
+    process = record.get("process") if isinstance(record.get("process"), dict) else details.get("process")
+    if isinstance(process, dict) and process.get("unknown"):
+        note = tr("Who did it: not known - {why}", why=why_text(process["unknown"]))
+        return note + "\n" + tr("The agent's tool call that names the file is listed below") \
+            if names_the_file(record) else note
+    if record.get("source") == "files" and record.get("kind") == "file":
+        return tr("Who changed it is not recorded: the kernel's file notification (inotify) says that a file changed, "
+                  "never which program changed it. The agent's own tool calls around that time are in the timeline.")
+    return None
+
+
+def detail_with_note(record):
+    """RECORD's details (detail_text), with who_note above them when there is one."""
+    note = who_note(record)
+    return f"{note}\n\n{detail_text(record)}" if note else detail_text(record)
 
 
 # A session's own events (activity.session_summary: pause, resume, attach, detach, stop, and the human's shell),
@@ -311,6 +391,32 @@ class ActivityFilter(QSortFilterProxyModel):
         return (entry.kind in self.kinds or entry.kind not in KINDS) and (not self.text or self.text in entry.search)
 
 
+class Listed(list):
+    """The starts of a host (a list of Instance) with the runs of its Canaries tab (.runs), as one answer."""
+    runs = ()
+
+
+CANARY_RUNS = 200  # runs of the Canaries tab offered at most (the newest: the command lists them so)
+CANARY_RUNS_SECONDS = 20  # a host's runs are asked after its starts (60 s at most): both inside the listing's 90 s
+
+
+def canary_sources(runs, known):
+    """[(title, arguments, False)] of the runs `sandbox-ai canaries list --json` gave (RUNS) that are not in KNOWN (the run
+    ids of the starts and sessions listed already): the runs that have ended, those of sessions that are gone. The
+    timeline of one is `sandbox-ai activity RUN`, which finds its log folder."""
+    found = []
+    for entry in runs or ():
+        run = entry.get("run") if isinstance(entry, dict) else None
+        if not backend.valid_run(run) or run in known:
+            continue
+        started = str(entry.get("started") or "")[:16].replace("T", " ")
+        found.append((tr("Run: {run} ({status}, {started})", run=printable(run),
+                         status=printable(entry.get("status") or "?"), started=printable(started or "?")), [run], False))
+        if len(found) >= CANARY_RUNS:
+            break
+    return found
+
+
 class ActivityPage(QWidget):
     """The timeline of a run, a session or every run of a project, with filters, details, export, and jumps to
     the Connections page (network events) and the Files page (file events). WINDOW: the main window (for the
@@ -516,13 +622,16 @@ class ActivityPage(QWidget):
     remote_sources = local_sources = ()
 
     def sources(self):
-        """[(title, arguments of sandbox-ai activity)]: running sandboxes, sessions, project log folders (as the last
-        read in the background found them: read_sources here, another host's listing there; see refresh_sources)."""
+        """[(title, arguments of sandbox-ai activity, runs now)]: running sandboxes, sessions, runs, project log folders
+        (as the last read in the background found them: read_sources here, another host's listing there; see
+        refresh_sources); fill_sources puts those that run first, a line, the others."""
         return list(self.remote_sources if self.host() != LOCAL else self.local_sources)
 
     def read_sources(self):
-        """This machine's sources (in a thread: sandbox-ai's registry read asks Podman about runs whose launcher is
-        gone, and prunes what ended)."""
+        """This machine's sources, [(title, arguments of sandbox-ai activity, runs now)] (in a thread: sandbox-ai's
+        registry read asks Podman about runs whose launcher is gone, and prunes what ended): the running sandboxes, the
+        sessions, the runs the Canaries tab lists that are none of those (ended ones, those of sessions gone), the
+        project log folders."""
         found = []
         try:
             runs = self.sai.runs()
@@ -534,7 +643,7 @@ class ActivityPage(QWidget):
             if session:
                 continue  # listed as a session below
             workspace = printable(record.get("workspace") or "")
-            found.append((tr("Running: {run} ({workspace})", run=printable(name), workspace=workspace), [name]))
+            found.append((tr("Running: {run} ({workspace})", run=printable(name), workspace=workspace), [name], True))
         try:
             sessions = self.sai.sessions()
         except Exception as _exc:  # noqa: BLE001
@@ -543,9 +652,21 @@ class ActivityPage(QWidget):
         for row in sessions:
             name, status = row[0], row[3] if len(row) > 3 else ""
             found.append((tr("Session: {name} ({status})", name=printable(name), status=printable(status)),
-                          ["--session", name]))
+                          ["--session", name], backend.runs_now(status)))
+        known = set(runs) | {f"session-{row[0]}" for row in sessions}
+        try:
+            known |= set(self.sai.session_runs())
+        except Exception as _exc:  # noqa: BLE001 - (an older backend: the convention above)
+            applog.swallowed("activity_page", "ActivityPage.read_sources: the sessions' runs are not known", _exc)
+        try:
+            canary = self.sai.canary_runs(LOCAL)
+        except Exception as _exc:  # noqa: BLE001 - an older sandbox-ai without `canaries list --json`
+            applog.swallowed("activity_page", "ActivityPage.read_sources: no list of the canaries' runs", _exc)
+            canary = []
+        found += canary_sources(canary, known)
         for directory in self.sai.log_directories():
-            found.append((tr("Project: {name} (every run)", name=printable(directory.name)), ["--log-dir", str(directory)]))
+            found.append((tr("Project: {name} (every run)", name=printable(directory.name)),
+                          ["--log-dir", str(directory)], False))
         return found
 
     def refresh_sources(self, select=None):
@@ -561,7 +682,7 @@ class ActivityPage(QWidget):
             self.listing_token += 1
             token = self.listing_token
             self.status.setText(tr("Asking {host}…", host=self.hosts.label(host)))
-            widgets.background(lambda: self.sai.host_instances(host), owner=self, timeout=90,
+            widgets.background(lambda: self.read_remote_sources(host), owner=self, timeout=90,
                                done=lambda result, error: self.remote_listed(host, token, result, error))
             return
         self.fill_sources(select)
@@ -577,30 +698,42 @@ class ActivityPage(QWidget):
     def remote_listed(self, host, token, result, error):
         if token != self.listing_token or host != self.host():
             return
-        found = []
+        found, known = [], set()
         for instance in result if error is None else []:
             if instance.kind == "session":
                 found.append((tr("Session: {name} ({status})", name=printable(instance.name),
-                                 status=printable(instance.state)), ["--session", instance.name]))
+                                 status=printable(instance.state)), ["--session", instance.name],
+                              backend.runs_now(instance.state)))
+                known |= {f"session-{instance.name}", str(instance.record.get("run") or "")}
             elif instance.kind == "run":
                 found.append((tr("Running: {run} ({workspace})", run=printable(instance.name),
-                                 workspace=printable(instance.project)), [instance.name]))
+                                 workspace=printable(instance.project)), [instance.name], True))
+                known |= {instance.name, instance.ident, str(instance.record.get("run") or "")}
+        found += canary_sources(getattr(result, "runs", ()) if error is None else (), known)
         self.remote_sources = found
         if error is not None:
             self.status.setText(tr("{host}: no answer", host=self.hosts.label(host)) + f" ({printable_text(error)[:300]})")
         self.fill_sources(None)
 
+    def read_remote_sources(self, host):
+        """The starts of HOST (`sandbox-ai list --json` there) with the runs its Canaries tab lists (`sandbox-ai canaries
+        list --json`; an older sandbox-ai there has none: the starts alone)."""
+        listing = Listed(self.sai.host_instances(host))
+        try:
+            listing.runs = self.sai.canary_runs(host, timeout=CANARY_RUNS_SECONDS)
+        except Exception as _exc:  # noqa: BLE001 - the starts are listed without them
+            applog.swallowed("activity_page", "ActivityPage.read_remote_sources: no runs with canaries there", _exc)
+        return listing
+
     def fill_sources(self, select=None):
         current = select or self.source.currentData()
         self.source.blockSignals(True)
         self.source.clear()
-        for title, arguments in self.sources():
-            self.source.addItem(title, arguments)
+        widgets.fill_grouped(self.source, self.sources())
         if current and self.source.findData(current) < 0 and (self.host() == LOCAL or select is not None or
                                                                current[0] in ("--project", "--log-dir")):
             self.source.addItem(tr("Folder: {path}", path=printable(current[-1])), current)
-        index = self.source.findData(current) if current else -1
-        self.source.setCurrentIndex(index if index >= 0 else 0)
+        self.source.setCurrentIndex(widgets.chosen_index(self.source, current))
         self.source.blockSignals(False)
         self.restart()
 
@@ -847,7 +980,7 @@ class ActivityPage(QWidget):
 
     def show_details(self):
         record = self.current()
-        self.detail.setPlainText(detail_text(record) if record is not None else "")
+        self.detail.setPlainText(detail_with_note(record) if record is not None else "")
         self.update_buttons()
 
     def update_buttons(self):

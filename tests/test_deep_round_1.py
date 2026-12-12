@@ -306,7 +306,7 @@ def load(name):
     return module
 
 
-PROXY_NOTE = "passes the proxy, logged with credentials redacted"
+PROXY_NOTE = "passes the proxy, logged with credentials redacted only with redact_activity on"
 
 
 @pytest.mark.parametrize("option", ["--no-proxy", "--offline"])

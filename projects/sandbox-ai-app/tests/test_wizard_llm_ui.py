@@ -149,9 +149,9 @@ def test_adding_a_server_adds_keeps_the_key_then_checks_it_for_the_agent(wizard,
     add_server(wizard.model_page, sai, "opencode", [], lambda name, ok: done.append((name, ok)), fields=fields,
                value="sk-local-0000")
     assert wait(lambda: done, 10)
-    assert commands(wizard) == [("llm", "add", "lm", "--kind", "lmstudio", "--url", "http://127.0.0.1:1234",
-                                 "--api-key-secret", "LLM_KEY"), ("secrets", "set", "LLM_KEY", "sk-local-0000"),
-                                ("llm", "check", "lm", "--agent", "opencode")]
+    assert commands(wizard) == [("secrets", "set", "LLM_KEY", "sk-local-0000"),
+                                ("llm", "add", "lm", "--kind", "lmstudio", "--url", "http://127.0.0.1:1234",
+                                 "--api-key-secret", "LLM_KEY"), ("llm", "check", "lm", "--agent", "opencode")]
     assert done == [("lm", False)], "added, but the check found problems"
     assert any(title == "Check of lm" and "connection refused" in text for title, text, _ in widgets.SHOWN)
     wizard.calls.log.clear()

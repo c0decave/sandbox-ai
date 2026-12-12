@@ -275,9 +275,9 @@ class AllowancesPanel(AllowedSection):
         rest = [row for row in rows if not row.get("revoke")]
         if chosen and rest:
             set_enabled(self.revoke, True)
-            self.revoke.setToolTip(tr("{count} of {total} selected can be revoked; the rest stays (it was opened by "
-                                      "its start): Remove at the next start… says what to do.",
-                                      count=len(chosen), total=len(chosen) + len(rest)))
+            self.revoke.setToolTip(widgets.safe_tooltip(tr(
+                "{count} of {total} selected can be revoked; the rest stays (it was opened by its start): Remove at "
+                "the next start… says what to do.", count=len(chosen), total=len(chosen) + len(rest))))
         elif rest:
             set_enabled(self.revoke, False, why_not_revoked(rest[0]))
         elif not rows:

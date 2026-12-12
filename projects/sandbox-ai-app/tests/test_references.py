@@ -87,6 +87,7 @@ def test_the_check_catches_a_missing_name(tmp_path):
 BLOCKING_SAI = {"llm_tunnels", "llm_tunnel_close", "llm_tunnel_offer", "open_llm_tunnel",  # (0.2.76: the LLM tunnels: the page, the start's preparation)
                 "local_list_json", "host_policy",  # (0.2.76: `sandbox-ai policy show` on the board's host: BoardPolicy, in the background)
                 "host_mcp_logs", "remove_orphan_secret", "host_receive_rules",  # (0.2.53: mcp logs NAME there; rules receive over SSH)
+                "unlock_for_store",  # (2026-12-11: the locked question's unlock, run in a thread of the asker)
                 "agents_swap_check",  # (0.2.53: agents swap --dry-run on the start's host)
                 "tor_status", "tor_new_identity",  # (0.2.53: `sandbox-ai tor status / new-identity` on the start's host: tor_view)
                 "agents_json", "agents_list", "agents_add", "agents_check", "agents_helper_check", "agents_remove",  # agents_live_view.py

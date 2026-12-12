@@ -31,9 +31,26 @@ class Cli:
 
     def __init__(self):
         self.password, self.kept, self.log, self.refusals = {}, {}, [], 0
+        self.locked = set()  # hosts whose encrypted store is locked (the primary password is set)
+        self.old = set()  # hosts whose sandbox-ai has no `secrets unlock --password-stdin`
+        self.broken = set()  # names whose `llm add` / `vpn add` the CLI refuses
 
     def run(self, host, args, stdin):
         self.log.append((host, args, stdin))
+        if args[:2] == ("secrets", "unlock"):
+            if host in self.old:
+                return 2, "", "usage: sandbox-ai secrets unlock [-h]\nsandbox-ai secrets unlock: error: unrecognized arguments: --password-stdin"
+            if stdin.strip() != self.password.get(host):
+                return 1, "", "sandbox-ai secrets: wrong primary password"
+            self.locked.discard(host)
+            return 0, "secrets unlocked for 8 hours", ""
+        if args[:2] == ("secrets", "set") and host in self.locked:
+            return 1, "", "sandbox-ai secrets: the secrets are locked (encrypted with the primary password): sandbox-ai secrets unlock"
+        if args[:2] in (("llm", "add"), ("vpn", "add")) and any(a in self.broken for a in args):
+            return 1, "", "refused"
+        if args[:2] == ("secrets", "delete"):
+            self.kept.pop((host, args[2]), None)
+            return 0, "deleted", ""
         if args[:2] == ("secrets", "set"):
             name, plain = args[2], "--plain" in args
             if not self.password.get(host) and not plain:
@@ -89,6 +106,40 @@ def synchronous(function, *args, done, **kw):
         done(None, exc)
         return
     done(result, None)
+
+
+def unlocking(passwords, seen=None, cancel_after=False):
+    """Answer the LOCKED question: type each of PASSWORDS in turn (the next once the strip answered the one before: a
+    wrong one stays in the step - SEEN["notes"] gets the words each left); CANCEL_AFTER: Cancel after the last."""
+    passwords = list(passwords)
+    state = {"typed": 0, "waiting": False}
+
+    def poll():
+        asker = secret_ask._installed[0]
+        if not asker.shown:
+            QTimer.singleShot(5, poll)
+            return
+        strip = asker.shown[0].strip
+        if seen is not None:
+            seen.update(parent=strip.parent(), text=strip.question.text(), strip=strip, dialog=asker.shown[0].dialog)
+            seen.setdefault("notes", [])
+        if state["waiting"]:
+            if strip.unlocking:
+                QTimer.singleShot(5, poll)
+                return
+            state["waiting"] = False
+            if seen is not None:
+                seen["notes"].append(strip.unlock_note.text())
+                seen["visible_after"] = strip.unlock_box.isVisible()
+        if state["typed"] < len(passwords):
+            strip.unlock_field.setText(passwords[state["typed"]])
+            state["typed"] += 1
+            state["waiting"] = True
+            strip.confirm_unlock()
+            QTimer.singleShot(5, poll)
+        elif cancel_after:
+            strip.cancel()
+    QTimer.singleShot(0, poll)
 
 
 def asked_then(what, seen=None, password=PASSWORD, remember=False):
@@ -208,6 +259,36 @@ def test_enter_in_the_password_field_answers_the_question_and_goes_no_further(qa
     strip.second.setText(PASSWORD)
     QTest.keyClick(strip.second, Qt.Key.Key_Return)
     assert answers == [("password", PASSWORD)] and pressed == []
+    dialog.deleteLater()
+
+
+def test_enter_in_the_unlock_field_asks_to_unlock_and_goes_no_further_esc_cancels(qapp):
+    """The locked step: Enter in its field is the strip's own (not the dialog's OK); Esc cancels the question only."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    dialog = QDialog()
+    layout = QtWidgets.QVBoxLayout(dialog)
+    ok = QtWidgets.QPushButton("OK")
+    ok.setDefault(True)
+    pressed = []
+    ok.clicked.connect(lambda: pressed.append("OK"))
+    strip = secret_ask.SecretStrip("lab", "KEY", locked=True)
+    answers, requests = [], []
+    strip.answered.connect(answers.append)
+    strip.unlock_requested.connect(requests.append)
+    layout.addWidget(strip)
+    layout.addWidget(ok)
+    dialog.show()
+    qapp.processEvents()
+    QTest.keyClick(strip.unlock_field, Qt.Key.Key_Return)
+    assert requests == [] and pressed == [], "nothing typed: nothing to unlock"
+    strip.unlock_field.setText(PASSWORD)
+    QTest.keyClick(strip.unlock_field, Qt.Key.Key_Return)
+    assert requests == [PASSWORD] and pressed == [] and answers == []
+    strip.unlock_failed("wrong primary password")
+    assert strip.step_button() is strip.unlock_button
+    QTest.keyClick(strip, Qt.Key.Key_Escape)
+    assert answers == [None] and pressed == [] and dialog.isVisible()
     dialog.deleteLater()
 
 
@@ -406,22 +487,22 @@ def test_the_llm_dialog_unencrypted_stores_the_key_once(llm, sai, cli, monkeypat
     assert "not encrypted" in seen["strip"].plain_note.text()
 
 
-def test_cancel_leaves_the_llm_dialog_open_with_everything_and_the_next_add_keeps_only_the_key(llm, sai, cli,
-                                                                                                monkeypatch):
+def test_cancel_leaves_the_llm_dialog_open_with_everything_and_adds_nothing(llm, sai, cli, monkeypatch):
+    """The key is kept first: nothing chosen means no server entry naming a secret that does not exist (user
+    2026-12-11: melious_api_key_... was named by a saved server, the key was not kept)."""
     made = drive(monkeypatch, fill_llm)
     asked_then("cancel")
     llm.add()
     dialog = made[0]
-    assert cli.count("llm", "add") == 1 and cli.kept == {}
+    assert cli.count("llm", "add") == 0 and cli.kept == {}, "no entry naming a secret that is not there"
     assert dialog.isVisible() and not dialog.saved, "the dialog stays open"
     assert (dialog.name.text(), dialog.url.text(), dialog.secret.text(), dialog.value.text()) == (
         "lm2", "http://192.168.1.21:1234", "LLM_KEY", VALUE), "everything typed, the value field included"
-    assert "no primary password is set" not in dialog.note.text() or "Add again" in dialog.note.text()
-    assert "Add again to keep the key only" in dialog.note.text() or "Add again" in llm.status.text()
-    # Add again, with a password this time: llm add does not run twice
+    assert "Not added" in dialog.note.text() and "LLM_KEY" in dialog.note.text(), dialog.note.text()
+    # Add again, with a password this time
     asked_then("password")
     dialog.accept()
-    assert cli.count("llm", "add") == 1, "no double add"
+    assert cli.count("llm", "add") == 1
     assert cli.kept[("local", "LLM_KEY")] == (VALUE, "encrypted") and dialog.saved
     dialog.deleteLater()
 
@@ -479,12 +560,12 @@ def test_the_vpn_dialog_asks_and_a_password_stores_the_key_after_the_profile(sai
     parent.deleteLater()
 
 
-def test_cancel_keeps_the_vpn_dialog_open_with_the_key_and_the_next_ok_does_not_add_twice(sai, cli, monkeypatch):
+def test_cancel_keeps_the_vpn_dialog_open_with_the_key_and_adds_no_profile(sai, cli, monkeypatch):
     made, names, parent = vpn_run(monkeypatch, sai, cli, "cancel")
     dialog = made[0]
-    assert cli.count("vpn", "add") == 1 and cli.kept == {}
+    assert cli.count("vpn", "add") == 0 and cli.kept == {}, "no profile naming a key that is not kept"
     assert dialog.isVisible() and dialog.value.text() == VALUE and dialog.name.text() == "wg1"
-    assert "not kept" in dialog.note.text() and not dialog.note.isHidden()
+    assert "Not added" in dialog.note.text() and not dialog.note.isHidden()
     asked_then("plain")
     dialog.accept()
     assert cli.count("vpn", "add") == 1, "the profile is added once"
@@ -569,3 +650,213 @@ def test_unencrypted_on_a_host_without_plain_says_update_the_host_not_the_usage(
     status, out, err = sai.set_secret("LLM_KEY", VALUE, host="ct1")
     assert status != 0 and "ct1" in err and "update" in err.lower() and "unrecognized" not in err, err
     assert VALUE not in err
+
+
+# -- the secrets are locked (user 2026-12-11) --------------------------------------------------------------------------
+
+LOCKED_WORDS = "the secrets are locked (encrypted with the primary password)"
+
+
+def lock(cli, host="local"):
+    cli.password[host] = PASSWORD
+    cli.locked.add(host)
+
+
+def test_a_locked_store_asks_for_the_primary_password_unlocks_and_repeats_only_the_store(sai, cli):
+    lock(cli)
+    seen = {}
+    unlocking([PASSWORD], seen)
+    result = sai.set_secret("LLM_KEY", VALUE)
+    assert result[0] == 0, result
+    assert "locked" in seen["text"] and "8 hours" in seen["text"] and "this computer" in seen["text"], seen["text"]
+    assert cli.kept[("local", "LLM_KEY")] == (VALUE, "encrypted")
+    assert cli.count("secrets", "unlock") == 1 and cli.count("secrets", "set") == 2 and "local" not in cli.locked
+    assert ("secrets", "unlock", "--password-stdin") in [args for _, args, _ in cli.log]
+    # the password only on standard input, the value too
+    assert not any(PASSWORD in " ".join(args) or VALUE in " ".join(args) for _, args, _ in cli.log)
+    assert [stdin for _, args, stdin in cli.log if args[:2] == ("secrets", "unlock")] == [PASSWORD + "\n"]
+
+
+def test_a_wrong_password_says_so_and_stays_in_the_step(sai, cli):
+    lock(cli)
+    seen = {}
+    unlocking(["not-it-at-all", PASSWORD], seen)
+    result = sai.set_secret("LLM_KEY", VALUE)
+    assert result[0] == 0 and cli.count("secrets", "unlock") == 2
+    assert "wrong" in seen["notes"][0].lower() and seen["visible_after"], seen
+    assert "not-it-at-all" not in seen["notes"][0]
+    assert cli.kept[("local", "LLM_KEY")] == (VALUE, "encrypted")
+
+
+def test_cancel_in_the_locked_step_keeps_nothing_and_says_so(sai, cli):
+    lock(cli)
+    unlocking(["not-it-at-all"], cancel_after=True)
+    status, out, err = sai.set_secret("LLM_KEY", VALUE)
+    assert status != 0 and "locked" in err and "LLM_KEY was not kept" in err and VALUE not in err, err
+    assert cli.kept == {} and "local" in cli.locked and cli.count("secrets", "set") == 1
+
+
+def test_a_locked_store_without_an_asker_comes_back_as_it_is(sai, cli):
+    lock(cli)
+    secret_ask.uninstall()
+    status, out, err = sai.set_secret("LLM_KEY", VALUE)
+    assert status == 1 and LOCKED_WORDS in err and cli.count("secrets", "unlock") == 0
+
+
+def test_a_locked_store_is_unlocked_on_the_host_that_asked(sai, cli):
+    lock(cli, "ct1")
+    seen = {}
+    unlocking([PASSWORD], seen)
+    assert sai.set_secret("LLM_KEY", VALUE, host="ct1")[0] == 0
+    assert "The secrets on ct1 are locked" in seen["text"], seen["text"]
+    assert [h for h, args, _ in cli.log if args[:2] == ("secrets", "unlock")] == ["ct1"]
+    assert cli.kept[("ct1", "LLM_KEY")][1] == "encrypted"
+
+
+def test_a_host_without_password_stdin_is_told_to_update_the_host(sai, cli, monkeypatch):
+    lock(cli, "ct1")
+    cli.old.add("ct1")
+    monkeypatch.setattr(sai, "version", lambda: "0.2.77")
+    seen = {}
+    unlocking([PASSWORD], seen)
+    status, out, err = sai.set_secret("LLM_KEY", VALUE, host="ct1")
+    assert status != 0 and "ct1" in err and "update" in err.lower() and "unrecognized" not in err, err
+    assert cli.kept == {} and PASSWORD not in err
+
+
+def test_a_store_locked_again_after_the_unlock_is_not_asked_twice(sai, cli, monkeypatch):
+    lock(cli)
+    real = cli.run
+
+    def run(host, args, stdin):
+        result = real(host, args, stdin)
+        if args[:2] == ("secrets", "unlock") and result[0] == 0:
+            cli.locked.add(host)  # (locked again at once: an idle lock, say)
+        return result
+    monkeypatch.setattr(cli, "run", run)
+    unlocking([PASSWORD])
+    status, _out, err = sai.set_secret("LLM_KEY", VALUE)
+    assert status == 1 and LOCKED_WORDS in err and cli.count("secrets", "unlock") == 1
+
+
+def test_the_locked_strip_is_one_step_with_a_password_and_two_buttons(qapp):
+    strip = secret_ask.SecretStrip("ct1", "LLM_KEY", locked=True)
+    strip.show()
+    answers = []
+    strip.answered.connect(answers.append)
+    assert strip.question.text() == "The secrets on ct1 are locked. Type the primary password: they stay unlocked for 8 hours."
+    assert strip.unlock_box.isVisible() and not strip.choices.isVisible() and not strip.password_box.isVisible()
+    assert strip.unlock_field.echoMode() == QtWidgets.QLineEdit.EchoMode.Password
+    assert [strip.unlock_button.text(), strip.unlock_cancel_button.text()] == ["Unlock", "Cancel"]
+    assert not strip.unlock_button.isEnabled(), "nothing typed: nothing to unlock"
+    requests = []
+    strip.unlock_requested.connect(requests.append)
+    strip.unlock_field.setText(PASSWORD)
+    strip.confirm_unlock()
+    assert requests == [PASSWORD] and answers == [] and strip.unlocking
+    strip.unlock_failed("wrong")
+    assert strip.unlock_field.text() == "" and not strip.unlocking and strip.unlock_note.text() == "wrong"
+    strip.unlock_cancel_button.click()
+    assert answers == [None]
+    strip.deleteLater()
+
+
+# -- the dialogs that save something naming the secret: the key first, the entry after ---------------------------------
+
+def test_the_llm_dialog_unlocks_in_itself_and_adds_the_server_after_the_key(llm, sai, cli, monkeypatch):
+    lock(cli)
+    made = drive(monkeypatch, fill_llm)
+    seen = {}
+    unlocking(["wrong-one-here", PASSWORD], seen)
+    llm.add()
+    assert seen["parent"] is made[0], "the question is inside the LLM dialog"
+    assert cli.kept[("local", "LLM_KEY")] == (VALUE, "encrypted") and cli.count("llm", "add") == 1
+    order = [args[:2] for _, args, _ in cli.log if args[:2] in (("secrets", "set"), ("llm", "add"))]
+    assert order == [("secrets", "set"), ("secrets", "set"), ("llm", "add")], "the key is kept before the entry"
+    assert made[0].saved
+
+
+def test_cancel_when_locked_adds_no_server_and_the_dialog_says_so(llm, sai, cli, monkeypatch):
+    """The user's case: a server entry that names a secret which was never kept, and the next start failed."""
+    lock(cli)
+    made = drive(monkeypatch, fill_llm)
+    unlocking([], cancel_after=True)
+    llm.add()
+    dialog = made[0]
+    assert cli.count("llm", "add") == 0 and cli.kept == {}
+    assert dialog.isVisible() and not dialog.saved and dialog.value.text() == VALUE
+    assert "Not added" in dialog.note.text() and "LLM_KEY" in dialog.note.text() and "locked" in dialog.note.text(), \
+        dialog.note.text()
+    dialog.reject()
+    dialog.deleteLater()
+
+
+def test_a_server_the_cli_refuses_leaves_no_orphan_key_that_was_new(llm, sai, cli, monkeypatch):
+    cli.broken.add("lm2")
+    made = drive(monkeypatch, fill_llm)
+    asked_then("password")
+    llm.add()
+    assert cli.count("llm", "add") == 1 and cli.kept == {}, "the key kept for a refused server is removed again"
+    assert made[0].isVisible() and not made[0].saved
+    made[0].reject()
+    made[0].deleteLater()
+
+
+def test_a_remote_llm_dialog_that_is_locked_unlocks_that_host(llm, sai, cli, monkeypatch):
+    lock(cli, "ct1")
+    llm.host_box.setCurrentIndex(llm.host_box.findData("ct1"))
+    made = drive(monkeypatch, fill_llm)
+    seen = {}
+    unlocking([PASSWORD], seen)
+    llm.add()
+    assert "The secrets on ct1 are locked" in seen["text"]
+    assert [h for h, args, _ in cli.log if args[:2] == ("llm", "add")] == ["ct1"]
+    assert cli.kept[("ct1", "LLM_KEY")][1] == "encrypted"
+
+
+def test_the_vpn_dialog_unlocks_and_adds_the_profile_after_the_key(sai, cli, monkeypatch):
+    lock(cli)
+    seen = {}
+    made = []
+
+    def run(dialog):
+        made.append(dialog)
+        dialog.name.setText("wg1")
+        dialog.kind.setCurrentIndex(dialog.kind.findData("openvpn"))
+        dialog.file.setText("/home/x/wg1.ovpn")
+        dialog.secret.setText("WG_KEY")
+        dialog.value.setText(VALUE)
+        dialog.open()
+        return QDialog.DialogCode.Accepted
+    monkeypatch.setattr(vpn_page.VpnDialog, "exec", run)
+    monkeypatch.setattr(vpn_page, "background", synchronous)
+    parent = QtWidgets.QWidget()
+    unlocking([PASSWORD], seen)
+    names = []
+    vpn_page.add_profile(parent, sai, names.append)
+    assert seen["parent"] is made[0] and names == ["wg1"]
+    order = [args[:2] for _, args, _ in cli.log if args[:2] in (("secrets", "set"), ("vpn", "add"))]
+    assert order == [("secrets", "set"), ("secrets", "set"), ("vpn", "add")], order
+    parent.deleteLater()
+
+
+def test_a_locked_store_cancelled_adds_no_git_login(git_box, sai, cli, monkeypatch):
+    lock(cli)
+    dialogs = []
+
+    def run(dialog):
+        dialogs.append(dialog)
+        if len(dialogs) == 1:
+            dialog.edits["url"].setText("https://git.example.org")
+            dialog.edits["user"].setText("ci")
+            dialog.value.setText(VALUE)
+        return QDialog.DialogCode.Accepted
+    monkeypatch.setattr(credentials_page.LoginDialog, "exec", run)
+    monkeypatch.setattr(credentials_page.LoginDialog, "check_and_accept", lambda self: self.accept())
+    monkeypatch.setattr(sai, "login_url_problem", lambda command, values: None)
+    unlocking([], cancel_after=True)
+    git_box.add()
+    assert cli.count("git-logins", "add") == 0 and cli.kept == {}
+    assert "locked" in git_box.message.text() or "Not added" in git_box.message.text()
+    for dialog in dialogs:
+        dialog.deleteLater()

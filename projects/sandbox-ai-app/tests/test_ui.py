@@ -1050,9 +1050,10 @@ def test_credentials_page_logins_and_secrets(window, env, wait):
     page.value.setText("very-secret-value")
     assert page.value.property("secret_value") and page.value.show_toggle.isChecked(), "Show value: on"
     page.set_secret()
-    assert page.value.text() == "", "cleared at once"
+    # (cleared once it is kept, not at once: a primary password declined or wrong leaves it typed)
     assert not page.secret_buttons[0].isEnabled() or not widgets.busy(page)
     assert wait(lambda: not widgets.busy(page) and page.secrets.rowCount() == 1, 60)
+    assert wait(lambda: page.value.text() == ""), "cleared once kept"
     assert [page.secrets.item(r, 0).text() for r in range(page.secrets.rowCount())] == ["DEMO_TOKEN"]
     stored = env / "data" / "sandbox-ai" / "secrets" / "DEMO_TOKEN"
     assert stored.read_text() == "very-secret-value"

@@ -78,7 +78,7 @@ def test_every_list_of_the_app_offers_its_pages_actions(window):
         *button_texts(a.allow_button, a.allow_run_button, a.allow_always_button), "Release more",
         *button_texts(a.deny_button, a.deny_once_button), "All of this kind", *button_texts(a.block_button)]
     assert texts(a.always)[0] == "Forget…"
-    assert texts(a.blocked.table)[:4] == button_texts(*a.blocked.buttons.values())
+    assert texts(a.blocked.table)[:len(a.blocked.buttons)] == button_texts(*a.blocked.buttons.values())
     assert texts(a.allowed.tree)[0] == "Revoke…"
     m = window.mcp
     assert set(button_texts(*m.server_buttons)) <= set(texts(m.servers))
@@ -89,7 +89,7 @@ def test_every_list_of_the_app_offers_its_pages_actions(window):
     assert texts(i.files) == ["Remove", "Add file…"]
     assert texts(i.lists["apt"].list) == ["Remove"]
     llm = window.llm
-    assert texts(llm.servers)[:2] == ["Edit…", "Check"] and "Remove…" in texts(llm.servers)
+    assert texts(llm.servers)[:3] == ["Edit…", "Clone…", "Check"] and "Remove…" in texts(llm.servers)
     assert texts(llm.model_table) == ["Use as default", "Copy NAME:MODEL"]
     h = window.hosts
     assert texts(h.table)[:2] == ["Show starts", "Show questions"] and "Remove…" in texts(h.table)

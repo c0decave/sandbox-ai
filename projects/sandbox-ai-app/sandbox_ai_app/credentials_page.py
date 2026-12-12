@@ -249,10 +249,16 @@ class LoginsBox(CredentialTab):
                     existed = None
             return self.sai.add_login(host, command, add_args, secret, value, existed=existed)
         def finished(result, error):
-            if retry is not None and error is None and isinstance(result, tuple) and \
+            if retry is not None and error is None and isinstance(result, tuple) and len(result) == 3 and \
                     result[0] == SandboxAI.NO_PASSWORD:
                 self.message.setText(tr("Not added: no primary password is set and nothing was chosen. The token is "
                                         "still in the dialog."))
+                QTimer.singleShot(0, retry)
+                return
+            if retry is not None and error is None and isinstance(result, tuple) and len(result) == 3 and \
+                    SandboxAI.secrets_locked(result):
+                self.message.setText(tr("Not added: the secrets are locked and the primary password was not typed. "
+                                        "The token is still in the dialog."))
                 QTimer.singleShot(0, retry)
                 return
             self.ran(what, result, error, draft=(command, host), host=host, then=then)

@@ -1062,14 +1062,19 @@ def _zombie(pid):
         return True
 
 
-def outliving(directory, wait=3.0):
+def outliving(directory, wait=3.0, daily_wait=60.0):
     """naming(DIRECTORY) without the processes that end within WAIT seconds (a launcher's child may be ending just
-    as the test does) and without zombies."""
+    as the test does) and without zombies. The daily check a start on a terminal runs in the background (`update
+    --scheduled`: the update check, the copy of the known malicious packages; updates.spawn_check) ends by itself and
+    gets DAILY_WAIT: it took 2-4 seconds on a loaded machine, and the test is not about it."""
     import time
-    deadline = time.monotonic() + wait
+    started = time.monotonic()
     while True:
         found = {pid: line for pid, line in naming(directory).items() if not _zombie(pid)}
-        if not found or time.monotonic() >= deadline:
+        elapsed = time.monotonic() - started
+        if not found or elapsed >= daily_wait:
+            return found
+        if elapsed >= wait and any(" update --scheduled" not in line for line in found.values()):
             return found
         time.sleep(0.1)
 
