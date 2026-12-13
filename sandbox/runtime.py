@@ -8441,6 +8441,8 @@ def revocation_fetch(url, body=None, content_type=None, limit=None, allow_privat
                 raise RevocationUnknown(f"the answer is larger than {limit >> 10} KiB")
             chunks, size = [], 0
             while True:
+                if response.isclosed():  # (all of its Content-Length read: newer Pythons close it, and its socket)
+                    return b"".join(chunks)
                 left = deadline - time.monotonic()
                 if left <= 0:
                     raise RevocationUnknown("timed out")
@@ -21723,6 +21725,7 @@ class ProxyServer:
                                                 authority, path, redact_text(url), provider)
                     except PublishRefused as refused:
                         publish_refusal(self, client, refused, entry, headers)
+                        self.linger(client)
                         current.pop("entry", None)
                         return
                 token = self.git_token(scheme, origin, record, method, path, target, headers)
@@ -22288,13 +22291,16 @@ class ProxyServer:
                     return
             except CanaryRefused as refused:
                 canary_refusal(self, client, refused, current.get("entry") or record)
+                self.linger(client)
                 return
             except SecretRefused as refused:
                 secret_refusal(self, client, refused, current.get("entry") or record, headers)
+                self.linger(client)
                 return
             except GuardRefused as refused:
                 guard_refusal(self, client, refused, current.get("entry") or record, headers)
                 current.pop("entry", None)
+                self.linger(client)
                 return
             except (OSError, ValueError, RecursionError) as exc:
                 secret_flush(current)  # (what went out of a body that broke off is searched before its record)
@@ -22314,6 +22320,27 @@ class ProxyServer:
             finally:
                 if current.pop("reading", None):  # (a metadata answer that broke off: its place is free again)
                     self.packages.reading.release()
+
+    @staticmethod
+    def linger(client, limit=None, seconds=None, idle=0.5):
+        """After the answer to a refused request: what CLIENT still sends (the rest of a body the refusal did not read) is
+        read and dropped - up to LIMIT bytes (REFUSED_BODY_DRAIN) and SECONDS in all (REFUSED_BODY_SECONDS), until it
+        pauses IDLE seconds - before the close: a socket closed with unread bytes sends a reset, which can reach the
+        client before it reads the answer, and the reason of the refusal is lost (\"connection reset by peer\")."""
+        limit = REFUSED_BODY_DRAIN if limit is None else limit
+        until = time.monotonic() + (REFUSED_BODY_SECONDS if seconds is None else seconds)
+        drained = 0
+        with contextlib.suppress(OSError, ValueError):
+            while drained <= limit:
+                left = until - time.monotonic()
+                if left <= 0:
+                    return drained
+                client.settimeout(min(idle, left))
+                data = client.recv(65536)
+                if not data:
+                    break
+                drained += len(data)
+        return drained
 
     @staticmethod
     def llm_unwatch(current, entry, complete=False):
@@ -22871,6 +22898,10 @@ ATTRIBUTION_WAIT = 0.25    # how long the proxy waits for the answer before it w
 # How long a refusal waits for it: a reset unhashes the client's socket. The client is refused anyway; at 0.05 s a scan
 # of /proc that took longer left the refusal without its process ("no answer in time").
 REFUSAL_WAIT = 0.2
+# A refused request (publish check, secret guard, canary, URL guard): what the client still sends after the 403 is read
+# (and dropped) before the close, up to this much and this long, so that it reads the reason, not a reset (linger).
+REFUSED_BODY_DRAIN = 256 << 20
+REFUSED_BODY_SECONDS = 20.0
 TCP_STATES = {1: "ESTABLISHED", 2: "SYN_SENT", 3: "SYN_RECV", 4: "FIN_WAIT1", 5: "FIN_WAIT2", 6: "TIME_WAIT",
               7: "CLOSE", 8: "CLOSE_WAIT", 9: "LAST_ACK", 10: "LISTEN", 11: "CLOSING"}
 

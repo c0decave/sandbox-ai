@@ -113,6 +113,9 @@ def machine(tmp_path, world, github, monkeypatch):
     env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"), XDG_STATE_HOME=str(home / ".local/state"),
                XDG_DATA_HOME=str(home / ".local/share"), XDG_CACHE_HOME=str(cache),
                XDG_RUNTIME_DIR=str(runtime), TMPDIR=str(tmp_path), NO_COLOR="1",
+               # (no copy of the malicious packages and no daily timer: these tests are about the update, and the
+               # copy's download would ask OSV and npm, not the fake GitHub - as tests/test_update_github.py)
+               SANDBOX_AI_NO_PACKAGES="1", SANDBOX_AI_NO_TIMER="1",
                PATH=f"{stubs}:{world.bin}:{home}/.local/bin:/usr/bin:/bin")
     home.mkdir()
     for name in ("no_proxy", "NO_PROXY", "all_proxy", "ALL_PROXY", "SANDBOX_AI_SOURCE", "SANDBOX_AI_HOME",

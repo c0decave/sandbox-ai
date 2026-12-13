@@ -36,7 +36,12 @@ def test_a_run_is_recorded_shown_live_and_summed_up(tmp_path):
         assert live["project"] == str(host.workspace) and live["sample"]["mem_lim"] == 8 * GIB
         assert [w["kind"] for w in live["warnings"]] == ["memory"]
         assert live["warnings"][0]["argv"][:2] == ["limits", live["run"]]
-        table = host.run("top", "--no-measure", env=env)
+        until = time.monotonic() + 30  # (the table reads the samples again: on a slow runner the last one may be too old
+        while True:                    # for a moment until the next lands - CI 0.2.78)
+            table = host.run("top", "--no-measure", env=env)
+            if "raise --memory to 12g" in table.stdout or time.monotonic() > until or process.poll() is not None:
+                break
+            time.sleep(0.5)
         assert "RUN" in table.stdout and live["name"][:24] in table.stdout and "raise --memory to 12g" in table.stdout
     finally:
         out, err = process.communicate(timeout=120)

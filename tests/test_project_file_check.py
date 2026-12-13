@@ -47,8 +47,9 @@ def test_json_syntax_error_has_its_line_and_column():
     report = pf.check(text)
     assert not report["ok"] and len(report["errors"]) == 1
     entry = report["errors"][0]
-    assert (entry["line"], entry["column"]) == (4, 24)
-    assert text.splitlines()[3][entry["column"] - 1] == "]"
+    # (Python 3.13+ names the trailing comma itself, older ones the bracket after it: either is where the error is)
+    assert (entry["line"], entry["column"]) in ((4, 24), (4, 22))
+    assert text.splitlines()[3][entry["column"] - 1] in "],"
     assert "not valid JSON" in entry["message"]
 
 

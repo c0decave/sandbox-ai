@@ -712,21 +712,22 @@ class OptionsForm(QTabWidget):
                 widget.set_choices(names if names is not None or long not in problems else [], host,
                                    problems.get(long))
             elif isinstance(widget, QComboBox) and widget.isEditable():
-                current = widget.currentText()
-                widget.blockSignals(True)
-                try:
-                    widget.clear()
-                    widget.addItem("")
-                    for name in names or []:
-                        widget.addItem(name)
-                    if hasattr(widget, "completions"):
-                        widget.completions.setStringList(list(names or []))
-                    if names == [] and long in self.NONE_YET:  # none there: where one is added (greyed)
-                        widget.addItem(f"{none_text(host)} - {tr(self.NONE_YET[long])}")
-                        widgets.set_row_enabled(widget, widget.count() - 1, False)
-                    widget.setCurrentText(current)  # what was typed or chosen stays, also a name it lacks
-                finally:
-                    widget.blockSignals(False)
+                greyed = f"{none_text(host)} - {tr(self.NONE_YET[long])}" if names == [] and long in self.NONE_YET \
+                    else None  # none there: where one is added (greyed)
+                wanted = ["", *(names or []), *([greyed] if greyed else [])]
+                if [widget.itemText(i) for i in range(widget.count())] != wanted:  # (a poll with the same lists: no
+                    current = widget.currentText()                                  # clear and refill, no flicker)
+                    widget.blockSignals(True)
+                    try:
+                        widget.clear()
+                        widget.addItems(wanted)
+                        if hasattr(widget, "completions"):
+                            widget.completions.setStringList(list(names or []))
+                        if greyed:
+                            widgets.set_row_enabled(widget, widget.count() - 1, False)
+                        widget.setCurrentText(current)  # what was typed or chosen stays, also a name it lacks
+                    finally:
+                        widget.blockSignals(False)
                 option = next(o for o in self.options if o.long == long)
                 note = (reading_text(host) if names is None and long not in problems else
                         tr("Could not be read: {error}", error=problems[long]) if long in problems else

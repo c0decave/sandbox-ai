@@ -90,9 +90,10 @@ def not_up_yet(done):
     """Whether the command DONE (a finished subprocess.run of `sandbox-ai ... NAME ...` for a start begun a moment ago)
     only came too early, so the test asks again: the start is not in `sandbox-ai list` yet ("nothing named NAME runs
     or is kept": it is registered once its launcher has checked and prepared - the first seconds, which the commands
-    were asked in at once) or it does not run yet ("does not run"). Any other answer, or success, ends the asking."""
+    were asked in at once), it does not run yet ("does not run") or its supervisor is not up yet ("does not answer
+    yet": no control socket - CI 0.2.77 and 0.2.78). Any other answer, or success, ends the asking."""
     text = done.stdout + done.stderr
-    return done.returncode != 0 and ("does not run" in text or "nothing named" in text)
+    return done.returncode != 0 and ("does not run" in text or "nothing named" in text or "does not answer yet" in text)
 
 
 def wait_for_container(label, timeout=240):

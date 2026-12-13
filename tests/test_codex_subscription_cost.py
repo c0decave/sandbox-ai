@@ -324,7 +324,9 @@ class Proxy:
     def records(self, until, wait=5.0):
         deadline = time.monotonic() + wait
         while True:
-            found = [json.loads(line) for line in self.log.read_text().splitlines()]
+            text = self.log.read_text()
+            lines = text.splitlines() if text.endswith("\n") else text.splitlines()[:-1]  # (a line still being written)
+            found = [json.loads(line) for line in lines]
             if until(found) or time.monotonic() > deadline:
                 return found
             time.sleep(0.05)

@@ -491,7 +491,8 @@ def test_http_get_reaches_a_server_without_a_proxy_and_follows_no_redirect():
     try:
         status, headers, body = lim.http_get(base + "/ok", {"Authorization": "Bearer t"})
         assert status == 200 and json.loads(body) == {"auth": "Bearer t"}
-        assert lim.http_get(base + "/limited", {})[0:2] == (429, {"retry-after": "9", **lim.http_get(base + "/limited", {})[1]})
+        status, headers, _ = lim.http_get(base + "/limited", {})
+        assert status == 429 and headers["retry-after"] == "9"  # (one call: two would differ in Date at a second's turn)
         assert lim.http_get(base + "/redirect", {})[0] == 302  # never followed: the key would go with it
     finally:
         server.shutdown()

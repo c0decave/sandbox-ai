@@ -538,3 +538,40 @@ def test_a_body_is_binary_only_when_what_is_read_of_it_is(world, monkeypatch):
                                  headers=("Content-Type: application/octet-stream",)))
     assert "cannot be checked" in message
     assert world.seen == []
+
+
+# --- the close after a refusal (CI 0.2.77: "connection reset by peer" instead of the 403 on busy runners) ------------
+
+def test_a_refused_clients_rest_is_read_before_the_close_so_it_reads_the_answer_not_a_reset():
+    """A socket closed with bytes it never read sends a reset, which can reach the client before the 403 it was sent: the
+    refusal's reason is lost. ProxyServer.linger reads what the client still sends first - bounded in bytes, in time
+    and by a pause."""
+    import socket
+    import threading
+    linger = rt.ProxyServer.linger
+    ours, theirs = socket.socketpair()
+    try:
+        rest = b"x" * (3 << 20)  # (the body behind the part the check read)
+        sender = threading.Thread(target=theirs.sendall, args=(rest,), daemon=True)
+        sender.start()
+        assert linger(ours, idle=1.0) == len(rest), "everything the client still sent is read"
+        sender.join(5)
+        # a client that sends nothing more: the pause ends it at once, not the whole time
+        started = time.monotonic()
+        assert linger(ours, seconds=10, idle=0.2) == 0 and time.monotonic() - started < 2
+        # bounded: no more than LIMIT is read (a client that never stops)
+        sender = threading.Thread(target=lambda: [theirs.sendall(b"y" * 65536) for _ in range(64)], daemon=True)
+        sender.start()
+        assert linger(ours, limit=1 << 20, idle=1.0) <= (1 << 20) + 65536
+    finally:
+        ours.close()
+        theirs.close()
+
+
+def test_linger_on_a_closed_client_is_harmless():
+    import socket
+    ours, theirs = socket.socketpair()
+    theirs.close()
+    assert rt.ProxyServer.linger(ours, idle=0.2) == 0
+    ours.close()
+    assert rt.ProxyServer.linger(ours, idle=0.2) == 0  # (OSError: nothing to read, nothing raised)
